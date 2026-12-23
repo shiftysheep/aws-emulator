@@ -173,6 +173,9 @@ service-com-amazonaws-backup-cryocontrollerusermanager = { workspace = true }
 # mounted beside Step Functions on the one engine the test router builds, the same shape
 # `core/router/src/lib.rs` mounts them in, so the call a task makes is served for real.
 service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
+# Identity Center services mounted by the TEAM integration example.
+service-com-amazonaws-identitystore-awsidentitystore = { workspace = true }
+service-com-amazonaws-ssoadmin-swbexternalservice = { workspace = true }
 # EventBridge and SQS are mounted beside Step Functions in
 # `tests/all/execution_status_change_events.rs`, because an execution's status changes are
 # published onto the default event bus and a rule on that bus delivers them to an SQS
