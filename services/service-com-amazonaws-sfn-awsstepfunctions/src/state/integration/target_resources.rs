@@ -414,6 +414,8 @@ fn names_a_qualified_function(resource: &str) -> bool {
 /// the invoked operation publishes its permission under a different name, so two
 /// actions of one service usually differ only in which member names their target.
 pub const TARGET_RESOURCES: &[TargetResource] = &[
+    ssoadmin::assignment(ssoadmin::CREATE),
+    ssoadmin::assignment(ssoadmin::DELETE),
     // `arn:aws:states:::states:startExecution` starts an execution of the state
     // machine its `StateMachineArn` parameter names, which is the resource
     // `states:StartExecution` is taken on
@@ -1132,6 +1134,9 @@ impl TargetResource {
         if self.named == TargetNaming::EveryResource {
             return vec![EVERY_RESOURCE.to_string()];
         }
+        if ssoadmin::is_assignment(self.integration) {
+            return ssoadmin::resources(request);
+        }
         let path: Vec<&str> = self.member.split(MEMBER_PATH_SEPARATOR).collect();
         named_at(request, &path, self.default)
     }
@@ -1165,7 +1170,7 @@ impl TargetResource {
 /// ([`TargetResource::every_named_in`]) and the value a condition key carries
 /// ([`TargetContext::every_named_in`]) — so a member is read one way wherever a decision
 /// about the call reads it.
-fn named_at(document: &Value, path: &[&str], default: Option<&str>) -> Vec<String> {
+pub(super) fn named_at(document: &Value, path: &[&str], default: Option<&str>) -> Vec<String> {
     let Some((member, rest)) = path.split_first() else {
         // The leaf: a text value names the resource, and anything else names none.
         return document.as_str().map(str::to_string).into_iter().collect();

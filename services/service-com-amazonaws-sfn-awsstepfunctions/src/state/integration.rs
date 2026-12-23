@@ -2585,6 +2585,12 @@ pub fn read(resource: &str) -> Result<Call, String> {
     // so it is read off the optimized `<namespace>:<action>` and is empty for the
     // AWS SDK family, whose parameters are the operation's own members.
     let integration = format!("{}:{action}", api.namespace);
+    // Only expose Identity Center operations with execution-role resource bindings.
+    if api.namespace == ssoadmin::NAMESPACE && !ssoadmin::is_assignment(&integration) {
+        return Err(format!(
+            "'{shown}' names an unsupported SSO Admin operation, so nothing was run for it"
+        ));
+    }
     let json_text = match aws_sdk {
         true => &[][..],
         false => members_of(JSON_TEXT_MEMBERS, &integration),
@@ -2748,6 +2754,10 @@ pub fn aws_sdk_call(service: &str, operation: &str) -> Result<Call, String> {
     let mut call = read(&format!(
         "arn:aws:{STATES_NAMESPACE}:::{AWS_SDK_SEGMENT}:{service}:{operation}"
     ))?;
+    // Scheduler checks only one target. Assignments require all three.
+    if call.api.namespace == ssoadmin::NAMESPACE {
+        return Err("SSO Admin assignments require multi-resource authorization".to_string());
+    }
     call.payload_document = false;
     Ok(call)
 }
@@ -4912,6 +4922,8 @@ mod codebuild;
 /// Security Agent's own wire facts, reached through the AWS SDK integration family
 /// alone.
 mod securityagent;
+
+mod ssoadmin;
 
 /// AWS Secrets Manager's own wire facts, reached through the AWS SDK integration family
 /// alone.

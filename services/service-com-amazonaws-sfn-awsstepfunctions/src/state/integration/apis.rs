@@ -581,6 +581,7 @@ pub(super) static AWS_SDK_APIS: &[&Api] = &[
     &cloudfront::CLOUDFRONT_API,
     &cloudwatch::CLOUDWATCH_API,
     &account::ACCOUNT_API,
+    &ssoadmin::API,
     &apigatewayv2::APIGATEWAYV2_API,
     &rds::RDS_API,
     &iam::IAM_API,
