@@ -43,30 +43,65 @@ Lambda hosting, notifications, scheduled expiry, audit logs and multi-account
 OU policies. It checks assignments and the workflow's execution role. It does
 not establish what a portal-issued session may do or when it stops working.
 
+## Fork checks
+
+Use Python 3.11+ for the hooks. Install them once per clone from the repository
+root on `team/identity-center`. The hooks skip branches without the configuration,
+including the unmodified AWS `main` branch.
+
+```sh
+rustup component add rustfmt clippy
+uv tool install pre-commit
+pre-commit install --allow-missing-config -t pre-commit -t pre-push
+```
+
+Before a commit, the hooks check staged changes for whitespace errors, conflict
+markers and edits to protected files. They check new Rust files with rustfmt and
+the repository license header, Python with Ruff and shell scripts with ShellCheck.
+uv downloads the pinned linters on first use.
+
+Before a push, the hooks compare the checked-out branch with its common ancestor
+with `origin/main`. They repeat the lint checks, run Clippy and unit tests for
+changed services, then run native TEAM against the pinned sample. Clippy
+warnings from AWS code are advisory. GitHub Actions also runs service integration
+tests and reports RustSec advisories for the shared lockfile. To run the checks
+by hand, use one of the following commands.
+
+```sh
+python3 tools/team-local/checks.py lint
+python3 tools/team-local/checks.py push
+python3 tools/team-local/checks.py ci
+```
+
 ## Updating from AWS
 
-Keep `main` tracking `origin/main` (AWS). Keep the runner and the Step Functions
-binding in separate commits on `team/identity-center`. With a clean working
-tree and a local topic branch, refresh and verify with
+In [this fork](https://github.com/shiftysheep/aws-emulator), `origin` is the
+fork and `upstream` is [AWS](https://github.com/aws/aws-emulator). Keep
+fork changes on the default branch, `team/identity-center`.
+
+[Sync AWS upstream](https://github.com/shiftysheep/aws-emulator/actions/workflows/team-sync.yml)
+runs daily at 06:17 UTC or manually from the Actions tab. It fast-forwards the
+fork's `main` to AWS and asks GitHub to merge that exact commit into the TEAM
+branch. It never force-pushes. A diverged mirror or a conflict fails the run and
+leaves the TEAM branch unchanged. After a new merge, the workflow runs the
+checks on the merged commit. A failing check does not roll back the merge.
+
+To refresh a clean local checkout after a successful sync, run
 
 ```sh
 git fetch origin
-git switch main
-git merge --ff-only origin/main
 git switch team/identity-center
-git rebase main
-cargo test --locked -p service-com-amazonaws-sfn-awsstepfunctions --lib
-./tools/team-local/run.sh
+git merge --ff-only origin/team/identity-center
 ```
 
-If others build on a shared topic branch, use `git merge main` there to
-preserve published history. If the rebase conflicts, `git rebase --abort`
-restores the original topic branch. No changes to the generated router,
-Smithy models, root manifest, vendored framework or TEAM checkout are needed.
+If GitHub reports a merge conflict, first refresh the checkout as above, then
+run `git merge origin/main`. Resolve the conflicts, stage the resolutions,
+commit and push the TEAM branch. Use `git merge --abort` to cancel. Leave
+`main` for AWS updates.
 
-When AWS adds native support, run this test against an unmodified upstream
-binary with `EMULATOR_BIN`. If the checks pass, drop the Step Functions binding
-commit on the next rebase and keep the runner for regression testing.
+When AWS adds native support, test an unmodified upstream binary with
+`EMULATOR_BIN`. If the checks pass, retire the Step Functions binding and
+keep the runner for regression testing.
 
 ## Other builds
 

@@ -1,0 +1,53 @@
+name: Sync AWS upstream
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: team-upstream-sync
+
+jobs:
+  sync:
+    if: github.repository == 'shiftysheep/aws-emulator' && github.ref == 'refs/heads/team/identity-center'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      merged: ${{ steps.update.outputs.merged }}
+    steps:
+      # The write job never checks out or runs code from the branch being merged.
+      - id: update
+        name: Fast-forward main and merge AWS into the TEAM branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          head=$(gh api repos/aws/aws-emulator/git/ref/heads/main --jq .object.sha)
+          main=$(gh api "$repo/git/ref/heads/main" --jq .object.sha)
+          if [[ "$main" != "$head" ]]; then
+            gh api --method PATCH "$repo/git/refs/heads/main" -f sha="$head" -F force=false --silent
+          fi
+          # Retry even if main is current. A previous merge might have conflicted.
+          if ! merged=$(gh api --method POST "$repo/merges" -f base=team/identity-center \
+              -f head="$head" -f commit_message="Merge AWS main at $head" --jq .sha); then
+            echo "::error::Could not merge AWS $head. Check for conflicts and resolve locally."
+            exit 1
+          fi
+          if [[ -n "$merged" ]]; then
+            echo "merged=$merged" >> "$GITHUB_OUTPUT"
+            echo "Merged AWS $head at $merged." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "TEAM already includes AWS $head." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Pushes made with GITHUB_TOKEN do not trigger the normal push workflow.
+  verify:
+    needs: sync
+    if: needs.sync.outputs.merged != ''
+    uses: ./.github/workflows/team-checks.yml
+    with:
+      revision: ${{ needs.sync.outputs.merged }}

@@ -1,0 +1,18 @@
+minimum_pre_commit_version: "4.0.0"
+repos:
+  - repo: local
+    hooks:
+      - id: team-lint
+        name: Check staged changes for the TEAM fork
+        language: system
+        entry: python3 tools/team-local/checks.py staged
+        stages: [pre-commit]
+        always_run: true
+        pass_filenames: false
+      - id: team-test
+        name: Check fork changes and run native TEAM
+        language: system
+        entry: python3 tools/team-local/checks.py push
+        stages: [pre-push]
+        always_run: true
+        pass_filenames: false
