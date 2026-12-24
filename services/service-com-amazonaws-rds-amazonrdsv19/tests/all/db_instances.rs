@@ -140,7 +140,12 @@ pub(crate) async fn call_addressed_to<N: AsRef<str>, V: AsRef<str>>(
 /// Escaping rather than refusing is what lets a row send a value whose own alphabet
 /// overlaps the body's syntax — an opaque pagination token is base64, so `+`, `/` and `=`
 /// are in it — exactly as an SDK would send it.
-fn form_encode(value: &str) -> String {
+///
+/// `pub(crate)` beside the call above, so a sibling suite framing a form body for ANOTHER
+/// awsQuery service of this emulator — the Amazon SNS topic an alarm action publishes to
+/// ([`crate::connection_load_drives_its_alarm`]) — encodes its values through this one reading
+/// rather than through a copy of it.
+pub(crate) fn form_encode(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {

@@ -1297,7 +1297,7 @@ pub async fn serve<Eng: Send + Sync + 'static>(
                 header_limit = MAX_COMBINED_HEADER_BYTES,
                 "the request is over a size limit of a REST API's endpoint"
             );
-            refusal_response(None, refusal)
+            recorded_refusal(&mut recorded, None, None, refusal)
         }
         None => match decoding {
             request_decoding::Decoding::Refused(refusal) => {
@@ -1493,7 +1493,7 @@ async fn serving<Eng: Send + Sync + 'static>(
     // as the start of the work it covers ([`trace_context`]).
     let serving_started = SystemTime::now();
     let Some(state) = crate::state::service_state(engine) else {
-        return refusal_response(None, API_CONFIGURATION_ERROR);
+        return recorded_refusal(recorded, None, None, API_CONFIGURATION_ERROR);
     };
     // The WAFv2 WEB ACL in front of the stage decides before the stage does. A web ACL
     // is "a set of rules that defines the strategy that WAF uses to inspect and handle
@@ -1512,7 +1512,7 @@ async fn serving<Eng: Send + Sync + 'static>(
         waf_logs::deliver(ctx, logged).await;
     }
     let req = match outcome {
-        EdgeOutcome::Refused(response) => return *response,
+        EdgeOutcome::Refused(response) => return response.answered(recorded),
         EdgeOutcome::Unchanged => req,
         // An `AllowAction`'s (or a `CountAction`'s) `CustomRequestHandling` inserts
         // headers "into the web request", so the request the stage goes on to serve —
@@ -1559,7 +1559,12 @@ async fn serving<Eng: Send + Sync + 'static>(
                 // which claims its endpoint so this plane answers the address a client still
                 // holds) or between the claim and now: an endpoint that serves no api of this
                 // account is `403 Forbidden`, the refusal a stage it does not serve earns.
-                break 'planned Planned::Answered(Box::new(refusal_response(None, FORBIDDEN)));
+                break 'planned Planned::answered(recorded_refusal(
+                    recorded,
+                    None,
+                    None,
+                    FORBIDDEN,
+                ));
             };
             let api = resolved.api;
             // WHICH API a request is for is the host the CLIENT ADDRESSED: a stage is located
@@ -1571,7 +1576,7 @@ async fn serving<Eng: Send + Sync + 'static>(
             // it is this request's: the refusal is the endpoint's own, so no customization an
             // api holds shapes it.
             if !stated_host::names_this_api(engine, &store, &addressed, api) {
-                break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
+                break 'planned Planned::answered(recorded_refusal(recorded, None, None, FORBIDDEN));
             }
             // A PRIVATE api is reachable ONLY through an interface VPC endpoint: its
             // `endpointConfiguration.types` say it has no public endpoint at all, so a
@@ -1581,10 +1586,10 @@ async fn serving<Eng: Send + Sync + 'static>(
             // arrive through one carries it ([`Resolved::source_vpce`]) and is decided by
             // the api's own resource policy like any other.
             if crate::state::is_private_api(api) && resolved.source_vpce.is_none() {
-                break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
+                break 'planned Planned::answered(recorded_refusal(recorded, None, None, FORBIDDEN));
             }
             let Some((stage_name, resource_path)) = split_stage(resolved.invoke_path) else {
-                break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
+                break 'planned Planned::answered(recorded_refusal(recorded, None, None, FORBIDDEN));
             };
             // The METHOD ARN this request names is bounded, and the bound is the endpoint's:
             // the ARN is what the invoke is authorized against and logged under, so a request
@@ -1605,10 +1610,10 @@ async fn serving<Eng: Send + Sync + 'static>(
                     stage = %stage_name,
                     "the method ARN this request names is over the bound this endpoint admits"
                 );
-                break 'planned Planned::answered(refusal_response(None, refusal));
+                break 'planned Planned::answered(recorded_refusal(recorded, None, None, refusal));
             }
             let Some(stage) = api.stages.get(stage_name) else {
-                break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
+                break 'planned Planned::answered(recorded_refusal(recorded, None, None, FORBIDDEN));
             };
             // WHICH release of the api this request is served from: the stage's own
             // deployment, or the canary's where the draw for this request fell in the share
@@ -1617,7 +1622,7 @@ async fn serving<Eng: Send + Sync + 'static>(
             // against, and it carries the `$stageVariables` map in force for the request.
             let release = canary_release::released(stage, canary_release::traffic_draw());
             let Some(deployment) = api.deployments.get(&release.deployment_id) else {
-                break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
+                break 'planned Planned::answered(recorded_refusal(recorded, None, None, FORBIDDEN));
             };
             // Every refusal this stage answers from here on is shaped by the gateway
             // responses the DEPLOYMENT captured, not by the api's own as they now stand: a
@@ -1650,8 +1655,10 @@ async fn serving<Eng: Send + Sync + 'static>(
                 // serves by: a stage keeps answering on the endpoint the deployment it points
                 // at was captured with, so turning the default endpoint off takes the stage
                 // down only once the api is deployed again.
-                break 'planned Planned::answered(refusal_response(
+                break 'planned Planned::answered(recorded_refusal(
+                    recorded,
                     Some(deployed_responses),
+                    None,
                     FORBIDDEN,
                 ));
             }
@@ -1673,8 +1680,10 @@ async fn serving<Eng: Send + Sync + 'static>(
             // named before it says whether that method is there ([`unrouted_call`]).
             let routed = routed_method(deployment, &resource_path, req.method());
             let Some((matched_path, (verb, snapshot))) = routed else {
-                break 'planned Planned::answered(refusal_response(
+                break 'planned Planned::answered(recorded_refusal(
+                    recorded,
                     Some(deployed_responses),
+                    None,
                     unrouted_call::refusal(
                         engine,
                         // The request the signature covers, since this refusal AUTHENTICATES
@@ -1747,8 +1756,10 @@ async fn serving<Eng: Send + Sync + 'static>(
                         class = %unauthenticated.label(),
                         "the credential this invoke presented does not authenticate"
                     );
-                    break 'planned Planned::answered(refusal_response(
+                    break 'planned Planned::answered(recorded_refusal(
+                        recorded,
                         Some(deployed_responses),
+                        None,
                         invalid_signature(unauthenticated),
                     ));
                 }
@@ -1779,8 +1790,10 @@ async fn serving<Eng: Send + Sync + 'static>(
                 .as_ref()
                 .and_then(execute_api_authorization::expired_refusal)
             {
-                break 'planned Planned::answered(refusal_response(
+                break 'planned Planned::answered(recorded_refusal(
+                    recorded,
                     Some(deployed_responses),
+                    None,
                     access_denied(message),
                 ));
             }
@@ -1984,7 +1997,8 @@ async fn serving<Eng: Send + Sync + 'static>(
                         "the api's resource policy denies this invoke, so its authorizer was \
                          not called"
                     );
-                    break 'planned Planned::answered(refusal_response_of_call(
+                    break 'planned Planned::answered(recorded_refusal(
+                        recorded,
                         Some(deployed_responses),
                         Some(&call.inputs),
                         access_denied(message),
@@ -2010,7 +2024,8 @@ async fn serving<Eng: Send + Sync + 'static>(
             ) {
                 Authorized::Published(published) => published,
                 Authorized::Refused(refusal) => {
-                    break 'planned Planned::answered(refusal_response_of_call(
+                    break 'planned Planned::answered(recorded_refusal(
+                        recorded,
                         Some(deployed_responses),
                         Some(&call.inputs),
                         refusal,
@@ -2020,7 +2035,8 @@ async fn serving<Eng: Send + Sync + 'static>(
                     // Asked once per request: a second pass that still has no result is an
                     // authorizer this call cannot obtain a decision from at all.
                     if decided.is_some() {
-                        break 'planned Planned::answered(refusal_response_of_call(
+                        break 'planned Planned::answered(recorded_refusal(
+                            recorded,
                             Some(deployed_responses),
                             Some(&call.inputs),
                             AUTHORIZER_FAILURE,
@@ -2068,7 +2084,8 @@ async fn serving<Eng: Send + Sync + 'static>(
                             verb = %verb,
                             "the api's resource policy does not allow this invoke"
                         );
-                        break 'planned Planned::answered(refusal_response_of_call(
+                        break 'planned Planned::answered(recorded_refusal(
+                            recorded,
                             Some(deployed_responses),
                             Some(&call.inputs),
                             access_denied(message),
@@ -2092,7 +2109,8 @@ async fn serving<Eng: Send + Sync + 'static>(
                         verb = %verb,
                         "the caller is not authorized to invoke this method"
                     );
-                    break 'planned Planned::answered(refusal_response_of_call(
+                    break 'planned Planned::answered(recorded_refusal(
+                        recorded,
                         Some(deployed_responses),
                         Some(&call.inputs),
                         access_denied(message),
@@ -2120,7 +2138,8 @@ async fn serving<Eng: Send + Sync + 'static>(
                 ) {
                     Some(admission) => Some(admission),
                     None => {
-                        break 'planned Planned::answered(refusal_response_of_call(
+                        break 'planned Planned::answered(recorded_refusal(
+                            recorded,
                             Some(deployed_responses),
                             Some(&call.inputs),
                             INVALID_API_KEY,
@@ -2151,7 +2170,8 @@ async fn serving<Eng: Send + Sync + 'static>(
             // half is decided here, from the request's own query string and headers; the BODY
             // half is prepared here and decided below, off the lock.
             if let Some(refusal) = parameters_refusal(api, deployed_method, &call) {
-                break 'planned Planned::answered(refusal_response_of_call(
+                break 'planned Planned::answered(recorded_refusal(
+                    recorded,
                     Some(deployed_responses),
                     Some(&call.inputs),
                     refusal,
@@ -2190,7 +2210,8 @@ async fn serving<Eng: Send + Sync + 'static>(
                         verb = %verb,
                         "the caller is not authorized to invalidate this stage's cached response"
                     );
-                    break 'planned Planned::answered(refusal_response_of_call(
+                    break 'planned Planned::answered(recorded_refusal(
+                        recorded,
                         Some(deployed_responses),
                         Some(&call.inputs),
                         refusal,
@@ -2227,7 +2248,8 @@ async fn serving<Eng: Send + Sync + 'static>(
                         // log: an integration that was never performed is what a developer
                         // reading the trace has to be told about ([`stage_logs`]).
                         recorded.stopped_by(&unserved);
-                        break 'planned Planned::answered(refusal_response_of_call(
+                        break 'planned Planned::answered(recorded_refusal(
+                            recorded,
                             Some(deployed_responses),
                             Some(&call.inputs),
                             unserved.refusal,
@@ -2300,12 +2322,12 @@ async fn serving<Eng: Send + Sync + 'static>(
             let metering = admission
                 .filter(|admission| !admission.plans.is_empty())
                 .map(|admission| Metering {
-                    quota_exceeded: refusal_response_of_call(
+                    quota_exceeded: PreparedRefusal::of_call(
                         Some(deployed_responses),
                         Some(&integration.call.inputs),
                         QUOTA_EXCEEDED,
                     ),
-                    throttled: refusal_response_of_call(
+                    throttled: PreparedRefusal::of_call(
                         Some(deployed_responses),
                         Some(&integration.call.inputs),
                         THROTTLED,
@@ -2327,7 +2349,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                         &wire_verb(verb),
                     ),
                     limits,
-                    throttled: refusal_response_of_call(
+                    throttled: PreparedRefusal::of_call(
                         Some(deployed_responses),
                         Some(&integration.call.inputs),
                         THROTTLED,
@@ -2366,8 +2388,8 @@ async fn serving<Eng: Send + Sync + 'static>(
     if let Some(metering) = metering {
         let mut store = state.lock();
         match metered_refusal(&mut store, &metering.admission) {
-            Some(Shed::Quota) => return metering.quota_exceeded,
-            Some(Shed::Throttle) => return metering.throttled,
+            Some(Shed::Quota) => return metering.quota_exceeded.answered(recorded),
+            Some(Shed::Throttle) => return metering.throttled.answered(recorded),
             None => {}
         }
     }
@@ -2396,7 +2418,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                     burst = throttle.limits.burst,
                     "this stage's throttle for the method admits no further request"
                 );
-                return throttle.throttled;
+                return throttle.throttled.answered(recorded);
             }
             Some(submission)
         }
@@ -2409,7 +2431,8 @@ async fn serving<Eng: Send + Sync + 'static>(
     // read again to render it.
     if let Some(pending) = pending_body {
         if let Some(refusal) = pending.refusal(req.body().bytes()) {
-            return refusal_response_of_call(
+            return recorded_refusal(
+                recorded,
                 Some(&integration.gateway_responses),
                 Some(&integration.call.inputs),
                 refusal,
@@ -2434,7 +2457,8 @@ async fn serving<Eng: Send + Sync + 'static>(
             "the stage cannot serve this call through the method's integration"
         );
         recorded.stopped_by(&unserved);
-        refusal_response_of_call(
+        recorded_refusal(
+            recorded,
             Some(&integration.gateway_responses),
             Some(&integration.call.inputs),
             unserved.refusal,
@@ -2781,7 +2805,7 @@ struct StageThrottle {
     limits: crate::state::ThrottleLimits,
     /// The `429` for a method whose throttle admits no further request at this instant,
     /// rendered from the api's own gateway responses.
-    throttled: RtResponse,
+    throttled: PreparedRefusal,
 }
 
 /// Ask the `CUSTOM` authorizer `pending` names, and HOLD what it returned on the stage for
@@ -2833,12 +2857,13 @@ enum EdgeOutcome {
     /// The web ACL allowed the request and a `CustomRequestHandling` on the way
     /// inserted these headers, which the origin is to see.
     Allowed(Vec<(String, String)>),
-    /// The web ACL refused the request at the edge: this is the response to serve, and
-    /// nothing of the api is reached.
+    /// The web ACL refused the request at the edge: this is the response to serve, with the
+    /// gateway response it was rendered through where the api's own records shaped it, and
+    /// nothing of the api is reached ([`PreparedRefusal`]).
     ///
     /// Boxed: a whole response is far larger than the other two variants, which is what
     /// the sibling [`PassedThrough`] boxes a request for.
-    Refused(Box<RtResponse>),
+    Refused(Box<PreparedRefusal>),
 }
 
 /// Apply the WAFv2 web ACL in front of the stage this request addresses, and answer what
@@ -2930,10 +2955,10 @@ fn web_acl_decision<Eng: Send + Sync + 'static>(
     // responses are not consulted, because API Gateway never produced the response.
     if let Some(custom) = decision.custom_response {
         return (
-            EdgeOutcome::Refused(Box::new(with_headers(
+            EdgeOutcome::Refused(Box::new(PreparedRefusal::authored_elsewhere(with_headers(
                 edge_response(custom),
                 &decision.response_headers,
-            ))),
+            )))),
             logged,
         );
     }
@@ -2944,7 +2969,11 @@ fn web_acl_decision<Eng: Send + Sync + 'static>(
             // carrying it has been deployed.
             let store = state.lock();
             let deployed = deployed_gateway_responses(&store, &addressed);
-            EdgeOutcome::Refused(Box::new(refusal_response(deployed.as_ref(), WAF_FILTERED)))
+            EdgeOutcome::Refused(Box::new(PreparedRefusal::of_call(
+                deployed.as_ref(),
+                None,
+                WAF_FILTERED,
+            )))
         }
         // A `Captcha` or `Challenge` action with no custom response is answered out of
         // WAF's own envelope: the status WAF serves its interstitial under, and the
@@ -2953,13 +2982,15 @@ fn web_acl_decision<Eng: Send + Sync + 'static>(
         // challenge integration reads. The interstitial ITSELF is a script WAF serves
         // from its own endpoint, which this emulator serves none of, so the response
         // carries the status and no body rather than a page nothing produced.
-        action => EdgeOutcome::Refused(Box::new(with_headers(
-            response_with(
-                action.default_status().unwrap_or(403),
-                JSON_CONTENT_TYPE,
-                Vec::new(),
+        action => EdgeOutcome::Refused(Box::new(PreparedRefusal::authored_elsewhere(
+            with_headers(
+                response_with(
+                    action.default_status().unwrap_or(403),
+                    JSON_CONTENT_TYPE,
+                    Vec::new(),
+                ),
+                &decision.response_headers,
             ),
-            &decision.response_headers,
         ))),
     };
     (refused, logged)
@@ -3121,9 +3152,9 @@ struct Metering {
     /// Which key is metered, and by which plans.
     admission: Metered,
     /// The `429` for a plan whose QUOTA has no request left in this metering period.
-    quota_exceeded: RtResponse,
+    quota_exceeded: PreparedRefusal,
     /// The `429` for a plan whose THROTTLE has no request left at this instant.
-    throttled: RtResponse,
+    throttled: PreparedRefusal,
 }
 
 /// Which limit of a usage plan shed a request.

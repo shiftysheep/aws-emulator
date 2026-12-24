@@ -452,8 +452,21 @@ async fn describe_route_server_endpoints_selects_by_id_and_by_filter() {
     );
 
     // The `state` rows below are about a settled store rather than a race: every endpoint is
-    // `available` once the clock has passed the due instant its create started.
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // `available` once the clock has passed the due instant its create started, so each is
+    // LOOKED AT until it reports that state rather than waited out for a span.
+    for (case, id) in [
+        ("the first endpoint", &first),
+        ("the second endpoint", &second),
+        ("the third endpoint", &third),
+    ] {
+        poll_until_endpoint_state(
+            case,
+            &router,
+            id,
+            ec2::state::ROUTE_SERVER_ENDPOINT_STATE_AVAILABLE,
+        )
+        .await;
+    }
 
     let all = vec![first.clone(), second.clone(), third.clone()];
     // (case, the request's form fields, the ids it must select, in id order)
@@ -599,23 +612,25 @@ async fn describe_route_server_endpoints_selects_by_id_and_by_filter() {
     );
 
     // An id that names no endpoint is an error, and an unanswered filter name is refused.
+    // The id is far beyond any identifier a run of this suite mints, so it stays one nothing
+    // was created under however much the seeded catalog grows.
     // (case, the request's form fields, the code it must be refused with, the message)
     let refusals: Vec<(&str, Vec<Param>, &str, String)> = vec![
         (
             "an id nothing was created under",
-            indexed("RouteServerEndpointId", &["rse-00000000000000099"]),
+            indexed("RouteServerEndpointId", &["rse-0000000000000ffff"]),
             ec2::state::INVALID_ROUTE_SERVER_ENDPOINT_ID_NOT_FOUND,
             format!(
-                "The {} ID 'rse-00000000000000099' does not exist",
+                "The {} ID 'rse-0000000000000ffff' does not exist",
                 ec2::state::RESOURCE_TYPE_ROUTE_SERVER_ENDPOINT
             ),
         ),
         (
             "a known id beside an unknown one",
-            indexed("RouteServerEndpointId", &[&first, "rse-00000000000000099"]),
+            indexed("RouteServerEndpointId", &[&first, "rse-0000000000000ffff"]),
             ec2::state::INVALID_ROUTE_SERVER_ENDPOINT_ID_NOT_FOUND,
             format!(
-                "The {} ID 'rse-00000000000000099' does not exist",
+                "The {} ID 'rse-0000000000000ffff' does not exist",
                 ec2::state::RESOURCE_TYPE_ROUTE_SERVER_ENDPOINT
             ),
         ),

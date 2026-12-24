@@ -19,9 +19,9 @@
 //! and the image object, and IAM for the role whose documents decide the read — so this crate's
 //! own test target mounts those two beside it rather than driving the whole assembled router.
 //!
-//! This suite is the sibling of the router's `iotwireless_fuota_start_reads_its_image_as_its_role`,
-//! which spans WHY a role may or may not read one fixed location. The rows here differ along what
-//! that suite holds fixed and what the rule still generalises over: the FORM of the image
+//! This suite is the sibling of `fuota_start_reads_its_image_as_its_role`, which spans WHY a role
+//! may or may not read one fixed location and shares this suite's harness. The rows here differ
+//! along what that suite holds fixed and what the rule still generalises over: the FORM of the image
 //! location whose halves the refusal names (a nested key, a key at the bucket root, a key
 //! carrying mixed case and separators, another bucket altogether), WHICH side states the
 //! permission (the role's own documents, the bucket's policy naming the role, the bucket's
@@ -45,7 +45,7 @@ const REGION: &str = "us-west-2";
 const SERVICE_PRINCIPAL: &str = "iotwireless.amazonaws.com";
 
 /// Amazon S3's own read of an object, which is the call a firmware transfer makes.
-const READ_ACTION: &str = "s3:GetObject";
+pub(crate) const READ_ACTION: &str = "s3:GetObject";
 
 /// Two of the modelled `FuotaTaskStatus` values — the one a created task carries and the one a
 /// started task carries.
@@ -56,7 +56,7 @@ const STATUS_SESSION_WAITING: &str = "FuotaSession_Waiting";
 
 /// How far ahead of now every start in this suite is asked for: well inside what the service
 /// admits, so no row is deciding anything about the clock.
-const START_LEAD: Duration = Duration::from_secs(50 * 60);
+pub(crate) const START_LEAD: Duration = Duration::from_secs(50 * 60);
 
 /// Percent-encode one `application/x-www-form-urlencoded` component, through the maintained
 /// encoder this workspace already depends on: `NON_ALPHANUMERIC` keeps exactly RFC 3986's
@@ -147,7 +147,7 @@ fn trust_policy(principal: &str) -> String {
 /// The sentence a start whose image cannot be read under its role is refused with: fixed text,
 /// with the two halves of the task's own image location and its role ARN in it. Spelled out
 /// here rather than imported, so a changed template fails this suite.
-fn unreadable_message(bucket: &str, key: &str, role_arn: &str) -> String {
+pub(crate) fn unreadable_message(bucket: &str, key: &str, role_arn: &str) -> String {
     format!(
         "Unable to find S3 bucket and key, {bucket} and key {key} using IAM role {role_arn}. \
          Please verify the S3 bucket permissions and the trust relationships configured for \
@@ -156,7 +156,7 @@ fn unreadable_message(bucket: &str, key: &str, role_arn: &str) -> String {
 }
 
 /// The emulator the suite drives: the three services the question spans, on ONE engine.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -200,24 +200,24 @@ async fn iotwireless(
 }
 
 /// The wire error code of a failure body (`__type`), or `"<no __type>"`.
-fn error_code(body: &Value) -> &str {
+pub(crate) fn error_code(body: &Value) -> &str {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or("<no __type>")
 }
 
 /// The ARN an identity or bucket statement names the object `key` of `bucket` by.
-fn object_arn(bucket: &str, key: &str) -> String {
+pub(crate) fn object_arn(bucket: &str, key: &str) -> String {
     format!("arn:aws:s3:::{bucket}/{key}")
 }
 
 /// The ARN a task carries for the role `name` of this account.
-fn role_arn(name: &str) -> String {
+pub(crate) fn role_arn(name: &str) -> String {
     format!("arn:aws:iam::{}:role/{name}", engine::emulator_account_id())
 }
 
 /// Create `bucket` in [`REGION`].
-async fn given_bucket(router: &MultiServiceRouter, bucket: &str) {
+pub(crate) async fn given_bucket(router: &MultiServiceRouter, bucket: &str) {
     let (status, body) = send(
         router,
         "s3",
@@ -240,7 +240,7 @@ async fn given_bucket(router: &MultiServiceRouter, bucket: &str) {
 }
 
 /// Write the firmware image bytes at `key` of `bucket`.
-async fn given_object(router: &MultiServiceRouter, bucket: &str, key: &str) {
+pub(crate) async fn given_object(router: &MultiServiceRouter, bucket: &str, key: &str) {
     let (status, body) = send(
         router,
         "s3",
@@ -279,7 +279,12 @@ async fn given_bucket_policy(router: &MultiServiceRouter, bucket: &str, document
 
 /// Create the role `name` trusting this service, with `statements` in force on it as its one
 /// inline policy when a case states any.
-async fn given_role(router: &MultiServiceRouter, case: &str, name: &str, statements: Option<Value>) {
+pub(crate) async fn given_role(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    statements: Option<Value>,
+) {
     iam(
         router,
         case,
@@ -308,14 +313,14 @@ async fn given_role(router: &MultiServiceRouter, case: &str, name: &str, stateme
 
 /// `at` in the RFC-3339 form `LoRaWANStartFuotaTask$StartTime`'s
 /// `@timestampFormat("date-time")` declares.
-fn date_time_in(lead: Duration) -> String {
+pub(crate) fn date_time_in(lead: Duration) -> String {
     aws_smithy_types::DateTime::from(std::time::SystemTime::now() + lead)
         .fmt(aws_smithy_types::date_time::Format::DateTime)
         .expect("a representable instant")
 }
 
 /// Create a FUOTA task pointing at `image`, fetched as `role`; answers its `Id`.
-async fn given_task(
+pub(crate) async fn given_task(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -345,7 +350,11 @@ async fn given_task(
 }
 
 /// `StartFuotaTask` for the instant `requested`.
-async fn start_task(router: &MultiServiceRouter, id: &str, requested: &str) -> (u16, Value) {
+pub(crate) async fn start_task(
+    router: &MultiServiceRouter,
+    id: &str,
+    requested: &str,
+) -> (u16, Value) {
     iotwireless(
         router,
         "PUT",
@@ -356,7 +365,7 @@ async fn start_task(router: &MultiServiceRouter, id: &str, requested: &str) -> (
 }
 
 /// What `GetFuotaTask` reports for `id`.
-async fn read_task(router: &MultiServiceRouter, case: &str, id: &str) -> Value {
+pub(crate) async fn read_task(router: &MultiServiceRouter, case: &str, id: &str) -> Value {
     let (status, task) = iotwireless(router, "GET", &format!("/fuota-tasks/{id}"), None).await;
     assert_eq!(
         status, 200,
@@ -366,7 +375,7 @@ async fn read_task(router: &MultiServiceRouter, case: &str, id: &str) -> Value {
 }
 
 /// Assert the task `id` is still exactly as its create left it: unscheduled.
-async fn assert_unscheduled(router: &MultiServiceRouter, case: &str, id: &str) {
+pub(crate) async fn assert_unscheduled(router: &MultiServiceRouter, case: &str, id: &str) {
     let task = read_task(router, case, id).await;
     assert_eq!(
         task["Status"],
@@ -383,7 +392,12 @@ async fn assert_unscheduled(router: &MultiServiceRouter, case: &str, id: &str) {
 }
 
 /// Assert the task `id` is scheduled for `requested`.
-async fn assert_scheduled(router: &MultiServiceRouter, case: &str, id: &str, requested: &str) {
+pub(crate) async fn assert_scheduled(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+    requested: &str,
+) {
     let task = read_task(router, case, id).await;
     assert_eq!(
         task["Status"],
@@ -504,7 +518,7 @@ struct Stated {
 
 /// One statement of `effect` over the read of `resource`, naming no principal — an identity
 /// document's form.
-fn identity_statement(effect: &str, resource: &str) -> Value {
+pub(crate) fn identity_statement(effect: &str, resource: &str) -> Value {
     json!([{ "Effect": effect, "Action": READ_ACTION, "Resource": resource }])
 }
 

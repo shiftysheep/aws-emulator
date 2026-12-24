@@ -110,7 +110,11 @@ impl ComAmazonawsCodedeployCodedeploy20141006State {
 
     /// Drop `ids` from every index this store keeps over its deployments, so none
     /// of them names a record the store no longer holds.
-    fn forget_deployments(&mut self, ids: &[String]) {
+    ///
+    /// Shared with [`super::application_deletion`], the other place deployment
+    /// records leave this store: there is ONE reading of which indexes a removed
+    /// deployment has to leave, so no removal can forget one of them.
+    pub(crate) fn forget_deployments(&mut self, ids: &[String]) {
         let dropped = |id: &String| ids.contains(id);
         self.deployment_order.retain(|id| !dropped(id));
         self.pending_deployments.retain(|id| !dropped(id));

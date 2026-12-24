@@ -13,7 +13,10 @@
 //!
 //! Every sentence here is MySQL's own, from its "Server Error Message Reference": the
 //! condition's fixed text, with the names and values the statement and the database supply
-//! — and MySQL's own error number and SQLSTATE for that condition.
+//! — and MySQL's own error number and SQLSTATE for that condition. A statement MySQL's
+//! GRAMMAR cannot read is one of those conditions ([`parse_error`]): the engine the
+//! cluster runs is the one that parses the statement at all
+//! ([`super::postgres::read`]).
 
 use super::condition::{Condition, condition_of, covers_the_same_columns};
 use super::postgres::NamedIn;
@@ -34,6 +37,8 @@ const ER_DUP_KEY: u16 = 1022;
 const ER_BAD_NULL_ERROR: u16 = 1048;
 const ER_NO_SUCH_TABLE: u16 = 1146;
 const ER_BAD_FIELD_ERROR: u16 = 1054;
+/// ... and the one a statement the server could not parse raises (`ER_PARSE_ERROR`) ...
+const ER_PARSE_ERROR: u16 = 1064;
 /// ... the one a function the server does not have raises (`ER_SP_DOES_NOT_EXIST`), and the
 /// one a server setting it does not hold raises (`ER_UNKNOWN_SYSTEM_VARIABLE`) ...
 const ER_SP_DOES_NOT_EXIST: u16 = 1305;
@@ -50,12 +55,60 @@ const SQLSTATE_INTEGRITY_CONSTRAINT: &str = "23000";
 const SQLSTATE_BASE_TABLE_NOT_FOUND: &str = "42S02";
 const SQLSTATE_COLUMN_NOT_FOUND: &str = "42S22";
 /// ... and `42000` for a routine the server does not have, as its reference lists for
-/// `ER_SP_DOES_NOT_EXIST`.
+/// `ER_SP_DOES_NOT_EXIST` — which is the SQLSTATE of its parse error too
+/// (`ER_PARSE_ERROR`), both being syntax-or-access errors.
 const SQLSTATE_SYNTAX_OR_ACCESS_ERROR: &str = "42000";
 /// And the two the lock conditions carry: `HY000` for the wait that ran out and `40001`
 /// (serialization failure) for the deadlock the server broke.
 const SQLSTATE_GENERAL_ERROR: &str = "HY000";
 const SQLSTATE_SERIALIZATION_FAILURE: &str = "40001";
+
+/// How many characters of the statement MySQL's parse error QUOTES: the server echoes the
+/// statement from the point it stopped reading it, and no more of it than this, which is
+/// what keeps the message a message rather than a copy of the statement.
+const PARSE_ERROR_QUOTE_CHARS: usize = 80;
+
+/// How much of the statement that sentence quotes, for the suite that pins the quoting.
+#[cfg(test)]
+pub(super) fn parse_error_quote_chars() -> usize {
+    PARSE_ERROR_QUOTE_CHARS
+}
+
+/// `ER_PARSE_ERROR` as a MySQL server words it: its own fixed sentence, then the statement
+/// from the point the server stopped reading it and the LINE it stopped on, under MySQL's
+/// error number and SQLSTATE for a statement it cannot parse.
+///
+/// What raises it here: a statement written in a form the MySQL grammar has no reading for
+/// — the other family's grammar among them — which is a statement an Aurora MySQL cluster
+/// cannot parse ([`super::postgres::read`]).
+///
+/// `parser_message` is the reader's own answer, which is where the place the statement
+/// stopped being readable comes from ([`super::postgres::stopped_at`]); nothing here reads
+/// the statement to decide what is wrong with it, and the text the sentence quotes is the
+/// request's own.
+pub(super) fn parse_error(sql: &str, parser_message: &str) -> String {
+    let (line, position) = super::postgres::stopped_at(sql, parser_message).unwrap_or((1, 1));
+    parse_error_at(sql, line, position)
+}
+
+/// The same sentence for a statement whose place is known without a reader's answer: the
+/// LINE it stopped on and the 1-based CHARACTER POSITION in the whole statement.
+pub(super) fn parse_error_at(sql: &str, line: usize, position: usize) -> String {
+    let quoted: String = sql
+        .chars()
+        .skip(position.saturating_sub(1))
+        .take(PARSE_ERROR_QUOTE_CHARS)
+        .collect();
+    mysql_error(
+        &format!(
+            "You have an error in your SQL syntax; check the manual that corresponds to \
+             your MySQL server version for the right syntax to use near '{quoted}' at line \
+             {line}"
+        ),
+        ER_PARSE_ERROR,
+        SQLSTATE_SYNTAX_OR_ACCESS_ERROR,
+    )
+}
 
 /// What a MySQL server tells a client whose statement waited for a row another transaction
 /// holds until its wait ran out: `ER_LOCK_WAIT_TIMEOUT`'s own sentence.

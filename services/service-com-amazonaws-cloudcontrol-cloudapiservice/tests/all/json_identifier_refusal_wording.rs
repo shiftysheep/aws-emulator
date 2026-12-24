@@ -15,31 +15,51 @@
 //! [[<pointers>]], and no additional properties can be specified
 //! ```
 //!
-//! The pointer list is the per-type fill-in, taken from the type's `primaryIdentifier`; every
+//! The pointer list is the per-type fill-in, taken from the type's registry schema; every
 //! other word of it is fixed, the closing clause included — it is what states what is
-//! disallowed.
+//! disallowed. The list enumerates the forms the type accepts in one order: each set of its
+//! `additionalIdentifiers` FIRST, then its `primaryIdentifier`, each set rendered as the
+//! pointers that identifier is made of.
 //!
 //! The rows differ along what the rule generalises over: which type's identifier is named
-//! (one made of a single property, one made of several), which operation the reference was
-//! handed to, and HOW the object fails to name that identifier.
+//! (one made of a single property, one made of several, one with a secondary identifier
+//! beside it), which operation the reference was handed to, and HOW the object fails to name
+//! that identifier.
 
 use serde_json::json;
 
-use super::emulator::{code, message, Emulator};
+use super::emulator::{code, message, text, Emulator};
 /// A type whose primary identifier is one property of its schema.
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 
 /// A type whose primary identifier is a COMBINATION of two of them.
 const LOG_STREAM: &str = "AWS::Logs::LogStream";
 
+/// A type whose schema declares a SECONDARY identifier beside its primary one: a key pair is
+/// addressed by the name the request supplied and by the id Amazon EC2 assigned.
+const KEY_PAIR: &str = "AWS::EC2::KeyPair";
+
+/// A second such type, whose secondary identifier is the NAME and whose primary one is the id
+/// AWS AppConfig minted.
+const APPLICATION: &str = "AWS::AppConfig::Application";
+
 /// The error code such a refusal carries.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// The template the refusal states, around the pointers of the identifier the type declares.
 fn json_identifier_message(pointers: &str) -> String {
+    json_identifier_groups(&[pointers])
+}
+
+/// The same template around SEVERAL identifier groups, each the pointers one identifier of the
+/// type is made of — which is what a type declaring a secondary identifier beside its primary
+/// one is refused with.
+fn json_identifier_groups(groups: &[&str]) -> String {
+    let listed: Vec<String> = groups.iter().map(|group| format!("[{group}]")).collect();
     format!(
         "When specifying the identifier as JSON, you must specify exactly one identifier \
-         from [[{pointers}]], and no additional properties can be specified"
+         from [{}], and no additional properties can be specified",
+        listed.join(", ")
     )
 }
 
@@ -165,6 +185,180 @@ async fn a_json_identifier_naming_no_identifier_of_the_type_is_refused_with_the_
             status, 200,
             "case {case:?}: an object naming the identifier must resolve, got {status} with \
              body {body:?}"
+        );
+        assert_eq!(
+            body["ResourceDescription"]["Identifier"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the resource the object named, got {body:?}"
+        );
+    }
+}
+
+/// One case of the suite below: a reference naming no identifier of its type, and what the
+/// refusal must list.
+struct Row<'a> {
+    /// What the case is about.
+    case: &'a str,
+    /// The emulator the type's owning service is mounted on.
+    emulator: &'a Emulator,
+    /// The type the reference was handed to.
+    type_name: &'a str,
+    /// The `Identifier` the request carries.
+    reference: String,
+    /// The pointer groups the refusal must list, in the order it lists them.
+    groups: &'a [&'a str],
+    /// The operations the type's provider publishes a handler for — an action a type declares
+    /// no handler for is refused as unsupported before any reference is read, which
+    /// `unsupported_actions` is the suite for.
+    operations: &'a [&'a str],
+}
+
+#[tokio::test]
+async fn the_group_list_names_the_secondary_identifiers_before_the_primary_one() {
+    let ec2 = Emulator::with_ec2();
+    let appconfig = Emulator::with_appconfig();
+    let key_pair = ec2
+        .provision(KEY_PAIR, &json!({ "KeyName": "grouped-key" }))
+        .await;
+    let key_pair_id = text(&ec2.properties(KEY_PAIR, &key_pair).await, "KeyPairId");
+    let application = appconfig
+        .provision(APPLICATION, &json!({ "Name": "grouped-application" }))
+        .await;
+
+    // The pointer groups each type declares, written as the refusal lists them: the sets of
+    // its `additionalIdentifiers` first, then its `primaryIdentifier`. Catalog source: the
+    // `primaryIdentifier` and `additionalIdentifiers` of each type's resource provider schema,
+    // as CloudFormation publishes it (`DescribeType`) — a key pair is addressed by the id
+    // Amazon EC2 assigned beside the name the request supplied, and an application by the name
+    // AWS AppConfig holds it under beside the id it minted.
+    let key_pair_groups = ["/properties/KeyPairId", "/properties/KeyName"];
+    let application_groups = ["/properties/Name", "/properties/ApplicationId"];
+
+    // (case, the emulator the type's owning service is mounted on, the type, the reference,
+    // the groups the refusal lists, the operations the type's provider publishes a handler
+    // for — an action a type declares no handler for is refused as unsupported before any
+    // reference is read, which `unsupported_actions` is the suite for)
+    let rows: Vec<Row<'_>> = vec![
+        Row {
+            case: "both identifiers of a key pair",
+            emulator: &ec2,
+            type_name: KEY_PAIR,
+            reference: json!({ "KeyName": key_pair, "KeyPairId": key_pair_id }).to_string(),
+            groups: &key_pair_groups,
+            operations: &["GetResource", "DeleteResource"],
+        },
+        Row {
+            case: "the same two with the members in the other order",
+            emulator: &ec2,
+            type_name: KEY_PAIR,
+            reference: json!({ "KeyPairId": key_pair_id, "KeyName": key_pair }).to_string(),
+            groups: &key_pair_groups,
+            operations: &["GetResource", "DeleteResource"],
+        },
+        Row {
+            case: "a property of a key pair that identifies no resource of the type",
+            emulator: &ec2,
+            type_name: KEY_PAIR,
+            reference: json!({ "KeyFingerprint": "ab:cd" }).to_string(),
+            groups: &key_pair_groups,
+            operations: &["GetResource", "DeleteResource"],
+        },
+        Row {
+            case: "both identifiers of an application",
+            emulator: &appconfig,
+            type_name: APPLICATION,
+            reference: json!({ "Name": "grouped-application", "ApplicationId": application })
+                .to_string(),
+            groups: &application_groups,
+            operations: &["GetResource", "UpdateResource", "DeleteResource"],
+        },
+        Row {
+            case: "a property of an application that identifies no resource of the type",
+            emulator: &appconfig,
+            type_name: APPLICATION,
+            reference: json!({ "Description": "not an identifier" }).to_string(),
+            groups: &application_groups,
+            operations: &["GetResource", "UpdateResource", "DeleteResource"],
+        },
+    ];
+
+    for row in &rows {
+        let Row {
+            case,
+            emulator,
+            type_name,
+            reference,
+            groups,
+            operations,
+        } = row;
+        // Every operation that takes an `Identifier` reads it the same way.
+        for operation in *operations {
+            let (status, body) = match *operation {
+                "GetResource" => emulator.get(type_name, reference).await,
+                "UpdateResource" => {
+                    emulator
+                        .update(
+                            type_name,
+                            reference,
+                            &json!([{ "op": "add", "path": "/Tags", "value": [] }]),
+                            None,
+                        )
+                        .await
+                }
+                other => {
+                    assert_eq!(other, "DeleteResource", "case {case:?}: unknown operation");
+                    emulator.delete(type_name, reference).await
+                }
+            };
+            assert_eq!(
+                status, 400,
+                "case {case:?} on {operation}: expected HTTP 400, got {status} with body \
+                 {body:?}"
+            );
+            assert!(
+                code(&body).contains(VALIDATION_EXCEPTION),
+                "case {case:?} on {operation}: expected {VALIDATION_EXCEPTION}, got {:?}",
+                code(&body)
+            );
+            assert_eq!(
+                message(&body),
+                json_identifier_groups(groups),
+                "case {case:?} on {operation}: expected the groups as the secondary \
+                 identifiers then the primary one, got {:?}",
+                message(&body)
+            );
+        }
+    }
+
+    // The control: each identifier on its OWN names the resource, so the refusals above are
+    // about naming two of them at once rather than about either form.
+    for (case, emulator, type_name, reference, expected) in [
+        (
+            "a key pair by its primary identifier",
+            &ec2,
+            KEY_PAIR,
+            json!({ "KeyName": key_pair }).to_string(),
+            key_pair.clone(),
+        ),
+        (
+            "a key pair by its secondary identifier",
+            &ec2,
+            KEY_PAIR,
+            json!({ "KeyPairId": key_pair_id }).to_string(),
+            key_pair.clone(),
+        ),
+        (
+            "an application by its secondary identifier",
+            &appconfig,
+            APPLICATION,
+            json!({ "Name": "grouped-application" }).to_string(),
+            application.clone(),
+        ),
+    ] {
+        let (status, body) = emulator.get(type_name, &reference).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: one identifier must resolve, got {status} with body {body:?}"
         );
         assert_eq!(
             body["ResourceDescription"]["Identifier"].as_str(),

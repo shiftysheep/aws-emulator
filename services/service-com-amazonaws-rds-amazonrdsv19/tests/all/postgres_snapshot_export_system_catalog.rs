@@ -317,6 +317,17 @@ async fn the_export_reports_every_database_it_covered_including_the_empty_ones()
         }
         expect_ok(row.case, call(&router, "StartExportTask", &request).await);
 
+        // The export writes its objects while it RUNS, so the task is polled to the status it
+        // stopped in before what it wrote is read back
+        // ([`crate::rds_s3_integration::settled_export`]).
+        let settled = crate::rds_s3_integration::settled_export(&router, row.case, &task).await;
+        assert_eq!(
+            text(&settled, "Status"),
+            st::EXPORT_TASK_STATUS_COMPLETE,
+            "case {:?}: an export that was performed stops at COMPLETE, got {settled}",
+            row.case
+        );
+
         let keys = listed_keys(&router, &destination.bucket).await;
         let export_prefix = st::export_prefix(None, &task);
         let manifest_key = keys

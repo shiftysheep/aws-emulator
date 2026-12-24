@@ -389,8 +389,9 @@ const BOUND: &[Bound] = &[
         resource_plane: None,
     },
     // The firewall catalog: the account's regex-pattern character limit, the custom request
-    // headers of one regional web ACL published as a quota OF the web ACL at the `ALL`
-    // level, and the load-balancer association plane under the name the service publishes.
+    // headers of one regional web ACL published as a quota OF the web ACL at the
+    // `PER_RESOURCE` level, and the load-balancer association plane under the name the
+    // service publishes.
     Bound {
         service_code: "wafv2",
         quota_code: "L-0224FEE0",
@@ -417,7 +418,7 @@ const BOUND: &[Bound] = &[
                       for regional.",
         period: None,
         metric: Metric::None,
-        resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
+        resource_plane: Some(("AWS::WAFv2::WebACL", "PER_RESOURCE")),
     },
     Bound {
         service_code: "wafv2",
@@ -429,7 +430,7 @@ const BOUND: &[Bound] = &[
         description: "The maximum number of ALB associations per web ACL for regional.",
         period: None,
         metric: Metric::None,
-        resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
+        resource_plane: Some(("AWS::WAFv2::WebACL", "PER_RESOURCE")),
     },
     Bound {
         service_code: "wafv2",

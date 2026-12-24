@@ -169,8 +169,10 @@ type Published = (
 /// The cluster parameters the graph engine publishes, in the order its catalog carries.
 ///
 /// Source: the "DB cluster parameter group parameters" section of the Amazon Neptune User
-/// Guide, which is the catalog `src/ops/describe_engine_default_cluster_parameters.rs`
-/// publishes. `neptune_streams_expiry_days` is an entry the issue cited nothing about.
+/// Guide together with the RECORDED cluster-level engine-default report of a family, which is
+/// the catalog `service_common::rds_cluster_parameters::NEPTUNE_CLUSTER_PARAMETERS` publishes
+/// for both views of this front door. `neptune_streams_expiry_days` is an entry the issue
+/// cited nothing about.
 ///
 /// The graph engine's list is CLOSED — the service defines it, so the catalog is the whole of
 /// it rather than a sample — which is why every entry of the guide's table is a row here and
@@ -178,22 +180,18 @@ type Published = (
 /// bounds by no published domain (a configuration document, an endpoint, a role ARN, a feature
 /// list, a cache whose default is per DB instance class) reports no `AllowedValues` and no
 /// `ParameterValue`, which the empty columns below stand for.
+///
+/// The recorded report is what settles which LEVEL publishes a parameter: this engine's query
+/// engine, query timeout and result cache are reported by the DB-parameter report
+/// ([`GRAPH_INSTANCE_PARAMETERS`]) and are no rows here.
 const GRAPH_CLUSTER_PARAMETERS: &[Published] = &[
     (
         "neptune_autoscaling_config",
-        "dynamic",
+        "static",
         "string",
         "",
         "",
         "Autoscaling configuration for the read replicas of the cluster",
-    ),
-    (
-        "neptune_dfe_query_engine",
-        "static",
-        "string",
-        "viaQueryHint,enabled",
-        "viaQueryHint",
-        "Toggle DFE query engine",
     ),
     (
         "neptune_enable_audit_log",
@@ -202,6 +200,14 @@ const GRAPH_CLUSTER_PARAMETERS: &[Published] = &[
         "0,1",
         "0",
         "Toggle audit logging for Neptune",
+    ),
+    (
+        "neptune_enable_inline_server_generated_edge_id",
+        "static",
+        "boolean",
+        "0,1",
+        "0",
+        "Toggle inline server generated edge ids",
     ),
     (
         "neptune_enable_slow_query_log",
@@ -244,14 +250,6 @@ const GRAPH_CLUSTER_PARAMETERS: &[Published] = &[
         "IAM role ARN used for integration with Neptune ML",
     ),
     (
-        "neptune_result_cache",
-        "static",
-        "string",
-        "",
-        "",
-        "Enable or disable caching of query results",
-    ),
-    (
         "neptune_slow_query_log_threshold",
         "dynamic",
         "integer",
@@ -277,16 +275,36 @@ const GRAPH_CLUSTER_PARAMETERS: &[Published] = &[
     ),
 ];
 
-/// The parameters the graph engine publishes at the DB-parameter level — its query timeout,
-/// whose description carries the terminating period the engine's catalog writes.
-const GRAPH_INSTANCE_PARAMETERS: &[Published] = &[(
-    "neptune_query_timeout",
-    "static",
-    "integer",
-    "10-2147483647",
-    "120000",
-    "Graph query timeout (ms).",
-)];
+/// The parameters the graph engine publishes at the DB-parameter level — the settings that
+/// configure ONE DB instance of a cluster: which engine runs a query, how long a query may
+/// take (whose description carries the terminating period the engine's catalog writes), and
+/// whether query results are cached on the instance.
+const GRAPH_INSTANCE_PARAMETERS: &[Published] = &[
+    (
+        "neptune_dfe_query_engine",
+        "static",
+        "string",
+        "enabled,viaQueryHint",
+        "viaQueryHint",
+        "Toggle DFE query engine",
+    ),
+    (
+        "neptune_query_timeout",
+        "static",
+        "integer",
+        "10-2147483647",
+        "120000",
+        "Graph query timeout (ms).",
+    ),
+    (
+        "neptune_result_cache",
+        "static",
+        "boolean",
+        "0,1",
+        "0",
+        "Enable or disable caching of query results",
+    ),
+];
 
 /// The members of one reported parameter, in the order [`reported`] reads them:
 /// `(ParameterName, ApplyType, DataType, AllowedValues, ParameterValue, Description,
@@ -571,8 +589,20 @@ async fn a_group_describes_its_parameters_from_its_familys_catalog() {
 // ---------------------------------------------------------------------------
 
 /// The log types the graph engine can export to CloudWatch Logs — one per log the engine
-/// writes, each switched on by a cluster parameter its catalog publishes.
-const GRAPH_LOG_TYPES: [&str; 2] = ["audit", "slowquery"];
+/// writes, each switched on by a parameter its catalog publishes. They are published per
+/// RELEASE: the audit log by every one of them, and the slow-query log from the release that
+/// introduced slow-query logging on, which is the rule the shared catalog of this engine holds
+/// ([`::service_common::neptune_engine_catalog::exportable_log_types`]).
+const GRAPH_LOG_TYPES: [&str; 2] = [
+    ::service_common::neptune_engine_catalog::AUDIT_LOG,
+    ::service_common::neptune_engine_catalog::SLOW_QUERY_LOG,
+];
+
+/// One release of the engine's FIRST line as a LITERAL, with the log types it exports: that
+/// line predates slow-query logging, so it exports the audit log alone. Pinned here so this
+/// suite fails on a release-scoped log type that drifts rather than only on the two views
+/// disagreeing.
+const A_RELEASE_BEFORE_THE_SLOW_QUERY_LOG: (&str, [&str; 1]) = ("1.1.2.0", ["audit"]);
 
 /// The serverless capacity range the graph engine's releases publish, as
 /// `ServerlessV2FeaturesSupport` reports it: a floor that does not pause, and the ceiling.
@@ -648,14 +678,30 @@ async fn the_graph_engine_publishes_a_default_release() {
             "available",
             "case {case:?}: a default release is one a caller can order, got {version}"
         );
+        // The log types are the RELEASE's own: every release exports the audit log and one
+        // from the slow-query release on exports that log too, which is what a client reads to
+        // decide what it may turn on for the version it is about to run.
+        let expected_log_types =
+            ::service_common::neptune_engine_catalog::exportable_log_types(&engine_version);
         assert_eq!(
             texts(version, "member")
                 .into_iter()
                 .filter(|value| GRAPH_LOG_TYPES.contains(&value.as_str()))
                 .collect::<Vec<String>>(),
-            GRAPH_LOG_TYPES.to_vec(),
-            "case {case:?}: expected the engine's exportable log types, got {version}"
+            expected_log_types
+                .iter()
+                .map(|log_type| (*log_type).to_string())
+                .collect::<Vec<String>>(),
+            "case {case:?}: expected the release's own exportable log types, got {version}"
         );
+        let (pinned_release, pinned_log_types) = A_RELEASE_BEFORE_THE_SLOW_QUERY_LOG;
+        if engine_version == pinned_release {
+            assert_eq!(
+                expected_log_types, pinned_log_types,
+                "case {case:?}: {pinned_release} predates slow-query logging, so it exports \
+                 {pinned_log_types:?}"
+            );
+        }
         assert_eq!(
             text(version, "SupportsLogExportsToCloudwatchLogs"),
             "true",

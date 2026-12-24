@@ -59,6 +59,12 @@ hex = { workspace = true }
 # The suites that read a `NextToken` back render and compose values in the same base64
 # alphabet the service's sealed cursor travels in.
 base64 = "0.22"
+# AWS Organizations is mounted beside this service on one engine by this crate's harness,
+# because the ORGANIZATION the agent-organizational surface decides a caller's entitlement
+# against is that service's own record: this service reads it over the in-process callback,
+# so a suite that needs one creates it through Organizations' own `CreateOrganization`
+# rather than seeding anything here.
+service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = true }
 
 [lints]
 workspace = true

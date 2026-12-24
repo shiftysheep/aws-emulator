@@ -61,10 +61,43 @@ pub const EDGE_DIRECTION_UPSTREAM: &str = "UPSTREAM";
 /// The other member of that same enum.
 pub const EDGE_DIRECTION_DOWNSTREAM: &str = "DOWNSTREAM";
 
-/// The `typeRevision` a lineage node reports for its type: the node types above are the
-/// ones the service defines and it defines them once, so every node carries the first
-/// revision of its type ([`super::FIRST_REVISION`]).
-pub const LINEAGE_NODE_TYPE_REVISION: &str = super::FIRST_REVISION;
+/// The revision the managed DATASET node type stands at.
+///
+/// A node reports the revision of the MANAGED TYPE it is an instance of, and the managed
+/// types are the service's own: each stands at whatever revision the service has taken it to,
+/// which a node of that type then reports however old the node itself is. The model carries
+/// no catalog of the managed node types (only the node shapes — smithy_query
+/// query="operation" operation="GetLineageNode", member `typeRevision` targets `Revision`),
+/// so the revisions are written here beside the type names they belong to
+/// ([`LINEAGE_NODE_TYPE_DATASET`]), from the same source: the recorded wire, which serves a
+/// dataset node's `typeRevision` as this value.
+const LINEAGE_NODE_TYPE_DATASET_REVISION: &str = "5";
+
+/// The revision the managed JOB node type stands at: the recorded wire serves a job node's
+/// `typeRevision` as the type's first revision, so the service has not revised it.
+const LINEAGE_NODE_TYPE_JOB_REVISION: &str = super::FIRST_REVISION;
+
+/// The revision the managed JOB RUN node type stands at. No recording of this service serves
+/// a job-run node's `typeRevision`, so it stands where a managed type the service has not
+/// revised stands ([`super::FIRST_REVISION`]).
+const LINEAGE_NODE_TYPE_JOB_RUN_REVISION: &str = super::FIRST_REVISION;
+
+/// The `typeRevision` a node of the managed type `type_name` reports: the revision that
+/// managed type stands at.
+///
+/// The one place the revision of a managed node type is resolved, so a node read, a node
+/// history, a graph query and a search over the types cannot report one type at two
+/// revisions. A name that is no managed node type of this service stands at the first
+/// revision, which is where a type nothing has revised stands.
+#[must_use]
+pub fn lineage_node_type_revision(type_name: &str) -> &'static str {
+    match type_name {
+        LINEAGE_NODE_TYPE_DATASET => LINEAGE_NODE_TYPE_DATASET_REVISION,
+        LINEAGE_NODE_TYPE_JOB => LINEAGE_NODE_TYPE_JOB_REVISION,
+        LINEAGE_NODE_TYPE_JOB_RUN => LINEAGE_NODE_TYPE_JOB_RUN_REVISION,
+        _ => super::FIRST_REVISION,
+    }
+}
 
 /// The separator between the namespace and the name of a DATASET node's `sourceIdentifier`.
 ///
@@ -182,7 +215,7 @@ impl LineageNode {
             domain_id: self.domain_id.clone(),
             id: self.id.clone(),
             type_name: self.type_name.clone(),
-            type_revision: Some(LINEAGE_NODE_TYPE_REVISION.to_string()),
+            type_revision: Some(lineage_node_type_revision(&self.type_name).to_string()),
             name: self.name.clone(),
             // An OpenLineage run event states no description for the things it names, so
             // there is none to report until something else describes the node.
@@ -977,7 +1010,9 @@ pub fn lineage_node_forms(
     vec![crate::ops::types::FormOutput {
         form_name: form_name.to_string(),
         type_name: Some(form_type_name.to_string()),
-        type_revision: Some(LINEAGE_NODE_TYPE_REVISION.to_string()),
+        // The revision of the managed FORM type the form is an instance of, which the
+        // service has not revised ([`super::MANAGED_FORM_TYPES`]) — not the node type's own.
+        type_revision: Some(super::FIRST_REVISION.to_string()),
         content: serde_json::to_string(&serde_json::Value::Object(content)).ok(),
     }]
 }

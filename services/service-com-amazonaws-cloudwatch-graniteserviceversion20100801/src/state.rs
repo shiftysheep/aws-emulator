@@ -1587,12 +1587,13 @@ pub struct StoredAlarm {
     /// forced state still stands ([`Self::forced_state_until_secs`]).
     pub evaluation_due_secs: f64,
     /// The instant, in epoch seconds, until which a state `SetAlarmState` forced on this alarm
-    /// stands; `0.0` for an alarm whose state no caller has forced.
+    /// stands against an arriving datapoint; `0.0` for an alarm whose state no caller has forced.
     ///
-    /// A force is a state the caller asked to be visible for its span
-    /// ([`alarm_evaluation::forced_state_span_secs`]), so nothing brings the evaluation that
-    /// takes it back FORWARD of that instant — not an arriving datapoint of the series the
-    /// alarm watches, which would otherwise leave the forced state visible to nobody at all.
+    /// A force is a state the caller asked to be visible
+    /// ([`alarm_evaluation::forced_state_span_secs`]), so the one thing that brings the
+    /// evaluation taking it back FORWARD — an arriving datapoint of the series the alarm watches
+    /// — never brings it forward of this instant, which would otherwise leave the forced state
+    /// visible to nobody at all.
     pub forced_state_until_secs: f64,
     /// The instant, in epoch seconds, at which this alarm's WARM-UP window ends; `None` for an
     /// alarm configured with no `WarmUpConfiguration`.
@@ -4154,12 +4155,13 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
     /// pulled forward: an alarm whose series this write did not touch keeps the instant it
     /// carries.
     ///
-    /// A state `SetAlarmState` forced is NOT cut short by it: a force stands for its own span
-    /// ([`alarm_evaluation::forced_state_span_secs`]) whatever the series holds, so the
-    /// evaluation that takes it back is never brought forward of the instant the force stands
-    /// until ([`StoredAlarm::forced_state_until_secs`]) — a forced state an arriving datapoint
-    /// could reclaim at once would be a state nothing could read, neither the caller that
-    /// forced it nor the composite alarm whose rule is evaluated over it.
+    /// A state `SetAlarmState` forced is not CANCELLED by it: a force stands long enough to be
+    /// read whatever the series holds ([`StoredAlarm::forced_state_until_secs`]), because a forced
+    /// state an arriving datapoint could reclaim at once would be a state nothing could read,
+    /// neither the caller that forced it nor the composite alarm whose rule is evaluated over it.
+    /// Past that instant the datapoint brings the evaluation forward like any other: a client that
+    /// publishes into the series has asked for the verdict over it
+    /// ([`alarm_evaluation::FORCED_STATE_WITH_NEW_DATA_SECS`]).
     ///
     /// An alarm is matched on the datapoints it would GRADE: the series it names — namespace,
     /// metric name and dimension set, the identity its own evaluation reads, or the identities

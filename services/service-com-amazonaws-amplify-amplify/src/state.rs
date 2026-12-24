@@ -43,6 +43,9 @@ pub mod domain_dns_publication;
 /// The address an app's hosting is announced at, and the host one branch's site answers
 /// on.
 pub mod hosting_address;
+/// The ADDRESSES a hosting name of this service is answered with, and the class every one of
+/// them belongs to.
+pub mod hosting_edge_address;
 /// The execution steps a settled job reports, and the output each of them publishes a URL
 /// for.
 pub mod job_steps;
@@ -80,10 +83,12 @@ pub use job_steps::{
 };
 
 pub use hosting_address::{
-    addressed_hosted_site, announced_default_domain, announced_hosting_addresses,
-    default_domain_prefix, hosted_branch_host, hosted_site_host, hosted_site_path,
-    hosting_plane_prefix, HostedSiteAddress, HOSTING_DOMAIN_LABEL, HOSTING_PLANE_LABEL,
+    addressed_hosted_site, announced_default_domain, default_domain_prefix, hosted_branch_host,
+    hosted_site_host, hosted_site_path, hosting_plane_prefix, HostedSiteAddress,
+    HOSTING_DOMAIN_LABEL, HOSTING_PLANE_LABEL,
 };
+
+pub use hosting_edge_address::{hosting_edge_addresses, HOSTING_EDGE_BLOCK_FIRST_OCTET};
 
 pub use published_names::register_published_names;
 
@@ -143,12 +148,13 @@ pub struct AmplifyApp {
     /// visit can take the list out of the store's critical section without copying a rule
     /// and match it against the request path with the lock released.
     pub custom_header_rules: Arc<[CustomHeaderRule]>,
-    /// The addresses this emulator serves this app's sites at, which is what the host composed
-    /// from its announced domain and a branch's label RESOLVES to ([`published_names`]).
+    /// The addresses this emulator PUBLISHES for this app's hosting, which is what the host
+    /// composed from its announced domain and a branch's label RESOLVES to
+    /// ([`published_names`]).
     ///
-    /// Read off the endpoint this emulator answered the CREATE at
-    /// ([`announced_hosting_addresses`]) and held here, because the resolver that answers a name
-    /// of this app is asked outside any request and so has no endpoint of its own to read.
+    /// The addresses of this app's own hosting EDGE ([`hosting_edge_addresses`], which states
+    /// the class a hosting name is answered with), resolved by the CREATE and held here because
+    /// the resolver that answers a name of this app is asked outside any request.
     pub hosting_addresses: Vec<::std::net::IpAddr>,
 }
 

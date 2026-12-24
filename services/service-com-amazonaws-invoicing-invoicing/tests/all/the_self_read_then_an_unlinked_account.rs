@@ -6,15 +6,15 @@
 //! (`POST /` with `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body,
 //! through the same `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **the accounts a requester may be answered an invoice profile for are the account its
-//! request is signed for, plus the accounts a
+//! RULE: **the accounts a requester may be answered an invoice profile for are the accounts a
 //! stored configuration links
 //! into its organization. The documented sentence "The accounts must be linked accounts under
 //! the requester management account organization" (`smithy_query(query="doc",
-//! shape="BatchGetInvoiceProfile")`) scopes the read to the requester's own organization, which
-//! the requester is inside — that account is read with no configuration naming it first; an id
+//! shape="BatchGetInvoiceProfile")`) scopes the read to the LINKED accounts of the requester's
+//! own organization, so the account its request is signed for is read while a configuration
+//! links that account too; an id
 //! outside
-//! that union refuses the
+//! that set refuses the
 //! request WHOLE with the modelled `AccessDeniedException` (HTTP 403), naming the requester and
 //! the first such id in request order.**
 //!
@@ -122,7 +122,7 @@ async fn assert_refused(
     );
 }
 
-/// RULE: the self read is answered — the identity admits the caller's own account — and an
+/// RULE: the self read is answered where a configuration links the caller's own account — and an
 /// id outside the organization is refused by name on the same emulator, with the stored
 /// configuration naming the own account alone and naming other accounts beside it.
 #[tokio::test]

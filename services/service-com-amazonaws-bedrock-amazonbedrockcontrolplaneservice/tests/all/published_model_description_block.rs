@@ -109,10 +109,10 @@ const PUBLISHED: &[Published] = &[
         attribute_fragment: "outpainting",
     },
     Published {
-        model_id: "anthropic.claude-sonnet-4-20250514-v1:0",
+        model_id: "anthropic.claude-opus-4-1-20250805-v1:0",
         note: "a DEPRECATED model, whose entry is published for as long as it is offered",
         max_context_window: Some("200K"),
-        prose_fragment: "Claude Sonnet 4",
+        prose_fragment: "Claude Opus 4.1",
         attribute_fragment: "extended thinking",
     },
 ];

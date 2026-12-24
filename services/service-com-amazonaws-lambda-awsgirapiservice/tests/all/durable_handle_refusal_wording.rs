@@ -5,17 +5,16 @@
 //!
 //! The rule asserted here, over a table spanning the class: **a handle that does not READ as the
 //! composite identifier — one of the parts the identifier composes is outside the form or the
-//! width the model declares for the thing that part names — is answered `400
-//! InvalidParameterValueException` with `Invalid durable execution arn: '<the value sent>'`,
-//! fixed text followed by the value the request carried; while a handle that DOES read as the
-//! identifier and names a partition or a Region this endpoint does not serve addresses an
-//! execution of another endpoint and is answered that same status and code with the fixed
-//! sentence `Invalid Durable Execution ARN`, which carries nothing of the request. Both are
-//! given ahead of every function and execution lookup, and a value past the member's own
+//! width the model declares for the thing that part names, or the Region it names is not the one
+//! serving the request — is answered `400 InvalidParameterValueException` with `Invalid durable
+//! execution arn: '<the value sent>'`, fixed text followed by the value the request carried;
+//! while a handle that DOES read as the identifier and names a PARTITION this endpoint does not
+//! serve addresses an execution of another partition and is answered that same status and code
+//! with the fixed sentence `Invalid Durable Execution ARN`, which carries nothing of the request.
+//! Both are given ahead of every function and execution lookup, and a value past the member's own
 //! `@length` maximum never reaches either: it is the framework's constraint refusal (`400
-//! ValidationException`) naming that bound.** The two classes are two different answers, so a
-//! client can tell "this handle does not parse" from "this handle is not addressable here", and
-//! the first of them says WHICH of several handles was the one refused.
+//! ValidationException`) naming that bound.** The two classes are two different answers, and the
+//! first of them says WHICH of several handles was the one refused.
 //!
 //! The widths and forms come from the model
 //! (`smithy_query(query="shape",shape="DurableExecutionArn")`): the member is
@@ -75,8 +74,8 @@ const SERVED_PARTITION: &str = "aws";
 /// value the request sent follows it, single-quoted, and is the message's only variable part.
 const UNREADABLE_PREFIX: &str = "Invalid durable execution arn: ";
 
-/// The WHOLE sentence a handle that reads as the identifier but is not addressable from this
-/// endpoint is refused with: it carries nothing of the request.
+/// The WHOLE sentence a handle that reads as the identifier but names another PARTITION is
+/// refused with: it carries nothing of the request.
 const NOT_ADDRESSABLE_HERE: &str = "Invalid Durable Execution ARN";
 
 /// The `message` of a wire error, under either casing this model's error shapes spell it.
@@ -190,9 +189,9 @@ impl Handle {
 /// Which of the two refusals a row owes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Refusal {
-    /// The value does not read as the identifier, so AWS quotes it back.
+    /// The value does not read as a handle of this endpoint, so AWS quotes it back.
     Unreadable,
-    /// The value reads as one of another endpoint's, so AWS states the fixed sentence.
+    /// The value reads as one of another partition's, so AWS states the fixed sentence.
     NotAddressableHere,
 }
 
@@ -315,7 +314,7 @@ fn rows(base: &Handle) -> Vec<Row> {
     } else {
         "us-west-2"
     };
-    let unreadable: Vec<(String, Handle)> = vec![
+    let mut unreadable: Vec<(String, Handle)> = vec![
         // The RECORDED case: every part inside the member's `@pattern` and the whole value at
         // the member's own `@length` maximum, so the framework hands it to the handler, where
         // the id it ends in is far wider than an execution id may be.
@@ -353,9 +352,11 @@ fn rows(base: &Handle) -> Vec<Row> {
             },
         ),
     ];
-    // …and the handles that DO read as the identifier, of an endpoint this one is not: each
-    // spelling of a foreign partition and of a foreign Region, under each qualifier form a
-    // started execution can carry.
+    // …and the handles that DO read as the identifier, of a PARTITION this one does not serve:
+    // each spelling of a foreign partition, under each qualifier form a started execution can
+    // carry. A foreign REGION is read off the handle's own text and joins the quoted-value rows
+    // above — the recorded refusal of one (corpus `simparity-wire-aws-v1`, fixture
+    // `lambda-get-durable-execution-well-formed-arn-refusals`, step `task#3`) carries the handle.
     let mut not_here: Vec<(String, Handle)> = Vec::new();
     for qualifier in ["$LATEST", "1"] {
         for partition in ["aws-cn", "aws-us-gov", "not-a-partition"] {
@@ -369,7 +370,7 @@ fn rows(base: &Handle) -> Vec<Row> {
             ));
         }
         for region in [foreign_region, "xx-fake-9"] {
-            not_here.push((
+            unreadable.push((
                 format!("a handle of the {region} Region qualified by {qualifier}"),
                 Handle {
                     region: region.to_string(),
@@ -395,11 +396,11 @@ fn rows(base: &Handle) -> Vec<Row> {
         .collect()
 }
 
-/// RULE: a handle that does not read as the composite identifier is refused with the sentence
-/// that QUOTES the value the request sent, while one that reads as the identifier of another
-/// partition or Region is refused with the fixed sentence that quotes nothing — the same two
-/// answers for every operation addressed by a `DurableExecutionArn`, each given before anything
-/// is looked up.
+/// RULE: a handle that does not read as a durable-execution handle of this endpoint — its parts'
+/// form or width, or the Region it names — is refused with the sentence that QUOTES the value the
+/// request sent, while one that reads as the identifier of another partition is refused with the
+/// fixed sentence that quotes nothing — the same two answers for every operation addressed by a
+/// `DurableExecutionArn`, each given before anything is looked up.
 #[tokio::test]
 async fn the_two_invalid_handle_refusals_stay_distinct() {
     let engine = Arc::new(engine::InMemoryEngine::new());

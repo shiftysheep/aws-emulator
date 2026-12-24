@@ -233,14 +233,24 @@ impl Rows {
 
 /// Open a TCP connection to an engine endpoint of THIS emulator.
 ///
-/// The endpoint the control plane published is a HOST a client RESOLVES and then dials: the
-/// address of the core's own listener for a resource that publishes one, and the DNS name a
-/// DB cluster mints from its identifier — which the emulator announces in the loopback zone
-/// RFC 6761 reserves for the interface the core binds on. Both are dialled exactly as a
-/// client does, and the assertion is what pins the published host to this machine: whatever
-/// it resolves to has to be a loopback address, or it is no endpoint of this emulator.
+/// The endpoint the control plane published is a value a client RESOLVES and then dials: the
+/// authority of the core's own listener for a resource whose plane this emulator answers on a
+/// socket of its own, the host of one whose published `Port` is the port its plane is answered
+/// at, and the DNS name a DB cluster mints from its identifier — which the emulator announces
+/// in the loopback zone RFC 6761 reserves for the interface the core binds on. The PORT dialled
+/// is therefore the one the published member carries where it carries one, and otherwise the
+/// `port` published beside it — the one reading of a published pair this target shares
+/// ([`crate::db_clusters::dialable_endpoint`]).
+///
+/// All of them are dialled exactly as a client does, and the assertion is what pins the
+/// published host to this machine: whatever it resolves to has to be a loopback address, or it
+/// is no endpoint of this emulator.
 async fn connect(address: &str, port: u16) -> Client {
-    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((address, port))
+    let host = service_common::data_plane_addressing::host_only(address);
+    let port = service_common::data_plane_addressing::addressed_port(Some(address))
+        .and_then(|own| u16::try_from(own).ok())
+        .unwrap_or(port);
+    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .unwrap_or_else(|error| {
             panic!("the published endpoint {address:?} must resolve, got {error}")

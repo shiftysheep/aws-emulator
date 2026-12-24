@@ -912,6 +912,11 @@ mod tests {
     /// the document the secret holds, and a reference selecting none exposes the value as it is
     /// held, whatever form it takes — so two references to the same secret, one with the
     /// selector and one without, expose different values at once.
+    ///
+    /// Asserted in two halves against the same rule: a table over one document, which fixes the
+    /// document and varies the key selected out of it, and then the same assertions over
+    /// documents DRAWN with the generator ([`drawn_documents`]), which vary the document as
+    /// well — which keys it states at all against which key the selector names.
     #[test]
     fn a_selected_json_key_exposes_only_that_keys_value() {
         let document = ::serde_json::json!({
@@ -1047,6 +1052,65 @@ mod tests {
             "case \"the selected key against the whole document\": expected a value shorter \
              than, and stated by, the document, got {selected:?} against {whole:?}"
         );
+
+        // The same rule over documents DRAWN rather than tabulated, asserted here so there is
+        // ONE place the selection rule is pinned. The rows above fix one document and vary the
+        // key selected out of it; these vary the DOCUMENT as well — which of the pool's keys it
+        // states at all, from none of them through every one, against which key the selector
+        // names, drawn independently — so the two are asserted against each other over
+        // combinations a table cannot enumerate, including the selector that names a key the
+        // drawn document happens not to state.
+        let pool = drawn_key_pool();
+        for (case_index, (stated, selected)) in drawn_documents(pool.len()).into_iter().enumerate()
+        {
+            let case = format!(
+                "seed {DRAWN_DOCUMENT_SEED:?} case {case_index} (stated {stated:?}, selected \
+                 {selected})"
+            );
+            let mut drawn = ::serde_json::Map::new();
+            for index in &stated {
+                let (key, value, _) = &pool[*index];
+                drawn.insert((*key).to_string(), value.clone());
+            }
+            let held = ::serde_json::Value::Object(drawn).to_string();
+
+            // The bare reference carried beside the selecting one: the whole document, as held.
+            let whole = exposed_value(&held, None, SECRET);
+            let whole_actual: Result<&str, &str> = whole.as_deref().map_err(String::as_str);
+            assert_eq!(
+                whole_actual,
+                Ok(held.as_str()),
+                "case {case}: expected the whole document {held:?}, got {whole_actual:?}"
+            );
+
+            let (key, _, expected) = &pool[selected];
+            let exposed = exposed_value(&held, Some(key), SECRET);
+            let actual: Result<&str, &str> = exposed.as_deref().map_err(String::as_str);
+            if stated.contains(&selected) {
+                assert_eq!(
+                    actual,
+                    Ok(*expected),
+                    "case {case}: expected the value key {key:?} states, {expected:?}, got \
+                     {actual:?}"
+                );
+                // The differential itself, over a drawn document: what the selector gives the
+                // container is strictly shorter than what the bare reference gives it.
+                assert!(
+                    expected.len() < held.len(),
+                    "case {case}: expected the selected value to be shorter than the whole \
+                     document, got {} against {}",
+                    expected.len(),
+                    held.len()
+                );
+            } else {
+                let refusal = format!("json key {key} not found in secret: {SECRET}");
+                assert_eq!(
+                    actual,
+                    Err(refusal.as_str()),
+                    "case {case}: expected {refusal:?}, got {actual:?}"
+                );
+            }
+        }
     }
 
     /// RULE: a selector that names no value of the retrieved document produces none — a key the
@@ -1138,5 +1202,91 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
+    }
+
+    /// The 32-byte seed the drawn half of
+    /// [`a_selected_json_key_exposes_only_that_keys_value`] is generated from, written out by
+    /// every drawn case so a failing one names the sequence it came from and can be drawn again
+    /// exactly.
+    const DRAWN_DOCUMENT_SEED: &str = "ecs-secret-json-key-selection!!!";
+
+    /// The generator's seed is 32 bytes, so a seed of any other length fails the BUILD rather
+    /// than one case of one test.
+    const _: () = assert!(DRAWN_DOCUMENT_SEED.len() == 32);
+
+    /// How many documents are drawn. Bounded, so the cost of the test is fixed: the generator
+    /// runs in this process, reads nothing and writes nothing anywhere.
+    const DRAWN_DOCUMENTS: usize = 64;
+
+    /// The keys a drawn document may state: the key, the value it states, and the text a
+    /// reference selecting that key exposes — written out per row rather than computed, so an
+    /// implementation exposing the wrong text cannot make a case pass.
+    ///
+    /// The pool spans what the rule generalises over: the FORM of the key's own name (one word,
+    /// a name written with a dot, a name differing from another of the pool only in letter case,
+    /// a name in another script) and the TYPE and shape of the value it states (text, text
+    /// carrying the separator a `valueFrom` writes its selectors with, the empty string, a
+    /// number, a boolean, JSON null, a nested object, an array).
+    fn drawn_key_pool() -> Vec<(&'static str, ::serde_json::Value, &'static str)> {
+        vec![
+            ("USERNAME", ::serde_json::json!("admin"), "admin"),
+            ("PASSWORD", ::serde_json::json!("s3cret"), "s3cret"),
+            // Only the case differs from the key above: a different key.
+            ("password", ::serde_json::json!("lower case"), "lower case"),
+            ("db.password", ::serde_json::json!("dotted"), "dotted"),
+            ("ключ", ::serde_json::json!("значение"), "значение"),
+            (
+                "ENDPOINT",
+                ::serde_json::json!("db.internal:5432"),
+                "db.internal:5432",
+            ),
+            ("EMPTY", ::serde_json::json!(""), ""),
+            ("PORT", ::serde_json::json!(5432), "5432"),
+            ("ENABLED", ::serde_json::json!(true), "true"),
+            ("ABSENT", ::serde_json::Value::Null, "null"),
+            (
+                "NESTED",
+                ::serde_json::json!({ "inner": "deep" }),
+                "{\"inner\":\"deep\"}",
+            ),
+            ("LIST", ::serde_json::json!(["a", "b"]), "[\"a\",\"b\"]"),
+        ]
+    }
+
+    /// The drawn cases: for each one, WHICH keys of the pool the retrieved document states and
+    /// WHICH key the reference's selector names. The two are drawn INDEPENDENTLY, so a case's
+    /// selector names a key the document states or one it does not, at any position of it, and
+    /// the stated set spans the document that states no key at all through one stating every
+    /// key of the pool. Nothing is persisted: a case is a pair of plain indices.
+    fn drawn_documents(pool_size: usize) -> Vec<(Vec<usize>, usize)> {
+        use ::proptest::strategy::{Strategy, ValueTree};
+        use ::proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+        let mut runner = TestRunner::new_with_rng(
+            Config {
+                // The count is the caller's, which draws one value tree per case; what this
+                // configuration contributes is that no failing case is written to disk.
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRng::from_seed(RngAlgorithm::ChaCha, DRAWN_DOCUMENT_SEED.as_bytes()),
+        );
+        let indices: Vec<usize> = (0..pool_size).collect();
+        let strategy = (
+            ::proptest::sample::subsequence(indices.clone(), 0..=indices.len()),
+            ::proptest::sample::select(indices),
+        );
+        (0..DRAWN_DOCUMENTS)
+            .map(|case| {
+                strategy
+                    .new_tree(&mut runner)
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "seed {DRAWN_DOCUMENT_SEED:?}: case {case} could not be drawn: {error}"
+                        )
+                    })
+                    .current()
+            })
+            .collect()
     }
 }

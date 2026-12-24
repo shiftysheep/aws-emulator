@@ -14,12 +14,36 @@
 //! the bucket, which key the data is encrypted under, and whether the group was configured by
 //! a caller or created by the build itself.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_codebuild_codebuild_20161006::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::project_build_lifecycle::{call, create_project, emulator, settled_build, REGION};
+use crate::artifact_upload_authorization::create_bucket;
+use crate::project_build_lifecycle::{call, create_project, settled_build, REGION};
 use crate::report_group_lifecycle::create_report_group_body;
+
+/// The buckets the rows below export their raw data into, created before each build runs: a
+/// group configured to export to a bucket is configured with one the account HOLDS, so the
+/// export of every run of it really lands there.
+const EXPORT_BUCKETS: [&str; 2] = ["raw-results", "zipped-results"];
+
+/// One router carrying Amazon S3 beside CodeBuild over ONE shared engine: a report group's raw
+/// data is exported INTO a bucket, so the store that holds buckets is mounted beside the
+/// service whose builds write into it, the way the assembled emulator does.
+fn emulator() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router.register_service(
+        service_com_amazonaws_codebuild_codebuild_20161006::EmulatedService::new(engine),
+    );
+    router
+}
 
 /// The file the buildspec below writes its test results into.
 const RESULTS_FILE: &str = "results-file.xml";
@@ -167,6 +191,9 @@ async fn a_report_states_where_its_raw_results_were_exported() {
 
     for (index, (case, configured, expected)) in rows.into_iter().enumerate() {
         let router = emulator();
+        for bucket in EXPORT_BUCKETS {
+            create_bucket(case, &router, bucket).await;
+        }
         let project = format!("report-export-proj-{index:02}");
         // A group an ARN names is a group the account already holds; a plain name is the
         // group `<project name>-<declared name>`, which the build creates.

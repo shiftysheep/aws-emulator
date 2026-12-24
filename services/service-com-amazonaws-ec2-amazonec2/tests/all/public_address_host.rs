@@ -416,3 +416,100 @@ async fn nothing_else_answers_an_address() {
         );
     }
 }
+
+/// RULE 5, the address this read may NOT be made at: one this emulator PUBLISHED for another
+/// service's resource data plane. Such an address is on this very machine, so every other
+/// reading admits it, and nobody can read a service off a `host:port` — so the register the
+/// publishing service recorded it in is what says whose request it is, and a read of that
+/// address is left to the plane answering there. An address this service published itself, and
+/// one nothing published, are address reads as before.
+///
+/// The rows span what the reading generalises over: the service that published the address,
+/// the address forms a core listener is published at (an IPv4 literal, a bracketed IPv6 one, a
+/// loopback name), the case a client writes one in, the two read methods, another port of a
+/// published host, and an address withdrawn when its plane closed.
+#[tokio::test]
+async fn an_address_another_service_published_is_not_an_address_read() {
+    let (router, engine) = super::ec2_query::emulator();
+    let planes = service_common::published_data_planes::PublishedPlanes::of(&*engine)
+        .expect("the engine vends the published-plane records");
+    // An HTTP api's own invoke endpoint, a database's own listener and a function URL: three
+    // planes of three other services, each published at the address its listener landed on.
+    planes.publish("127.0.0.1:38101", "apigateway");
+    planes.publish("[::1]:38102", "rds");
+    planes.publish("plane.localhost:38103", "lambda");
+    // And one of this service's own, which is not another service's.
+    planes.publish("127.0.0.1:38104", "ec2");
+
+    // (case, the authority the read is made at, the method, whether it is an address read)
+    let rows: &[(&str, &str, &str, bool)] = &[
+        (
+            "an api's own published invoke endpoint",
+            "127.0.0.1:38101",
+            "GET",
+            false,
+        ),
+        (
+            "the same address, read with HEAD",
+            "127.0.0.1:38101",
+            "HEAD",
+            false,
+        ),
+        (
+            "a bracketed IPv6 plane of another service",
+            "[::1]:38102",
+            "GET",
+            false,
+        ),
+        (
+            "a published plane named in another case",
+            "PLANE.LOCALHOST:38103",
+            "GET",
+            false,
+        ),
+        (
+            "an address this service published itself",
+            "127.0.0.1:38104",
+            "GET",
+            true,
+        ),
+        (
+            "another port of a published host",
+            "127.0.0.1:38105",
+            "GET",
+            true,
+        ),
+        (
+            "an address nothing published",
+            "127.0.0.1:9297",
+            "GET",
+            true,
+        ),
+    ];
+    for (case, authority, method, is_address_read) in rows {
+        let (status, _, body) = fetch(&router, method, authority, "/", None).await;
+        // A `HEAD` carries no body, so what says the read was answered there is the status
+        // alone; a `GET` answers the address itself.
+        let answered_an_address = status == 200
+            && (*method == "HEAD"
+                || body
+                    .strip_suffix('\n')
+                    .is_some_and(|line| line.parse::<Ipv4Addr>().is_ok()));
+        assert_eq!(
+            answered_an_address, *is_address_read,
+            "case {case:?}: expected the address read to be answered: {is_address_read}, got \
+             {status} with {body:?}"
+        );
+    }
+
+    // Withdrawn with its listener, the address is an address read again: the register says
+    // nothing about an address whose plane has closed.
+    planes.withdraw("127.0.0.1:38101");
+    let (status, _, body) = fetch(&router, "GET", "127.0.0.1:38101", "/", None).await;
+    assert_eq!(
+        status, 200,
+        "case \"an address whose published plane closed\": expected the address read, got \
+         {status} with {body:?}"
+    );
+    address_of("an address whose published plane closed", &body);
+}

@@ -583,57 +583,51 @@ async fn a_page_size_outside_the_enforced_range_is_refused() {
     }
 }
 
+/// RULE: the token this read hands out is the node id the next page starts at, so a token is a
+/// POSITION among the reports the named nodes hold: one this read could have handed out resumes
+/// at it, and one it did not hand out names no position among them — a position past them all —
+/// so the read is served the empty remainder it reaches rather than refusing the call.
 #[tokio::test]
-async fn a_next_token_this_read_did_not_hand_out_is_refused() {
+async fn a_next_token_this_read_did_not_hand_out_reports_the_empty_remainder() {
     let (router, engine) = service();
     seed_mixed_reports(&engine);
 
-    // One row per shape a token can take: the empty string this read spells "no token" with,
-    // a well-formed node id (what a token IS here), and three values no page of this read
-    // ever handed out — an offset, a cursor of another read's spelling, and a node id with a
-    // suffix the modelled `InstanceId` pattern does not admit.
-    let cases: &[(&str, &str, u16)] = &[
-        ("the empty string", "", 200),
-        ("a node id this read could have handed out", NODE_B, 200),
-        ("an offset", "3", 400),
-        ("an opaque cursor", "eyJvZmZzZXQiOjN9", 400),
-        ("a node id with a suffix of the wrong length", "i-0001", 400),
+    // One row per shape a token can take: the empty string this read spells "no token" with, a
+    // well-formed node id (what a token IS here), and three values no page of this read ever
+    // handed out — an offset, a cursor of another read's spelling, and a node id with a suffix
+    // the modelled `InstanceId` pattern does not admit. The last three name no position among
+    // the reports, so each is served an empty page.
+    let cases: &[(&str, &str, Vec<String>)] = &[
+        ("the empty string", "", ids(&[NODE_A, NODE_B, NODE_C])),
+        (
+            "a node id this read could have handed out",
+            NODE_B,
+            ids(&[NODE_B, NODE_C]),
+        ),
+        ("an offset", "3", Vec::new()),
+        ("an opaque cursor", "eyJvZmZzZXQiOjN9", Vec::new()),
+        (
+            "a node id with a suffix of the wrong length",
+            "i-0001",
+            Vec::new(),
+        ),
     ];
 
-    for (case, token, expected_status) in cases {
+    for (case, token, expected) in cases {
         let body = json!({ "InstanceIds": [NODE_A, NODE_B, NODE_C], "NextToken": token });
         let (status, parsed) = call(&router, &body).await;
         assert_eq!(
-            status, *expected_status,
-            "case {case:?}: expected HTTP {expected_status}, got {status} with {parsed:?}"
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {parsed:?}"
         );
-        if *expected_status == 400 {
-            let code = error_code(&parsed);
-            assert_eq!(
-                code, "InvalidNextToken",
-                "case {case:?}: expected an InvalidNextToken, got {code:?} with {parsed:?}"
-            );
-            let message = parsed["Message"].as_str().or(parsed["message"].as_str());
-            assert_eq!(
-                message, None,
-                "case {case:?}: a token this read never handed out is refused with the code \
-                 alone — `InvalidNextToken` models its message as optional and this read \
-                 leaves it unset — got {message:?}"
-            );
-        }
+        let reported = reported_ids(&parsed);
+        assert_eq!(
+            &reported, expected,
+            "case {case:?}: expected {expected:?}, got {parsed:?}"
+        );
+        assert!(
+            parsed["NextToken"].is_null(),
+            "case {case:?}: expected no further page, got {parsed:?}"
+        );
     }
-
-    // A token this read could have handed out resumes at it: the reports before it are
-    // behind the caller, the ones from it on are what the page carries.
-    let (_, resumed) = read(
-        &router,
-        "resuming at the second node",
-        &json!({ "InstanceIds": [NODE_A, NODE_B, NODE_C], "NextToken": NODE_B }),
-    )
-    .await;
-    assert_eq!(
-        resumed,
-        ids(&[NODE_B, NODE_C]),
-        "case \"resuming at the second node\": expected the reports from it on, got {resumed:?}"
-    );
 }

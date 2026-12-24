@@ -43,7 +43,14 @@
 //!    request's PATH is read the same way: a raw `+` in it is the SPACE it stands for, which
 //!    the reading underneath takes as a plus, so a path carrying one is another class whose
 //!    canonical request two readers build differently and which this surface answers
-//!    ([`Signing::path_is_read_one_way`] names it).
+//!    ([`Signing::path_is_read_one_way`] names it). So is its QUERY: a parameter the sender
+//!    left unencoded, or an escape in another spelling, is signed as it stands by a sender that
+//!    signs the query it puts in the URI — the string a sender signs being the string it sends —
+//!    and signed decoded and encoded again by one that canonicalises its parameters, which is
+//!    the reading the layer underneath verifies against. Each is a canonicalisation of the same
+//!    request, so a query carrying one is a third such class
+//!    ([`Signing::query_is_read_one_way`] names it, [`Signing::canonical_requests`] holds the
+//!    readings) and a signature over any of them is its sender's.
 //!
 //! # What this surface declines to judge
 //!
@@ -240,17 +247,23 @@ pub(super) fn verdict(req: &RtRequest, now: SystemTime) -> Verdict {
     // verifies chunk by chunk keeps that layer's answer too ([`streams_signed_chunks`]), as
     // does one signed at an instant it may not be served at, which that layer is also what
     // checks — so a time refusal is not re-worded as a signature one.
-    let judged_here = (!signing.values_are_read_one_way() || !signing.path_is_read_one_way())
+    let judged_here = (!signing.values_are_read_one_way()
+        || !signing.path_is_read_one_way()
+        || !signing.query_is_read_one_way())
         && !streams_signed_chunks(signing)
         && presented.signed_inside_its_window(now);
-    // The signature SigV4 fixes for this request: taken over the canonical request S3 builds
-    // — each signed value in its canonical form, over the BYTES the header carried, which is
-    // the string the signature covers. It is the ONE string a signature of this request is
-    // taken over, so a request this surface judges either carries that signature or carries
-    // the signature of some other string: a value whose white space SigV4 folds left
-    // unfolded, a value's bytes re-encoded as the text they spell, or any other reading its
-    // signer took.
-    let verifies_canonically = carried(&signing.canonical_request());
+    // The signature SigV4 fixes for this request: taken over a canonical request S3 builds —
+    // each signed value in its canonical form, over the BYTES the header carried, which is the
+    // string the signature covers. The QUERY is the one line of it a signer can write more than
+    // one way, and each of those readings is a canonicalisation of THIS request
+    // ([`Signing::canonical_requests`]), so a signature matching any of them is its sender's and
+    // a signature matching none of them is the signature of some other string: a value whose
+    // white space SigV4 folds left unfolded, a value's bytes re-encoded as the text they spell,
+    // or any other reading its signer took.
+    let verifies_canonically = signing
+        .canonical_requests()
+        .iter()
+        .any(|canonical_request| carried(canonical_request));
     if !verifies_canonically {
         return match judged_here {
             true => Verdict::Refused(REFUSE_UNCANONICAL_SIGNATURE),

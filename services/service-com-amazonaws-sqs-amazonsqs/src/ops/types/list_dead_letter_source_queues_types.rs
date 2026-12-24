@@ -19,10 +19,103 @@ pub struct ListDeadLetterSourceQueuesInput {
     pub max_results: Option<i32>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.sqs#ListDeadLetterSourceQueuesResult")]
+/// The result of the listing.
+///
+/// HAND-WRITTEN schema and serializer, which is what `#[smithy_macros::smithy(shape = ..)]`
+/// emits for this shape with ONE difference: `queueUrls` is held as an `Option`, so a page
+/// holding no url leaves the member out of the body instead of carrying an empty list.
+/// RECORDED: a dead-letter queue nothing redrives into is answered with an EMPTY BODY, the
+/// same way the sibling queue listing answers an empty page
+/// (`ListQueuesResult$QueueUrls`) — and the derive cannot express it, because the model
+/// marks this member `@required` and the derive therefore refuses an `Option` field
+/// outright.
+///
+/// The derive's `DeserializableStruct` impl is deliberately not reproduced: this shape is an
+/// operation OUTPUT, which the server only ever serializes
+/// (`smithy_server_runtime::Operation::Output` requires `SerializableStruct`; only `Input`
+/// is deserialized), so a hand-written read path would be code with no caller.
 #[derive(Debug, Clone, Default)]
 pub struct ListDeadLetterSourceQueuesOutput {
-    pub queue_urls: Vec<String>,
+    /// The source queue urls of this page, or `None` for a page holding none.
+    pub queue_urls: Option<Vec<String>>,
     pub next_token: Option<String>,
+}
+
+impl ListDeadLetterSourceQueuesOutput {
+    /// The element of `queueUrls`, under the Smithy default name a list's item carries.
+    const M_QUEUE_URLS_MEMBER: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sqs#ListDeadLetterSourceQueuesResult$queueUrls$member",
+                "com.amazonaws.sqs",
+                "member",
+            ),
+            // The sub-member's shape type is unused by the element-name lookup a codec
+            // performs, as the derive's own placeholder records.
+            ::aws_smithy_schema::ShapeType::String,
+            "member",
+            0usize,
+        );
+
+    /// `queueUrls`, the `QueueUrlList` this listing reports, named `QueueUrl` as an element.
+    pub const M_QUEUE_URLS: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sqs#ListDeadLetterSourceQueuesResult$queueUrls",
+                "com.amazonaws.sqs",
+                "queueUrls",
+            ),
+            ::aws_smithy_schema::ShapeType::List,
+            "queueUrls",
+            0usize,
+        )
+        .with_xml_name("QueueUrl")
+        .with_list_member(&Self::M_QUEUE_URLS_MEMBER);
+
+    /// `NextToken`, the cursor the next page continues from.
+    pub const M_NEXT_TOKEN: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.sqs#ListDeadLetterSourceQueuesResult$NextToken",
+                "com.amazonaws.sqs",
+                "NextToken",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "NextToken",
+            1usize,
+        );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.sqs#ListDeadLetterSourceQueuesResult",
+            "com.amazonaws.sqs",
+            "ListDeadLetterSourceQueuesResult",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[&Self::M_QUEUE_URLS, &Self::M_NEXT_TOKEN],
+    );
+}
+
+pub static LIST_DEAD_LETTER_SOURCE_QUEUES_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema =
+    &ListDeadLetterSourceQueuesOutput::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for ListDeadLetterSourceQueuesOutput {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        if let Some(urls) = self.queue_urls.as_ref() {
+            serializer.write_list(&Self::M_QUEUE_URLS, &|list| {
+                for url in urls.iter() {
+                    list.write_string(&Self::M_QUEUE_URLS_MEMBER, url.as_str())?;
+                }
+                Ok(())
+            })?;
+        }
+        if let Some(token) = self.next_token.as_ref() {
+            serializer.write_string(&Self::M_NEXT_TOKEN, token.as_str())?;
+        }
+        Ok(())
+    }
 }
 

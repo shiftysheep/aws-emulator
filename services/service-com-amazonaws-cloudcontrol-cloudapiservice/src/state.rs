@@ -278,9 +278,17 @@ impl From<&StoredResource> for ResolvedResource {
             type_name: stored.type_name.clone(),
             identifier: stored.identifier.clone(),
             identifier_property: stored.identifier_property.clone(),
-            properties: stamped_instants(stored),
+            properties: read_model(stored),
         }
     }
+}
+
+/// The resource model a read of `stored` reports: what was applied, with every property the
+/// type's handler MATERIALISES filled in — the instants the owning service stamps
+/// ([`stamped_instants`]) and the collections it holds for the resource whether or not
+/// anything put an entry in one ([`materialised_collections`]).
+fn read_model(stored: &StoredResource) -> Value {
+    materialised_collections(&stored.type_name, &stamped_instants(stored))
 }
 
 /// The resource types whose schema declares the INSTANTS the service that owns the resource
@@ -328,6 +336,47 @@ fn rendered_instant(at: SystemTime) -> Value {
             .fmt(::aws_smithy_types::date_time::Format::DateTime)
             .unwrap_or_default(),
     )
+}
+
+/// The resource types whose handler MATERIALISES a collection property of the type's schema,
+/// with each property it materialises — the properties a read of the resource reports whether
+/// or not the desired state that created it named one.
+///
+/// Catalog source: the resource model each type's read handler is RECORDED answering with. A
+/// collection the owning service HOLDS for a resource — the resources an agent space
+/// integrates, the domains it targets, the tags it carries — exists as the empty collection
+/// from the moment the resource does, so the read reports it empty rather than leaving it out:
+/// a caller cannot otherwise tell "this resource has no entries" from "this property is not
+/// part of the model", and a drift comparison against a desired state reports a difference on
+/// every collection the request left unset.
+///
+/// A type absent from here materialises none, so its model is exactly what was applied. A
+/// property a request DID name keeps the value it was given, whatever that value is.
+const MATERIALISED_COLLECTIONS: &[(&str, &[&str])] = &[(
+    "AWS::SecurityAgent::AgentSpace",
+    &["IntegratedResources", "Tags", "TargetDomainIds"],
+)];
+
+/// The resource model `properties` reports once the collections `type_name`'s handler
+/// materialises are filled in ([`MATERIALISED_COLLECTIONS`]): each of them as the empty list
+/// the type's schema declares it, wherever the model carries no value for it.
+fn materialised_collections(type_name: &str, properties: &Value) -> Value {
+    let Some((_, collections)) = MATERIALISED_COLLECTIONS
+        .iter()
+        .find(|(name, _)| *name == type_name)
+    else {
+        return properties.clone();
+    };
+    let mut properties = properties.clone();
+    let Some(model) = properties.as_object_mut() else {
+        return properties;
+    };
+    for collection in *collections {
+        model
+            .entry((*collection).to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+    }
+    properties
 }
 
 /// The work a resource operation request still owes the store.
@@ -426,7 +475,9 @@ pub struct RequestRecord {
 
 impl RequestRecord {
     /// A request that has just been accepted: `IN_PROGRESS`, owing `effect` one
-    /// [`RESOURCE_OPERATION_SPAN`] from `now`.
+    /// [`RESOURCE_OPERATION_SPAN`] from `now` — or, where the work is a call on the OWNING
+    /// service's own API, from `now` itself, because the call that ACCEPTS the request is
+    /// what makes it ([`owning_api::settle`]).
     pub fn accepted(
         request_token: String,
         type_name: String,
@@ -436,7 +487,20 @@ impl RequestRecord {
         effect: ResourceEffect,
         role_arn: Option<String>,
     ) -> Self {
-        let due = now + RESOURCE_OPERATION_SPAN;
+        // "When to next request the status of this resource operation request": one span
+        // out, whichever kind of work the request owes — that is how long the operation
+        // this service answered for takes to report somewhere.
+        let retry_after = now + RESOURCE_OPERATION_SPAN;
+        // Work this store applies ITSELF falls due one span later, and that span IS the
+        // operation. Work owed to an owning service's own API is owed from the instant the
+        // request is accepted instead: that service's own create, update or delete is what
+        // acts on the resource and that service's own lifecycle is the span the resource
+        // takes, so the resource is there — and that service's OWN reads report it, while
+        // this request is still `IN_PROGRESS` — from the moment the accepting call answers.
+        let due = match owning_api::backs(&type_name) {
+            true => now,
+            false => retry_after,
+        };
         Self {
             request_token,
             type_name,
@@ -451,7 +515,7 @@ impl RequestRecord {
             resource_model: None,
             status_message: None,
             error_code: None,
-            retry_after: Some(due),
+            retry_after: Some(retry_after),
             // Filled by the Hooks operation of the call that accepted the request
             // ([`Self::with_hooks`]); a request whose registry held no Hook for it carries
             // the token of the Hooks operation that found none, and no invocation.
@@ -720,6 +784,48 @@ impl EffectFailure {
 // The store
 // ---------------------------------------------------------------------------
 
+/// Whether the identifier `record` was accepted for is one that NAMES A RESOURCE whatever the
+/// work it owes then does — which is what decides whether a request that failed still reports
+/// an `Identifier`.
+///
+/// "In some cases, the resource identifier may be available before the resource operation has
+/// reached a status of SUCCESS" (`ProgressEvent$Identifier`), and WHICH cases those are follows
+/// from where the identifier comes from. A create of a type whose primary identifier the
+/// DESIRED STATE names — the queue's name, the parameter's name — names that resource whether
+/// or not the create succeeds, and so does every update and delete, which address a resource
+/// that already exists. A create of a type whose identifier the OWNING service ASSIGNS carries
+/// no such value: the handle this store holds for it is drawn from that service's own minting
+/// ([`native::NativeResourceProvider::assigned_identifier`]) and only becomes the name of
+/// something when that service really makes the resource — so a create it refused names
+/// nothing at all.
+///
+/// Read off the desired state the request carried, against the properties the type's schema
+/// points `primaryIdentifier` at ([`model_identifier`]), and — where the desired state named
+/// none of them — off the type's own provider, which is what states whether the identifier it
+/// assigns is one the owning service ALLOCATES
+/// ([`native::NativeResourceProvider::identifier_is_allocated`]). So the answer follows the
+/// type's own schema and its own provider rather than a list of types kept beside them.
+fn caller_named(
+    record: &RequestRecord,
+    effect: &ResourceEffect,
+    native: &NativeResources,
+) -> bool {
+    let ResourceEffect::Create {
+        properties,
+        identifier_property,
+        ..
+    } = effect
+    else {
+        return true;
+    };
+    if model_identifier(&record.type_name, properties, identifier_property).is_some() {
+        return true;
+    }
+    !native
+        .provider(&record.type_name)
+        .is_some_and(native::NativeResourceProvider::identifier_is_allocated)
+}
+
 /// Per-service state for com-amazonaws-cloudcontrol-cloudapiservice. A handler reaches it through [`service_state`].
 #[derive(Debug)]
 pub struct ComAmazonawsCloudcontrolCloudapiserviceState {
@@ -794,19 +900,33 @@ impl ComAmazonawsCloudcontrolCloudapiserviceState {
             };
             if let Some(pending) = record.pending.take() {
                 match pending.effect {
-                    Some(effect) => match self.apply(&record, effect, now, native) {
-                        Ok(resource_model) => {
-                            record.resource_model = resource_model;
-                            record.operation_status = STATUS_SUCCESS.to_string();
+                    Some(effect) => {
+                        // Whether the identifier this request was accepted for is one that
+                        // names a resource whatever the work then did ([`caller_named`]):
+                        // read BEFORE the work is applied, because the effect carries the
+                        // desired state the answer is read off.
+                        let named = caller_named(&record, &effect, native);
+                        match self.apply(&record, effect, now, native) {
+                            Ok(resource_model) => {
+                                record.resource_model = resource_model;
+                                record.operation_status = STATUS_SUCCESS.to_string();
+                            }
+                            Err(failure) => {
+                                // The work could not be applied, so the record reports what
+                                // actually happened rather than a success nothing performed.
+                                record.operation_status = STATUS_FAILED.to_string();
+                                record.error_code = Some(failure.error_code().to_string());
+                                record.status_message = Some(failure.status_message(&record));
+                                // ...and a create that was refused created nothing, so where
+                                // the identifier was the OWNING service's to assign the
+                                // request names no resource at all: the handle this store held
+                                // for it was provisional, and nothing answers to it.
+                                if !named {
+                                    record.identifier = None;
+                                }
+                            }
                         }
-                        Err(failure) => {
-                            // The work could not be applied, so the record reports what
-                            // actually happened rather than a success nothing performed.
-                            record.operation_status = STATUS_FAILED.to_string();
-                            record.error_code = Some(failure.error_code().to_string());
-                            record.status_message = Some(failure.status_message(&record));
-                        }
-                    },
+                    }
                     // A cancel abandoned the work this request owed, so there is nothing
                     // to apply and nothing to report a resource model of: what falls due
                     // is the cancellation itself, which is now complete.
@@ -2467,6 +2587,13 @@ const CREATE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
     // An api's PROTOCOL is settled when API Gateway v2 makes it: `UpdateApi` carries no
     // member for it, so a patch that would change it asks for a different api.
     ("AWS::ApiGatewayV2::Api", &["ProtocolType"]),
+    // A deployment strategy's NAME and where it is REPLICATED are settled when AWS AppConfig
+    // makes it: `UpdateDeploymentStrategy` carries a member for neither, so a patch that would
+    // change one asks for a different strategy.
+    (
+        "AWS::AppConfig::DeploymentStrategy",
+        &["Name", "ReplicateTo"],
+    ),
     ("AWS::CloudFormation::Stack", &["StackName"]),
     ("AWS::CloudWatch::Alarm", &["AlarmName"]),
     ("AWS::DynamoDB::Table", &["TableName", "KeySchema"]),
@@ -2543,6 +2670,12 @@ const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
         "AWS::AppConfig::ConfigurationProfile",
         &["ConfigurationProfileId", "KmsKeyArn"],
     ),
+    // `AWS::AppConfig::Deployment`: the number AWS AppConfig ALLOCATES for one rollout, which
+    // `StartDeployment` answers and no caller supplies.
+    ("AWS::AppConfig::Deployment", &["DeploymentNumber"]),
+    // `AWS::AppConfig::DeploymentStrategy`: the id AWS AppConfig mints for a rollout schedule,
+    // which `CreateDeploymentStrategy` answers and every `DeploymentStrategyId` takes back.
+    ("AWS::AppConfig::DeploymentStrategy", &["Id"]),
     ("AWS::AppConfig::Environment", &["EnvironmentId"]),
     ("AWS::AppConfig::HostedConfigurationVersion", &["VersionNumber"]),
     ("AWS::Scheduler::ScheduleGroup", &["Arn", "CreationDate", "LastModificationDate", "State"]),
@@ -2659,6 +2792,10 @@ const WRITE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
         "AWS::AppConfig::HostedConfigurationVersion",
         &["LatestVersionNumber"],
     ),
+    // `AWS::AppConfig::Deployment`: the parameter map a declaration passes to the extensions
+    // invoked at the start of the rollout, which `appconfig:GetDeployment` — the call the
+    // type's read handler reads a deployment with — does not report.
+    ("AWS::AppConfig::Deployment", &["DynamicExtensionParameters"]),
     // `AWS::CloudFormation::Stack`: the template and the policy document a deployment is made
     // from BY REFERENCE, and the policy document by value — none of which a stack's own read
     // reports, so none is in the model a patch is applied to. The template BY VALUE is not one
@@ -3056,6 +3193,12 @@ pub fn resource_description(
 /// provider's list handler answers.
 const LISTED_IN_FULL: &[&str] = &[
     "AWS::ApiGateway::RestApi",
+    // A grant of Data Catalog permissions is enumerated by `lakeformation:ListPermissions`, which
+    // answers the whole record of every grant on the resource — the principal it is held by, the
+    // resource it is on and the two permission lists — so the type's list handler has nothing left
+    // to fetch and the listing carries what it got
+    // ([`owning_api::principal_permissions`]).
+    "AWS::LakeFormation::PrincipalPermissions",
     "AWS::Logs::LogGroup",
     "AWS::Scheduler::ScheduleGroup",
 ];

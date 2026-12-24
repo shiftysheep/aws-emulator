@@ -409,18 +409,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both stores are bounded, and a start that neither can hold is refused with the
         // error this operation documents for an exhausted chat quota rather than served.
         if !instance.reserve_chat_contact_slot(now) {
-            return Err(chat_quota_exceeded(format!(
-                "The maximum number of concurrent active chats ({}) for this instance has been \
-                 reached; end a chat before starting another",
-                crate::state::CHAT_CONTACTS_PER_INSTANCE_QUOTA
-            )));
+            // As many concurrent chats as this instance keeps
+            // (`crate::state::CHAT_CONTACTS_PER_INSTANCE_QUOTA`), and no more.
+            return Err(chat_quota_exceeded());
         }
         if sessions.sessions.len() >= participant::state::MAX_SESSIONS {
-            return Err(chat_quota_exceeded(format!(
-                "The maximum number of concurrent active chats ({}) has been reached; end a chat \
-                 before starting another",
-                participant::state::MAX_SESSIONS
-            )));
+            // As many concurrent chat sessions as the participant service keeps.
+            return Err(chat_quota_exceeded());
         }
         // The transcript the new chat starts from: a persistent chat is rehydrated with
         // the past session's items. It is bounded like any other transcript, so a chat
@@ -434,11 +429,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if rehydrated.len() + usize::from(input.initial_message.is_some())
             > participant::state::MAX_TRANSCRIPT_ITEMS
         {
-            return Err(chat_quota_exceeded(format!(
-                "A chat transcript holds up to {} items, and rehydrating this chat would start it \
-                 past that",
-                participant::state::MAX_TRANSCRIPT_ITEMS
-            )));
+            // A transcript holds up to `participant::state::MAX_TRANSCRIPT_ITEMS` items, and
+            // rehydrating this chat would start it past that.
+            return Err(chat_quota_exceeded());
         }
 
         let record = crate::state::ChatContactRecord {
@@ -673,11 +666,9 @@ fn answer(
     if !wanted.any() || !live {
         return Ok(output);
     }
+    // This participant holds as many open connections as the session keeps and no more.
     if sessions.connection_count(&record.id) >= participant::state::MAX_CONNECTIONS_PER_SESSION {
-        return Err(chat_quota_exceeded(format!(
-            "This participant already holds its {} open-connection limit",
-            participant::state::MAX_CONNECTIONS_PER_SESSION
-        )));
+        return Err(chat_quota_exceeded());
     }
 
     let expiry = crate::state::connection_token_expiry(record, now);
@@ -719,12 +710,10 @@ fn invalid_parameter(message: impl Into<String>) -> StartChatContactError {
 
 /// Refuse the start: a store this chat needs is full. The error this operation documents
 /// for an exhausted chat quota — "The quota for concurrent active chats is exceeded.
-/// Active chat throttling returns a LimitExceededException."
-fn chat_quota_exceeded(message: impl Into<String>) -> StartChatContactError {
-    StartChatContactErrorModeled::LimitExceededException(LimitExceededException {
-        message: Some(message.into()),
-    })
-    .into()
+/// Active chat throttling returns a LimitExceededException." — in this service's one sentence
+/// for an exceeded limit, which names neither the bound nor the store it is about.
+fn chat_quota_exceeded() -> StartChatContactError {
+    StartChatContactErrorModeled::LimitExceededException(crate::state::limit_exceeded()).into()
 }
 
 /// Fail the request: a store this operation reads is unavailable.

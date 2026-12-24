@@ -1676,6 +1676,7 @@ async fn the_store_refuses_to_grow_past_its_team_quota() {
                 creation_time: SystemTime::now(),
                 last_update_time: None,
                 pending_deletion: None,
+                deletion_blocking_services: Vec::new(),
                 pending_update: None,
                 tags: std::collections::BTreeMap::new(),
                 seq,

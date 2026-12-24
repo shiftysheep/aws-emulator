@@ -267,8 +267,9 @@ async fn an_update_states_the_same_set_in_the_same_order_and_changes_nothing() {
     let function = "source-access-type-update";
     create_function(&router, function).await;
 
-    // A create with polling off has no poller to stand up, so it answers the paused state
-    // its setting asked for and the update below follows at once; the read-back is still
+    // A create on an MSK cluster takes up its place in the stream, so it answers the
+    // transitional state and the update below follows once the clock has settled it; the
+    // read-back is still
     // waited for by LOOKING for the state, never by sleeping.
     let held = &["SASL_SCRAM_512_AUTH", "CLIENT_CERTIFICATE_TLS_AUTH"];
     let extras = json!({
@@ -290,9 +291,9 @@ async fn an_update_states_the_same_set_in_the_same_order_and_changes_nothing() {
     );
     assert_eq!(
         created.string("State"),
-        Some(created_state(&extras).to_string()),
+        Some(created_state(Some(MSK_SOURCE), &extras).to_string()),
         "a create answers {}, got {}",
-        created_state(&extras),
+        created_state(Some(MSK_SOURCE), &extras),
         created.text()
     );
     let uuid = created

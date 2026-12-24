@@ -282,6 +282,51 @@ fn url_safe_token(bytes: &[u8]) -> String {
     ::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// The query parameter a listing of a bucket's uploads resumes WITHIN one key's uploads from:
+/// `upload-id-marker` (`smithy_query(query="operation",operation="ListMultipartUploads")`
+/// reports `UploadIdMarker: {httpQuery: "upload-id-marker"}`) — the field name S3's refusal of a
+/// marker that is no upload id reports as the argument it rejected.
+pub const UPLOAD_ID_MARKER_PARAMETER: &str = "upload-id-marker";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a listing whose
+/// `upload-id-marker` is no upload id at all.
+///
+/// Fixed text, naming the parameter and nothing of the request; the marker as the request
+/// spelled it travels beside it as the envelope's `<ArgumentValue>`.
+pub const INVALID_UPLOAD_ID_MARKER_MESSAGE: &str = "Invalid uploadId marker";
+
+/// Whether `marker` is no upload id at all, so a listing stating it resumes after nothing and is
+/// refused ([`INVALID_UPLOAD_ID_MARKER_MESSAGE`]) rather than served.
+///
+/// "Together with key-marker, specifies the multipart upload after which listing should begin"
+/// (`ListMultipartUploadsRequest$UploadIdMarker`): the marker is an UPLOAD ID — the value a
+/// previous page reported as its `NextUploadIdMarker`, which is one this store minted — so S3
+/// reads it as one, and text that no minting could have produced names no upload and is refused
+/// rather than compared against the ids the bucket holds. Recorded behavior.
+///
+/// What an upload id looks like is the one rendering this store writes them in
+/// ([`mint_upload_id`]): the URL-safe Base64, unpadded, of a digest — so an id is
+/// [`UPLOAD_ID_WIDTH`] characters of that alphabet, and a marker of another width or carrying a
+/// character outside it is no id of this store's. A marker stated with NO value states no
+/// position at all, exactly as [`unanchored_version_id_marker`] reads the version listing's
+/// markers, so it is no fault: such a request is served exactly as one that left the parameter
+/// out.
+///
+/// Asked only of a marker the listing APPLIES — one stated beside the `key-marker` that anchors
+/// it — because a parameter S3 ignores is not one it reads a value out of at all.
+pub fn names_no_upload_id(marker: &str) -> bool {
+    !marker.is_empty()
+        && (marker.chars().count() != UPLOAD_ID_WIDTH
+            || !marker
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'))
+}
+
+/// How many characters an upload id this store minted is written in: the unpadded URL-safe
+/// Base64 of the 32-byte digest [`mint_upload_id`] derives one from, which is four characters
+/// per three bytes — pinned against a minted id by this module's own test.
+const UPLOAD_ID_WIDTH: usize = 43;
+
 /// `bytes` rendered as a token of the ASCII ALPHANUMERICS alone, one character per byte.
 ///
 /// The alphabet a token written this way is drawn from is a property of the RENDERING rather
@@ -723,6 +768,11 @@ pub fn unmet_delete_precondition(
 /// §5.6.7), so an object stored within the same second as the date it is judged against
 /// counts as unmodified since it.
 ///
+/// The `If-Match` value is judged by the one rule every entity-tag precondition of this
+/// service is judged by ([`names_one_entity_tag`]): the tag's own value, sent with or without
+/// the quotes HTTP wraps it in, or the wildcard that "denote[s] a match of any ETag" — so a
+/// read conditioned on the object merely being there is served rather than refused.
+///
 /// ONE place for the rule, so a GET and a HEAD of the same object cannot disagree about
 /// whether its preconditions hold or about which header a refusal names.
 pub fn unmet_read_precondition(
@@ -732,7 +782,7 @@ pub fn unmet_read_precondition(
     if_unmodified_since: Option<SystemTime>,
 ) -> Option<&'static str> {
     if let Some(expected) = if_match {
-        return (etag_value(etag) != etag_value(expected)).then_some(IF_MATCH_CONDITION);
+        return (!names_one_entity_tag(expected, etag)).then_some(IF_MATCH_CONDITION);
     }
     if_unmodified_since
         .is_some_and(|since| whole_seconds(last_modified) > whole_seconds(since))
@@ -764,9 +814,9 @@ pub fn unmet_read_precondition(
 /// `GetObjectRequest$IfModifiedSince` itself cites), so such a read is SERVED. The condition
 /// revalidates a copy the caller ALREADY HOLDS, and no caller can hold one read at an instant
 /// that has not happened, so answering 304 would withhold the bytes for a condition the
-/// request cannot have meant. Recorded behavior. The copy-source conditions
-/// ([`unmet_copy_source_precondition`]) are not judged this way: those members gate whether a
-/// copy RUNS rather than revalidating a representation the caller holds.
+/// request cannot have meant. Recorded behavior, and the rule belongs to the MEMBER rather
+/// than to the read, so the copy source's own `-if-modified-since` is read the same way
+/// ([`unmet_copy_source_precondition`]).
 ///
 /// ONE place for the rule, so a GET and a HEAD of the same object cannot disagree about
 /// whether the caller's copy is current.
@@ -1043,43 +1093,68 @@ pub struct CopySourceConditions<'a> {
 }
 
 /// The copy-source precondition a request carries that does NOT hold against `source`,
-/// named by its header, or `None` when every one of them holds.
+/// named by its header, or `None` when every one of them holds. `now` is the instant the
+/// request is being answered at, which is what decides whether a date member states a
+/// condition at all (see below).
 ///
-/// The four members are evaluated in the order RFC 7232 gives them — an entity-tag
-/// precondition first, and the date precondition beside it only when that tag member is
-/// absent — which is exactly what the two combinations the members document describe:
-/// "if both the x-amz-copy-source-if-match and x-amz-copy-source-if-unmodified-since
-/// headers are present … x-amz-copy-source-if-match condition evaluates to true
-/// [and] x-amz-copy-source-if-unmodified-since condition evaluates to false" answers 200
-/// and copies, while "x-amz-copy-source-if-none-match condition evaluates to false [and]
-/// x-amz-copy-source-if-modified-since condition evaluates to true" answers 412.
+/// The two ENTITY-TAG members are each evaluated beside the DATE member it pairs with, in the
+/// precedence HTTP states for the four conditions (RFC 9110 §13.2.2: `If-Match` first, then
+/// `If-Unmodified-Since` when the request carries no `If-Match`, then `If-None-Match`, then
+/// `If-Modified-Since` when it carries no `If-None-Match`) — "if both the
+/// x-amz-copy-source-if-match and x-amz-copy-source-if-unmodified-since headers are present …
+/// x-amz-copy-source-if-match condition evaluates to true [and]
+/// x-amz-copy-source-if-unmodified-since condition evaluates to false" answers 200 and copies
+/// (`CopyObjectRequest$CopySourceIfUnmodifiedSince`), while "x-amz-copy-source-if-none-match
+/// condition evaluates to false [and] x-amz-copy-source-if-modified-since condition evaluates
+/// to true" answers 412 (`$CopySourceIfModifiedSince`). So a tag member DECIDES the date member
+/// it pairs with — a request carrying `-if-match` is not judged on `-if-unmodified-since` at
+/// all, and one carrying `-if-none-match` is not judged on `-if-modified-since` — and the
+/// `<Condition>` S3 answers with is the FIRST condition that was evaluated and did not hold,
+/// which for a request mixing the two pairs is the earlier one in that precedence.
+///
+/// A `-if-modified-since` naming an instant LATER than `now` states no condition at all and is
+/// IGNORED, so such a copy RUNS: "a date which is later than the server's current time is
+/// invalid" (RFC 2616 §14.25, *If-Modified-Since*) and an invalid date is one "a recipient
+/// MUST ignore" (RFC 7232 §3.3) — the same rule a read's own `If-Modified-Since` is judged by
+/// ([`read_is_not_modified`]). The rule is the date member's, not the read's, so it holds
+/// wherever that member is carried. `-if-unmodified-since` needs no such reading: an object
+/// stored before an instant that has not happened has not been modified since it, so a future
+/// date holds either way.
 pub fn unmet_copy_source_precondition(
     conditions: &CopySourceConditions<'_>,
     source: &Object,
+    now: SystemTime,
 ) -> Option<&'static str> {
     // The stored time is compared at whole-second granularity, because that is the
     // granularity of the HTTP-date these members carry and of the `Last-Modified` the
     // client read the value from.
     let modified_at = i64::try_from(whole_seconds(source.last_modified).unwrap_or_default())
         .unwrap_or(i64::MAX);
+    let now = i64::try_from(whole_seconds(now).unwrap_or_default()).unwrap_or(i64::MAX);
     if let Some(header) = conditions.if_match {
         if !entity_tag_matches(header, &source.etag) {
             return Some(COPY_SOURCE_IF_MATCH_CONDITION);
         }
-    } else if let Some(since) = conditions.if_unmodified_since {
-        // "Copies the object if it hasn't been modified since the specified time."
-        if modified_at > since {
-            return Some(COPY_SOURCE_IF_UNMODIFIED_SINCE_CONDITION);
+    }
+    if conditions.if_match.is_none() {
+        if let Some(since) = conditions.if_unmodified_since {
+            // "Copies the object if it hasn't been modified since the specified time."
+            if modified_at > since {
+                return Some(COPY_SOURCE_IF_UNMODIFIED_SINCE_CONDITION);
+            }
         }
     }
     if let Some(header) = conditions.if_none_match {
         if entity_tag_matches(header, &source.etag) {
             return Some(COPY_SOURCE_IF_NONE_MATCH_CONDITION);
         }
-    } else if let Some(since) = conditions.if_modified_since {
-        // "Copies the object if it has been modified since the specified time."
-        if modified_at <= since {
-            return Some(COPY_SOURCE_IF_MODIFIED_SINCE_CONDITION);
+    }
+    if conditions.if_none_match.is_none() {
+        if let Some(since) = conditions.if_modified_since.filter(|since| *since <= now) {
+            // "Copies the object if it has been modified since the specified time."
+            if modified_at <= since {
+                return Some(COPY_SOURCE_IF_MODIFIED_SINCE_CONDITION);
+            }
         }
     }
     None
@@ -2692,6 +2767,84 @@ const VERSION_ID_LEAD_CHARS: [char; 20] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a marker is an upload id exactly when it is written the way this store's own mint
+    /// writes one — the width and alphabet [`mint_upload_id`] renders — so an id the store
+    /// minted is always one and text of another width or alphabet never is.
+    ///
+    /// The rows differ along what the rule generalises over: ids minted for different buckets,
+    /// keys and sequences (every one of which must be a marker a listing resumes from), and
+    /// text that departs from that rendering in width (shorter, longer), in alphabet (standard
+    /// Base64's `+` and `/`, Base64 padding, punctuation, a non-ASCII character) and in being no
+    /// token at all.
+    #[test]
+    fn only_a_token_of_the_minted_width_and_alphabet_names_an_upload_id() {
+        for (bucket, key, sequence) in [
+            ("reports", "q1.csv", 1u64),
+            ("reports", "q1.csv", 2),
+            ("archive", "nested/path/clip.wmv", 7),
+            ("archive", "", u64::MAX),
+        ] {
+            let minted = mint_upload_id(bucket, key, sequence);
+            assert_eq!(
+                minted.chars().count(),
+                UPLOAD_ID_WIDTH,
+                "case {bucket:?}/{key:?}/{sequence}: a minted id is {UPLOAD_ID_WIDTH} \
+                 characters, got {minted:?}"
+            );
+            assert!(
+                !names_no_upload_id(&minted),
+                "case {bucket:?}/{key:?}/{sequence}: the id {minted:?} this store minted must \
+                 be a marker a listing resumes from"
+            );
+        }
+
+        let padded = "a".repeat(UPLOAD_ID_WIDTH);
+        // (case, the marker, whether it names NO upload id)
+        let rows: [(&str, String, bool); 10] = [
+            ("the empty marker, which states no position", String::new(), false),
+            ("a token of the minted width", padded.clone(), false),
+            (
+                "a token of the minted width carrying both extra characters",
+                format!("{}-_", &padded[..UPLOAD_ID_WIDTH - 2]),
+            false,
+            ),
+            ("a word that is no id", "not-an-upload-id".to_string(), true),
+            (
+                "one character short of the width",
+                padded[..UPLOAD_ID_WIDTH - 1].to_string(),
+                true,
+            ),
+            ("one character past the width", "a".repeat(UPLOAD_ID_WIDTH + 1), true),
+            (
+                "standard Base64's plus",
+                format!("{}+", &padded[..UPLOAD_ID_WIDTH - 1]),
+                true,
+            ),
+            (
+                "standard Base64's slash",
+                format!("{}/", &padded[..UPLOAD_ID_WIDTH - 1]),
+                true,
+            ),
+            (
+                "Base64 padding, which the unpadded rendering never writes",
+                format!("{}=", &padded[..UPLOAD_ID_WIDTH - 1]),
+                true,
+            ),
+            (
+                "a character outside ASCII",
+                format!("{}é", &padded[..UPLOAD_ID_WIDTH - 1]),
+                true,
+            ),
+        ];
+        for (case, marker, expected) in rows {
+            let actual = names_no_upload_id(&marker);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} ({marker:?}): expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
 
     /// RULE: a FULL_OBJECT multipart checksum composed from the parts' digests is the digest
     /// of the object those parts assemble — the same value a pass over every one of its bytes

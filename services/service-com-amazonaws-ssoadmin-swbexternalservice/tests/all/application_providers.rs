@@ -12,7 +12,8 @@
 //! CATALOGUE'S OWN order (the order of a service-published catalogue is the service's
 //! data, not something this read imposes), every entry carrying the `DisplayData` the
 //! record holds (`DisplayName`, `Description` and the `IconUrl` of the entry's own icon
-//! asset, reported for every entry) and a `ResourceServerConfig` exactly when the entry
+//! asset, reported for every entry on the endpoint this emulator is published on) and a
+//! `ResourceServerConfig` exactly when the entry
 //! publishes access scopes. The enumeration
 //! is PAGED: a response carries at most the effective page size — the caller's
 //! `MaxResults` when it named one, this service's default page size
@@ -36,6 +37,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ssoadmin_swbexternalservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::application_provider_published_icons::{at_icon_addresses, icon_address};
 use crate::ssoadmin_permission_sets::{call, error_code, router, seeded_instance_arn};
 
 /// The model's `MaxResults` bounds for this operation: `range(min: 1, max: 100)`
@@ -336,11 +338,18 @@ async fn every_listed_entry_matches_the_catalogue_and_its_describe() {
             "DisplayData",
             "ResourceServerConfig",
         ] {
+            // Compared at the icon ADDRESS each read reported: the entry's members and the
+            // asset its icon is addressed at are the catalog's, while the signing window on
+            // that address is each read's own
+            // (`application_provider_published_icons.rs`).
             assert_eq!(
-                entry[member], described[member],
+                at_icon_addresses(&entry[member]),
+                at_icon_addresses(&described[member]),
                 "case {:?}: member {member} must agree with DescribeApplicationProvider, \
                  got {:?} vs {:?}",
-                provider.id, entry[member], described[member]
+                provider.id,
+                entry[member],
+                described[member]
             );
         }
     }
@@ -399,9 +408,9 @@ pub(crate) fn assert_display_data(
          {description:?}"
     );
 
-    // `IconUrl` is the icon of the entry's OWN asset, reported for EVERY entry at the address
-    // the published catalog serves that asset at. `application_provider_published_icons.rs`
-    // owns the suite that states this rule.
+    // `IconUrl` is the icon of the entry's OWN asset, addressed for EVERY entry on the endpoint
+    // this emulator is published on, which serves that icon.
+    // `application_provider_published_icons.rs` owns the suite that states this rule.
     let icon_url = display_data["IconUrl"]
         .as_str()
         .unwrap_or_else(|| panic!("case {id:?}: expected a reported IconUrl, got {display_data}"));
@@ -530,22 +539,25 @@ async fn every_published_scope_carries_the_published_consent_text() {
 }
 
 /// RULE — a provider's icon address is the catalogue record's own: reported for EVERY entry,
-/// STABLE across reads and DISTINCT per provider, so no two entries of the catalogue share one.
+/// addressing the SAME icon across reads and a DISTINCT one per provider, so no two entries of
+/// the catalogue share one.
 #[tokio::test]
 async fn every_published_icon_url_is_stable_and_its_own() {
     let router = router();
     let (first, _) = enumerate(&router, None, "first read").await;
     let (second, _) = enumerate(&router, None, "second read").await;
     assert_eq!(
-        first, second,
-        "two reads of the catalogue must report the identical icon URLs"
+        at_icon_addresses(&json!(first)),
+        at_icon_addresses(&json!(second)),
+        "two reads of the catalogue must address the identical icons"
     );
 
-    let mut urls: Vec<&str> = first
+    let mut addresses: Vec<String> = first
         .iter()
         .filter_map(|entry| entry["DisplayData"]["IconUrl"].as_str())
+        .map(icon_address)
         .collect();
-    let total = urls.len();
+    let total = addresses.len();
     let published = state::BUILT_IN_APPLICATION_PROVIDERS.len();
     assert_eq!(
         total, published,
@@ -556,13 +568,13 @@ async fn every_published_icon_url_is_stable_and_its_own() {
         "the catalogue must publish at least one provider icon for this rule to be \
          observable"
     );
-    urls.sort_unstable();
-    urls.dedup();
+    addresses.sort_unstable();
+    addresses.dedup();
     assert_eq!(
-        urls.len(),
+        addresses.len(),
         total,
         "each provider must have its own IconUrl, got {} distinct for {total} entries",
-        urls.len()
+        addresses.len()
     );
 }
 
@@ -679,7 +691,8 @@ async fn listing_providers_changes_nothing() {
         "ListApplicationProviders expected 200, got {status} {second}"
     );
     assert_eq!(
-        first, second,
+        at_icon_addresses(&first),
+        at_icon_addresses(&second),
         "two reads of the catalogue must report the identical records"
     );
 
@@ -722,7 +735,8 @@ async fn listing_providers_changes_nothing() {
         "ListApplicationProviders expected 200, got {status} {after}"
     );
     assert_eq!(
-        first, after,
+        at_icon_addresses(&first),
+        at_icon_addresses(&after),
         "a read must not change what a later caller sees"
     );
 }

@@ -1420,11 +1420,29 @@ fn scope_quota_sentence(violations: &[Violation]) -> Option<String> {
 /// nothing else: the schema is judged once the request's own shape is read, so a request
 /// that breaks another member's rule keeps the framework's envelope — the same boundary
 /// [`domain_name_prose`] draws.
+///
+/// Only the READ of the request is compiled per operation (its input type is what the
+/// deserializer builds); which position the violations name and what the sentence says are
+/// decided by [`attribute_value_ceiling_position`] and
+/// [`attribute_value_ceiling_message`], which are compiled once for the whole endpoint.
 fn attribute_value_ceiling_sentence<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     violations: &[Violation],
 ) -> Option<String> {
+    let (name_path, maximum) = attribute_value_ceiling_asked(violations)?;
+    // The one thing read at the operation's own input TYPE, so it is read here and the
+    // sentence below names no operation type.
+    let submitted = submitted_request_leaves::<O>(protocol, req);
+    attribute_value_ceiling_of(&submitted, &name_path, maximum)
+}
+
+/// The member the ceiling sentence would be stated for, with the maximum that refused it — or
+/// `None` where the refusal is not that ceiling alone.
+///
+/// Non-generic for the reason [`refusing_and_served`] is: a violation carries the member and
+/// the bound, neither of which is about the input type the request was carried in.
+fn attribute_value_ceiling_asked(violations: &[Violation]) -> Option<(String, i64)> {
     let ceiling = violations.iter().try_fold(None, |stated, violation| {
         match (&violation.kind, states_a_submitted_attribute_value(
             &violation.path,
@@ -1445,10 +1463,17 @@ fn attribute_value_ceiling_sentence<O: Operation>(
         "{}{ATTRIBUTE_NAME_MEMBER_PATH}",
         value_path.strip_suffix(ATTRIBUTE_VALUE_MEMBER_PATH)?
     );
-    let submitted = submitted_request_leaves::<O>(protocol, req);
-    let (_, name) = submitted
-        .iter()
-        .find(|(path, _)| *path == name_path)?;
+    Some((name_path, maximum))
+}
+
+/// The ceiling sentence itself, read off the leaves the request carried at the position
+/// beside the one the clause names — one copy for every operation, as above.
+fn attribute_value_ceiling_of(
+    submitted: &[(String, String)],
+    name_path: &str,
+    maximum: i64,
+) -> Option<String> {
+    let (_, name) = submitted.iter().find(|(path, _)| path == name_path)?;
     Some(crate::state::attribute_value_too_long_message(
         name,
         usize::try_from(maximum).ok()?,
@@ -1555,10 +1580,18 @@ fn refused_by_the_published_expression<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<Violation> {
+    refused_attribute_names(submitted_request_leaves::<O>(protocol, req))
+}
+
+/// [`refused_by_the_published_expression`] over the leaves the request carried, which the
+/// per-operation shim above reads: nothing here is about the input TYPE those leaves were
+/// carried in, so one copy of this body serves every operation of this service instead of one
+/// copy per operation.
+fn refused_attribute_names(submitted: Vec<(String, String)>) -> Vec<Violation> {
     let Ok(expression) = ::regex::Regex::new(ATTRIBUTE_NAME_WHOLE_VALUE) else {
         return Vec::new();
     };
-    submitted_request_leaves::<O>(protocol, req)
+    submitted
         .into_iter()
         .filter(|(path, value)| names_a_user_attribute(path) && !expression.is_match(value))
         .take(MAX_VIOLATIONS)
@@ -1621,12 +1654,11 @@ const NEXT_TOKEN_MEMBER_PATH: &str = "nextToken";
 ///
 /// A token the MODEL's own maximum already refused earns the model's clause as well, and one
 /// refusal states a clause once ([`stated_report`]), so the two cannot both be reported.
-fn refused_by_the_published_maximum<O: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
-) -> Vec<Violation> {
-    let _ = protocol;
-    if !PAGINATION_KEY_LISTINGS.contains(&O::NAME) {
+///
+/// The operation arrives as its NAME rather than as a type parameter, so one copy of this
+/// body serves every operation of this service instead of one copy per operation.
+fn refused_by_the_published_maximum(operation: &str, req: &RtRequest) -> Vec<Violation> {
+    if !PAGINATION_KEY_LISTINGS.contains(&operation) {
         return Vec::new();
     }
     let Some(submitted) = submitted_pagination_token(req) else {
@@ -2062,6 +2094,136 @@ fn refusal_answer(
     ))
 }
 
+/// The readings of one request that can only be made AT THE OPERATION'S OWN INPUT TYPE,
+/// handed over as function pointers.
+///
+/// A body generic in the operation is compiled once per operation of this service, and the
+/// workspace's one integration-test target links every service crate unoptimised, where
+/// nothing is inlined away. So the pre-handler refusal keeps the shape this service's
+/// collecting helpers already keep ([`refusing_and_served`] states it): what is genuinely per
+/// operation is the operation's NAME, its input SCHEMA and the readings taken at that input
+/// type, and everything done WITH them is one non-generic body
+/// ([`refusal_before_the_handler`]) reached through this struct.
+struct SubmittedValueSeams {
+    /// The operation's own name, which every clause rule of this endpoint is keyed by.
+    operation: &'static str,
+    /// Its input schema, read as a value.
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    /// The collecting walk over the request at that input type.
+    collected: fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<(Violation, SubmittedEcho)>,
+    /// The violations no walk reports, which this API publishes its own grammar or maximum
+    /// for ([`published_violations`]).
+    published: fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>,
+    /// The attribute-value ceiling sentence ([`attribute_value_ceiling_sentence`]).
+    attribute_ceiling: fn(&dyn ServerHttpProtocol, &RtRequest, &[Violation]) -> Option<String>,
+    /// The clause a constraint broken by a COLLECTION's elements or values is stated with
+    /// ([`collection_constraints`]).
+    grouped: fn(
+        &dyn ServerHttpProtocol,
+        &RtRequest,
+        &[Violation],
+    ) -> ::std::collections::HashMap<String, String>,
+}
+
+impl SubmittedValueSeams {
+    /// The seams of `O`: the one body generic in the operation behind this endpoint's
+    /// pre-handler refusal, which stores those readings and does nothing else.
+    fn of<O: Operation>() -> Self {
+        Self {
+            operation: O::NAME,
+            input_schema: O::INPUT_SCHEMA,
+            collected: collected_violations::<O>,
+            published: published_violations::<O>,
+            attribute_ceiling: attribute_value_ceiling_sentence::<O>,
+            grouped: collection_constraints::stated_clauses::<O>,
+        }
+    }
+}
+
+/// The collecting walk over `req` at `O`'s input type, with the echo ceilings this endpoint
+/// states ([`MAX_ECHO_POSITIONS`] and `MAX_QUOTED_VALUE`).
+fn collected_violations<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<(Violation, SubmittedEcho)> {
+    refusing_violations_with_declared_echoes_quoting_up_to::<O>(
+        protocol,
+        req,
+        MAX_ECHO_POSITIONS,
+        MAX_QUOTED_VALUE,
+    )
+}
+
+/// The other half of the published-expression rule: a value this model's own `@pattern`
+/// admitted and the expression this API publishes for that member refuses
+/// ([`refused_by_the_published_expression`], and
+/// [`published_constraints::refused_by_the_published_expression`] for the members one
+/// OPERATION publishes its own grammar for), beside the published pagination maximum
+/// ([`refused_by_the_published_maximum`]).
+///
+/// The walk reports nothing about such a value, so each violation is collected here and
+/// rendered exactly like one the walk did report.
+fn published_violations<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    refused_by_the_published_expression::<O>(protocol, req)
+        .into_iter()
+        .chain(refused_by_the_published_maximum(O::NAME, req))
+        .chain(published_constraints::refused_by_the_published_expression::<O>(protocol, req))
+        .collect()
+}
+
+/// The response this endpoint refuses `req` with BEFORE the operation runs, and whether the
+/// walk collected a violation this service does not refuse on — which the framework's own
+/// sequence would refuse, so the operation serves such a request itself.
+///
+/// Non-generic for the reason [`refusing_and_served`] is: every reading made at the
+/// operation's own input type arrives through `seams`, and what is done with them is the same
+/// code whichever operation was asked.
+fn refusal_before_the_handler(
+    svc: &dyn Service,
+    req: &RtRequest,
+    seams: &SubmittedValueSeams,
+) -> (Option<RtResponse>, bool) {
+    // The protocol is read, used and dropped inside this body, which holds no await: `&dyn
+    // ErasedServiceDefinition` is not `Sync`, so a caller holding it across one would make
+    // its future non-`Send`.
+    let protocol = svc.definition().protocol();
+    let collected = (seams.collected)(protocol, req);
+    let published = (seams.published)(protocol, req);
+    let (served, refusing, refusing_violations) =
+        refusing_and_served(seams.operation, collected, published);
+    // The one sentence of the three below that is read from the REQUEST at its own input
+    // type, so it is taken here and handed to the wording.
+    let attribute_ceiling = (seams.attribute_ceiling)(protocol, req, &refusing_violations);
+    // The `@length` of a map's KEY is read in front of the operation too, so a key outside
+    // its shape's bounds is reported before the operation judges anything about the resource
+    // the request names. It is the WHOLE refusal, so it is stated only for a request the walk
+    // refused for nothing else — a request that also broke a reported member's rule keeps
+    // that report, rather than trading a clause about the member for one about the key.
+    let prose = stated_prose(
+        seams.operation,
+        &refusing,
+        &refusing_violations,
+        attribute_ceiling,
+    )
+    .or_else(|| {
+        refusing_violations
+            .is_empty()
+            .then(|| map_key_bounds::stated_refusal(seams.input_schema, req))
+            .flatten()
+            .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
+    });
+    let refused = stated_violations(seams.operation, seams.input_schema, req, refusing);
+    // A constraint one of a COLLECTION's elements or values broke is stated at that
+    // collection, with the whole set the element or value shape declares — which needs the
+    // request the collection was carried in, so it is read here rather than in the refusal
+    // seam.
+    let grouped = (seams.grouped)(protocol, req, &refused);
+    (refusal_answer(svc, req, prose, refused, &grouped), served)
+}
+
 impl<O> ErasedOperation for WithSubmittedValues<O>
 where
     O: Operation + ErasedOperation,
@@ -2073,71 +2235,12 @@ where
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            // The protocol is read, used and dropped inside this one statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
-            // await below would make this future non-`Send`.
-            let collected = refusing_violations_with_declared_echoes_quoting_up_to::<O>(
-                svc.definition().protocol(),
-                req,
-                MAX_ECHO_POSITIONS,
-                MAX_QUOTED_VALUE,
-            );
-            // The other half of the published-expression rule: a value this model's own
-            // `@pattern` admitted and the expression this API publishes for that member
-            // refuses ([`refused_by_the_published_expression`], and
-            // [`published_constraints::refused_by_the_published_expression`] for the members
-            // one OPERATION publishes its own grammar for). The walk reports nothing about
-            // such a value, so the violation is added below and rendered exactly like one it
-            // did report.
-            let published: Vec<Violation> =
-                refused_by_the_published_expression::<O>(svc.definition().protocol(), req)
-                    .into_iter()
-                    .chain(refused_by_the_published_maximum::<O>(
-                        svc.definition().protocol(),
-                        req,
-                    ))
-                    .chain(published_constraints::refused_by_the_published_expression::<O>(
-                        svc.definition().protocol(),
-                        req,
-                    ))
-                    .collect();
-            let (served, refusing, refusing_violations) =
-                refusing_and_served(O::NAME, collected, published);
-            // The one sentence of the three below that is read from the REQUEST at its own
-            // input type, so it is taken here and handed to the wording.
-            let attribute_ceiling = attribute_value_ceiling_sentence::<O>(
-                svc.definition().protocol(),
-                req,
-                &refusing_violations,
-            );
-            // The `@length` of a map's KEY, which no walk ahead of an operation reports
-            // ([`map_key_bounds`]): read from the request here, in front of the operation,
-            // so a key outside its shape's bounds is reported before the operation judges
-            // anything about the resource the request names. It is the WHOLE refusal, so it
-            // is stated only for a request the walk refused for nothing else — a request
-            // that also broke a reported member's rule keeps that report, rather than
-            // trading a clause about the member for one about the key.
-            let prose = stated_prose(
-                O::NAME,
-                &refusing,
-                &refusing_violations,
-                attribute_ceiling,
-            )
-            .or_else(|| {
-                refusing_violations
-                    .is_empty()
-                    .then(|| map_key_bounds::stated_refusal::<O>(req))
-                    .flatten()
-                    .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
-            });
-            let refused = stated_violations(O::NAME, O::INPUT_SCHEMA, req, refusing);
-            // A constraint one of a COLLECTION's elements or values broke is stated at that
-            // collection, with the whole set the element or value shape declares
-            // ([`collection_constraints`]) — which needs the request the collection was
-            // carried in, so it is read here rather than in the refusal seam.
-            let grouped =
-                collection_constraints::stated_clauses::<O>(svc.definition().protocol(), req, &refused);
-            if let Some(response) = refusal_answer(svc, req, prose, refused, &grouped) {
+            // Everything this endpoint refuses ahead of the operation is ONE non-generic
+            // body, reached through the readings only the operation's own input type can make
+            // ([`SubmittedValueSeams`]).
+            let (refusal, served) =
+                refusal_before_the_handler(svc, req, &SubmittedValueSeams::of::<O>());
+            if let Some(response) = refusal {
                 return response;
             }
             // Nothing left to refuse. A request carrying a violation this service serves
@@ -2251,8 +2354,23 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // no state ([`cors_preflight`]). A preflight whose routing key DOES name a
             // service is claimed by the clause above when that service is this one,
             // and is left to that service when it is another.
+            //
+            // Except at an address this emulator PUBLISHED for another service's resource
+            // data plane: a preflight names no service, and nobody can read one off a
+            // `host:port`, so the register that service recorded the address in is what says
+            // whose request it is
+            // (`service_common::published_data_planes::answered_by_another_service`). The
+            // plane at such an address answers the preflight of its OWN resource — an HTTP
+            // api's own endpoint answers one from the api's `CorsConfiguration` — and a
+            // second claimant on it leaves the front door answering a routing failure in
+            // place of that answer.
             || (cors_preflight::asks_a_cors_question(parts)
-                && smithy_server_runtime::resolve_route_key(parts).is_none())
+                && smithy_server_runtime::resolve_route_key(parts).is_none()
+                && !::service_common::published_data_planes::answered_by_another_service(
+                    &*self.engine,
+                    parts,
+                    self.entry.identity().signing_name(),
+                ))
             // The OAuth2 endpoints of a pool's hosted authorization server — its token,
             // user-info and revocation endpoints — are called by whatever client holds a
             // token or a credential of an app client of that pool: anonymously as far as

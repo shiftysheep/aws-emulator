@@ -46,9 +46,12 @@ pub mod admin_update_auth_event_feedback_types;
 pub mod admin_update_device_status_types;
 pub mod admin_update_user_attributes_types;
 pub mod admin_user_global_sign_out_types;
+pub mod associate_managed_login_branding_types;
 pub mod associate_software_token_types;
+pub mod associate_terms_types;
 pub mod cancel_point_in_time_recovery_types;
 pub mod change_password_types;
+pub mod client_auth_flow_wire;
 pub mod complete_web_authn_registration_types;
 pub mod confirm_device_types;
 pub mod confirm_forgot_password_types;
@@ -91,6 +94,8 @@ pub mod describe_user_import_job_types;
 pub mod describe_user_pool_client_types;
 pub mod describe_user_pool_domain_types;
 pub mod describe_user_pool_types;
+pub mod disassociate_managed_login_branding_types;
+pub mod disassociate_terms_types;
 pub mod forget_device_types;
 pub mod forgot_password_types;
 pub mod get_client_token_types;
@@ -113,14 +118,18 @@ pub mod get_user_types;
 pub mod global_sign_out_types;
 pub mod initiate_auth_types;
 pub mod initiate_point_in_time_recovery_types;
+pub mod limit_wire;
 pub mod list_cimd_policies_types;
 pub mod list_client_metadata_ur_ls_types;
 pub mod list_devices_types;
 pub mod list_groups_types;
 pub mod list_identity_providers_types;
+pub mod list_managed_login_branding_associations_types;
+pub mod list_managed_login_brandings_types;
 pub mod list_point_in_time_recoveries_types;
 pub mod list_resource_servers_types;
 pub mod list_tags_for_resource_types;
+pub mod list_terms_associations_types;
 pub mod list_terms_types;
 pub mod list_user_import_jobs_types;
 pub mod list_user_pool_client_secrets_types;
@@ -131,6 +140,8 @@ pub mod list_user_sessions_types;
 pub mod list_users_in_group_types;
 pub mod list_users_types;
 pub mod list_web_authn_credentials_types;
+pub mod local_additions;
+pub mod oauth_grant_wire;
 pub mod resend_confirmation_code_types;
 pub mod respond_to_auth_challenge_types;
 pub mod revoke_token_types;
@@ -150,6 +161,7 @@ pub mod start_user_import_job_types;
 pub mod start_web_authn_registration_types;
 pub mod stop_user_import_job_types;
 pub mod tag_resource_types;
+pub mod ui_customization_wire;
 pub mod untag_resource_types;
 pub mod update_auth_event_feedback_types;
 pub mod update_cimd_policy_types;
@@ -166,35 +178,9 @@ pub mod update_user_pool_client_types;
 pub mod update_user_pool_domain_types;
 pub mod update_user_pool_replica_types;
 pub mod update_user_pool_types;
+pub mod user_import_job_wire;
 pub mod verify_software_token_types;
 pub mod verify_user_attribute_types;
-
-/// `UICustomizationType`, which AWS answers with a member the model snapshot does
-/// not declare, so it is declared from this crate's overlay model rather than
-/// rendered from the snapshot beside the other shapes several operations reach
-/// (`smithy-model/LOCAL-ADDITIONS.md`). Not `@generated`: a model update neither
-/// overwrites nor deletes it.
-pub mod ui_customization_wire;
-/// The authentication flows an app client may be configured with, whose value set
-/// on the wire is wider than the snapshot declares, for the same reason and from
-/// the same overlay model. Not `@generated` either.
-pub mod client_auth_flow_wire;
-/// The OAuth grant types an app client may be configured for, whose value set on
-/// the wire is wider than the snapshot declares, for the same reason and from the
-/// same overlay model. Not `@generated` either.
-pub mod oauth_grant_wire;
-/// `UserImportJobType`, which AWS answers with a member the model snapshot does
-/// not declare either, so it is declared from the same overlay model rather than
-/// beside the other shapes several operations reach. Not `@generated`.
-pub mod user_import_job_wire;
-/// One name for the whole set of declarations the modules above generate from
-/// that overlay model.
-pub mod local_additions;
-/// The account-level limit the two limit operations answer with, declared from the
-/// model snapshot in its own module — beside the wire concerns of those two
-/// operations — rather than among the shapes several operations reach. Not
-/// `@generated`: a model update neither overwrites nor deletes it.
-pub mod limit_wire;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_custom_attributes_types::*;
@@ -261,11 +247,17 @@ pub use admin_update_user_attributes_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use admin_user_global_sign_out_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_managed_login_branding_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_software_token_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_terms_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use cancel_point_in_time_recovery_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use change_password_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use client_auth_flow_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use complete_web_authn_registration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -351,6 +343,10 @@ pub use describe_user_pool_domain_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_user_pool_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_managed_login_branding_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_terms_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use forget_device_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use forgot_password_types::*;
@@ -395,6 +391,8 @@ pub use initiate_auth_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use initiate_point_in_time_recovery_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use limit_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_cimd_policies_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_client_metadata_ur_ls_types::*;
@@ -405,11 +403,17 @@ pub use list_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_identity_providers_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_managed_login_branding_associations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_managed_login_brandings_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_point_in_time_recoveries_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_resource_servers_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_terms_associations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_terms_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -430,6 +434,8 @@ pub use list_users_in_group_types::*;
 pub use list_users_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_web_authn_credentials_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use oauth_grant_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use resend_confirmation_code_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -469,15 +475,7 @@ pub use stop_user_import_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use client_auth_flow_wire::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use limit_wire::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use oauth_grant_wire::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use ui_customization_wire::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use user_import_job_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use untag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -510,6 +508,8 @@ pub use update_user_pool_domain_types::*;
 pub use update_user_pool_replica_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_user_pool_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use user_import_job_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use verify_software_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

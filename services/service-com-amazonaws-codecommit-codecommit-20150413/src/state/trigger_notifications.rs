@@ -40,7 +40,10 @@
 //! (`eventTriggerName`), the configuration it belongs to (`eventTriggerConfigId`), the
 //! identity the call was made by (`userIdentityARN`), the trigger's own `customData`
 //! when it carries any, and the reference the record is about with the commit that
-//! reference points at (`codecommit.references`). Every value is read off the STORED
+//! reference points at (`codecommit.references`) — the commit a REMOVED reference held,
+//! with the class of the write marked on the reference itself
+//! ([`reference_class_member`]), so a consumer routing on the event type reads one
+//! record and knows which class it reports. Every value is read off the STORED
 //! repository, so a consumer of the record and a later `GetBranch`/`GetCommit` of the
 //! same repository report one fact — except for the repository that holds no commit at
 //! all, which has no real data to send and is sent the generated sample the operation's
@@ -209,6 +212,10 @@ fn test_notification(
             event_name: TRIGGER_TEST_EVENT_NAME,
             reference: &reference,
             commit_id: &commit_id,
+            // A test moves no reference at all — it sends the data the repository
+            // already holds — so its record reports neither a reference that came into
+            // existence nor one that went out of it.
+            reference_event: None,
             caller_arn: Some(caller_arn),
         },
         at,
@@ -233,6 +240,16 @@ pub struct RecordedChange<'a> {
     pub reference: &'a str,
     /// The commit that reference points at.
     pub commit_id: &'a str,
+    /// WHICH CLASS of reference write the record is about, for a record about a write
+    /// that really happened, and `None` for one that reports no write of a reference
+    /// (the probe a test of a trigger sends).
+    ///
+    /// A record carries the reference update the write made, exactly as git states one:
+    /// a reference the repository did not hold before has no object name it moved FROM,
+    /// and one it no longer holds has none it moved TO, so those two classes are marked
+    /// on the reference the record names ([`record`]) and the class that moved a
+    /// reference between two commits is marked by neither.
+    pub reference_event: Option<reference_changes::ReferenceEvent>,
     /// The identity whose call produced the record (`userIdentityARN`), for a transport
     /// that carries one: the git transport authenticates with git credentials rather
     /// than a caller's own, so a push names none and the member is left out rather than
@@ -319,6 +336,31 @@ pub fn sample_commit_id(repository: &Repository, branch: &str) -> String {
     ))
 }
 
+/// The member marking the reference a write brought into existence.
+pub const REFERENCE_CREATED_MEMBER: &str = "created";
+
+/// The member marking the reference a write took out of existence.
+pub const REFERENCE_DELETED_MEMBER: &str = "deleted";
+
+/// The member a record marks one class of reference write with on the reference it
+/// names, or `None` for the class that is a move between two commits.
+///
+/// A trigger record states the reference update the write made the way git states one:
+/// a reference that came into existence (`createReference`) is marked `created`, one
+/// that went out of existence (`deleteReference`) is marked `deleted`, and a reference
+/// that moved from one commit to another (`updateReference`) is marked by neither — it
+/// is the plain case, where both the old and the new object name are real commits. The
+/// three classes are exactly the reference events `RepositoryTriggerEventEnum` declares
+/// (`smithy_query(query="shape",shape="RepositoryTriggerEventEnum")`), which is the
+/// documented reason a consumer routes on them at all.
+fn reference_class_member(event: reference_changes::ReferenceEvent) -> Option<&'static str> {
+    match event {
+        reference_changes::ReferenceEvent::Created => Some(REFERENCE_CREATED_MEMBER),
+        reference_changes::ReferenceEvent::Deleted => Some(REFERENCE_DELETED_MEMBER),
+        reference_changes::ReferenceEvent::Updated => None,
+    }
+}
+
 /// The record one trigger's destination receives.
 fn record(
     repository: &Repository,
@@ -335,6 +377,14 @@ fn record(
         "ref".to_string(),
         ::serde_json::Value::String(change.reference.to_string()),
     );
+    // The two classes of reference write that are not a move between two commits are
+    // STATED on the reference, which is how a consumer routing on the event type reads
+    // one record: a reference the repository did not hold is reported as created, and one
+    // it no longer holds as deleted, at the commit that reference held; a reference that
+    // moved from one commit to another is marked by neither.
+    if let Some(member) = change.reference_event.and_then(reference_class_member) {
+        changed.insert(member.to_string(), ::serde_json::Value::Bool(true));
+    }
     let mut entry = ::serde_json::Map::new();
     let mut put = |member: &str, value: &str| {
         entry.insert(

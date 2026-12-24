@@ -3,18 +3,23 @@
 //! End-to-end HTTP tests for `UpdateAssetOwner`: the transfer of an asset's ownership to
 //! another project of the same domain.
 //!
-//! The rule under test, asserted over a TABLE of inputs rather than one request: a
-//! transfer is recorded `IN_PROGRESS` against the asset and lands asynchronously, and
-//! when it lands the ownership MOVES — the asset is owned by the target project, and the
+//! The rule under test, asserted over a TABLE of inputs rather than one request: only an
+//! asset BACKED BY a Glue table can have its ownership transferred at all, and only to or
+//! from the domain's ADMINISTRATION project, and for such a transfer it is recorded
+//! `IN_PROGRESS` against the asset and lands asynchronously, and when it lands the
+//! ownership MOVES — the asset is owned by the target project, and the
 //! catalog record of that asset (its listing, and so every subscription resolved through
 //! that listing) reports the project that now owns it. While a transfer is in progress the
 //! asset admits no second transfer and no change to itself or to its listing, and a
-//! replay of the request that started it answers with that same transfer.
+//! replay of the request that started it answers with that same transfer. A transfer the
+//! service refuses — including one asked of an asset of any other type, and any asked in a
+//! domain that holds no administration project — records nothing at all, so the asset stays
+//! readable, changeable and deletable exactly as it was.
 //!
-//! The rows differ along what the rule generalises over: whether the asset is published
-//! into the catalog and whether anything is subscribed to it (the records a landing
-//! transfer has to move), which change a running transfer refuses, and which refusal each
-//! unservable pair of projects earns.
+//! The rows differ along what the rule generalises over: the asset's type, which pair of
+//! projects the transfer names, whether the asset is published into the catalog and whether
+//! anything is subscribed to it (the records a landing transfer has to move), which change a
+//! running transfer refuses, and which refusal each unservable pair of projects earns.
 //!
 //! Every assertion is made on the HTTP answer only. ONE fixture seam reaches into a store
 //! — the DataZone user a project belongs to, because a project is attributed to the user
@@ -48,16 +53,68 @@ const ANOTHER_USER: &str = "b7c8d9e0-1a2b-4c3d-8e4f-5a6b7c8d9e0f";
 /// to once a case has handed it to another user.
 const CALLER: &str = service_com_amazonaws_datazone_datazone::state::CALLER_USER_PROFILE_ID;
 
-/// Create an asset owned by `owner`, answering the whole response so a case can read its
-/// id and revision back off it.
+/// The asset type an asset backed by a table of the AWS Glue Data Catalog is created
+/// against: the one type whose assets can have their ownership transferred, read from the
+/// service's own catalog of published types.
+const GLUE_TABLE_ASSET_TYPE: &str =
+    service_com_amazonaws_datazone_datazone::state::GLUE_TABLE_ASSET_TYPE_NAME;
+
+/// The `ValidationException` message a transfer of an asset that is not backed by a Glue
+/// table is refused with: entirely fixed text for that error class, recorded from the
+/// service, named here as the WIRE text rather than read from the crate so a change to
+/// either side fails here.
+const NOT_A_GLUE_TABLE_ASSET: &str = "Ownership transfer is only supported for Glue table assets.";
+
+/// The `projectCategory` that designates a project as its domain's administration project
+/// (smithy_query query="doc" shape="CreateProjectInput" member="projectCategory").
+const ADMIN_CATEGORY: &str = "ADMIN";
+
+/// The `ValidationException` message a transfer asked for in a domain that holds no
+/// administration project is refused with: entirely fixed text for that error class,
+/// recorded from the service, named here as the WIRE text.
+const NO_ADMINISTRATION_PROJECT: &str =
+    "Ownership transfer is not supported in this domain because it has no administration project.";
+
+/// Create the domain's ADMINISTRATION project — the project every ownership transfer has at
+/// one end — answering the `ProjectId` it was minted under.
+async fn administration_project(dz: &Emulator, domain: &str, name: &str) -> String {
+    let created = dz
+        .call(
+            "POST",
+            &format!("/v2/domains/{domain}/projects"),
+            Some(json!({ "name": name, "projectCategory": ADMIN_CATEGORY })),
+        )
+        .await;
+    assert_eq!(
+        created.status, 201,
+        "creating the administration project {name:?}: expected 201, got {} {:?}",
+        created.status, created.body
+    );
+    created.s("id")
+}
+
+/// Create a TRANSFERABLE asset owned by `owner` — one backed by a Glue table, the only
+/// kind whose ownership this operation moves — answering the whole response so a case can
+/// read its id and revision back off it.
 async fn asset(dz: &Emulator, domain: &str, owner: &str, name: &str) -> Value {
+    asset_of_type(dz, domain, owner, name, GLUE_TABLE_ASSET_TYPE).await
+}
+
+/// Create an asset of `type_identifier` owned by `owner`, answering the whole response.
+async fn asset_of_type(
+    dz: &Emulator,
+    domain: &str,
+    owner: &str,
+    name: &str,
+    type_identifier: &str,
+) -> Value {
     let created = dz
         .call(
             "POST",
             &format!("/v2/domains/{domain}/assets"),
             Some(json!({
                 "name": name,
-                "typeIdentifier": "amazon.datazone.RelationalTable",
+                "typeIdentifier": type_identifier,
                 "owningProjectIdentifier": owner,
                 "formsInput": [{
                     "formName": "OwnershipForm",
@@ -68,7 +125,7 @@ async fn asset(dz: &Emulator, domain: &str, owner: &str, name: &str) -> Value {
         .await;
     assert_eq!(
         created.status, 201,
-        "creating the asset {name:?}: expected 201, got {} {:?}",
+        "creating the asset {name:?} of type {type_identifier:?}: expected 201, got {} {:?}",
         created.status, created.body
     );
     created.body
@@ -203,7 +260,7 @@ async fn a_landed_transfer_moves_the_asset_its_listing_and_what_is_subscribed_to
     let domain = dz.available_domain("asset-transfer-domain").await;
     let source = dz.project(&domain, "transfer source").await;
     let target_name = "transfer target";
-    let target = dz.project(&domain, target_name).await;
+    let target = administration_project(&dz, &domain, target_name).await;
     let subscriber = dz.project(&domain, "transfer subscriber").await;
 
     for case in move_cases() {
@@ -448,7 +505,7 @@ async fn a_running_transfer_refuses_every_change_to_the_asset_and_its_listing() 
     let dz = Emulator::new();
     let domain = dz.available_domain("asset-transfer-conflict-domain").await;
     let source = dz.project(&domain, "conflict source").await;
-    let target = dz.project(&domain, "conflict target").await;
+    let target = administration_project(&dz, &domain, "conflict target").await;
 
     for case in refused_changes() {
         // A fresh asset per row, so each refusal is asked of a transfer this row just
@@ -585,7 +642,7 @@ async fn a_transfer_the_service_cannot_serve_is_refused_and_records_nothing() {
     let (dz, engine) = Emulator::with_engine();
     let domain = dz.available_domain("asset-transfer-refusal-domain").await;
     let source = dz.project(&domain, "refusal source").await;
-    let target = dz.project(&domain, "refusal target").await;
+    let target = administration_project(&dz, &domain, "refusal target").await;
 
     for case in refused_transfers() {
         let created = asset(&dz, &domain, &source, &format!("refused: {}", case.label)).await;
@@ -662,7 +719,7 @@ async fn a_client_token_replays_the_transfer_it_started_while_that_transfer_runs
     let dz = Emulator::new();
     let domain = dz.available_domain("asset-transfer-token-domain").await;
     let source = dz.project(&domain, "token source").await;
-    let target = dz.project(&domain, "token target").await;
+    let target = administration_project(&dz, &domain, "token target").await;
 
     // 126 of the 128 characters a `ClientToken` admits, from the printable-ASCII class
     // its pattern names (len 1..128, pattern ^[\x21-\x7E]+$, smithy_query
@@ -728,7 +785,7 @@ async fn a_transfer_whose_target_is_gone_when_it_lands_fails_and_the_source_keep
     let dz = Emulator::new();
     let domain = dz.available_domain("asset-transfer-failure-domain").await;
     let source = dz.project(&domain, "failing source").await;
-    let target = dz.project(&domain, "failing target").await;
+    let target = administration_project(&dz, &domain, "failing target").await;
     let created = asset(&dz, &domain, &source, "asset whose transfer fails").await;
     let asset_id = created
         .get("id")
@@ -781,4 +838,361 @@ async fn a_transfer_whose_target_is_gone_when_it_lands_fails_and_the_source_keep
         "a failed transfer leaves the asset changeable, got {} {:?}",
         revised.status, revised.body
     );
+}
+
+/// The asset type a caller creates in the domain, so one row asks the transfer of an asset
+/// of a type nothing but this test defines.
+const CALLER_DEFINED_ASSET_TYPE: &str = "OrdersTransferType";
+
+/// One asset whose type does NOT back it with a Glue table: the `typeIdentifier` it is
+/// created with, and whether that type is one a `CreateAssetType` in the domain has to mint
+/// first.
+struct UntransferableCase {
+    label: &'static str,
+    type_identifier: &'static str,
+    /// Whether the domain has to hold a type of that name before an asset can be created
+    /// against it (a type the SERVICE defines is already registered in every domain, and an
+    /// asset may be created against a service-namespace name no domain stores).
+    create_the_type: bool,
+}
+
+fn untransferable_cases() -> Vec<UntransferableCase> {
+    vec![
+        UntransferableCase {
+            // The other asset type the SERVICE publishes (`crate::state::MANAGED_ASSET_TYPES`),
+            // registered in every domain and backed by object storage rather than a table.
+            label: "the other asset type the service publishes",
+            type_identifier: "amazon.datazone.S3ObjectCollectionAssetType",
+            create_the_type: false,
+        },
+        UntransferableCase {
+            label: "a service-namespace type the published catalog does not hold",
+            type_identifier: "amazon.datazone.RelationalTable",
+            create_the_type: false,
+        },
+        UntransferableCase {
+            label: "a type the caller created in this domain",
+            type_identifier: CALLER_DEFINED_ASSET_TYPE,
+            create_the_type: true,
+        },
+        UntransferableCase {
+            // A type is addressed by its WHOLE name, so a caller's type whose name merely
+            // ends in the Glue table type's is another type.
+            label: "a caller's type whose name merely ends in the Glue table type's",
+            type_identifier: "sales.catalog.GlueTableAssetType",
+            create_the_type: false,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn only_an_asset_backed_by_a_glue_table_can_have_its_ownership_transferred() {
+    let dz = Emulator::new();
+    let domain = dz.available_domain("asset-transfer-type-domain").await;
+    let source = dz.project(&domain, "type source").await;
+    let target = administration_project(&dz, &domain, "type target").await;
+
+    // The one type a row of the table needs the domain to hold, minted the way a caller
+    // mints one.
+    for case in untransferable_cases().iter().filter(|c| c.create_the_type) {
+        let created_type = dz
+            .call(
+                "POST",
+                &format!("/v2/domains/{domain}/asset-types"),
+                Some(json!({
+                    "name": case.type_identifier,
+                    "owningProjectIdentifier": source,
+                    "formsInput": {},
+                })),
+            )
+            .await;
+        assert_eq!(
+            created_type.status, 201,
+            "case {:?}: creating the asset type expected 201, got {} {:?}",
+            case.label, created_type.status, created_type.body
+        );
+    }
+
+    for case in untransferable_cases() {
+        let created = asset_of_type(
+            &dz,
+            &domain,
+            &source,
+            &format!("untransferable: {}", case.label),
+            case.type_identifier,
+        )
+        .await;
+        let asset_id = created
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+
+        let refused = transfer(&dz, &domain, &asset_id, &target, None).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {:?}: expected 400 for an asset that is not backed by a Glue table, got \
+             {} {:?}",
+            case.label, refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error_code, "ValidationException",
+            "case {:?}: expected a ValidationException, got {:?} {:?}",
+            case.label, refused.error_code, refused.body
+        );
+        assert_eq!(
+            refused.s("message"),
+            NOT_A_GLUE_TABLE_ASSET,
+            "case {:?}: the refusal carries the fixed message for the error class, got {:?}",
+            case.label,
+            refused.body
+        );
+
+        // The refusal wrote NOTHING: the asset is still owned by the project that owned
+        // it, still at the revision it was created with, and reports no transfer at all.
+        let read = dz
+            .call("GET", &format!("/v2/domains/{domain}/assets/{asset_id}"), None)
+            .await;
+        assert_eq!(
+            read.body.get("owningProjectId"),
+            Some(&json!(source)),
+            "case {:?}: a refused transfer leaves the owner alone, got {:?}",
+            case.label,
+            read.body
+        );
+        assert_eq!(
+            read.body.get("revision"),
+            Some(&json!("1")),
+            "case {:?}: a refused transfer records no revision, got {:?}",
+            case.label,
+            read.body
+        );
+        assert_eq!(
+            read.body.get("ownershipTransfer"),
+            None,
+            "case {:?}: a refused transfer records no transfer, got {:?}",
+            case.label,
+            read.body
+        );
+
+        // And so the asset is still deletable: nothing the refused transfer left behind
+        // blocks the teardown a client's cleanup path runs.
+        let deleted = dz
+            .call("DELETE", &format!("/v2/domains/{domain}/assets/{asset_id}"), None)
+            .await;
+        assert_eq!(
+            deleted.status, 204,
+            "case {:?}: expected 204 deleting the asset, got {} {:?}",
+            case.label, deleted.status, deleted.body
+        );
+        let gone = dz
+            .call("GET", &format!("/v2/domains/{domain}/assets/{asset_id}"), None)
+            .await;
+        assert_eq!(
+            gone.status, 404,
+            "case {:?}: the deleted asset must not be readable, got {} {:?}",
+            case.label, gone.status, gone.body
+        );
+    }
+
+    // Nothing is of the caller's type any more, so the type itself is deletable too: the
+    // teardown AWS completes completes here.
+    let deleted_type = dz
+        .call(
+            "DELETE",
+            &format!("/v2/domains/{domain}/asset-types/{CALLER_DEFINED_ASSET_TYPE}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        deleted_type.status, 204,
+        "expected 204 deleting the asset type nothing is of, got {} {:?}",
+        deleted_type.status, deleted_type.body
+    );
+
+    // The CONTROL row of the same table: an asset of the Glue table type, in this same
+    // domain and between these same projects, is served — so the refusals above are the
+    // asset's type and nothing else.
+    let backed = asset(&dz, &domain, &source, "a Glue table asset").await;
+    let backed_id = backed
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let started = transfer(&dz, &domain, &backed_id, &target, None).await;
+    assert_eq!(
+        started.status, 202,
+        "a Glue table asset: UpdateAssetOwner expected 202, got {} {:?}",
+        started.status, started.body
+    );
+    assert_eq!(
+        at(&started.body, &["ownershipTransfer", "status"]),
+        json!(OWNERSHIP_TRANSFER_STATUS_IN_PROGRESS),
+        "a Glue table asset: a transfer is in progress when the call answers, got {:?}",
+        started.body
+    );
+}
+
+/// Which project owns the asset and which the transfer names, in a domain that HOLDS an
+/// administration project: the rule is that one of the two is that project.
+struct PairCase {
+    label: &'static str,
+    /// Whether the asset is owned by the administration project.
+    owned_by_administration: bool,
+    /// Whether the transfer names the administration project as its target.
+    target_is_administration: bool,
+    /// The status the pair earns: served, or refused.
+    status: u16,
+}
+
+fn pair_cases() -> Vec<PairCase> {
+    vec![
+        PairCase {
+            label: "an ordinary project's asset transferred INTO the administration project",
+            owned_by_administration: false,
+            target_is_administration: true,
+            status: 202,
+        },
+        PairCase {
+            label: "the administration project's asset transferred OUT to an ordinary project",
+            owned_by_administration: true,
+            target_is_administration: false,
+            status: 202,
+        },
+        PairCase {
+            label: "two ordinary projects, neither of them the administration project",
+            owned_by_administration: false,
+            target_is_administration: false,
+            status: 400,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_transfer_needs_the_domains_administration_project_at_one_end() {
+    let dz = Emulator::new();
+
+    // A domain in which no project was ever designated the administration project
+    // supports no transfer at all, whichever pair of projects a request names.
+    let bare = dz.available_domain("asset-transfer-no-admin-domain").await;
+    let holder = dz.project(&bare, "no-admin holder").await;
+    let other = dz.project(&bare, "no-admin other").await;
+    let created = asset(&dz, &bare, &holder, "asset in a domain with no admin project").await;
+    let asset_id = created
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let refused = transfer(&dz, &bare, &asset_id, &other, None).await;
+    assert_eq!(
+        (refused.status, refused.error_code.as_str()),
+        (400, "ValidationException"),
+        "a domain with no administration project: expected 400 ValidationException, got {} {:?}",
+        refused.status,
+        refused.body
+    );
+    assert_eq!(
+        refused.s("message"),
+        NO_ADMINISTRATION_PROJECT,
+        "a domain with no administration project: the refusal carries the fixed message for \
+         the error class, got {:?}",
+        refused.body
+    );
+    // The refusal wrote nothing, so the asset is still the holder's, still at the revision
+    // it was created with, and still deletable.
+    let read = dz
+        .call("GET", &format!("/v2/domains/{bare}/assets/{asset_id}"), None)
+        .await;
+    assert_eq!(
+        (read.body.get("owningProjectId"), read.body.get("revision")),
+        (Some(&json!(holder)), Some(&json!("1"))),
+        "a domain with no administration project: the refusal must leave the asset alone, \
+         got {:?}",
+        read.body
+    );
+    assert_eq!(
+        read.body.get("ownershipTransfer"),
+        None,
+        "a domain with no administration project: a refused transfer records none, got {:?}",
+        read.body
+    );
+    let deleted = dz
+        .call("DELETE", &format!("/v2/domains/{bare}/assets/{asset_id}"), None)
+        .await;
+    assert_eq!(
+        deleted.status, 204,
+        "a domain with no administration project: expected 204 deleting the asset, got {} {:?}",
+        deleted.status, deleted.body
+    );
+
+    // And in a domain that HOLDS one, the pair decides: the administration project is at
+    // one end or the transfer is refused.
+    let domain = dz.available_domain("asset-transfer-admin-domain").await;
+    let administration = administration_project(&dz, &domain, "the administration project").await;
+    let ordinary = dz.project(&domain, "an ordinary project").await;
+    let second = dz.project(&domain, "another ordinary project").await;
+
+    for case in pair_cases() {
+        let owner = if case.owned_by_administration {
+            &administration
+        } else {
+            &ordinary
+        };
+        let named_target = if case.target_is_administration {
+            &administration
+        } else {
+            &second
+        };
+        let created = asset(&dz, &domain, owner, &format!("pair: {}", case.label)).await;
+        let asset_id = created
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+
+        let answer = transfer(&dz, &domain, &asset_id, named_target, None).await;
+        assert_eq!(
+            answer.status, case.status,
+            "case {:?}: expected {}, got {} {:?}",
+            case.label, case.status, answer.status, answer.body
+        );
+        if case.status == 202 {
+            assert_eq!(
+                at(&answer.body, &["ownershipTransfer", "targetProjectId"]),
+                json!(named_target),
+                "case {:?}: the served transfer names the target asked for, got {:?}",
+                case.label,
+                answer.body
+            );
+            // Let the move land, so the next row stands on a settled domain.
+            await_transfer_status(&dz, &domain, &asset_id, OWNERSHIP_TRANSFER_STATUS_SUCCEEDED)
+                .await;
+            continue;
+        }
+        assert_eq!(
+            answer.error_code, "ValidationException",
+            "case {:?}: expected a ValidationException, got {:?} {:?}",
+            case.label, answer.error_code, answer.body
+        );
+        // The refusal names the target the request asked for, the administration project
+        // the transfer had to involve, and the asset addressed.
+        for named in [named_target.as_str(), administration.as_str(), asset_id.as_str()] {
+            assert!(
+                answer.s("message").contains(named),
+                "case {:?}: the refusal must name {named:?}, got {:?}",
+                case.label,
+                answer.body
+            );
+        }
+        let read = dz
+            .call("GET", &format!("/v2/domains/{domain}/assets/{asset_id}"), None)
+            .await;
+        assert_eq!(
+            read.body.get("ownershipTransfer"),
+            None,
+            "case {:?}: a refused transfer records none, got {:?}",
+            case.label,
+            read.body
+        );
+    }
 }

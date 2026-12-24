@@ -99,8 +99,8 @@ fn emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>) {
 /// scaffold rather than being refused for its form.
 fn unwritten_operation_rows() -> Vec<Row> {
     vec![(
-        "disabling an AMI",
-        "DisableImage",
+        "turning an AMI's deregistration protection off",
+        "DisableImageDeregistrationProtection",
         vec![param("ImageId", "ami-0fedcba987654321f")],
     )]
 }

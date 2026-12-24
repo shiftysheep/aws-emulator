@@ -211,6 +211,23 @@ async fn deleting_a_lineage_event_removes_it_and_reports_the_record_it_removed()
             await_processed(&dz, &domain, &id, case).await;
         }
 
+        // The INGESTION status the record carries at the instant it is deleted: one of the
+        // members the model publishes, and whichever of them this case has reached. The
+        // delete's own answer is asserted against it below, so a handler that answered with
+        // the status the removed record carried fails here whatever that status is.
+        let before = dz.call("GET", &event_path(&domain, &id), None).await;
+        assert_eq!(
+            before.status, 200,
+            "case {case:?}: the recorded event must be readable before it is deleted, got {} {:?}",
+            before.status, before.body
+        );
+        let ingestion = before.h("processing-status");
+        assert!(
+            PROCESSING_STATUS_VALUES.contains(&ingestion.as_str()),
+            "case {case:?}: a stored event's status is one of {PROCESSING_STATUS_VALUES:?}, got \
+             {ingestion:?}"
+        );
+
         let deleted = dz.call("DELETE", &event_path(&domain, &id), None).await;
         assert_eq!(
             deleted.status, 200,
@@ -233,6 +250,11 @@ async fn deleting_a_lineage_event_removes_it_and_reports_the_record_it_removed()
             !PROCESSING_STATUS_VALUES.contains(&reported.as_str()),
             "case {case:?}: the deletion's phase is none of the ingestion statuses \
              {PROCESSING_STATUS_VALUES:?}, got {reported:?}"
+        );
+        assert_ne!(
+            reported, ingestion,
+            "case {case:?}: the delete must not answer the ingestion status the removed record \
+             carried ({ingestion:?}), got {reported:?}"
         );
 
         // The identifier names no event any more: its own read is a miss, and so is a

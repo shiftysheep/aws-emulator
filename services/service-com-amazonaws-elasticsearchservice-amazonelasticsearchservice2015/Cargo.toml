@@ -45,6 +45,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 # `time` is a test-only need: the lifecycle suite awaits the provisioning span.
 tokio = { workspace = true, features = ["time"] }
+# The destination of a domain's log publishing: an ENABLED option names a log group that
+# service holds, so the shared-domain suite mounts it beside the two `es` surfaces.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 
 [lints]
 workspace = true

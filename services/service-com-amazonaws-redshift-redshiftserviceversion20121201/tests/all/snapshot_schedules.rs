@@ -31,7 +31,7 @@ use std::time::SystemTime;
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Answer, Emulator};
 use crate::modify_snapshot_schedule::modify_params;
 
 /// One row of the create table: everything a `CreateSnapshotSchedule` request
@@ -1386,8 +1386,8 @@ async fn snapshot_schedules_are_paginated_over_the_documented_window() {
         "case the walked pages: expected the creation order, got {walked:?}"
     );
 
-    // A cursor no page handed out names a position past the end of the sequence:
-    // the read is SERVED with that empty last page rather than refused.
+    // A cursor no page handed out names no position in the sequence: the read is
+    // REFUSED with the service's own invalid-marker sentence.
     for (case, cursor) in [
         ("a cursor of the wrong shape", "not-a-cursor"),
         ("an offset past the collection", "99.deadbeef"),
@@ -1396,9 +1396,9 @@ async fn snapshot_schedules_are_paginated_over_the_documented_window() {
             .call("DescribeSnapshotSchedules", &[("Marker", cursor)])
             .await;
         assert_eq!(
-            (answer.status, answer.text("Marker")),
-            (200, None),
-            "case {case}: expected the cursor {cursor:?} served with an empty last page, got {} \
+            (answer.status, answer.text("Message")),
+            (400, Some(invalid_marker_message(cursor))),
+            "case {case}: expected the cursor {cursor:?} refused as an invalid marker, got {} \
              / {:?} with body {}",
             answer.status,
             answer.error_code(),

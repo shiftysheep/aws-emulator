@@ -1575,7 +1575,17 @@ impl Interpreter<'_> {
                 "StartTime".to_string(),
                 serde_json::json!(iso(super::super::after(self.start, at))),
             );
-            execution.insert("RedriveCount".to_string(), serde_json::json!(0));
+            // The count of redrives is a member of the context object only for a run
+            // that HAS one ([`super::Context::value`]): a child workflow execution of a
+            // Distributed Map reads the same block as the walk around it, so the member
+            // is written where that block carries it and nowhere else — and it is `0`
+            // either way, this child having just been started.
+            if execution.contains_key(super::REDRIVE_COUNT_MEMBER) {
+                execution.insert(
+                    super::REDRIVE_COUNT_MEMBER.to_string(),
+                    serde_json::json!(0),
+                );
+            }
         }
         if let Some(machine) = context
             .get_mut("StateMachine")

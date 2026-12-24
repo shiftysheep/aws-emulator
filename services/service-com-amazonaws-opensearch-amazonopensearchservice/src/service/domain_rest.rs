@@ -48,10 +48,10 @@
 //!   names the domain and the whole path of the request stays the client's — answered for a
 //!   client that resolves such a name to the interface the core binds on;
 //! * HOST-STYLE, the addressing a client that resolves AWS's own hosts uses: the request's
-//!   host IS a host some domain of this store publishes — the public host AWS names its
-//!   endpoint (`crate::state::domain_endpoint`), the dual-stack host
-//!   `DomainStatus$EndpointV2` reports beside it, or one of the VPC-access hosts
-//!   `DomainStatus$Endpoints` reports — and the whole path is the request path.
+//!   host IS a host AWS names an endpoint of some domain of this store by — the public host
+//!   AWS names its endpoint (`crate::state::domain_endpoint`), the dual-stack host AWS names
+//!   the version 2 endpoint by (`crate::state::Domain::endpoint_v2_host`), or one of the
+//!   hosts AWS names the VPC-access endpoints by — and the whole path is the request path.
 //!
 //! Either way the claim is narrowed to a domain this service HOLDS, read from the one
 //! shared store, so one request keeps one claimant — this service's signing name is shared
@@ -769,18 +769,20 @@ fn publishes_authority(domain: &Domain, authority: &str) -> bool {
         .is_some_and(|published| published.eq_ignore_ascii_case(authority))
 }
 
-/// Whether `domain` publishes `host`: the NAME this emulator ANNOUNCES for its public
+/// Whether `domain` answers at `host`: the NAME this emulator ANNOUNCES for its public
 /// endpoint, beside the address the control plane publishes (`DomainStatus$Endpoint`), the
-/// host AWS names that endpoint by, the dual-stack
-/// public host beside it (`DomainStatus$EndpointV2`), one of the VPC-access hosts
+/// host AWS names that endpoint by, the dual-stack host AWS names the version 2 endpoint by
+/// (`DomainStatus$EndpointV2`), one of the hosts AWS names the VPC-access endpoints
 /// `DomainStatus$Endpoints` reports for a domain provisioned inside a VPC, or the name of the
 /// caller's OWN that domain's endpoint options enable a custom endpoint on
 /// ([`Domain::custom_endpoint_host`]).
 ///
-/// Every host the control plane publishes or announces for the domain's data plane is here,
-/// because each of them is an address a client was told to send index and search requests to:
-/// a published address this plane did not resolve would be one the service announced and
-/// then did not serve.
+/// Every host the control plane announces for the domain's data plane is here, because each
+/// of them is a name AWS gives an endpoint a client was told to send index and search
+/// requests to: the control plane publishes the ADDRESS this emulator answers the domain at
+/// ([`Domain::published_endpoint`], resolved by [`publishes_authority`]), and a name this
+/// service announces beside it and then did not serve would be one a client that resolves
+/// AWS's own hosts could not reach.
 fn publishes_host(domain: &Domain, host: &str) -> bool {
     if domain.announced_host().eq_ignore_ascii_case(host) {
         return true;
@@ -789,8 +791,8 @@ fn publishes_host(domain: &Domain, host: &str) -> bool {
         return true;
     }
     if domain
-        .public_endpoint_v2()
-        .is_some_and(|published| published == host)
+        .endpoint_v2_host()
+        .is_some_and(|announced| announced == host)
     {
         return true;
     }
@@ -804,8 +806,8 @@ fn publishes_host(domain: &Domain, host: &str) -> bool {
         return true;
     }
     domain
-        .vpc_access_endpoints()
-        .is_some_and(|endpoints| endpoints.values().any(|published| published == host))
+        .vpc_access_hosts()
+        .is_some_and(|hosts| hosts.values().any(|announced| announced == host))
 }
 
 /// The domain a prefixed addressing NAMES: its own `DomainName`, or a host it publishes.

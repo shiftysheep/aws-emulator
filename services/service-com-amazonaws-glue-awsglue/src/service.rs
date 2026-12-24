@@ -53,27 +53,26 @@
 //! Every response AWS sends names the request it answered, and an SDK surfaces that name as
 //! the call's response metadata — the value a caller correlates its own logs with the
 //! service's by. This service's protocol (`awsJson1_1`) carries it in the `x-amzn-requestid`
-//! response HEADER alone, which the shared report
-//! (`service_common::query_error_envelope::with_request_id_header`) writes, wired at the two
-//! layers every response of this service passes through:
+//! response HEADER alone, wired at the two layers every response of this service passes
+//! through:
 //!
-//! * the operation [`Service::override_operation`] hands the router — the catalog wrapper
-//!   below under [`RequestIdReportingOperation::header`], and [`RequestIdHeaderOperation`]
-//!   for every other modelled operation — which covers a success, a modelled error, a
+//! * the operation [`Service::override_operation`] hands the router — every one of them a
+//!   wrapper from [`served_request_id`], which DECIDES the id before the request is served,
+//!   because this service's refusals state it in their own words (see that module), and
+//!   reports that same id on the answer — which covers a success, a modelled error, a
 //!   refusal this file words itself and a constraint refusal raised while an operation was
 //!   being served;
 //! * [`RequestIdEnvelopeDefinition::header_only`], the definition wrapper
 //!   [`Service::definition`] hands back, which covers a response NO operation produced: a
 //!   routing failure, a transport failure detected up front, and a pre-dispatch
-//!   authentication refusal.
+//!   authentication refusal — none of which carries a sentence of this service's own, so
+//!   each is named by an id minted as it is rendered.
 //!
 //! Nothing else about a response changes: the status, the other headers and every byte of
 //! the body stay as the renderer wrote them.
 
-use service_common::query_error_envelope::{
-    RequestIdEnvelopeDefinition, RequestIdHeaderOperation, RequestIdReportedOperation,
-    RequestIdReportingOperation,
-};
+use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
+use served_request_id::{ServedOperation, ServedTableOperation};
 use service_common::validation::SubmittedEcho;
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
@@ -111,6 +110,15 @@ pub mod integration_properties;
 /// because which members carry such an expression is a property of the MODEL rather than of
 /// one operation.
 pub mod declared_patterns;
+
+/// The ONE request id each answer of this service names its request by: decided before the
+/// request is served, so a refusal whose own sentence states that id and the response
+/// reporting it cannot name two.
+///
+/// It sits in front of EVERY modelled operation (the wrappers [`Service::override_operation`]
+/// hands back), because which answer carries such a sentence is the refusal's own fact rather
+/// than any one operation's.
+pub mod served_request_id;
 
 /// This service's request-DESERIALIZATION layer: how a value whose JSON class the modelled
 /// member it is bound to cannot be read from is refused — the protocol's own
@@ -183,14 +191,14 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// than a second set of operations — the operation that serves a request is still the
     /// one the generated table built from the shared engine.
     ///
-    /// Each wrapper is composed inside [`RequestIdReportingOperation::header`], so the
-    /// refusal it words names the request it answered exactly as every other response of
-    /// this service does.
+    /// Each wrapper is composed inside [`ServedOperation::header`], so the refusal it words
+    /// names the request it answered exactly as every other response of this service does,
+    /// and names it with the id its own sentence may state.
     input_refusals: HashMap<&'static str, Box<dyn ErasedOperation>>,
     /// Serves every OTHER modelled operation exactly as the generated routing table would,
     /// and names the request its response answers. Held, not built per request:
     /// `override_operation` hands back a borrow of it.
-    request_id: RequestIdHeaderOperation,
+    request_id: ServedTableOperation,
     /// Serves a download of the presigned address this service hands out for a session's
     /// system log. Claimed through [`Service::override_operation`], which hands it the
     /// requests it claims (see [`session_system_logs`]).
@@ -207,13 +215,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// request, and composed inside the shared request-id report exactly as the wrappers
     /// above are; it is zero-sized, so this is a marker rather than a second set of
     /// operations.
-    declared_patterns: RequestIdReportingOperation<declared_patterns::DeclaredPatterns<Eng>>,
+    declared_patterns: ServedOperation<declared_patterns::DeclaredPatterns<Eng>>,
     /// Serves the operations this service answers in the REST/JSON MEDIA TYPE
     /// ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]) exactly as the generated routing table would,
     /// and reports the request id on the answer the same way [`Self::request_id`] does —
     /// with the response's media type additionally stated as that front end states it
-    /// ([`with_rest_json_media_type`]). Held for the same reason.
-    rest_json_media_type: RequestIdReportedOperation,
+    /// ([`with_stated_rest_json_media_type`]). Held for the same reason.
+    rest_json_media_type: ServedTableOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -226,11 +234,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 Arc::clone(&engine),
             )),
             input_refusals: glue_input_validation_table::<Eng>(),
-            declared_patterns: RequestIdReportingOperation::header(
-                declared_patterns::DeclaredPatterns::new(),
-            ),
-            request_id: RequestIdHeaderOperation,
-            rest_json_media_type: RequestIdReportedOperation::new(with_rest_json_media_type),
+            declared_patterns: ServedOperation::header(declared_patterns::DeclaredPatterns::new()),
+            request_id: ServedTableOperation::header(),
+            rest_json_media_type: ServedTableOperation::new(with_stated_rest_json_media_type),
             session_system_logs: session_system_logs::SessionSystemLogsRoute::new(Arc::clone(
                 &engine,
             )),
@@ -352,9 +358,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 .then_some(&self.rest_json_media_type as &dyn ErasedOperation);
         }
         // NOT a re-route: every other request is served by the operation this service's
-        // own routing table names for it, through the shared `RequestIdHeaderOperation` —
-        // the one place every other operation's response passes, so no operation can
-        // answer without naming the request it answered. A request the table does not
+        // own routing table names for it, through [`served_request_id::ServedTableOperation`]
+        // — the one place every other operation's response passes, so no operation can
+        // answer without naming the request it answered, and none can state in its words an
+        // id its response does not report. A request the table does not
         // answer declines here exactly as it would there, leaving the router's
         // routing-error path (which names the request itself, through the definition
         // wrapper) unchanged.
@@ -441,7 +448,30 @@ const REST_JSON_MEDIA_TYPE_OPERATIONS: [&str; 1] = ["SearchAssets"];
 fn with_rest_json_media_type(
     resp: aws_smithy_runtime_api::http::Response,
 ) -> aws_smithy_runtime_api::http::Response {
-    let mut resp = ::service_common::query_error_envelope::with_request_id_header(resp);
+    in_rest_json_media_type(::service_common::query_error_envelope::with_request_id_header(
+        resp,
+    ))
+}
+
+/// The same response for an answer whose request id was DECIDED before it was served
+/// ([`served_request_id`]): the decided id reported in the same header
+/// (`service_common::query_error_envelope::with_stated_request_id_header`) rather than a second
+/// one minted here, and the same media type stated.
+fn with_stated_rest_json_media_type(
+    resp: aws_smithy_runtime_api::http::Response,
+    request_id: &str,
+) -> aws_smithy_runtime_api::http::Response {
+    in_rest_json_media_type(
+        ::service_common::query_error_envelope::with_stated_request_id_header(resp, request_id),
+    )
+}
+
+/// `resp` with the media type the REST/JSON front end states, and nothing else changed: the
+/// one writer of that header, shared by the two reports above so they cannot state different
+/// media types.
+fn in_rest_json_media_type(
+    mut resp: aws_smithy_runtime_api::http::Response,
+) -> aws_smithy_runtime_api::http::Response {
     resp.headers_mut()
         .insert("content-type", REST_JSON_MEDIA_TYPE);
     resp
@@ -1875,7 +1905,7 @@ fn register_input_validation<Op: Operation>(
 ) {
     refusals.insert(
         Op::NAME,
-        Box::new(RequestIdReportingOperation::header(Wrapped(Box::new(
+        Box::new(ServedOperation::header(Wrapped(Box::new(
             GlueInputValidation::<Op>::new(),
         )))),
     );

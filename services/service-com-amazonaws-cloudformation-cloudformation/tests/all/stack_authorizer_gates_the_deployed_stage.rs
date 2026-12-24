@@ -9,7 +9,7 @@
 //! > declares, which CloudFormation creates by making that very call — so a method whose
 //! > `authorizationType` is `CUSTOM` is gated by it from the moment a deployment holding that
 //! > method is released to a stage, and EVERY call on that stage is answered with a terminal
-//! > status rather than left pending: a request carrying nothing at the authorizer's
+//! > status rather than left pending: a request carrying nothing at the authorizer's OWN declared
 //! > `identitySource` is refused `401` with `{"message":"Unauthorized"}` without the function
 //! > running, one whose returned policy explicitly denies the invoked method is refused `403`
 //! > with `{"Message":"User is not authorized to access this resource with an explicit deny in
@@ -44,8 +44,13 @@
 //!
 //! The rows differ along what the rule generalises over: the verb the gated method is attached
 //! under, the path part it sits on, the stage name the stack's own `AWS::ApiGateway::Stage`
-//! declares, the token the row's own authorizer function accepts and the content that row's
-//! integration response renders — so no row's gate can stand in for another's.
+//! declares, the request header the stack declares as that authorizer's identity source, the
+//! token the row's own authorizer function accepts and the content that row's integration
+//! response renders — so no row's gate can stand in for another's. Each row drives four classes
+//! of call on the stage, the third of which presents the ACCEPTED token at a header the stack
+//! declared NOTHING about: refused `401` like any other call carrying nothing at the declared
+//! source, which is what makes the gate's reading of that declaration observable rather than a
+//! fixed `Authorization` lookup.
 //!
 //! Each call is made under a generous deadline, so a leg that answers NOTHING fails its own
 //! case with the status it never reached instead of holding the suite open. The deadline bounds
@@ -66,9 +71,11 @@ use crate::stack_lifecycle::{
 /// The `StackStatus` a deployed template must settle on for the stage to exist at all.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
-/// The identity source every row's declared authorizer names, and the request header it is.
-const IDENTITY_SOURCE: &str = "method.request.header.Authorization";
-const IDENTITY_HEADER: &str = "Authorization";
+/// The `location` every row's declared identity source is bound to: `Authorizer$identitySource`
+/// is "the request header mapping expression for the custom header holding the authorization
+/// token … For example, `method.request.header.Auth`", so a declaration is this prefix followed
+/// by the header NAME the row chooses.
+const HEADER_SOURCE_PREFIX: &str = "method.request.header.";
 
 /// The runtime the declared authorizer function names, and the handler it is declared under:
 /// the inline source a template states is packaged under the file the handler names with that
@@ -160,6 +167,12 @@ struct Row {
     path_part: &'static str,
     /// The stage name the stack's own `AWS::ApiGateway::Stage` declares.
     stage: &'static str,
+    /// The request header the stack declares as this authorizer's identity source — the only
+    /// place a call on the guarded method can present an identity.
+    identity_header: &'static str,
+    /// A header the stack declares NOTHING about, which one call below presents the accepted
+    /// token at: an identity the gate must not read.
+    decoy_header: &'static str,
     /// The one token this row's authorizer function returns an `Allow` for.
     accepted_token: &'static str,
     /// A token it returns an explicit `Deny` for.
@@ -176,6 +189,8 @@ const ROWS: &[Row] = &[
         verb: "GET",
         path_part: "echo",
         stage: "prod",
+        identity_header: "Authorization",
+        decoy_header: "X-Gate-Token",
         accepted_token: "the-accepted-token",
         denied_token: "not-the-right-token",
         body: r#"{"message":"authorized"}"#,
@@ -186,6 +201,10 @@ const ROWS: &[Row] = &[
         verb: "POST",
         path_part: "items",
         stage: "live",
+        // A header of the row's own choosing rather than the conventional one: the gate reads
+        // what the stack declared.
+        identity_header: "X-Gate-Token",
+        decoy_header: "Authorization",
         accepted_token: "Bearer second-caller",
         denied_token: "Bearer someone-else",
         body: r#"{"items":[1,2,3],"where":"items"}"#,
@@ -241,7 +260,9 @@ fn template(row: &Row) -> String {
                     "RestApiId": { "Ref": API },
                     "Name": format!("{}-gate", row.stack),
                     "Type": "TOKEN",
-                    "IdentitySource": IDENTITY_SOURCE,
+                    "IdentitySource": format!(
+                        "{HEADER_SOURCE_PREFIX}{}", row.identity_header
+                    ),
                     // "If it equals 0, authorization caching is disabled", so every call below
                     // reaches the function with its own value and no leg is decided by
                     // another's held result.
@@ -439,14 +460,14 @@ async fn mock_integration(router: &MultiServiceRouter, case: &str, method_path: 
     .await;
 }
 
-/// One request to the api's own invoke endpoint, carrying the row's token at the identity
-/// source or nothing there at all — and no credential, as a client of a custom-authorized
-/// method sends none.
+/// One request to the api's own invoke endpoint, carrying `headers` — the row's token at the
+/// header the stack declared, the same token at one it did not, or nothing at all — and no
+/// credential, as a client of a custom-authorized method sends none.
 async fn stage_call(
     router: &MultiServiceRouter,
     api: &str,
     row: &Row,
-    token: Option<&str>,
+    headers: &[(&str, &str)],
 ) -> (u16, String) {
     let host = format!("{api}.execute-api.{REGION}.amazonaws.com");
     let mut builder = http::Request::builder()
@@ -457,8 +478,8 @@ async fn stage_call(
         ))
         .header("host", host.as_str())
         .header("content-type", "application/json");
-    if let Some(token) = token {
-        builder = builder.header(IDENTITY_HEADER, token);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
     }
     let response = router
         .dispatch(builder.body(bytes::Bytes::new()).expect("a well-formed request"))
@@ -476,9 +497,9 @@ fn compact(body: &str) -> String {
     serde_json::from_str::<Value>(body).map_or_else(|_| body.to_string(), |value| value.to_string())
 }
 
-/// The `headers` member of a simulated request presenting `token` at the identity source.
-fn presented(token: &str) -> Value {
-    json!({ IDENTITY_HEADER: token })
+/// The `headers` member of a simulated request presenting `token` at `header`.
+fn presented(header: &str, token: &str) -> Value {
+    json!({ header: token })
 }
 
 /// RULE: see the module docs — the authorizer a stack minted gates the method that names it on
@@ -557,7 +578,10 @@ async fn a_stack_minted_authorizer_gates_the_method_that_names_it_on_the_deploye
         // with the identity source presented and without it alike.
         for (which, headers) in [
             ("no headers at all", json!({})),
-            ("the accepted token", presented(row.accepted_token)),
+            (
+                "the accepted token",
+                presented(row.identity_header, row.accepted_token),
+            ),
         ] {
             let simulated = tokio::time::timeout(
                 ANSWERED_WITHIN,
@@ -596,16 +620,31 @@ async fn a_stack_minted_authorizer_gates_the_method_that_names_it_on_the_deploye
             );
         }
 
-        // The deployed stage applies the gate: each of the three values a client can present at
-        // the identity source is answered with its own terminal status and envelope.
-        for (which, token, expected) in [
-            ("no identity source", None, UNAUTHORIZED),
-            ("a denied token", Some(row.denied_token), EXPLICIT_DENY),
-            ("the accepted token", Some(row.accepted_token), (200, row.body)),
+        // The deployed stage applies the gate: each value a client can present at the identity
+        // source is answered with its own terminal status and envelope, and a token presented
+        // anywhere else is no identity at all.
+        let nothing: &[(&str, &str)] = &[];
+        for (which, headers, expected) in [
+            ("no identity source", nothing, UNAUTHORIZED),
+            (
+                "a denied token",
+                &[(row.identity_header, row.denied_token)][..],
+                EXPLICIT_DENY,
+            ),
+            (
+                "the accepted token at a header the stack did not declare",
+                &[(row.decoy_header, row.accepted_token)][..],
+                UNAUTHORIZED,
+            ),
+            (
+                "the accepted token",
+                &[(row.identity_header, row.accepted_token)][..],
+                (200, row.body),
+            ),
         ] {
             let (expected_status, expected_body) = expected;
             let (status, answered) =
-                tokio::time::timeout(ANSWERED_WITHIN, stage_call(&router, &api, row, token))
+                tokio::time::timeout(ANSWERED_WITHIN, stage_call(&router, &api, row, headers))
                     .await
                     .unwrap_or_else(|_| {
                         panic!(

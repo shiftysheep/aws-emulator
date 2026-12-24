@@ -278,3 +278,58 @@ fn the_other_selectors_and_platforms_resolve_their_own_targets() {
         );
     }
 }
+
+/// RULE: the record of the application names this account has held is BOUNDED by the
+/// account's own application quota — a name already recorded stays where it is, and a name
+/// added to a full record drops the oldest to make room — so no sequence of creates,
+/// renames and deletes can grow it without limit, and a name dropped that way is one the
+/// account has no record of again.
+///
+/// Driven over the store directly: the bound is `MAX_APPLICATIONS` names, which costs that
+/// many create calls to reach over the wire and nothing of the rule depends on the front
+/// door. What the record is READ for is driven end to end in
+/// `tests/all/batch_read_application_subject.rs`.
+#[test]
+fn the_record_of_held_application_names_is_bounded_by_the_account_quota() {
+    let mut state = ComAmazonawsCodedeployCodedeploy20141006State::default();
+
+    // A name recorded twice is one record, so repeating a name cannot grow the store.
+    for _ in 0..3 {
+        state.remember_application_name("held-once");
+    }
+    assert_eq!(
+        state.held_application_names.len(),
+        1,
+        "case \"one name recorded three times\": expected one record, got {:?}",
+        state.held_application_names
+    );
+    assert!(
+        state.has_held_application_name("held-once"),
+        "case \"one name recorded three times\": expected the name to be held"
+    );
+
+    // Past the quota the oldest record goes, and the newest stays: the store holds the
+    // quota's worth of names however many are recorded.
+    let past_the_quota = MAX_APPLICATIONS + 5;
+    for at in 0..past_the_quota {
+        state.remember_application_name(&format!("held-{at}"));
+    }
+    assert_eq!(
+        state.held_application_names.len(),
+        MAX_APPLICATIONS,
+        "case \"past the quota\": expected at most {MAX_APPLICATIONS} records, got {}",
+        state.held_application_names.len()
+    );
+    assert!(
+        !state.has_held_application_name("held-once"),
+        "case \"past the quota\": expected the oldest record to have been dropped"
+    );
+    assert!(
+        !state.has_held_application_name("held-0"),
+        "case \"past the quota\": expected the oldest of the added names to have been dropped"
+    );
+    assert!(
+        state.has_held_application_name(&format!("held-{}", past_the_quota - 1)),
+        "case \"past the quota\": expected the newest record to be held"
+    );
+}

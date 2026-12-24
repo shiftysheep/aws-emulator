@@ -545,17 +545,34 @@ async fn list_tags_for_resource_pages_in_application_order() {
         );
     }
 
-    // A token this service never issued is refused rather than silently restarting.
+    // A token this service never issued is refused rather than silently restarting: the
+    // page-token decoder's own exception, which is not one of this model's client errors
+    // (the `pagination_token_refusals` suite states that rule for every paginated list).
     for bad in ["not-a-token", "ZZZZ", "00"] {
-        refused(
+        let (status, parsed) = call(
             &router,
             "ListTagsForResource",
             json!({ "ResourceArn": &arn, "NextToken": bad }),
-            None,
-            "NextToken is not a token this service issued.",
-            bad,
         )
         .await;
+        assert_eq!(
+            status, 400,
+            "case {bad:?}: expected ListTagsForResource to answer 400, got {status} with {parsed}"
+        );
+        assert!(
+            parsed["__type"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with("ValidationException"),
+            "case {bad:?}: expected the page-token decoder's own exception, got {parsed}"
+        );
+        assert!(
+            parsed["message"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Pagination token exception in operation 'ListTagsForResource': "),
+            "case {bad:?}: wrong refusal message, got {parsed}"
+        );
     }
 }
 

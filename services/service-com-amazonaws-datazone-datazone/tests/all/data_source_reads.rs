@@ -102,7 +102,12 @@ async fn an_unknown_data_source_is_refused_as_not_found() {
     let created = crate::data_sources::create(
         &dz,
         &domain,
-        json!({ "name": "read-miss-source", "projectIdentifier": project, "type": "GLUE" }),
+        json!({
+            "name": "read-miss-source",
+            "projectIdentifier": project,
+            "type": "GLUE",
+            "environmentIdentifier": crate::data_sources::DEFAULT_ENVIRONMENT,
+        }),
     )
     .await;
     assert_eq!(
@@ -119,7 +124,12 @@ async fn an_unknown_data_source_is_refused_as_not_found() {
     let elsewhere = crate::data_sources::create(
         &dz,
         &other_domain,
-        json!({ "name": "read-miss-elsewhere", "projectIdentifier": other_project, "type": "GLUE" }),
+        json!({
+            "name": "read-miss-elsewhere",
+            "projectIdentifier": other_project,
+            "type": "GLUE",
+            "environmentIdentifier": crate::data_sources::DEFAULT_ENVIRONMENT,
+        }),
     )
     .await
     .s("id");
@@ -244,6 +254,7 @@ async fn a_created_data_source_is_read_back_as_persisted() {
             "name": name,
             "projectIdentifier": project,
             "type": source_type,
+            "environmentIdentifier": crate::data_sources::DEFAULT_ENVIRONMENT,
             "description": format!("imports {source_type}"),
             "enableSetting": "ENABLED",
             "publishOnImport": true,
@@ -316,7 +327,12 @@ async fn a_read_reports_the_status_the_clock_owes_and_the_last_run() {
     let created = crate::data_sources::create(
         &dz,
         &domain,
-        json!({ "name": "clock-source", "projectIdentifier": project, "type": "GLUE" }),
+        json!({
+            "name": "clock-source",
+            "projectIdentifier": project,
+            "type": "GLUE",
+            "environmentIdentifier": crate::data_sources::DEFAULT_ENVIRONMENT,
+        }),
     )
     .await;
     let id = created.s("id");

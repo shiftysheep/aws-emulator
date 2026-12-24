@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use crate::quota_workflow::{
     call_count, client, default_quotas_by_code, emulator, Metric, ACM_USAGE_SERVICE,
-    AGENT_REGISTRY_USAGE_SERVICE,
+    AGENT_REGISTRY_USAGE_SERVICE, TEXTRACT_USAGE_SERVICE, TRUSTED_ADVISOR_USAGE_SERVICE,
 };
 
 /// One published default-quota row, as the catalog publishes it under its code.
@@ -249,7 +249,7 @@ fn rows() -> Vec<Row> {
                 "agent-registry",
                 "L-C39ACAB3",
                 "QuarantineRegisteredWorkload requests per second",
-                10.0,
+                1.0,
             )
         },
         // The two rows whose published sentence carries a CARVE-OUT clause after the
@@ -336,10 +336,20 @@ fn rows() -> Vec<Row> {
                 5.0,
             )
         },
-        // textract — a service code whose catalog was empty: two throttle limits, each in
-        // transactions per second over the window they are measured on.
+        // textract — a service code whose catalog was empty: three throttle limits, each in
+        // transactions per second over the window they are measured on, metered by the
+        // operation's own call count and described for the plane the transactions are
+        // counted on.
         Row {
+            description: Some(
+                "The maximum number of transactions per second for the \
+                 StartDocumentTextDetection asynchronous API that you can perform in this \
+                 account in the current region. You can use Textract Service quota \
+                 calculator (https://console.aws.amazon.com/textract/home#/quotaCalculator) \
+                 to estimate the required value of this limit.",
+            ),
             period: PER_SECOND,
+            metric: Some(call_count(TEXTRACT_USAGE_SERVICE, "StartDocumentTextDetection")),
             ..row(
                 "textract",
                 "L-AE9E2453",
@@ -348,7 +358,13 @@ fn rows() -> Vec<Row> {
             )
         },
         Row {
+            description: Some(
+                "The maximum number of transactions per second for the GetLendingAnalysis \
+                 asynchronous API that you can perform in this account in the current \
+                 region.",
+            ),
             period: PER_SECOND,
+            metric: Some(call_count(TEXTRACT_USAGE_SERVICE, "GetLendingAnalysis")),
             ..row(
                 "textract",
                 "L-78993479",
@@ -356,13 +372,30 @@ fn rows() -> Vec<Row> {
                 25.0,
             )
         },
+        // The one Textract row published as a HARD limit, at the smallest limit of this
+        // table.
+        Row {
+            adjustable: false,
+            period: PER_SECOND,
+            metric: Some(call_count(TEXTRACT_USAGE_SERVICE, "CreateAdapterVersion")),
+            ..row(
+                "textract",
+                "L-F94EF855",
+                "CreateAdapterVersion throttle limit in transactions per second",
+                1.0,
+            )
+        },
         // trustedadvisor — likewise empty: the rate of its organization-recommendation
         // listing, published as a hard limit and metered by that operation's call count.
         Row {
             adjustable: false,
+            description: Some(
+                "The maximum number of ListOrganizationRecommendations API requests per \
+                 second that you can perform in this account in the current Region.",
+            ),
             period: PER_SECOND,
             metric: Some(call_count(
-                "AWS Trusted Advisor",
+                TRUSTED_ADVISOR_USAGE_SERVICE,
                 "ListOrganizationRecommendations",
             )),
             ..row(
@@ -373,22 +406,56 @@ fn rows() -> Vec<Row> {
             )
         },
         // verifiedpermissions — a rate named for the plane it is counted on, published over
-        // no window of its own.
-        row(
-            "verifiedpermissions",
-            "L-38A7DE67",
-            "DeleteIdentitySource requests per second per Region per policy store",
-            1.0,
-        ),
+        // no window of its own, and the one row of that catalog published for the ACCOUNT
+        // plane rather than for a policy store.
+        Row {
+            description: Some(
+                "The maximum number of DeleteIdentitySource requests per second per policy \
+                 store.",
+            ),
+            ..row(
+                "verifiedpermissions",
+                "L-38A7DE67",
+                "DeleteIdentitySource requests per second per Region per policy store",
+                1.0,
+            )
+        },
+        Row {
+            adjustable: false,
+            ..row(
+                "verifiedpermissions",
+                "L-3F1C6115",
+                "CreatePolicyStore requests per second per Region per account",
+                1.0,
+            )
+        },
         // voiceid — three planes of one domain, spanning the smallest and the largest limit
-        // of this table.
-        row("voiceid", "L-65FE7850", "Speakers per domain", 100_000.0),
-        row("voiceid", "L-3790424B", "Watchlists per domain", 3.0),
+        // of this table, and the requests one batch job of each kind may carry.
+        Row {
+            description: Some("The maximum number of speakers you can enroll per domain."),
+            ..row("voiceid", "L-65FE7850", "Speakers per domain", 100_000.0)
+        },
+        Row {
+            description: Some("The maximum number of watchlists you can have per domain."),
+            ..row("voiceid", "L-3790424B", "Watchlists per domain", 3.0)
+        },
+        Row {
+            description: Some(
+                "The maximum number of active speaker enrollment jobs you can have per \
+                 domain.",
+            ),
+            ..row(
+                "voiceid",
+                "L-55441DAB",
+                "Active speaker enrollment jobs per domain",
+                1.0,
+            )
+        },
         row(
             "voiceid",
-            "L-55441DAB",
-            "Active speaker enrollment jobs per domain",
-            1.0,
+            "L-9EB99B73",
+            "Speaker enrollment requests per speaker enrollment job",
+            10_000.0,
         ),
     ]
 }

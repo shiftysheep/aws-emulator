@@ -12,16 +12,17 @@
 //! The rule under test: a request whose `instanceProfileName` names no instance profile of
 //! this account is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating `The value supplied for parameter '<member>' is not valid. The
+//! `@httpError` 400) stating `Invalid parameter value for <member>: The
 //! provided instance profile does not exist. Please specify a different instance profile and
 //! try again.`, where
 //! `<member>` is the input member the value arrived in and the name the caller submitted is
 //! withheld — the same words from every operation that carries that member, with nothing of
-//! the store changed. The opening sentence is the one this service states EVERY refused
-//! parameter value in, so the requirement behind it is what tells this class from another.
+//! the store changed. The opening names the member and the requirement behind it is what tells
+//! this class from another.
 //!
 //! A value the member's own modelled `@pattern` does not admit is a value this service
-//! refuses too, in the same opening with its own requirement; the two are read side by side in
+//! refuses too, in the SENTENCE rendering this service states a requirement of the REQUEST in,
+//! with its own requirement; the two are read side by side in
 //! `tests/all/instance_profile_refusal_prefix.rs`.
 //!
 //! The rows span what the rule generalises over: which operation carried the value (the
@@ -74,7 +75,7 @@ const UPDATED_CONFIGURATION: &str = "absent-profile-update-target";
 /// The words the refusal of `member` has to state: the parameter the lookup refused, named as
 /// the API addresses it, then the requirement that value had to satisfy.
 fn expected_message(member: &str) -> String {
-    format!("The value supplied for parameter '{member}' is not valid. {REQUIREMENT}")
+    format!("Invalid parameter value for {member}: {REQUIREMENT}")
 }
 
 /// One emulator: imagebuilder and IAM on a single shared engine behind the production

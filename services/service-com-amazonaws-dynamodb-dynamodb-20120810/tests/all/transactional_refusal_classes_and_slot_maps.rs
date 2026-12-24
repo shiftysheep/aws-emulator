@@ -494,11 +494,7 @@ async fn the_unreadable_number_sentence_names_the_text_it_was_given() {
     ];
 
     for (case, text) in &texts {
-        let expected = if text.is_empty() {
-            NOT_NUMERIC.to_string()
-        } else {
-            format!("{NOT_NUMERIC}: {text}")
-        };
+        let expected = format!("{NOT_NUMERIC}: {text}");
         // The same text through three readers of a key value: the single-item read, the
         // transactional read, and the batched read.
         for (surface, operation, body) in [

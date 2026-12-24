@@ -13,13 +13,13 @@
 //! `rest_api_import_integrations`, `integration_address_refusals`, `method_integration` and
 //! `base_path_mapping`.
 //!
-//! THE RULE UNDER TEST: a `NotFoundException` names the record the CALL has to find
-//! already standing. A call addressed at a method's integration, or at one of that
-//! integration's responses, has to find the INTEGRATION, so it reports the integration
-//! whichever way none stands at the addressed verb — the document left the resource with no
-//! method at all, it declares no operation under that verb, or it declared the method with
-//! no integration extension — while the calls that write the method's integration slot
-//! themselves, and the calls whose own target IS the method, report the METHOD.
+//! THE RULE UNDER TEST: a `NotFoundException` names the FIRST LINK of the address that does
+//! not resolve. A verb the imported document left the resource no method under is reported as
+//! the METHOD — by a call addressed at that method's integration or at one of that
+//! integration's responses exactly as by the calls whose own target IS the method — because
+//! the method is the record a client has to create before an integration can be attached; a
+//! method the document DID declare, with no integration extension, stands, so its address
+//! reports the INTEGRATION.
 //!
 //! The rows span what the rule generalises over: the condition that leaves no integration
 //! standing (a resource the document left with no method at all, a verb the document does
@@ -32,21 +32,25 @@ use serde_json::json;
 
 use crate::base_path_mapping::assert_refusal;
 use crate::integration_address_refusals::calls_needing_the_integration;
-use crate::method_integration::{get_integration, get_method, put_integration};
+use crate::method_integration::{
+    get_integration, get_method, put_integration, resource_with_a_method,
+};
 use crate::rest_api_create_from_import::import_created;
 use crate::rest_api_import_integrations::resource_at;
-use crate::rest_api_lifecycle::{string_member, Gateway};
+use crate::rest_api_lifecycle::{create_api, string_member, Gateway};
 
-/// The sentence a call that has to find the METHOD earns when the addressed verb names
-/// none, spelled out here rather than imported from the crate so a change of wording is
-/// caught rather than followed. Source: API Gateway's recorded refusal of a
-/// `PutIntegration` addressed at a verb no method of the resource stands under.
+/// The sentence a call addressed at or THROUGH a method the resource holds none of earns,
+/// spelled out here rather than imported from the crate so a change of wording is
+/// caught rather than followed. Source: API Gateway's recorded refusals of a
+/// `PutIntegration` addressed at a verb no method of the resource stands under, and of
+/// `GetIntegration` for a method an import did not materialise (corpus
+/// `simparity-wire-aws-v1`, fixture
+/// `apigateway-import-rest-api-greedy-proxy-any-method-extension`, step `task#3`).
 const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
-/// The sentence a call that has to find an INTEGRATION earns when none stands at the
-/// addressed verb; see [`NO_SUCH_METHOD`]. Source: API Gateway's recorded refusals of
-/// `GetIntegration` on a method whose integration had been deleted and on a resource that
-/// carries no method under the addressed verb.
+/// The sentence a call addressed below a method that STANDS earns when that method's
+/// integration slot is empty; see [`NO_SUCH_METHOD`]. Source: API Gateway's recorded refusal
+/// of `GetIntegration` on a method whose integration had been deleted.
 const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The modelled failure every row is answered with.
@@ -79,7 +83,7 @@ fn definition() -> String {
 }
 
 #[tokio::test]
-async fn an_imported_api_reports_the_record_each_integration_call_has_to_find() {
+async fn an_imported_api_reports_the_first_link_of_the_address_that_is_missing() {
     let case = "an imported greedy proxy document";
     let gateway = Gateway::new();
     let created = import_created(&gateway, case, &definition()).await;
@@ -117,31 +121,31 @@ async fn an_imported_api_reports_the_record_each_integration_call_has_to_find() 
     let root = resource_at(&gateway, &api, "/", case).await;
 
     // One row per address that carries no standing integration: the resource it lands on,
-    // the verb it carries and the record the call reports.
+    // the verb it carries and the link of the address that is missing.
     let rows: Vec<(&str, &str, &str, &str)> = vec![
         (
             "the root resource, which the greedy route left with no method",
             root.as_str(),
             "ANY",
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "the root resource addressed by a verb of the catalog",
             root.as_str(),
             "GET",
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "a verb the greedy route does not declare on its own resource",
             proxy.as_str(),
             "POST",
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "a verb no operation of the document declares on the plain path",
             pets.as_str(),
             "DELETE",
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "the imported method that declares no integration extension",
@@ -153,8 +157,8 @@ async fn an_imported_api_reports_the_record_each_integration_call_has_to_find() 
 
     for (condition, resource, verb, message) in &rows {
         // Every operation that reaches for the integration states the SAME sentence for one
-        // condition: what it reports is the record it has to find, not what the URI
-        // addresses under it.
+        // condition: what it reports is the first link of the address that does not resolve,
+        // not what the URI addresses under it.
         for (operation, http_method, suffix, body) in calls_needing_the_integration() {
             let case = format!("{operation} on {condition}");
             let answer = gateway
@@ -168,21 +172,13 @@ async fn an_imported_api_reports_the_record_each_integration_call_has_to_find() 
         }
     }
 
-    // The contrast a client branches on: the calls that have to find the METHOD say so for
-    // the same address an integration read reports the integration for.
-    let absent_method = get_integration(&gateway, &api, &root, "ANY").await;
-    let attached = put_integration(&gateway, &api, &root, "ANY", json!({ "type": "MOCK" })).await;
+    // The calls whose own target IS the method say the same thing about the same address, so
+    // one unresolvable link is reported one way however the call reached it.
     assert_refusal(
-        &attached,
+        &put_integration(&gateway, &api, &root, "ANY", json!({ "type": "MOCK" })).await,
         NOT_FOUND,
         NO_SUCH_METHOD,
         "PutIntegration on the root resource the greedy route left with no method",
-    );
-    assert_ne!(
-        attached.body["message"], absent_method.body["message"],
-        "case the imported API's method-less address over both classes of call: expected a \
-         sentence each, got {:?} for both",
-        attached.body["message"]
     );
     assert_refusal(
         &get_method(&gateway, &api, &root, "ANY").await,
@@ -190,4 +186,88 @@ async fn an_imported_api_reports_the_record_each_integration_call_has_to_find() 
         NO_SUCH_METHOD,
         "GetMethod on the root resource the greedy route left with no method",
     );
+}
+
+/// The rule is the ADDRESS's, not the provenance of the records it walks: an API provisioned
+/// from a document and one built with `CreateResource` / `PutMethod` / `PutIntegration` answer
+/// the same two sentences for the same two conditions.
+///
+/// The rows differ along what that generalises over: how the API was made (imported, built by
+/// hand), which link of the address is missing (the method, the integration below a method that
+/// stands), and the verb it is addressed by (the `ANY` catch-all and a verb of the catalog).
+#[tokio::test]
+async fn one_unresolvable_link_is_named_the_same_way_however_the_api_was_built() {
+    let case = "the two ways an API is provisioned";
+    let gateway = Gateway::new();
+
+    // The IMPORTED API: the greedy route's resource carries ANY, the plain path's method
+    // stands with no integration, and the root carries no method at all.
+    let created = import_created(&gateway, case, &definition()).await;
+    let imported = string_member(&created, "id", case);
+    let imported_root = resource_at(&gateway, &imported, "/", case).await;
+    let imported_pets = resource_at(&gateway, &imported, "/pets", case).await;
+
+    // The HAND-BUILT API: one resource whose GET method stands with an empty slot, so the
+    // same two conditions are reachable on it.
+    let (built, built_root) = create_api(&gateway, "built-address-levels").await;
+    let built_pets =
+        resource_with_a_method(&gateway, &built, &built_root, "pets", "GET", json!({})).await;
+
+    // (case, the api, the resource, the verb, the link of the address that is missing)
+    let rows: Vec<(&str, &str, &str, &str, &str)> = vec![
+        (
+            "an imported API, a resource with no method",
+            imported.as_str(),
+            imported_root.as_str(),
+            "ANY",
+            NO_SUCH_METHOD,
+        ),
+        (
+            "an imported API, a verb the document declares no operation for",
+            imported.as_str(),
+            imported_pets.as_str(),
+            "POST",
+            NO_SUCH_METHOD,
+        ),
+        (
+            "an imported API, a standing method with an empty slot",
+            imported.as_str(),
+            imported_pets.as_str(),
+            "GET",
+            NO_SUCH_INTEGRATION,
+        ),
+        (
+            "a hand-built API, a resource with no method under the verb",
+            built.as_str(),
+            built_root.as_str(),
+            "ANY",
+            NO_SUCH_METHOD,
+        ),
+        (
+            "a hand-built API, a verb no PutMethod created",
+            built.as_str(),
+            built_pets.as_str(),
+            "POST",
+            NO_SUCH_METHOD,
+        ),
+        (
+            "a hand-built API, a standing method with an empty slot",
+            built.as_str(),
+            built_pets.as_str(),
+            "GET",
+            NO_SUCH_INTEGRATION,
+        ),
+    ];
+
+    for (condition, api, resource, verb, message) in &rows {
+        let case = format!("GetIntegration on {condition}");
+        let answer = gateway
+            .call(
+                "GET",
+                &format!("/restapis/{api}/resources/{resource}/methods/{verb}/integration"),
+                None,
+            )
+            .await;
+        assert_refusal(&answer, NOT_FOUND, message, &case);
+    }
 }

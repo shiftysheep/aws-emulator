@@ -66,6 +66,12 @@ pub mod insights_elements;
 /// another service, so it lives beside the store rather than in it.
 pub mod sink_target;
 
+/// What this service PUBLISHES about its own resources in the family's shared tag directory —
+/// which resource kinds it mints, which of their ARNs are live, and the refusal it serves for
+/// one it holds nothing under — so a sibling serving the family's shared tagging routes answers
+/// an ARN of this service the way this service answers it.
+pub mod tag_directory;
+
 /// The `MediaPipelineStatus` value a freshly created pipeline carries.
 /// From `smithy_query(query="shape", shape="MediaPipelineStatus")`:
 /// `Initializing | InProgress | Failed | Stopping | Stopped | Paused | NotStarted`.
@@ -395,6 +401,21 @@ pub fn not_found() -> NotFoundException {
     NotFoundException {
         code: Some(ERROR_CODE_NOT_FOUND.to_string()),
         message: Some(NOT_FOUND_MESSAGE.to_string()),
+        request_id: Some(next_request_id()),
+    }
+}
+
+/// The modelled 404 `NotFoundException` carrying a `Code` and a sentence this service did not
+/// pick, for the same reason as [`bad_request_with_code`]: the refusal an ARN of ANOTHER
+/// family member's resource earns is that member's, and only the SHAPE and the `RequestId` are
+/// this one's.
+pub fn not_found_with_code(
+    code: impl Into<String>,
+    message: impl Into<String>,
+) -> NotFoundException {
+    NotFoundException {
+        code: Some(code.into()),
+        message: Some(message.into()),
         request_id: Some(next_request_id()),
     }
 }

@@ -149,8 +149,9 @@ fn account_listings() -> Vec<Listing> {
 /// Every listing of the read sets, jobs and uploads one sequence store holds.
 ///
 /// Source: `smithy_query(query="operation", operation="ListReadSets,ListReadSetImportJobs,
-/// ListReadSetActivationJobs,ListMultipartReadSetUploads")` — each is a `POST` under
-/// `/sequencestore/{sequenceStoreId}` and reports its page in the member named here.
+/// ListReadSetActivationJobs,ListReadSetExportJobs,ListMultipartReadSetUploads")` — each is a
+/// `POST` under `/sequencestore/{sequenceStoreId}` and reports its page in the member named
+/// here.
 fn store_listings(store: &str) -> Vec<Listing> {
     vec![
         Listing {
@@ -178,12 +179,48 @@ fn store_listings(store: &str) -> Vec<Listing> {
             output_shape: "ListReadSetActivationJobsResponse",
         },
         Listing {
+            case: "ListReadSetExportJobs",
+            method: "POST",
+            uri: format!("/sequencestore/{store}/exportjobs"),
+            body: Some(json!({})),
+            item_member: "exportJobs",
+            output_shape: "ListReadSetExportJobsResponse",
+        },
+        Listing {
             case: "ListMultipartReadSetUploads",
             method: "POST",
             uri: format!("/sequencestore/{store}/uploads"),
             body: Some(json!({})),
             item_member: "uploads",
             output_shape: "ListMultipartReadSetUploadsResponse",
+        },
+    ]
+}
+
+/// Every listing of what one REFERENCE store holds — the other store-scoped family of the
+/// storage plane, whose item members the same convention covers.
+///
+/// Source: `smithy_query(query="operation", operation="ListReferences,
+/// ListReferenceImportJobs")` — each is a `POST` under `/referencestore/{referenceStoreId}`
+/// and reports its page in the member named here (`references` is `@required`, `importJobs`
+/// is not, so both sides of that annotation are covered for this family too).
+fn reference_store_listings(store: &str) -> Vec<Listing> {
+    vec![
+        Listing {
+            case: "ListReferences",
+            method: "POST",
+            uri: format!("/referencestore/{store}/references"),
+            body: Some(json!({})),
+            item_member: "references",
+            output_shape: "ListReferencesResponse",
+        },
+        Listing {
+            case: "ListReferenceImportJobs",
+            method: "POST",
+            uri: format!("/referencestore/{store}/importjobs"),
+            body: Some(json!({})),
+            item_member: "importJobs",
+            output_shape: "ListReferenceImportJobsResponse",
         },
     ]
 }
@@ -311,6 +348,27 @@ async fn a_listing_states_its_item_member_with_nothing_when_its_page_produced_no
     let (status, body) = create_store(&router, &json!({ "name": "empty collections" })).await;
     let store = created_store_id("a store for the store-scoped listings", status, &body);
     for row in store_listings(&store) {
+        let body = listed(&router, &row).await;
+        assert_eq!(
+            body.get(row.item_member),
+            Some(&stated_by_an_empty_page(row.output_shape, row.item_member)),
+            "case {:?}: a page that produced no item states {} as this operation does, got \
+             {body:?}",
+            row.case,
+            row.item_member
+        );
+    }
+
+    // A freshly created REFERENCE store holds neither a reference nor an import job of its
+    // own, so each listing of that family produces a page of nothing too.
+    let (status, body) =
+        create_reference_store(&router, &json!({ "name": "empty reference collections" })).await;
+    let reference_store = created_reference_store_id(
+        "a reference store for the store-scoped listings",
+        status,
+        &body,
+    );
+    for row in reference_store_listings(&reference_store) {
         let body = listed(&router, &row).await;
         assert_eq!(
             body.get(row.item_member),

@@ -62,9 +62,10 @@
 //!
 //! ## Input
 //!
-//! * `ClientId` (ClientIdType, len 1..128, pattern ^[\w+]+$) **required** — The ID of the app
-//!   client where you want to create terms documents. Must be an app client in the requested
-//!   user pool.
+//! * `ClientId` (OptionalClientIdType, len 0..128, pattern ^[\w+-]*$, default "") — The ID of
+//!   the app client that you want to display the new terms documents. Must be an app client in
+//!   the requested user pool. When you omit this parameter, Amazon Cognito creates the terms
+//!   documents without an app client. Assign them to app clients later with `AssociateTerms`.
 //! * `Enforcement` (TermsEnforcementType, one of: NONE) **required** — This parameter is
 //!   reserved for future use and currently accepts only one value.
 //! * `Links` (LinksType, len 1..13) — A map of URLs to languages. For each localized language
@@ -222,6 +223,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
+        // "When you omit this parameter, Amazon Cognito creates the terms
+        // documents without an app client. Assign them to app clients later"
+        // (`CreateTerms.ClientId`): the member defaults to the empty string, so a
+        // request that carries no app client and one that carries an empty one
+        // both ask for documents with none.
+        let client_id = input
+            .client_id
+            .as_deref()
+            .filter(|client_id| !client_id.is_empty());
         // Every refusal is decided on a SHARED borrow of the store, because the
         // wording of an unresolved app-client lookup depends on whether the
         // `ClientId` names an app client of ANOTHER pool — a question about the
@@ -231,25 +241,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .pool(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
 
-        // "The ID of the app client where you want to create terms documents.
-        // Must be an app client in the requested user pool."
-        // (`CreateTerms.ClientId`).
-        if !pool.clients.contains_key(&input.client_id) {
-            return Err(client_not_found(guard.app_client_lookup_refusal(
-                &input.user_pool_id,
-                &input.client_id,
-                &crate::state::app_client_not_found_message(&input.client_id),
-            )));
+        if let Some(client_id) = client_id {
+            // "The ID of the app client that you want to display the new terms
+            // documents. Must be an app client in the requested user pool."
+            // (`CreateTerms.ClientId`).
+            if !pool.clients.contains_key(client_id) {
+                return Err(client_not_found(guard.app_client_lookup_refusal(
+                    &input.user_pool_id,
+                    client_id,
+                    &crate::state::app_client_not_found_message(client_id),
+                )));
+            }
+
+            // "Terms document names must be unique to the app client."
+            // (`TermsExistsException`) — a second document of that name on that app
+            // client is refused and the stored one is left exactly as it was.
+            if pool.terms_for_client(client_id, &input.terms_name).is_some() {
+                return Err(terms_exists(&input.terms_name, client_id));
+            }
         }
 
-        // "Terms document names must be unique to the app client."
-        // (`TermsExistsException`) — a second document of that name on that app
-        // client is refused and the stored one is left exactly as it was.
-        if pool
-            .terms_for_client(&input.client_id, &input.terms_name)
-            .is_some()
-        {
-            return Err(terms_exists(&input.terms_name, &input.client_id));
+        // This emulator holds a pool's terms documents in memory, so the store is
+        // bounded ([`crate::state::MAX_TERMS_PER_POOL`]): a set exists in the pool
+        // whether or not an app client displays it, so nothing about an app client
+        // bounds how many a caller can create.
+        if pool.terms.len() >= crate::state::MAX_TERMS_PER_POOL {
+            return Err(limit_exceeded(&input.user_pool_id));
         }
 
         let pool = guard
@@ -260,7 +277,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let terms = crate::state::Terms {
             terms_id: terms_id.clone(),
             user_pool_id: pool.id.clone(),
-            client_id: input.client_id.clone(),
+            // The app client the request named is assigned the documents as this
+            // call creates them, which is the assignment `AssociateTerms` would
+            // make later; a request that named none creates them with no app
+            // client.
+            clients: client_id
+                .map(|client_id| (client_id.to_string(), now))
+                .into_iter()
+                .collect(),
             terms_name: input.terms_name.clone(),
             terms_source: input.terms_source.clone(),
             enforcement: input.enforcement.clone(),
@@ -343,6 +367,19 @@ fn default_link_required() -> CreateTermsError {
     CreateTermsErrorModeled::InvalidParameterException(InvalidParameterException {
         message: Some(crate::state::LINK_DEFAULT_REQUIRED_MESSAGE.to_string()),
         reason_code: None,
+    })
+    .into()
+}
+
+/// This operation's `LimitExceededException` for a pool that already holds as
+/// many sets of terms documents as this emulator keeps
+/// ([`crate::state::MAX_TERMS_PER_POOL`]).
+fn limit_exceeded(user_pool_id: &str) -> CreateTermsError {
+    CreateTermsErrorModeled::LimitExceededException(LimitExceededException {
+        message: Some(format!(
+            "User pool {user_pool_id} holds at most {} sets of terms documents.",
+            crate::state::MAX_TERMS_PER_POOL
+        )),
     })
     .into()
 }

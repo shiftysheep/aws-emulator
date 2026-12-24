@@ -467,12 +467,13 @@ async fn an_alias_is_assigned_only_once_the_directory_is_serving() {
     }
 }
 
-/// RULE: `DirectoryIds` is a FILTER over the directories this reporting call reports, so an
-/// id of a directory this account HAD and has since deleted narrows the page to nothing and
-/// is answered HTTP 200 — while an id the account never had is a value the listing cannot be
-/// narrowed by and is still refused, naming exactly those ids.
+/// RULE: `DirectoryIds` is a FILTER over the directories this reporting call reports, and
+/// every id in it is resolved against the directories the account holds NOW — so an id whose
+/// directory is gone (its teardown has run out) is an unresolved filter value exactly as one
+/// the account was never issued is, and the refusal names every unresolved id, in filter
+/// order, each once; only a filter whose ids all resolve is served.
 #[tokio::test]
-async fn a_deleted_id_filters_to_an_empty_page_while_an_unknown_one_is_refused() {
+async fn an_id_the_account_holds_no_directory_under_is_an_unresolved_filter_value() {
     let router = service();
     let case = "the deleted filter";
 
@@ -508,32 +509,15 @@ async fn a_deleted_id_filters_to_an_empty_page_while_an_unknown_one_is_refused()
     // digits so no row can pass by matching one value.
     let unknown = ["d-0000000000", "d-ffffffffff", "d-abcdef0123"];
 
-    // The served rows: every id in the filter is one this account had, so the page holds
-    // exactly the directories that are still there. Rows differ in count, order, repetition
-    // and whether a live id is mixed in.
+    // The served rows: every id in the filter resolves to a directory the account holds, so
+    // the page holds exactly those. Rows differ in count, order and repetition.
     let served: Vec<(&str, Vec<String>, Vec<String>)> = vec![
-        ("one deleted id", vec![deleted[0].clone()], vec![]),
-        (
-            "both deleted ids",
-            vec![deleted[0].clone(), deleted[1].clone()],
-            vec![],
-        ),
-        (
-            "a deleted id the filter repeats",
-            vec![deleted[1].clone(), deleted[1].clone()],
-            vec![],
-        ),
-        (
-            "a deleted id before a live one",
-            vec![deleted[0].clone(), kept.clone()],
-            vec![kept.clone()],
-        ),
-        (
-            "a live id between two deleted ones",
-            vec![deleted[0].clone(), kept.clone(), deleted[1].clone()],
-            vec![kept.clone()],
-        ),
         ("the live id alone", vec![kept.clone()], vec![kept.clone()]),
+        (
+            "the live id the filter repeats",
+            vec![kept.clone(), kept.clone()],
+            vec![kept.clone()],
+        ),
     ];
     for (row, filter, expected) in &served {
         let answer = ok(
@@ -559,14 +543,45 @@ async fn a_deleted_id_filters_to_an_empty_page_while_an_unknown_one_is_refused()
         );
     }
 
-    // The refused rows: an id the account never had is reported, in filter order, and a
-    // deleted id beside it is NOT — the two are different failures.
+    // The refused rows: every id the account holds no directory under is named, in filter
+    // order and each once, whether it was deleted or never issued — and a live id beside
+    // them is not one of them. Rows differ in which kind of absence they carry, in how many,
+    // in their order, in whether the filter repeats one and in whether a live id is mixed in.
     let refused_rows: Vec<(&str, Vec<String>, Vec<&str>)> = vec![
-        ("one unknown id", vec![unknown[0].to_string()], vec![unknown[0]]),
+        (
+            "one deleted id",
+            vec![deleted[0].clone()],
+            vec![deleted[0].as_str()],
+        ),
+        (
+            "both deleted ids",
+            vec![deleted[0].clone(), deleted[1].clone()],
+            vec![deleted[0].as_str(), deleted[1].as_str()],
+        ),
+        (
+            "a deleted id the filter repeats",
+            vec![deleted[1].clone(), deleted[1].clone()],
+            vec![deleted[1].as_str()],
+        ),
+        (
+            "a deleted id before a live one",
+            vec![deleted[0].clone(), kept.clone()],
+            vec![deleted[0].as_str()],
+        ),
+        (
+            "a live id between two deleted ones",
+            vec![deleted[0].clone(), kept.clone(), deleted[1].clone()],
+            vec![deleted[0].as_str(), deleted[1].as_str()],
+        ),
+        (
+            "one unknown id",
+            vec![unknown[0].to_string()],
+            vec![unknown[0]],
+        ),
         (
             "an unknown id after a deleted one",
             vec![deleted[0].clone(), unknown[1].to_string()],
-            vec![unknown[1]],
+            vec![deleted[0].as_str(), unknown[1]],
         ),
         (
             "two unknown ids around a deleted one",
@@ -575,7 +590,7 @@ async fn a_deleted_id_filters_to_an_empty_page_while_an_unknown_one_is_refused()
                 deleted[1].clone(),
                 unknown[0].to_string(),
             ],
-            vec![unknown[2], unknown[0]],
+            vec![unknown[2], deleted[1].as_str(), unknown[0]],
         ),
         (
             "an unknown id beside the live one",
@@ -592,8 +607,8 @@ async fn a_deleted_id_filters_to_an_empty_page_while_an_unknown_one_is_refused()
         .await;
         assert_eq!(
             status, 400,
-            "case {row:?}: expected an id this account never had to be refused, got {status} \
-             with {parsed}"
+            "case {row:?}: expected an id the account holds no directory under to be refused, \
+             got {status} with {parsed}"
         );
         assert_eq!(
             parsed["__type"],
@@ -607,13 +622,12 @@ async fn a_deleted_id_filters_to_an_empty_page_while_an_unknown_one_is_refused()
                 &format!("Invalid directory ID(s): {}.", named.join(",")),
                 &request_id
             ),
-            "case {row:?}: expected only the ids this account never had to be named, got \
+            "case {row:?}: expected every unresolved id to be named in filter order, got \
              {message:?}"
         );
     }
 
-    // A MUTATION of a deleted id still refuses: there is no directory to act on, and only
-    // the reporting call reads the deletion off an empty page.
+    // A MUTATION of a deleted id refuses as well: there is no directory to act on either way.
     for (operation, body) in [
         ("DeleteDirectory", json!({ "DirectoryId": &deleted[0] })),
         (

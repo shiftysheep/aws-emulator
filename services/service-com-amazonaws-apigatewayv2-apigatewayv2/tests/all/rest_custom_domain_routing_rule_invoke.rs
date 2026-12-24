@@ -14,7 +14,10 @@
 //! > which of the record's statements answer a request, the rules are evaluated in ascending
 //! > `Priority` and the first match serves on the `{apiId, stage}` its `invokeApi` action names,
 //! > a header condition names its field case-insensitively and matches its `ValueGlob`
-//! > case-sensitively, and a request no rule matches falls through to the base path mappings
+//! > case-sensitively, a base-path condition matches its value case-sensitively on a segment
+//! > boundary, the conditions of one rule are ANDed, the matched base path is removed from the
+//! > path the api is invoked with only where the action's `stripBasePath` asks for it, and a
+//! > request no rule matches falls through to the base path mappings
 //! > under `ROUTING_RULE_THEN_BASE_PATH_MAPPING`, reaches no api at all under
 //! > `ROUTING_RULE_ONLY`, and is answered by the mappings alone under `BASE_PATH_MAPPING_ONLY`.
 //! > Every such request is ANSWERED — served or refused — rather than left open.
@@ -27,7 +30,10 @@
 //! `Priority` value wins), a glob only the higher-priority-number rule matches, another CASE of
 //! the field name (which HTTP compares case-insensitively) and of its VALUE (which the glob does
 //! not), a value no glob matches and no field at all (both of which fall through to the
-//! mapping), and each of the three `routingMode` values.
+//! mapping), each of the three `routingMode` values, and \u2014 for the other kind of condition a
+//! rule carries \u2014 a `matchBasePaths` condition ANDed with a header one, matched on a segment
+//! boundary and case-sensitively, with the matched base path kept on the path the api is given
+//! and stripped off it.
 //!
 //! The control-plane surface of a rule written on a record of either plane is
 //! `routing_rule_cross_control_plane.rs`'s and is not restated here; the same front door read
@@ -104,6 +110,23 @@ pub(crate) async fn given_rest_api(
     case: &str,
     label: &str,
 ) -> String {
+    given_rest_api_serving(emulator, case, label, &[&[RESOURCE]]).await
+}
+
+/// Create one REST api serving `GET` at each path of `paths` — each written as the path SEGMENTS
+/// under the api's root resource — behind a `MOCK` integration whose integration response names
+/// `label`, deployed to [`STAGE`], and answer the `RestApiId` the service minted.
+///
+/// An api that serves EXACTLY the paths a selection may hand it is what makes an answer carrying
+/// `label` proof of the path the front door composed as well as of the api it chose: a selection
+/// that handed the api any other path reaches no method of it at all. The paths of one api name
+/// no shared prefix, so each segment is created once.
+async fn given_rest_api_serving(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    label: &str,
+    paths: &[&[&str]],
+) -> String {
     let (status, created) = call(
         emulator,
         "POST",
@@ -121,45 +144,53 @@ pub(crate) async fn given_rest_api(
     let api_id = as_str(&created, "id");
     let root = as_str(&created, "rootResourceId");
 
-    let (status, resource) = call(
-        emulator,
-        "POST",
-        &format!("/restapis/{api_id}/resources/{root}"),
-        Some(json!({ "pathPart": RESOURCE })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "case {case:?}: expected 201 from CreateResource for {label:?}, got {status} {resource}"
-    );
-    let resource_id = as_str(&resource, "id");
-    let method = format!("/restapis/{api_id}/resources/{resource_id}/methods/GET");
-
-    for (what, uri, body) in [
-        (
-            "PutMethod",
-            method.clone(),
-            json!({ "authorizationType": "NONE" }),
-        ),
-        (
-            "PutIntegration",
-            format!("{method}/integration"),
-            json!({ "type": "MOCK" }),
-        ),
-        ("PutMethodResponse", format!("{method}/responses/200"), json!({})),
-        (
-            "PutIntegrationResponse",
-            format!("{method}/integration/responses/200"),
-            json!({ "responseTemplates": { "application/json": body_of(label) } }),
-        ),
-    ] {
-        let (status, answered) = call(emulator, "PUT", &uri, Some(body)).await;
-        assert_eq!(
-            status, 201,
-            "case {case:?}: expected 201 from {what} for {label:?}, got {status} {answered}"
-        );
+    for segments in paths {
+        let mut parent = root.clone();
+        for segment in *segments {
+            let (status, resource) = call(
+                emulator,
+                "POST",
+                &format!("/restapis/{api_id}/resources/{parent}"),
+                Some(json!({ "pathPart": segment })),
+            )
+            .await;
+            assert_eq!(
+                status, 201,
+                "case {case:?}: expected 201 from CreateResource for {label:?} at {segment:?}, \
+                 got {status} {resource}"
+            );
+            parent = as_str(&resource, "id");
+        }
+        let method = format!("/restapis/{api_id}/resources/{parent}/methods/GET");
+        for (what, uri, body) in [
+            (
+                "PutMethod",
+                method.clone(),
+                json!({ "authorizationType": "NONE" }),
+            ),
+            (
+                "PutIntegration",
+                format!("{method}/integration"),
+                json!({ "type": "MOCK" }),
+            ),
+            ("PutMethodResponse", format!("{method}/responses/200"), json!({})),
+            (
+                "PutIntegrationResponse",
+                format!("{method}/integration/responses/200"),
+                json!({ "responseTemplates": { "application/json": body_of(label) } }),
+            ),
+        ] {
+            let (status, answered) = call(emulator, "PUT", &uri, Some(body)).await;
+            assert_eq!(
+                status, 201,
+                "case {case:?}: expected 201 from {what} for {label:?} at {segments:?}, \
+                 got {status} {answered}"
+            );
+        }
     }
 
+    // One deployment, after every method is in place: a deployment is the snapshot of the api's
+    // methods, so a stage serves only what existed when it was released.
     let (status, deployment) = call(
         emulator,
         "POST",
@@ -273,16 +304,41 @@ async fn given_header_rule(
     (header, value_glob): (&str, &str),
     api: &str,
 ) -> String {
+    given_rule(
+        emulator,
+        case,
+        domain,
+        priority,
+        json!([
+            { "matchHeaders": { "anyOf": [{ "header": header, "valueGlob": value_glob }] } }
+        ]),
+        json!({ "apiId": api, "stage": STAGE }),
+    )
+    .await
+}
+
+/// Create one routing rule of `domain` at `priority`, through the control plane that MODELS
+/// rules, holding `conditions` and the single `invokeApi` action `invoke_api`, and answer its
+/// `RoutingRuleId`.
+///
+/// "Each condition can only be either matchBasePaths or matchHeaders"
+/// (`CreateRoutingRule$Conditions`), so a rule conditioned on both carries one entry of each.
+async fn given_rule(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    domain: &str,
+    priority: i64,
+    conditions: Value,
+    invoke_api: Value,
+) -> String {
     let (status, created) = call(
         emulator,
         "POST",
         &format!("/v2/domainnames/{domain}/routingrules"),
         Some(json!({
             "priority": priority,
-            "conditions": [
-                { "matchHeaders": { "anyOf": [{ "header": header, "valueGlob": value_glob }] } }
-            ],
-            "actions": [{ "invokeApi": { "apiId": api, "stage": STAGE } }],
+            "conditions": conditions,
+            "actions": [{ "invokeApi": invoke_api }],
         })),
     )
     .await;
@@ -303,15 +359,19 @@ async fn asked(
     domain: &str,
     headers: &[(&str, &str)],
 ) -> Answered {
-    request(
-        case,
-        published,
-        "GET",
-        &format!("/{RESOURCE}"),
-        domain,
-        headers,
-    )
-    .await
+    asked_for(case, published, domain, &format!("/{RESOURCE}"), headers).await
+}
+
+/// [`asked`] for the path `path` rather than for the record's root resource — what a client that
+/// addresses a base path of the domain name sends.
+async fn asked_for(
+    case: &str,
+    published: &str,
+    domain: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Answered {
+    request(case, published, "GET", path, domain, headers).await
 }
 
 /// Assert that `answer` is the api labelled `label` answering.
@@ -498,5 +558,118 @@ async fn the_routing_mode_decides_whether_a_rest_custom_domain_reads_its_rules()
                 );
             }
         }
+    }
+}
+
+/// One row of the base-path table: the base path the client addresses the custom domain name
+/// under (with [`RESOURCE`] under it), the fields it sends, and the api label that must answer.
+struct PathRow {
+    case: &'static str,
+    base: &'static str,
+    headers: &'static [(&'static str, &'static str)],
+    label: &'static str,
+}
+
+/// The base path two of the rules below condition on, and the same value in another case — "the
+/// string of the case sensitive base path to be matched"
+/// (`RoutingRuleMatchBasePaths$AnyOf`, `smithy_query(query="shape",
+/// shape="RoutingRuleMatchBasePaths")`).
+const BASE_PATH: &str = "shop";
+const BASE_PATH_OTHER_CASE: &str = "Shop";
+
+/// Another base path of the same record, which no rule below conditions on.
+const UNCONDITIONED_BASE_PATH: &str = "other";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_base_path_condition_and_strip_base_path_decide_which_api_serves_which_path() {
+    let case = "two base-path rules and a (none) mapping on one REST custom domain name";
+    let (emulator, _engine) = emulator_with_rest_apis_and_engine();
+    // Each api serves GET at exactly the path a selection may hand it, so an answer carrying an
+    // api's label proves BOTH which api the front door chose and which path within that api the
+    // selection composed: handed any other path, the api answers no row at all.
+    let stripped = given_rest_api_serving(&emulator, case, "stripped", &[&[RESOURCE]]).await;
+    let kept =
+        given_rest_api_serving(&emulator, case, "kept", &[&[BASE_PATH, RESOURCE]]).await;
+    let fallback = given_rest_api_serving(
+        &emulator,
+        case,
+        "fallback",
+        &[
+            &[UNCONDITIONED_BASE_PATH, RESOURCE],
+            &[BASE_PATH_OTHER_CASE, RESOURCE],
+        ],
+    )
+    .await;
+
+    let domain = "basepaths.rest.example.com";
+    let published =
+        given_domain_name(&emulator, case, domain, ROUTING_RULE_THEN_BASE_PATH_MAPPING).await;
+    given_root_mapping(&emulator, case, domain, &fallback).await;
+    // The rule of the LOWER priority value conditions on the base path AND on a field, and asks
+    // for the matched base path to be stripped off the path its api is invoked with; the higher
+    // one conditions on the base path alone and keeps it.
+    given_rule(
+        &emulator,
+        case,
+        domain,
+        100,
+        json!([
+            { "matchBasePaths": { "anyOf": [BASE_PATH] } },
+            { "matchHeaders": { "anyOf": [{ "header": "x-mode", "valueGlob": "strip" }] } },
+        ]),
+        json!({ "apiId": stripped, "stage": STAGE, "stripBasePath": true }),
+    )
+    .await;
+    given_rule(
+        &emulator,
+        case,
+        domain,
+        200,
+        json!([{ "matchBasePaths": { "anyOf": [BASE_PATH] } }]),
+        json!({ "apiId": kept, "stage": STAGE, "stripBasePath": false }),
+    )
+    .await;
+
+    // The rows span what the rule generalises over: both conditions of the lower priority value
+    // holding (so it serves, with the base path stripped), its field condition failing while the
+    // base path still holds (so the higher priority number serves, with the base path kept), a
+    // field value its glob does not match, a path under a base path no rule conditions on, and
+    // the conditioned base path in another case — the last two falling through to the mapping.
+    let rows = [
+        PathRow {
+            case: "both conditions of the lowest priority value hold, and it strips the base path",
+            base: BASE_PATH,
+            headers: &[("x-mode", "strip")],
+            label: "stripped",
+        },
+        PathRow {
+            case: "no field at all, so the base path alone holds and the base path is kept",
+            base: BASE_PATH,
+            headers: &[],
+            label: "kept",
+        },
+        PathRow {
+            case: "a field value the stripping rule's glob does not match",
+            base: BASE_PATH,
+            headers: &[("x-mode", "strict")],
+            label: "kept",
+        },
+        PathRow {
+            case: "a path under a base path no rule conditions on",
+            base: UNCONDITIONED_BASE_PATH,
+            headers: &[("x-mode", "strip")],
+            label: "fallback",
+        },
+        PathRow {
+            case: "the conditioned base path in another case, which it is matched in exactly",
+            base: BASE_PATH_OTHER_CASE,
+            headers: &[("x-mode", "strip")],
+            label: "fallback",
+        },
+    ];
+    for row in rows {
+        let path = format!("/{}/{RESOURCE}", row.base);
+        let answer = asked_for(row.case, &published, domain, &path, row.headers).await;
+        assert_served_by(row.case, &answer, row.label);
     }
 }

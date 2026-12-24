@@ -29,6 +29,16 @@
 //! run's own overrides where it names them and off the REGISTERED revision otherwise, which
 //! is read back through that service's own `DescribeTaskDefinition`.
 //!
+//! That same read is what the run's OWN authorization is taken against. The reference a
+//! target pins is "the family and revision (`family:revision`) or full ARN of the task
+//! definition to run. If a revision isn't specified, the latest `ACTIVE` revision is used"
+//! (`RunTask$taskDefinition`), so Amazon ECS is what turns it into the revision the run is
+//! made of — and that REVISION is the resource the `ecs:RunTask` is performed on, whichever
+//! way the target spelt the reference. A grant scoped to a family's revisions therefore
+//! authorizes the run for a target that named the family just as it does for one that named
+//! the revision ARN, which is why the decision is taken here, after the read, rather than off
+//! the reference text ([`run_authorization_refusal`]).
+//!
 //! The service is reached the way every other target of this pass is: through the in-process
 //! callback with the SDK's generated client, so this crate names no other service crate.
 
@@ -67,13 +77,12 @@ pub(super) fn cluster_in_arn(arn: &str) -> Option<&str> {
         .filter(|name| !name.is_empty() && !name.contains(['/', ':']))
 }
 
-/// The task definition an ECS target's run names, which is the resource the `ecs:RunTask`
-/// the invocation performs is performed ON — the cluster is carried as a condition key
-/// instead ([`crate::state::ecs_target::run_task_refusal`]).
+/// The reference an ECS target's run pins, which is what Amazon ECS resolves into the
+/// revision the run is made of ([`run_resource`]).
 ///
 /// A target carrying no `EcsParameters` names no task definition, in which case there is no
 /// run to decide and the target's own ARN is all the attempt can be about.
-pub(super) fn run_resource<'a>(handover: &Handover<'a>) -> &'a str {
+pub(super) fn pinned_reference<'a>(handover: &Handover<'a>) -> &'a str {
     handover
         .target
         .ecs_parameters
@@ -83,25 +92,55 @@ pub(super) fn run_resource<'a>(handover: &Handover<'a>) -> &'a str {
         })
 }
 
+/// The resource the `ecs:RunTask` this handover performs is performed ON: the REVISION Amazon
+/// ECS resolved the target's reference to, and the reference itself when this emulator could
+/// resolve nothing for it — the cluster is carried as a condition key instead
+/// ([`crate::state::ecs_target::run_task_refusal`]).
+///
+/// The resolved revision is the resource because that is what the run is made OF: a reference
+/// naming a family alone is "the latest `ACTIVE` revision" of it, so a grant written against
+/// the family's revisions covers the run a target that named the family makes.
+pub(super) fn run_resource<'a>(
+    handover: &Handover<'a>,
+    revision: &'a RegisteredRevision,
+) -> &'a str {
+    revision
+        .task_definition_arn
+        .as_deref()
+        .unwrap_or_else(|| pinned_reference(handover))
+}
+
 /// Why the policies in force on the target's role bar the RUN this handover would make, or
 /// `None` when nothing of the kind can be shown.
 ///
-/// The role-governed half of this target kind's authorization that needs no call to make:
-/// the `ecs:RunTask` itself. The hand-over of the task's own roles needs the registered
-/// revision read first, so it is decided where the run is made ([`run`]).
+/// The role-governed half of this target kind's authorization that is about the run itself:
+/// the `ecs:RunTask`, performed on the revision the reference resolved to ([`run_resource`]).
+/// The hand-over of the task's own roles is decided beside it, off the same read
+/// ([`passed_roles_refusal`]).
 pub(super) fn run_authorization_refusal(
     iam: Option<&::engine::ServiceState<crate::state::IamState>>,
-    role_arn: Option<&str>,
     handover: &Handover<'_>,
-    attempt: &crate::state::DeliveryAttempt<'_>,
+    revision: &RegisteredRevision,
 ) -> Option<(String, String)> {
-    let (iam, role_arn) = (iam?, role_arn?);
+    let iam = iam?;
+    let role_arn = handover
+        .target
+        .role_arn
+        .as_deref()
+        .filter(|role_arn| !role_arn.is_empty())?;
+    let resource = run_resource(handover, revision);
+    let attempt = crate::state::DeliveryAttempt {
+        rule: handover.rule,
+        target_id: &handover.target.id,
+        action: crate::state::ecs_target::RUN_TASK_ACTION,
+        resource,
+    };
     // The guard is held for the read alone, never across the invocation.
     let guard = iam.lock();
     crate::state::ecs_target::run_task_refusal(
         role_arn,
-        attempt,
-        run_resource(handover),
+        &attempt,
+        resource,
         &handover.target.arn,
         &guard,
     )
@@ -136,10 +175,22 @@ pub(super) async fn run(
     // One client for both calls this delivery makes on Amazon ECS, for the reason the other
     // multi-call branches of the delivery pass give.
     let client = clients.ecs(callback, region).clone();
+    // The REVISION the reference resolves to, read back through Amazon ECS's own
+    // `DescribeTaskDefinition`: it is both the resource the run is authorized on and where the
+    // roles the run hands over are declared.
+    let revision = clients
+        .registered_revision(&client, &parameters.task_definition_arn)
+        .await;
+    // The run itself is an `ecs:RunTask` on that revision, which the target's role has to be
+    // allowed to make before anything is placed.
+    if let Some(refusal) = run_authorization_refusal(stores.iam, handover, &revision) {
+        let (code, message) = refusal;
+        return crate::state::InvocationOutcome::Failed { code, message };
+    }
     // The roles this run HANDS Amazon ECS have to be ones the target's role may pass, which
     // is decided before anything is placed: a run AWS refuses places no task.
-    let passed = passed_roles(clients, &client, parameters, overrides.as_ref()).await;
-    if let Some(refusal) = passed_roles_refusal(stores.iam, handover, &passed) {
+    let passed = passed_roles(&revision, overrides.as_ref());
+    if let Some(refusal) = passed_roles_refusal(stores.iam, handover, &revision, &passed) {
         let (code, message) = refusal;
         return crate::state::InvocationOutcome::Failed { code, message };
     }
@@ -260,6 +311,7 @@ fn placed(answered: &::aws_sdk_ecs::operation::run_task::RunTaskOutput) -> crate
 fn passed_roles_refusal(
     iam: Option<&::engine::ServiceState<crate::state::IamState>>,
     handover: &Handover<'_>,
+    revision: &RegisteredRevision,
     passed: &[String],
 ) -> Option<(String, String)> {
     if passed.is_empty() {
@@ -275,7 +327,7 @@ fn passed_roles_refusal(
         rule: handover.rule,
         target_id: &handover.target.id,
         action: crate::state::pass_role::PASS_ROLE_ACTION,
-        resource: run_resource(handover),
+        resource: run_resource(handover, revision),
     };
     // The guard is held for the read alone, never across the invocation.
     let guard = iam.lock();
@@ -289,25 +341,20 @@ fn passed_roles_refusal(
 /// A revision this emulator cannot read back shows nothing about the roles it declares, so
 /// only the roles the run itself names are handed over for it — the emulator refuses only
 /// what it can show.
-async fn passed_roles(
-    clients: &mut Clients,
-    client: &::aws_sdk_ecs::Client,
-    parameters: &EcsParameters,
+fn passed_roles(
+    revision: &RegisteredRevision,
     overrides: Option<&::aws_sdk_ecs::types::TaskOverride>,
 ) -> Vec<String> {
-    let declared = clients
-        .task_definition_roles(client, &parameters.task_definition_arn)
-        .await;
     let mut handed: Vec<String> = Vec::new();
     for role in [
         overrides
             .and_then(::aws_sdk_ecs::types::TaskOverride::task_role_arn)
             .map(str::to_string)
-            .or(declared.task_role_arn),
+            .or_else(|| revision.task_role_arn.clone()),
         overrides
             .and_then(::aws_sdk_ecs::types::TaskOverride::execution_role_arn)
             .map(str::to_string)
-            .or(declared.execution_role_arn),
+            .or_else(|| revision.execution_role_arn.clone()),
     ]
     .into_iter()
     .flatten()
@@ -319,26 +366,30 @@ async fn passed_roles(
     handed
 }
 
-/// The roles a REGISTERED task-definition revision declares, which a run of it hands Amazon
-/// ECS.
+/// What a REGISTERED task-definition revision is to a run of it: the revision the reference
+/// resolved to, and the roles that run hands Amazon ECS.
 #[derive(Debug, Clone, Default)]
-pub(super) struct TaskDefinitionRoles {
+pub(super) struct RegisteredRevision {
+    /// `TaskDefinition$taskDefinitionArn`: the revision Amazon ECS resolved the target's
+    /// reference to, which is the resource the run's own `ecs:RunTask` is performed on.
+    pub(super) task_definition_arn: Option<String>,
     /// `TaskDefinition$taskRoleArn`: the role the task's containers assume.
     pub(super) task_role_arn: Option<String>,
     /// `TaskDefinition$executionRoleArn`: the role the container agent acts as.
     pub(super) execution_role_arn: Option<String>,
 }
 
-/// The roles the revision `task_definition` names declares, read back through Amazon ECS's
+/// The revision the reference `task_definition` resolves to, read back through Amazon ECS's
 /// own `DescribeTaskDefinition`.
 ///
 /// A revision this account does not hold, and an engine with no Amazon ECS mounted to ask,
-/// each answer that nothing is known about the roles rather than that there are none: the run
-/// itself is what then reports the refusal, in that service's own words.
-pub(super) async fn task_definition_roles(
+/// each answer that nothing is known about it rather than that there is nothing to know: the
+/// run itself is what then reports the refusal, in that service's own words, and the run's own
+/// authorization is taken against the reference as the target named it ([`run_resource`]).
+pub(super) async fn registered_revision(
     client: &::aws_sdk_ecs::Client,
     task_definition: &str,
-) -> TaskDefinitionRoles {
+) -> RegisteredRevision {
     let answered = client
         .describe_task_definition()
         .task_definition(task_definition)
@@ -351,15 +402,16 @@ pub(super) async fn task_definition_roles(
                 task_definition = %task_definition,
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "the task definition a rule's ECS target runs could not be read back, so the \
-                 roles its run hands over are the ones the run itself names"
+                 run is decided against the reference the target names"
             );
-            return TaskDefinitionRoles::default();
+            return RegisteredRevision::default();
         }
     };
     let Some(definition) = described.task_definition() else {
-        return TaskDefinitionRoles::default();
+        return RegisteredRevision::default();
     };
-    TaskDefinitionRoles {
+    RegisteredRevision {
+        task_definition_arn: definition.task_definition_arn().map(str::to_string),
         task_role_arn: definition.task_role_arn().map(str::to_string),
         execution_role_arn: definition.execution_role_arn().map(str::to_string),
     }

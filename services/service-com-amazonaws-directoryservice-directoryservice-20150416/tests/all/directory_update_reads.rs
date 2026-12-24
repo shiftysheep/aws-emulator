@@ -40,7 +40,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::directory_lifecycle::{describe_one, minimal_create, PASSWORD, REGION};
 use crate::harness::{
-    call, ok, poll_until_in_service, poll_until_reported, refused, service, string, POLL_DEADLINE,
+    call, ok, poll_until_absent, poll_until_in_service, poll_until_reported,
+    poll_until_reported_stage, refused, reported_stage, service, string, POLL_DEADLINE,
 };
 use crate::microsoft_ad::{create_microsoft_ad, minimal_microsoft_ad};
 
@@ -1008,4 +1009,151 @@ async fn a_snapshot_is_taken_before_the_update_only_when_the_request_asks_for_on
         "case {case:?}: expected the refused update to leave the size as the last applied \
          one, got {described}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// RULE: a read that resolves ONE directory by id answers the not-found refusal it models
+// for an id whose directory the account no longer holds — from the instant `DeleteDirectory`
+// takes it out of service, through every stage of the teardown and on past the record
+// leaving the store. `DescribeDirectories`, the listing a delete-and-wait client reads its
+// own teardown off, is the one read that still reports the record and the stage it has
+// reached.
+// ---------------------------------------------------------------------------
+
+/// One read of the table below: the operation, the members it needs beside `DirectoryId`,
+/// and the modelled error code it refuses an unresolvable directory with — each read's own,
+/// from its handler's modelled error set.
+struct DirectoryRead {
+    operation: &'static str,
+    members: Value,
+    refusal: &'static str,
+}
+
+/// Every read of this service that resolves ONE directory by id and reports something about
+/// it, with the not-found error each one models
+/// (`smithy_query(query="operation", operation="DescribeUpdateDirectory,DescribeSettings,\
+/// DescribeRegions,DescribeDomainControllers,DescribeConditionalForwarders,ListIpRoutes,\
+/// ListCertificates,DescribeDirectoryDataAccess,DescribeCAEnrollmentPolicy")`).
+fn directory_reads() -> Vec<DirectoryRead> {
+    vec![
+        DirectoryRead {
+            operation: "DescribeUpdateDirectory",
+            members: json!({ "UpdateType": "OS" }),
+            refusal: "DirectoryDoesNotExistException",
+        },
+        DirectoryRead {
+            operation: "DescribeSettings",
+            members: json!({}),
+            refusal: "DirectoryDoesNotExistException",
+        },
+        DirectoryRead {
+            operation: "DescribeRegions",
+            members: json!({}),
+            refusal: "DirectoryDoesNotExistException",
+        },
+        DirectoryRead {
+            operation: "DescribeDomainControllers",
+            members: json!({}),
+            refusal: "EntityDoesNotExistException",
+        },
+        DirectoryRead {
+            operation: "DescribeConditionalForwarders",
+            members: json!({}),
+            refusal: "EntityDoesNotExistException",
+        },
+        DirectoryRead {
+            operation: "ListIpRoutes",
+            members: json!({}),
+            refusal: "EntityDoesNotExistException",
+        },
+        DirectoryRead {
+            operation: "ListCertificates",
+            members: json!({}),
+            refusal: "DirectoryDoesNotExistException",
+        },
+        DirectoryRead {
+            operation: "DescribeDirectoryDataAccess",
+            members: json!({}),
+            refusal: "DirectoryDoesNotExistException",
+        },
+        DirectoryRead {
+            operation: "DescribeCAEnrollmentPolicy",
+            members: json!({}),
+            refusal: "DirectoryDoesNotExistException",
+        },
+    ]
+}
+
+/// The request body one read of `directory_id` carries.
+fn read_body(read: &DirectoryRead, directory_id: &str) -> Value {
+    let mut body = read.members.clone();
+    body["DirectoryId"] = json!(directory_id);
+    body
+}
+
+#[tokio::test]
+async fn a_deleted_directory_is_refused_by_every_read_that_resolves_one() {
+    let router = service();
+    let directory = directory_in_service(&router, "updates-deleted.example.com", "the fixture").await;
+
+    // The control: while the account holds the directory, every one of these reads answers
+    // for it, so the refusals below come from the delete and not from the read.
+    for read in directory_reads() {
+        let case = format!("{} on a directory in service", read.operation);
+        ok(&router, read.operation, read_body(&read, &directory), &case).await;
+    }
+
+    ok(
+        &router,
+        "DeleteDirectory",
+        json!({ "DirectoryId": &directory }),
+        "the delete",
+    )
+    .await;
+
+    // The three conditions the rule spans, in the order the clock reaches them: the record
+    // reporting each stage of the teardown, and then the record gone from the store
+    // altogether. Each is waited for as a CONDITION, so no case depends on how fast the host
+    // runs.
+    for condition in ["Deleting", "Deleted", "gone from the store"] {
+        match condition {
+            "gone from the store" => {
+                poll_until_absent(&router, &directory, condition).await;
+            }
+            stage => {
+                poll_until_reported_stage(&router, &directory, stage, condition).await;
+                // The contrast: the listing a delete-and-wait client polls still reports the
+                // record, which is the whole reason the record outlives the delete.
+                assert_eq!(
+                    reported_stage(&router, &directory, condition).await.as_deref(),
+                    Some(stage),
+                    "case {condition:?}: expected DescribeDirectories to report the teardown \
+                     stage"
+                );
+            }
+        }
+
+        for read in directory_reads() {
+            let case = format!("{} once the directory is {condition}", read.operation);
+            let (status, parsed) = call(&router, read.operation, read_body(&read, &directory)).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the deleted directory to be refused, got {status} \
+                 with {parsed}"
+            );
+            let wire_type = parsed["__type"].as_str().unwrap_or_default();
+            assert!(
+                wire_type.contains(read.refusal),
+                "case {case:?}: expected {}, got {parsed}",
+                read.refusal
+            );
+            let reported = string(&parsed, "RequestId", &case);
+            assert_eq!(
+                message(&parsed, &case),
+                unknown_directory(&directory, &reported),
+                "case {case:?}: expected this service's unknown-directory sentence, got \
+                 {parsed}"
+            );
+        }
+    }
 }

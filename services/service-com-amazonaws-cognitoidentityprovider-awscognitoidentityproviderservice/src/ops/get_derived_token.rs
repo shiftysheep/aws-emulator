@@ -398,6 +398,10 @@ fn resolve(
         subject: subject.sub.clone(),
         username: subject.username.clone(),
         authentication: subject.authentication.clone(),
+        // The issued token stands for the authentication behind the subject token, which
+        // happened when that sign-in happened, so the instant is carried over rather than
+        // re-stamped by this exchange.
+        authenticated_at: subject.authenticated_at,
         scopes: crate::state::exchanged_scopes(input.scopes.as_deref(), &subject.scopes, client),
         issued_token_type: crate::state::IssuedTokenType::requested(
             input.requested_token_type.as_deref(),

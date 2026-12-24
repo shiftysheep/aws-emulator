@@ -30,6 +30,14 @@
 //!   the half that keeps the transient status, and the state gates that go with
 //!   it, observable however long the host takes over the calls inside the window.
 //!
+//! The third case is the INVARIANT both halves rest on: the due instant is the
+//! clock's, so HOW OFTEN a client reports the resource inside the window changes
+//! nothing — one read and several report the same transient status, and only the
+//! advance across the span settles it. A transition that advanced because the
+//! resource had been read would settle on the first read any client takes, which
+//! would leave the window unobservable for every caller that takes one; that is
+//! what the case pins against.
+//!
 //! Nothing here sleeps outside a poll loop or measures elapsed time: the clock the
 //! transitions are decided against is this emulator's own, and the stopped half
 //! crosses the span by moving it rather than by waiting for it.
@@ -236,6 +244,60 @@ async fn a_polling_client_reaches_the_settled_status_past_the_transient_one() {
             row.settled,
             reported.text(row.member)
         );
+    }
+}
+
+/// How many times a client reports the resource inside the window, which is what
+/// the invariant below generalises over: the reads a polling client takes before
+/// the span is crossed. The single read is left to
+/// [`a_stopped_clock_holds_the_transient_status_open_until_the_span_is_crossed`],
+/// which already walks this table with one.
+const READS_INSIDE_THE_WINDOW: [usize; 2] = [2, 5];
+
+/// Reading the resource does not move it: however many times a client reports a
+/// resource inside the window, it reports the TRANSIENT status every time, and
+/// only the clock crossing the due instant settles it.
+///
+/// The clock is stopped, so the window stays open however long the host takes
+/// over the reads inside it; each row is walked once per read count, on an
+/// emulator of its own so no count observes another's state.
+#[tokio::test]
+async fn reads_inside_the_window_report_the_transient_status_however_many_are_taken() {
+    for reads in READS_INSIDE_THE_WINDOW {
+        let emulator = Emulator::new();
+        // Stopped BEFORE any work starts, so every due instant below is this
+        // clock's and only the advance can cross it.
+        emulator.stop_clock();
+
+        for row in transitions() {
+            announce(&emulator, &row).await;
+            for read in 1..=reads {
+                let inside = read_status(&emulator, &row).await;
+                assert_eq!(
+                    inside.as_deref(),
+                    Some(row.transient),
+                    "case {}: expected read {read} of {reads} inside the span to report {}={}, \
+                     got {:?}",
+                    row.case,
+                    row.member,
+                    row.transient,
+                    inside
+                );
+            }
+
+            emulator.advance_clock(state::PROVISIONING_SPAN);
+            let past = read_status(&emulator, &row).await;
+            assert_eq!(
+                past.as_deref(),
+                Some(row.settled),
+                "case {}: expected the read past the due instant, after {reads} read(s) inside \
+                 the span, to report {}={}, got {:?}",
+                row.case,
+                row.member,
+                row.settled,
+                past
+            );
+        }
     }
 }
 

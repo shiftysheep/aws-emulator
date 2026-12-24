@@ -167,7 +167,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             }
 
-            if flow.has_running_execution() {
+            // An on-demand flow "runs the flow immediately" every time it is asked, so a
+            // run already in flight is NOT a reason to refuse: back-to-back starts each
+            // record a run of their own. What does collide is another `StartFlow` of the
+            // same flow being served at this very moment — two calls writing one flow's run
+            // history at once — which is the conflict between the CALLS that AppFlow
+            // answers with its parameter-free conflict sentence.
+            if flow.has_start_in_flight() {
                 return Err(StartFlowErrorModeled::ConflictException(ConflictException {
                     message: Some(crate::state::CONCURRENT_RUN_CONFLICT.to_string()),
                 })
@@ -199,10 +205,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             }
 
-            // The run is recorded IN PROGRESS before the work begins, which is what makes
-            // a second, concurrent StartFlow a conflict rather than a second run. The
-            // clock owes it nothing yet: its terminal status falls due when the work is
-            // done ([`crate::state::Flow::attach_run_outcome`]).
+            // The run is recorded IN PROGRESS before the work begins, so a caller reading
+            // in between sees the run this call started. The clock owes it nothing yet: its
+            // terminal status falls due when the work is done
+            // ([`crate::state::Flow::attach_run_outcome`]), which is also what releases the
+            // flow for the next `StartFlow` to be served
+            // ([`crate::state::FlowExecution::is_start_in_flight`]).
             let execution_id = crate::state::new_execution_id();
             flow.record_execution(crate::state::FlowExecution {
                 execution_id: execution_id.clone(),

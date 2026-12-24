@@ -12,7 +12,9 @@
 //!   service-owned key") — and every projection of the pool reports the resolved
 //!   union, for the whole life of the pool;
 //! * a provider inherits that configuration unless it overrides it, and says which of
-//!   the two it is;
+//!   the two it is, and it keeps following the pool it inherits from, so a change to
+//!   the pool's configuration is what an inheriting provider reports from then on
+//!   while a provider holding a key of its own is unaffected;
 //! * every lifecycle timestamp this service reports is minted at whole-second
 //!   granularity, so an epoch-seconds member carries no sub-second tail, on every
 //!   create, read, listing and update;
@@ -297,6 +299,161 @@ async fn every_pool_projection_reports_the_resolved_encryption_configuration() {
             provider.deep("providerConfiguration/oauthConfiguration/encryptionSource"),
             "INHERITED",
             "case {case:?}: and reports that it came from the pool, got {provider:?}"
+        );
+    }
+}
+
+/// The configuration of an `OAUTH` provider that overrides its pool with a customer
+/// managed key of its own.
+fn oauth_configuration_with_own_key(client_secret: &str, key: &str) -> Value {
+    let mut configuration = oauth_configuration(client_secret);
+    configuration["oauthConfiguration"]["providerEncryptionConfiguration"] =
+        json!({"customerManaged": {"kmsKeyIdentifier": key}});
+    configuration
+}
+
+/// The read of the provider `identifier` of the pool `pool_id`.
+async fn provider_read(broker: &Broker, pool_id: &str, identifier: &str) -> Answer {
+    broker
+        .post(
+            "/GetCredentialProvider",
+            &json!({
+                "credentialProviderPoolIdentifier": pool_id,
+                "credentialProviderIdentifier": identifier,
+            }),
+        )
+        .await
+}
+
+/// RULE: a pool's encryption configuration governs every provider in the pool that
+/// does not override it, for the whole life of the provider — a later change to the
+/// pool's configuration is what those providers report from then on, and a provider
+/// holding a key of its own is unaffected by it.
+///
+/// The rows are the configurations an update moves the pool to: a customer managed
+/// key, a different customer managed key, and back to the service-managed variant.
+#[tokio::test]
+async fn a_pools_encryption_governs_every_provider_that_does_not_override_it() {
+    let broker = Broker::new();
+    let account = ::engine::emulator_account_id();
+    let key = |tail: char| {
+        format!("arn:aws:kms:{REGION}:{account}:key/0123abcd-4567-89ef-0123-456789abcde{tail}")
+    };
+    let own_key = key('0');
+
+    let pool = broker.ready_pool(&json!({"name": "governed-pool"})).await;
+    let pool_id = pool.text("credentialProviderPoolId");
+    let inheriting = broker
+        .ready_provider(&json!({
+            "credentialProviderPoolIdentifier": pool_id,
+            "name": "inherits-the-pool",
+            "providerConfigurationInput": oauth_configuration("gh-inherits"),
+        }))
+        .await;
+    let inheriting_id = inheriting.text("credentialProviderId");
+    let overriding_id = broker
+        .ready_provider(&json!({
+            "credentialProviderPoolIdentifier": pool_id,
+            "name": "holds-its-own-key",
+            "providerConfigurationInput": oauth_configuration_with_own_key("gh-own", &own_key),
+        }))
+        .await
+        .text("credentialProviderId");
+
+    // Where the pool named no configuration it is on the service-managed variant, and
+    // that is what the provider inheriting it reports before anything is updated.
+    let before = provider_read(&broker, &pool_id, &inheriting_id).await;
+    assert_eq!(
+        before.at("providerConfiguration/oauthConfiguration/encryptionConfiguration"),
+        Some(&json!({"serviceManaged": {}})),
+        "an inheriting provider starts on the configuration the pool resolved, got {before:?}"
+    );
+    // Nothing about the PROVIDER is updated by a pool update, so its own lifecycle
+    // timestamps must not move with one.
+    let unchanged_lifecycle = (
+        before.at("createdAt").cloned(),
+        before.at("updatedAt").cloned(),
+    );
+
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a move to a customer managed key",
+            json!({"customerManaged": {"kmsKeyIdentifier": key('1')}}),
+        ),
+        (
+            "a move to a different customer managed key",
+            json!({"customerManaged": {"kmsKeyIdentifier": key('2')}}),
+        ),
+        (
+            "a move back to the service-managed variant",
+            json!({"serviceManaged": {}}),
+        ),
+    ];
+
+    for (case, configuration) in rows {
+        let updated = broker
+            .post(
+                "/UpdateCredentialProviderPool",
+                &json!({
+                    "credentialProviderPoolIdentifier": pool_id,
+                    "encryptionConfiguration": configuration,
+                }),
+            )
+            .await;
+        assert_eq!(
+            updated.status, 202,
+            "case {case:?}: the pool update must be accepted, got {updated:?}"
+        );
+        broker.settle_now();
+
+        let pool = broker
+            .post(
+                "/GetCredentialProviderPool",
+                &json!({"credentialProviderPoolIdentifier": pool_id}),
+            )
+            .await;
+        assert_eq!(
+            pool.at("encryptionConfiguration"),
+            Some(&configuration),
+            "case {case:?}: the pool must hold what the update named, got {pool:?}"
+        );
+
+        let inheriting = provider_read(&broker, &pool_id, &inheriting_id).await;
+        assert_eq!(
+            inheriting.at("providerConfiguration/oauthConfiguration/encryptionConfiguration"),
+            Some(&configuration),
+            "case {case:?}: a provider that inherits the pool must report the pool's current \
+             configuration, got {inheriting:?}"
+        );
+        assert_eq!(
+            inheriting.deep("providerConfiguration/oauthConfiguration/encryptionSource"),
+            "INHERITED",
+            "case {case:?}: and must still report that it comes from the pool, got \
+             {inheriting:?}"
+        );
+        assert_eq!(
+            (
+                inheriting.at("createdAt").cloned(),
+                inheriting.at("updatedAt").cloned()
+            ),
+            unchanged_lifecycle,
+            "case {case:?}: a pool update must not move the provider's own lifecycle \
+             timestamps, got {inheriting:?}"
+        );
+
+        let overriding = provider_read(&broker, &pool_id, &overriding_id).await;
+        assert_eq!(
+            overriding.deep(
+                "providerConfiguration/oauthConfiguration/encryptionConfiguration/customerManaged/kmsKeyIdentifier"
+            ),
+            own_key,
+            "case {case:?}: a provider holding a key of its own must be unaffected, got \
+             {overriding:?}"
+        );
+        assert_eq!(
+            overriding.deep("providerConfiguration/oauthConfiguration/encryptionSource"),
+            "PROVIDER_OVERRIDE",
+            "case {case:?}: and must still report the override, got {overriding:?}"
         );
     }
 }

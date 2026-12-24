@@ -975,28 +975,35 @@ fn constraint_diagnostic(kind: &ViolationKind) -> Option<&'static str> {
     }
 }
 
-/// The INPUT member a violation at `path` is attributed to: the member the path starts at,
-/// spelled as the MODEL declares it.
+/// The member a violation at `path` is attributed to: the STRUCTURAL PATH from the input
+/// member the value arrived in down to the member that broke the rule — the input member
+/// spelled as the MODEL declares it, then every step the walk took to reach the value (a
+/// list element's position and the collection step, a map entry's key, a member of a nested
+/// structure).
 ///
-/// `Fields$Name` is "the field name for which validation failed" — the member a caller
-/// SENT, which for a value found inside a nested shape is the member of the input that
-/// carried it, the only one a caller addresses. The validating walk spells a path in its own
-/// vocabulary (the first segment lowerCamel, then each step it took into the value), which
-/// is not a member name at all.
+/// `Fields$Name` is "the field name for which validation failed", and a field a caller can
+/// FIX is a position in the request rather than a container somewhere inside which something
+/// went wrong: a request may carry up to as many elements as a list's `@length` admits, so a
+/// finding naming only the container cannot tell one offending element from another, nor
+/// which member of an element was at fault. Only the first segment is re-spelled — the walk
+/// writes it lowerCamel, and the model's own spelling is what a caller sent — while every
+/// later segment is the walk's, which is where the element position and the member names
+/// come from.
 fn addressed_member(path: &str, input_schema: &Schema) -> Option<String> {
-    top_level_member(path, input_schema)
-        .and_then(Schema::member_name)
-        .map(str::to_string)
+    let declared = top_level_member(path, input_schema).and_then(Schema::member_name)?;
+    Some(match path.split_once('.') {
+        Some((_, beneath)) => format!("{declared}.{beneath}"),
+        None => declared.to_string(),
+    })
 }
 
 /// The `(member, diagnostic)` findings a per-field surface reports for `violations`, or
 /// `None` when the operation `input_schema` belongs to is not one of those surfaces.
 ///
-/// ONE entry per offending MEMBER, named as [`addressed_member`] names it: a member whose
-/// value broke a rule is reported once however many of its elements broke it and however
-/// many rules it broke, because a `Fields` entry tells the caller which input to fix rather
-/// than how many times the walk found it wanting. The first finding about a member is the
-/// one it keeps, so the entries are in the order the walk found them.
+/// ONE entry per offending member, named as [`addressed_member`] names it — the whole path
+/// to the value, so two elements of one list that each broke a rule are two findings and a
+/// member reported twice is one. The first finding about a path is the one it keeps, so the
+/// entries are in the order the walk found them.
 ///
 /// ALL OR NOTHING, for the reason [`schema_findings`] gives: a refusal stated half as a
 /// field diagnostic and half as the rule that was broken sends a client looking in `Fields`

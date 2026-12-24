@@ -222,34 +222,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (mut store, mut tags) =
             crate::state::lock_store_and_tag_directory(&state, &tag_directory);
 
-        // The documented rules on `ExternalMeetingId` — its character pattern and the
-        // reserved prefix — applied before anything is resolved, minted or stored.
-        if let Some(refusal) = crate::state::external_identifier_refusal(
-            crate::state::EXTERNAL_MEETING_ID_MEMBER,
+        // Everything this create reads about its own REQUEST's meeting members, from the one
+        // place that SEQUENCE is stated for both creates
+        // (`crate::state::meeting_create_refusal`): the documented rules on
+        // `ExternalMeetingId`, the closed list of Regions documented on `MediaRegion`, and
+        // the co-requirement documented on the top value of each maximum-resolution axis of
+        // `MeetingFeatures`, in that order. Which three facts a create reads and in which
+        // order is therefore one statement rather than a promise each create makes about the
+        // other, and this handler states only what is ITS own: which of its modelled errors
+        // the one returned payload is lifted into. Read before anything is resolved, minted
+        // or stored — including before any attendee is judged against the ceiling those
+        // features give the meeting — so a refused create leaves both stores exactly as they
+        // were.
+        if let Some(refusal) = crate::state::meeting_create_refusal(
             &input.external_meeting_id,
-        ) {
-            return Err(
-                CreateMeetingWithAttendeesErrorModeled::BadRequestException(refusal).into(),
-            );
-        }
-        // And the closed list of Regions the model documents on `MediaRegion`, from the one
-        // place it is stated for both creates, before the Region is resolved or stored.
-        if let Some(refusal) = crate::state::media_region_refusal(
-            crate::state::MEDIA_REGION_MEMBER,
             &input.media_region,
+            input.meeting_features.as_ref(),
         ) {
-            return Err(
-                CreateMeetingWithAttendeesErrorModeled::BadRequestException(refusal).into(),
-            );
-        }
-        // And the co-requirement the model documents on the TOP value of each
-        // maximum-resolution axis of `MeetingFeatures` — asking for one is legal only in a
-        // request that also names its own `Attendee.MaxCount` — from the one place it is
-        // stated for both creates, before the features are stored or any attendee is judged
-        // against the ceiling they give the meeting.
-        if let Some(refusal) =
-            crate::state::attendee_max_count_refusal(input.meeting_features.as_ref())
-        {
             return Err(
                 CreateMeetingWithAttendeesErrorModeled::BadRequestException(refusal).into(),
             );

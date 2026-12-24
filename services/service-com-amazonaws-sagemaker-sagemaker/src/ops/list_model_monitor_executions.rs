@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListModelMonitorExecutions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListModelMonitorExecutions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListModelMonitorExecutions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages over the executions of ONE model monitor configuration — the runs its own
+//! `ScheduleConfig` has already made due — newest first, selecting on the status and on each
+//! bound of the scheduled instant the request names. This operation declares NO error: a
+//! configuration nothing holds has run nothing, so it reports the EMPTY list rather than a
+//! refusal. Reporting only: the writes it makes are materialising what the clock already owed —
+//! the configuration's own stand-up, the removals a delete started, and the runs its schedule
+//! made due ([`crate::state::ModelMonitorConfig::settle_executions`]). This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +152,142 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListModelMonitorExecutions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListModelMonitorExecutionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListModelMonitorExecutions"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        // Both bounds are inclusive, so an instant copied straight out of a prior response's
+        // `ScheduledAt` still selects the run that reported it.
+        let after = input.scheduled_after.map(crate::state::timestamp_key);
+        let before = input.scheduled_before.map(crate::state::timestamp_key);
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The removals a delete started and the clock has completed, materialised before this
+        // report resolves anything: past that instant the configuration is gone, so its runs
+        // are no longer resolvable either.
+        let released = store.release_due_model_monitor_configs(now);
+        // `ModelMonitorConfigNameOrArn` is "the name or Amazon Resource Name (ARN) of the model
+        // monitor configuration", so both forms resolve to the one stored record.
+        let Some(config) =
+            store.model_monitor_config_mut(now, &region, &input.model_monitor_config_name_or_arn)
+        else {
+            drop(store);
+            for released_arn in &released {
+                crate::state::record_state_change(Self::NAME, released_arn, ctx);
+            }
+            // This operation declares NO error, unlike every reader of the configuration
+            // itself (`GetModelMonitorConfig` models `ResourceNotFound`): a configuration
+            // nothing holds has run nothing, so the listing reports the EMPTY list rather than
+            // a refusal — the same answer `ListModelMonitorConfigs` gives for a target nothing
+            // monitors, and the one the recorded service answers an identifier it holds no
+            // configuration for with.
+            return Ok(ListModelMonitorExecutionsOutput {
+                model_monitor_execution_summaries: Vec::new(),
+                next_token: None,
+            });
+        };
+
+        // The two moves the clock already owed, in order: the configuration's own `Creating`
+        // -> `Active` transition — the same one `GetModelMonitorConfig` materialises, so a
+        // configuration and its runs never disagree about when it started running — and then
+        // the runs its schedule has made due since.
+        let settled = config.settle_status(now);
+        let recorded = config.settle_executions(now);
+        let arn = config.arn.clone();
+
+        // "Lists the executions of a model monitor configuration, NEWEST FIRST": the history is
+        // kept oldest first, so reading it backwards is the reported order, and the scheduled
+        // instant identifies one run of one configuration, so there is nothing to tie-break.
+        let mut matching: Vec<(String, ModelMonitorExecutionSummary)> = Vec::new();
+        for execution in config.executions.iter().rev() {
+            let scheduled_at = crate::state::timestamp(execution.scheduled_at);
+            let scheduled_key = crate::state::timestamp_key(scheduled_at);
+            let status = execution.status(now);
+            // Each filter the request carries narrows the set: "only executions with the
+            // specified status", "only executions that were scheduled to run after / before the
+            // specified time".
+            let selected = input
+                .status_equals
+                .as_deref()
+                .is_none_or(|wanted| wanted == status)
+                && after.is_none_or(|bound| scheduled_key >= bound)
+                && before.is_none_or(|bound| scheduled_key <= bound);
+            if !selected {
+                continue;
+            }
+            matching.push((
+                execution.page_boundary(),
+                ModelMonitorExecutionSummary {
+                    scheduled_at,
+                    status: status.to_string(),
+                    // The two instants the clock owes this run, each reported only once it is
+                    // past: a run that has not started has no start, and one still running has
+                    // no end.
+                    started_at: (now >= execution.started_at())
+                        .then(|| crate::state::timestamp(execution.started_at())),
+                    ended_at: (now >= execution.ended_at())
+                        .then(|| crate::state::timestamp(execution.ended_at())),
+                    traces_sampled: execution.traces_sampled(now),
+                    reason_code: execution.reason_code(now).map(str::to_string),
+                },
+            ));
+        }
+        drop(store);
+
+        for released_arn in &released {
+            crate::state::record_state_change(Self::NAME, released_arn, ctx);
+        }
+        if settled || recorded > 0 {
+            // The transitions are state changes, so they leave the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &arn, ctx);
+        }
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|boundary| {
+                        matching
+                            .iter()
+                            .position(|(run_boundary, _)| run_boundary == &boundary)
+                    })
+                    .ok_or_else(|| {
+                        // The crate's one wording for a token it cannot resolve, so every
+                        // paginated listing of this service refuses alike.
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults` caps the page, and so does the service's own ceiling: an absent or
+        // larger `MaxResults` still cannot make one call serialise every run of a
+        // configuration. The token below is emitted whenever anything is left, so a paginating
+        // client walks the full result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        // A token only where a further page exists, so a paginating client stops.
+        let next_token = page
+            .last()
+            .filter(|_| end < matching.len())
+            .map(|(boundary, _)| crate::state::encode_page_token(boundary));
+
+        Ok(ListModelMonitorExecutionsOutput {
+            model_monitor_execution_summaries: page
+                .iter()
+                .map(|(_, summary)| summary.clone())
+                .collect(),
+            next_token,
+        })
     }
 }

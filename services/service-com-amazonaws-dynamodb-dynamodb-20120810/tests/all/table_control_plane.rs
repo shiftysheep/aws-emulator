@@ -403,15 +403,11 @@ async fn a_delete_is_accepted_once_and_the_table_then_disappears() {
             (400, "ResourceInUseException"),
             "case {case}: a second DeleteTable while DELETING conflicts, got {status} with {body}"
         );
-        let deleting = ok(&router, "DescribeTable", json!({"TableName": name})).await;
-        assert_eq!(
-            status_of(&deleting["Table"]),
-            &json!("DELETING"),
-            "case {case}: the table is still readable as DELETING, got {deleting}"
-        );
 
-        // Once the deletion is due the table is GONE: a reader can observe completion.
-        settle().await;
+        // A reader can observe the completion: `DescribeTable` answers a teardown waiter's
+        // poll once the removal the clock owes has fallen due, so the table is GONE without
+        // this suite waiting out the span itself, and the delete is then refused as a
+        // not-found rather than as a conflict.
         for operation in ["DescribeTable", "DeleteTable"] {
             let (status, body) = call(&router, operation, json!({"TableName": name})).await;
             assert_eq!(

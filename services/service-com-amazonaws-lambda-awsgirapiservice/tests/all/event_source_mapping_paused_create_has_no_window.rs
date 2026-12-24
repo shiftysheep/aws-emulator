@@ -3,14 +3,17 @@
 //! End-to-end tests for what a `CreateEventSourceMapping` asked for with polling OFF leaves to
 //! the clock, which is ONE move and no more.
 //!
-//! THE RULE: a create only ACCEPTS the mapping — it answers 202 — so the mapping it stored is
-//! still being stood up when the answer is written, whatever polling the request asked for:
-//! `Enabled` says which state the CLOCK then settles it in, "when true, the event source mapping
+//! THE RULE: a create only ACCEPTS the mapping — it answers 202 — so the mapping it left
+//! something to STAND UP for is still being stood up when the answer is written: `Enabled` says
+//! which state the CLOCK then settles it in, "when true, the event source mapping
 //! is active. When false, Lambda pauses polling and invocation. Default: True"
 //! (`smithy_query(query="doc", shape="CreateEventSourceMappingRequest", member="Enabled")`). A
-//! mapping asked for with polling OFF is therefore answered in the transitional `Creating` like
-//! any other, and the one move the clock owes it leaves it in the terminal `Disabled` its
-//! setting asks for — where every reader then reports it and where it STAYS, no reader ever
+//! mapping asked for with polling OFF on a source read from a position in a stream is therefore
+//! answered in the transitional `Creating` — that position is taken up at creation — and the one
+//! move the clock owes it leaves it in the terminal `Disabled` its
+//! setting asks for; one on a source that holds no position has nothing being stood up and is
+//! answered in that terminal state at once. Either way it is `Disabled`
+//! where every reader then reports it and where it STAYS, no reader ever
 //! showing it as polling. A mapping asked for with polling ON is owed the one move to `Enabled`
 //! in exactly the same way.
 //!
@@ -120,8 +123,9 @@ async fn listed_state(
         .map(str::to_string)
 }
 
-/// RULE: a create asked for with polling OFF is stood up like any other — it answers the
-/// transitional `Creating` — and the ONE move the clock owes it leaves it in the terminal
+/// RULE: a create asked for with polling OFF answers the transitional `Creating` where its source
+/// leaves a reading position to take up, and the terminal `Disabled` at once where it does not;
+/// either way the mapping ends in the terminal
 /// `Disabled` it asked for, which is where every reader then reports it and where it stays; a
 /// create that asked to poll is owed the one move to `Enabled` in the same way.
 #[tokio::test]
@@ -141,11 +145,11 @@ async fn a_paused_create_owes_the_clock_one_move_into_its_terminal_state() {
         .await;
         // The expectation is read off the one statement of this rule these suites share rather
         // than off the answer being checked.
-        let expected = created_state(&row.extras);
-        assert_eq!(
-            expected, STATE_CREATING,
-            "case {case:?}: every create answers the transitional state, whatever polling it \
-             asked for"
+        let expected = created_state(Some(row.event_source), &row.extras);
+        assert!(
+            expected == STATE_CREATING || expected == STATE_DISABLED,
+            "case {case:?}: a create answers the transitional state where it stood something up \
+             and the terminal resting state where it did not, got {expected}"
         );
         assert_eq!(
             (created.status, created.string("State")),
@@ -173,9 +177,9 @@ async fn a_paused_create_owes_the_clock_one_move_into_its_terminal_state() {
             // The one move the clock owes may already have become due by the time this read
             // reached the store, so both ends of that window are admissible.
             let admissible: Vec<&str> = if paused {
-                vec![STATE_CREATING, STATE_DISABLED]
+                vec![expected, STATE_DISABLED]
             } else {
-                vec![STATE_CREATING, STATE_ENABLED]
+                vec![expected, STATE_ENABLED]
             };
             assert!(
                 admissible.contains(&reported.as_str()),

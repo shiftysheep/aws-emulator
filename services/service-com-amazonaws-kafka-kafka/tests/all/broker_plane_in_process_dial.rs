@@ -86,7 +86,10 @@ fn split(authority: &str, case: &str) -> (String, u16) {
 
 /// One in-process session on one published address: the client end of a pipe the plane's own
 /// handler is serving.
-struct Session {
+///
+/// `pub(crate)` because the suites that drive a broker through the register of the planes this
+/// emulator serves in process share this one session rather than each framing its own.
+pub(crate) struct Session {
     wire: ::emulator_server::ListenerConn,
     correlation: i32,
 }
@@ -94,7 +97,7 @@ struct Session {
 impl Session {
     /// Open a connection to `authority` through the register, the one way a client that opens
     /// no host socket reaches a native plane.
-    async fn opened(planes: &DialablePlanes, authority: &str, case: &str) -> Self {
+    pub(crate) async fn opened(planes: &DialablePlanes, authority: &str, case: &str) -> Self {
         let (host, port) = split(authority, case);
         let dialed = planes.dialable(&host, port).unwrap_or_else(|| {
             panic!(
@@ -120,7 +123,7 @@ impl Session {
 
     /// Send one request and read its response, framed as the protocol frames them: a length,
     /// the request header for this API and version, and the body.
-    async fn call<Request: Encodable, Response: Decodable>(
+    pub(crate) async fn call<Request: Encodable, Response: Decodable>(
         &mut self,
         case: &str,
         key: ApiKey,

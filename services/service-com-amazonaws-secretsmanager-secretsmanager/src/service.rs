@@ -287,11 +287,11 @@ fn stated_refusal<O: Operation>(
     let stated = validation::reword_quoting(
         Some(O::NAME),
         &Refusal::Invalid(violations.clone()),
-        || lists,
+        &|| lists.clone(),
         // The values the request carried, read for the one sentence this service builds from
         // a member the violation is not about; a second read of the request, made only where
         // a refusal has such a violation.
-        || ::service_common::validation::submitted_request_leaves::<O>(protocol, req),
+        &|| ::service_common::validation::submitted_request_leaves::<O>(protocol, req),
     )?;
     Some((violations, stated))
 }

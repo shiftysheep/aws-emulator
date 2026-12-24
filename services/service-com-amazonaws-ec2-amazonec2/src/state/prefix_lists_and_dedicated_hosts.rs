@@ -2584,12 +2584,123 @@ pub const PRIVATE_LINK_DNS_LABEL: &str = "vpce";
 /// identity, which a consumer compares against a name, builds an endpoint name from and reads
 /// the service and its Region out of — so it is reported in the domain Amazon Web Services
 /// publishes the service under, exactly like the service's default public name
-/// (`ServiceDetail$PrivateDnsName`), which the catalogue has always reported as published. What
-/// a client RESOLVES AND DIALS for an endpoint of its own is a different member — the entries
-/// that endpoint announces (`DnsEntry$DnsName`, `crate::ops::create_vpc_endpoint::dns_entries`)
-/// — and that one carries the host this emulator is reached at.
+/// (`ServiceDetail$PrivateDnsName`), which the catalogue has always reported as published. The
+/// endpoint-specific names of one endpoint to the service extend it
+/// ([`vpc_endpoint_dns_domain`]).
 pub fn private_link_dns_domain(region: &str) -> String {
     format!("{PRIVATE_LINK_DNS_LABEL}.{}", partition_dns_suffix(region))
+}
+
+/// The DNS domain the ENDPOINT-SPECIFIC names of an interface endpoint to the endpoint service
+/// `service_name`, created in `region`, sit in: the service's label in host form
+/// ([`endpoint_service_dns_label`]), the Region, and the Region's PrivateLink domain
+/// ([`private_link_dns_domain`]) — `ssm.us-west-2.vpce.amazonaws.com` for
+/// `com.amazonaws.us-west-2.ssm` and `data.iot.us-west-2.vpce.amazonaws.com` for
+/// `com.amazonaws.us-west-2.iot.data`, a service name being the reverse-domain spelling of the
+/// host its service answers on.
+///
+/// This is the base an endpoint's regional and zonal names EXTEND
+/// ([`vpc_endpoint_specific_dns_name`]), which is why the service's label and the Region read out
+/// of any one of those names. `region` is the Region the ENDPOINT is in — the names are resolved
+/// from the VPC the endpoint serves — rather than the one the service name carries, which for a
+/// cross-Region endpoint is another Region's.
+///
+/// A value that is no endpoint service name at all carries no label, so the domain is the
+/// Region's PrivateLink domain alone; every operation that mints a name resolves the service
+/// first ([`parse_endpoint_service_name`]), so that case is not reached from a request.
+pub fn vpc_endpoint_dns_domain(service_name: &str, region: &str) -> String {
+    let private_link = private_link_dns_domain(region);
+    match parse_endpoint_service_name(service_name) {
+        Some(parsed) => format!(
+            "{}.{region}.{private_link}",
+            endpoint_service_dns_label(&parsed.service)
+        ),
+        None => format!("{region}.{private_link}"),
+    }
+}
+
+/// How many characters the per-endpoint discriminator of an endpoint-specific DNS name carries
+/// ([`vpc_endpoint_dns_discriminator`]), the width Amazon Web Services mints one at.
+const VPC_ENDPOINT_DNS_DISCRIMINATOR_CHARS: usize = 8;
+
+/// The characters that discriminator is made of: the lower-case letters and digits a DNS label
+/// takes.
+const VPC_ENDPOINT_DNS_DISCRIMINATOR_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+
+/// The per-endpoint discriminator every endpoint-specific DNS name of one interface endpoint
+/// carries between the endpoint's id and the domain its names sit in
+/// ([`vpc_endpoint_specific_dns_name`]): eight lower-case letters and digits, one value per
+/// endpoint.
+///
+/// Derived from the endpoint's OWN id ([`stable_derived_id_hash`]) rather than drawn per call, so
+/// every read of one endpoint answers the same names and two endpoints are told apart by their
+/// ids. The value itself is opaque: nothing is read out of it and nothing depends on it being
+/// unforgeable.
+fn vpc_endpoint_dns_discriminator(vpc_endpoint_id: &str) -> String {
+    let alphabet =
+        u64::try_from(VPC_ENDPOINT_DNS_DISCRIMINATOR_ALPHABET.len()).unwrap_or(1).max(1);
+    let mut digest = stable_derived_id_hash(vpc_endpoint_id);
+    let mut discriminator = String::with_capacity(VPC_ENDPOINT_DNS_DISCRIMINATOR_CHARS);
+    for _ in 0..VPC_ENDPOINT_DNS_DISCRIMINATOR_CHARS {
+        let index = usize::try_from(digest % alphabet).unwrap_or_default();
+        discriminator.push(char::from(
+            VPC_ENDPOINT_DNS_DISCRIMINATOR_ALPHABET[index],
+        ));
+        digest /= alphabet;
+    }
+    discriminator
+}
+
+/// ONE endpoint-specific DNS name of the interface endpoint `vpc_endpoint_id`, created in
+/// `region` to the endpoint service `service_name`: its endpoint-wide REGIONAL name when
+/// `availability_zone` is `None`, and the ZONAL name of that zone otherwise.
+///
+/// Amazon Web Services gives an interface endpoint one regional name and one name per
+/// Availability Zone its endpoint network interfaces sit in, both under the domain the service's
+/// endpoint names sit in ([`vpc_endpoint_dns_domain`]): the endpoint's own id and its
+/// discriminator form the first label, and a ZONAL name qualifies that label with the zone — so
+/// the two share one `.<service labels>.<region>.vpce.` suffix and are told apart by that zone
+/// alone. A client resolves the regional name to reach the endpoint from anywhere in the VPC and
+/// a zonal name to keep traffic inside one zone, which is why the zone is a component of the
+/// name rather than a member beside it.
+///
+/// The ONE place those names are built, so a create, a modify and the describe that reads the
+/// record back cannot spell one endpoint's names differently.
+pub fn vpc_endpoint_specific_dns_name(
+    vpc_endpoint_id: &str,
+    availability_zone: Option<&str>,
+    service_name: &str,
+    region: &str,
+) -> String {
+    let discriminator = vpc_endpoint_dns_discriminator(vpc_endpoint_id);
+    let zone = availability_zone.map_or_else(String::new, |zone| format!("-{zone}"));
+    format!(
+        "{vpc_endpoint_id}-{discriminator}{zone}.{}",
+        vpc_endpoint_dns_domain(service_name, region)
+    )
+}
+
+/// An upper bound on the length of any one endpoint-specific DNS name of an endpoint to
+/// `service_name` in `region` placed in `availability_zones`, which the byte-budget question of a
+/// create asks BEFORE the endpoint has the id its names are built from.
+///
+/// The id and the discriminator are bounded by the widths this emulator mints them at — a VPC
+/// endpoint id is `vpce-` and 17 characters — so the bound needs neither.
+pub fn vpc_endpoint_dns_name_bound(
+    service_name: &str,
+    region: &str,
+    availability_zones: impl IntoIterator<Item = usize>,
+) -> usize {
+    /// `vpce-` and 17 characters, the longest id form this emulator mints, with the `-` and the
+    /// discriminator that follow it.
+    const ID_AND_DISCRIMINATOR_BYTES: usize = 23 + VPC_ENDPOINT_DNS_DISCRIMINATOR_CHARS;
+
+    let longest_zone = availability_zones.into_iter().max().unwrap_or_default();
+    ID_AND_DISCRIMINATOR_BYTES
+        .saturating_add(longest_zone)
+        .saturating_add(vpc_endpoint_dns_domain(service_name, region).len())
+        // The `-` before a zone and the `.` before the domain.
+        .saturating_add(2)
 }
 
 /// The hosted zone id a DNS name the service has NOT published yet is reported under
@@ -3638,8 +3749,7 @@ impl EndpointServiceRecord {
             // Services publishes the service under ([`private_link_dns_domain`]) resolves
             // nowhere near this emulator or, worse, at genuine infrastructure, and a name this
             // emulator composes UNDER its own address is resolved by nothing on the machine it
-            // runs on — the same reading the entries an endpoint announces follow
-            // (`DnsEntry$DnsName`, `crate::ops::create_vpc_endpoint::dns_entries`). WHICH
+            // runs on. WHICH
             // service a row is for is carried where this API already carries that identity: its
             // own `serviceName`, `serviceId` and `serviceRegion`.
             base_endpoint_dns_names: Some(vec![announced_host.to_string()]),

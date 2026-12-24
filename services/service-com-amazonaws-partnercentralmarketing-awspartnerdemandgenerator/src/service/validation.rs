@@ -223,23 +223,31 @@ fn stated_requirement(violation: &Violation) -> String {
 /// The `ValidationExceptionFieldCode` that names the constraint class `kind` broke, and
 /// `None` for a class the model names no code for.
 ///
-/// The codes are the model's own
-/// (`smithy_query(query="shape",shape="ValidationExceptionFieldCode")`, restated as
+/// A code is set only where the model DECLARES one for that class, because `Code` is "why
+/// this field failed, as a value a client branches on", and each declared code's own doc
+/// names the constraint it reports
+/// (`smithy_query(query="shape",shape="ValidationExceptionFieldCode")`, the set restated as
 /// [`crate::ops::types::VALIDATION_EXCEPTION_FIELD_CODE_VALUES`]): a value the declared
-/// expression does not admit is a pattern mismatch, a value under or over a declared
-/// `@length` is too short or too long, and a value the member will not take for any other
-/// reason — outside an enumerated set, outside a `@range`, a repeated element — is an
-/// invalid value. A member the request never carried is reported by `Reason` and by the
-/// clause naming it, and the model has no code for absence, so none is invented for it.
+/// expression does not admit "does not match the field's `Pattern`", a value under or over
+/// a declared `@length` is "shorter than the field's `MinLength`" or "longer than the
+/// field's `MaxLength`", and a value the member does not accept at all — outside an
+/// enumerated set, a repeated element — "is not one this member accepts".
+///
+/// Two classes are named by NO declared code, so the entry carries `Name` and `Message`
+/// alone rather than a code that reports a different class:
+///
+/// * a numeric `@range` bound. Every code the model declares names a length, an
+///   expression, a set of accepted values, or a file or content condition; none of them
+///   reports a value's MAGNITUDE, so a page size under its floor or over its ceiling is
+///   stated by its clause only;
+/// * a member the request never carried, which `Reason` and the clause naming it already
+///   report.
 fn field_code(kind: &ViolationKind) -> Option<&'static str> {
     Some(match kind {
         ViolationKind::Pattern(_) => "PATTERN_MISMATCH",
         ViolationKind::MinLength(_) => "VALUE_TOO_SHORT",
         ViolationKind::MaxLength(_) => "VALUE_TOO_LONG",
-        ViolationKind::EnumValue(_)
-        | ViolationKind::MinValue(_)
-        | ViolationKind::MaxValue(_)
-        | ViolationKind::UniqueItems => "INVALID_VALUE",
+        ViolationKind::EnumValue(_) | ViolationKind::UniqueItems => "INVALID_VALUE",
         _ => return None,
     })
 }
@@ -401,6 +409,87 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {:?}",
                 refused.message
             );
+        }
+    }
+
+    /// RULE: a field entry carries a `ValidationExceptionFieldCode` only for a constraint
+    /// class the model declares a code for. A numeric `@range` bound and a member the
+    /// request never carried are named by none of the declared codes, so those entries
+    /// carry `Name` and `Message` alone.
+    #[test]
+    fn a_field_entry_carries_a_code_only_where_the_model_declares_one() {
+        // (case, the member the walk reports, its constraint class, the code the entry
+        // carries). Every code asserted here is checked against the model-derived
+        // VALIDATION_EXCEPTION_FIELD_CODE_VALUES below.
+        let rows: [(&str, &str, ViolationKind, Option<&str>); 8] = [
+            (
+                "a value outside the declared expression",
+                "identifier",
+                ViolationKind::Pattern("tmpl-[0-9a-z]{13}".to_string()),
+                Some("PATTERN_MISMATCH"),
+            ),
+            (
+                "a value under the declared length floor",
+                "nextToken",
+                ViolationKind::MinLength(1),
+                Some("VALUE_TOO_SHORT"),
+            ),
+            (
+                "a value over the declared length ceiling",
+                "identifier",
+                ViolationKind::MaxLength(18),
+                Some("VALUE_TOO_LONG"),
+            ),
+            (
+                "a value outside an enumerated set",
+                "catalog",
+                ViolationKind::EnumValue(vec!["AWS".to_string(), "Sandbox".to_string()]),
+                Some("INVALID_VALUE"),
+            ),
+            (
+                "a collection carrying a repeated element",
+                "states",
+                ViolationKind::UniqueItems,
+                Some("INVALID_VALUE"),
+            ),
+            (
+                "a value under the declared range floor",
+                "maxResults",
+                ViolationKind::MinValue("1".to_string()),
+                None,
+            ),
+            (
+                "a value over the declared range ceiling",
+                "maxResults",
+                ViolationKind::MaxValue("100".to_string()),
+                None,
+            ),
+            (
+                "a member the request never carried",
+                "catalog",
+                ViolationKind::MissingRequiredMember,
+                None,
+            ),
+        ];
+        for (case, reported, kind, expected) in rows {
+            let entry = field(&Violation {
+                path: reported.to_string(),
+                kind,
+                value: None,
+                sensitive: false,
+            });
+            let actual = entry.code.as_deref();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            if let Some(code) = actual {
+                assert!(
+                    crate::ops::types::VALIDATION_EXCEPTION_FIELD_CODE_VALUES.contains(&code),
+                    "case {case:?}: {code:?} is not a value the modelled \
+                     ValidationExceptionFieldCode declares"
+                );
+            }
         }
     }
 

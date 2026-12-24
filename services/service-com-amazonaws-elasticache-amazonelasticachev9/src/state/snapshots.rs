@@ -44,6 +44,58 @@ pub const SNAPSHOT_CHANGE_DONE_IN_CALL: Duration = Duration::ZERO;
 pub const SNAPSHOT_SOURCE_EXCLUSIVE_MESSAGE: &str =
     "Cannot specify both ReplicationGroupId and CacheClusterId";
 
+/// The CAPABILITY sentence ElastiCache opens its refusal of a snapshotting
+/// parameter with when the cluster's engine takes no snapshots at all: `Engine
+/// does not support snapshotting.`
+///
+/// Wholly fixed text, naming neither the engine the request sent nor the
+/// parameter — the parameter is named by the sentence that follows it
+/// ([`snapshotting_parameter_unsupported_message`]) — exactly as the serverless
+/// capability sentence beside it is
+/// ([`crate::state::SERVERLESS_ENGINE_UNSUPPORTED`]).
+pub const SNAPSHOTTING_ENGINE_UNSUPPORTED_SENTENCE: &str = "Engine does not support snapshotting.";
+
+/// How ElastiCache refuses a cache cluster call that carries a snapshotting
+/// parameter for an engine with no snapshots: the capability sentence
+/// ([`SNAPSHOTTING_ENGINE_UNSUPPORTED_SENTENCE`]) followed by the parameter that
+/// should not have been sent.
+///
+/// Snapshotting is a Valkey / Redis OSS feature on a node-based cluster, which is
+/// what each snapshotting member of `CreateCacheCluster` states — "This parameter
+/// is only valid if the `Engine` parameter is `redis`"
+/// (`smithy_query(query="doc", shape="CreateCacheClusterMessage",
+/// member="SnapshotRetentionLimit")`, and the same note on `SnapshotName` and
+/// `SnapshotWindow`) — so a Memcached cluster cannot carry one of them and the
+/// request is refused with the modelled `InvalidParameterCombinationException`
+/// rather than answered with the setting dropped.
+///
+/// Both sentences are fixed text: the second names the PARAMETER, spelled as
+/// prose ([`snapshotting_parameter_in_prose`]) rather than as the wire member, and
+/// never its value. One composer for every call that reaches the rule, so the
+/// create and the modify of a cluster cannot word it differently.
+pub fn snapshotting_parameter_unsupported_message(member: &str) -> String {
+    format!(
+        "{SNAPSHOTTING_ENGINE_UNSUPPORTED_SENTENCE} {} parameter should not be specified.",
+        snapshotting_parameter_in_prose(member),
+    )
+}
+
+/// One input member as that sentence spells it: the member's words separated by
+/// single spaces, with only the first word's initial capitalised
+/// (`SnapshotRetentionLimit` -> `Snapshot retention limit`).
+fn snapshotting_parameter_in_prose(member: &str) -> String {
+    let mut prose = String::with_capacity(member.len() + 2);
+    for (index, character) in member.char_indices() {
+        if index > 0 && character.is_ascii_uppercase() {
+            prose.push(' ');
+            prose.push(character.to_ascii_lowercase());
+        } else {
+            prose.push(character);
+        }
+    }
+    prose
+}
+
 /// One snapshot, as this emulator persists it: the source cluster's
 /// configuration as it stood when the snapshot was taken, plus the snapshot's
 /// own identity and status.

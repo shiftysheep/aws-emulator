@@ -12,11 +12,12 @@
 //! * AFTER the refusals that read the REQUEST — a value the operation will not accept, a
 //!   combination of members that cannot be given together, and a resource the request NAMES
 //!   that the account holds none of (an AMI, an IAM instance profile, a placement group, an
-//!   endpoint service, a subnet, an instance);
+//!   endpoint service, a subnet, a security group, an instance);
 //! * BEFORE the refusals that come out of reading two of the resources it named AGAINST EACH
-//!   OTHER, or out of performing the work — a security group against the subnet it would sit
-//!   in, a private-DNS request against the named service's published DNS name and against the
-//!   VPC's own DNS attributes, the filters a describe would select with, and the write itself.
+//!   OTHER, or out of performing the work — a security group that EXISTS against the subnet it
+//!   would sit in, a private-DNS request against the named service's published DNS name and
+//!   against the VPC's own DNS attributes, the filters a describe would select with, and the
+//!   write itself.
 //!
 //! Each table below spans that line from both sides: rows whose refusal the probe WINS over
 //! (412 `DryRunOperation`) and rows that win over the probe (the request's own refusal), with
@@ -216,6 +217,49 @@ async fn a_launch_probe_is_answered_after_the_request_and_before_the_launch_is_a
     // The resource the rows that name a HELD one refer to, created through the service that
     // owns it.
     create_instance_profile("the held profile", &router, "web-tier").await;
+    // A network of this account, and a security group of ANOTHER network of it: a group that
+    // EXISTS and could still never be applied in the first network's subnet, which is the row
+    // below that the probe wins over.
+    let body = served(
+        "the launch's network",
+        &router,
+        "CreateVpc",
+        &[param("CidrBlock", "10.70.0.0/16")],
+    )
+    .await;
+    let vpc_id = element(&body, "vpcId").expect("the create reports the VPC it minted");
+    let body = served(
+        "the launch's subnet",
+        &router,
+        "CreateSubnet",
+        &[
+            param("VpcId", &vpc_id),
+            param("CidrBlock", "10.70.1.0/24"),
+            param("AvailabilityZone", "us-east-1a"),
+        ],
+    )
+    .await;
+    let launch_subnet = element(&body, "subnetId").expect("the create reports the subnet it minted");
+    let body = served(
+        "another network",
+        &router,
+        "CreateVpc",
+        &[param("CidrBlock", "10.71.0.0/16")],
+    )
+    .await;
+    let other_vpc = element(&body, "vpcId").expect("the create reports the VPC it minted");
+    let body = served(
+        "a group of another network",
+        &router,
+        "CreateSecurityGroup",
+        &[
+            param("VpcId", &other_vpc),
+            param("GroupName", "elsewhere"),
+            param("GroupDescription", "a group of another network"),
+        ],
+    )
+    .await;
+    let foreign_group = element(&body, "groupId").expect("the create reports the group it minted");
 
     let rows = vec![
         // Nothing wrong with the request at all: the probe is the whole answer.
@@ -275,13 +319,28 @@ async fn a_launch_probe_is_answered_after_the_request_and_before_the_launch_is_a
             probe_code: "UnsupportedOperation",
             without_the_flag: WithoutTheFlag::Refused("UnsupportedOperation"),
         },
-        // READING TWO OF THE NAMED RESOURCES AGAINST EACH OTHER is what the probe comes
-        // BEFORE: which groups may be applied in the subnet the launch lands in is resolved
-        // for the real call alone, so the probe wins over that refusal.
+        // READING TWO OF THE RESOLVED RESOURCES AGAINST EACH OTHER is what the probe comes
+        // BEFORE: a group that EXISTS in another network of the account could never be applied
+        // in the subnet the launch lands in, and that reading belongs to the real call — so the
+        // probe wins over it, exactly as it does on the endpoint create below.
         Row {
-            case: "a security group read against the subnet the launch lands in",
-            params: launch(indexed("SecurityGroupId", &[UNHELD_GROUP])),
+            case: "a security group of another network than the subnet the launch lands in",
+            params: launch(
+                vec![param("SubnetId", &launch_subnet)]
+                    .into_iter()
+                    .chain(indexed("SecurityGroupId", &[foreign_group.as_str()]))
+                    .collect(),
+            ),
             probe_code: DRY_RUN_CODE,
+            without_the_flag: WithoutTheFlag::Refused("InvalidParameter"),
+        },
+        // RESOLVING a resource the launch NAMES is on the other side of that line: a group id
+        // the launch's VPC resolves none of names NOTHING, so it is answered to the probe
+        // itself — the same answer the endpoint create's own table records for it.
+        Row {
+            case: "a security group id the launch's VPC resolves none of",
+            params: launch(indexed("SecurityGroupId", &[UNHELD_GROUP])),
+            probe_code: "InvalidGroup.NotFound",
             without_the_flag: WithoutTheFlag::Refused("InvalidGroup.NotFound"),
         },
         // The rest of the request's own reading: a member the launch got wrong, and a

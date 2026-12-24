@@ -454,8 +454,8 @@ fn stated_refusal<O: Operation>(
     let stated = validation::refusal(
         Some(O::INPUT_SCHEMA),
         &violations,
-        || ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req).1,
-        || {
+        &|| ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req).1,
+        &|| {
             // The clause a constraint one of a MAP's VALUES broke earns is stated at the map
             // MEMBER, quoting the map the request carried — which no violation holds and only
             // the request answers, so it is built here, by the tree's one home for that clause
@@ -658,8 +658,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 validation::refusal(
                     None,
                     violations,
-                    ::std::collections::HashMap::new,
-                    ::std::collections::HashMap::new,
+                    &::std::collections::HashMap::new,
+                    &::std::collections::HashMap::new,
                 )
             }
             _ => None,

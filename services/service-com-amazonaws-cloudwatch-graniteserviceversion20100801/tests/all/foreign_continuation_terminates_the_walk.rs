@@ -10,15 +10,15 @@
 //! results." (`DescribeAlarmsOutput$NextToken`), "The token returned from a previous call to
 //! indicate where to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a
 //! continuation carrying a cursor is served the REMAINDER of the enumeration from that position
-//! on, while a value this listing can place no position for is the continuation of a walk this
-//! process holds no enumeration for: it names THE END, so the walk resuming with it is served the
-//! empty final page and stops there — "If this field is absent, there are no more results to
-//! retrieve." (`ListAlarmMuteRulesOutput$NextToken`). An
-//! absent or empty member asks for the first page instead.
+//! on, while a value this listing can place no position for names no position at all and is
+//! IGNORED: the member is read exactly as an absent one, so the walk resuming with it is served
+//! the FIRST page and runs from there to the end of the selection — "If this field is absent,
+//! there are no more results to retrieve." (`ListAlarmMuteRulesOutput$NextToken`). An
+//! absent or empty member asks for the first page too.
 //!
-//! What a client gets from it: a caller holding a stale, truncated or rewritten token is told its
-//! walk is finished rather than handed the beginning of the enumeration again, so no page of a
-//! walk ever re-delivers an item an earlier page of it already delivered.
+//! What a client gets from it: a caller holding a stale, truncated or rewritten token is served
+//! the items its request selects rather than a successful answer saying its selectors match
+//! nothing.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the two reads of this
 //! service that serve such a token — the alarm listing and the alarm mute rule listing; the metric
@@ -172,7 +172,7 @@ fn hand_written_cursor() -> String {
 }
 
 #[tokio::test]
-async fn a_walk_resumed_with_a_continuation_naming_no_position_is_already_over() {
+async fn a_walk_resumed_with_a_continuation_naming_no_position_starts_over() {
     // The page sizes: the member left out, one, and a size that cuts the selection in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -222,8 +222,8 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_is_already_over()
             for (form, token) in rows {
                 let case = format!("{listing:?} in pages of {page_size:?} resumed with {form}");
                 // A client's walk: it loops while it is handed a token. Resumed with this value,
-                // it is served the END of the enumeration and stops there, having been handed no
-                // item it may already have had.
+                // it is served the FIRST page and carried from there to the end of the selection,
+                // which is what the same walk started with no member at all delivers.
                 let mut collected: Vec<String> = Vec::new();
                 let mut carried = Some(token.clone());
                 let mut pages = 0_usize;
@@ -244,10 +244,22 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_is_already_over()
                     carried = next_token(&answered);
                 }
                 assert_eq!(
-                    collected,
-                    Vec::<String>::new(),
-                    "case {case:?}: expected the walk to be over at once, delivering nothing over \
-                     {pages} pages"
+                    collected, whole,
+                    "case {case:?}: expected the walk to deliver {whole:?} over {pages} pages, got \
+                     {collected:?}"
+                );
+                // Its first page is the one the identical request without the member is served.
+                let served = listing.delivered(
+                    &ok(
+                        &router,
+                        listing.operation(),
+                        &listing.request(page_size, Some(&token)),
+                    )
+                    .await,
+                );
+                assert_eq!(
+                    served, first,
+                    "case {case:?}: expected the first page {first:?}, got {served:?}"
                 );
             }
 

@@ -352,7 +352,7 @@ async fn an_approved_capability_carries_the_specification_the_release_declares()
         CapabilityCase {
             case: "a top-level AWS capability",
             extension: SECRETS_EXTENSION,
-            path: "awsAccess",
+            path: "secretsmanager",
             definition: json!({
                 "aws": {
                     "services": {

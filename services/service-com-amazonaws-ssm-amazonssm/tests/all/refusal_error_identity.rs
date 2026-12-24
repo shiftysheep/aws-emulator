@@ -13,8 +13,8 @@
 //!   the filter too (`InvalidFilter`, naming the attribute and the value);
 //! * a data TYPE NAME the service does not publish is a type-name fault
 //!   (`InvalidTypeNameException`, naming the submitted name and the rules a type name has to
-//!   satisfy) wherever the request carried it — a result attribute, an aggregator's type, or
-//!   the type part of a filter key — not an aggregator or filter fault;
+//!   satisfy) where the request declares the GROUP an aggregation counts over, not an
+//!   aggregator fault;
 //! * a filter key that spells a published key FORM and fills its variable part with nothing
 //!   (`tag:` naming no tag key) is a fault in the value that form takes, so it is the
 //!   operation's own modelled filter-value error;
@@ -141,15 +141,11 @@ async fn a_refusal_carries_the_modelled_error_of_the_fault_it_reports() {
             "ValidationException",
             "Unknown Filter Key: MissedCount".to_string(),
         ),
-        // The OpsData summary: a type name outside the published list, wherever the request
-        // carried it.
-        (
-            "an OpsData summary reporting a type name nothing publishes",
-            "GetOpsSummary",
-            json!({ "ResultAttributes": [{ "TypeName": "AWS:NoSuchOpsDataType" }] }),
-            "InvalidTypeNameException",
-            invalid_type_name("AWS:NoSuchOpsDataType"),
-        ),
+        // The OpsData summary: a type name outside the published list, where the request
+        // declares the GROUP an aggregation counts over. A type name the request asks for the
+        // DATA of — a result attribute, or the type part of a filter key — selects the nothing
+        // that type reported instead
+        // (`a_summary_asking_for_the_data_of_an_unpublished_type_reports_no_entities`).
         (
             "an OpsData summary counting over a type name nothing publishes",
             "GetOpsSummary",
@@ -157,16 +153,6 @@ async fn a_refusal_carries_the_modelled_error_of_the_fault_it_reports() {
                 "AggregatorType": "count",
                 "TypeName": "AWS:NoSuchOpsDataType",
                 "AttributeName": "Status",
-            }] }),
-            "InvalidTypeNameException",
-            invalid_type_name("AWS:NoSuchOpsDataType"),
-        ),
-        (
-            "an OpsData summary filtering over a type name nothing publishes",
-            "GetOpsSummary",
-            json!({ "Filters": [{
-                "Key": "AWS:NoSuchOpsDataType.Status",
-                "Values": ["Open"],
             }] }),
             "InvalidTypeNameException",
             invalid_type_name("AWS:NoSuchOpsDataType"),

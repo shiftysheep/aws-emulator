@@ -24,6 +24,7 @@ pub struct PutFunctionInput {
     pub sequential_executor_configuration: Option<SequentialExecutorConfiguration>,
     pub vast_request_configuration: Option<VastRequestConfiguration>,
     pub hls_tag_processor_configuration: Option<HlsTagProcessorConfiguration>,
+    pub dash_node_processor_configuration: Option<DashNodeProcessorConfiguration>,
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
@@ -40,6 +41,7 @@ pub struct PutFunctionOutput {
     pub sequential_executor_configuration: Option<SequentialExecutorConfiguration>,
     pub vast_request_configuration: Option<VastRequestConfiguration>,
     pub hls_tag_processor_configuration: Option<HlsTagProcessorConfiguration>,
+    pub dash_node_processor_configuration: Option<DashNodeProcessorConfiguration>,
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub arn: Option<String>,
 }

@@ -409,6 +409,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A build CHECKS OUT each secondary source into the directory its own
+        // `sourceIdentifier` names (`crate::state::secondary_sources_violation`, the rule
+        // `CreateProject` applies to the sources a project stores), so an override of them is
+        // refused before any state of this project is touched.
+        if let Some(message) = input
+            .secondary_sources_override
+            .as_deref()
+            .and_then(crate::state::secondary_sources_violation)
+        {
+            return Err(StartBuildErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A build UPLOADS its output artifacts to the destinations it is started with, so
         // an artifacts override has to describe a destination a build could upload to:
         // artifacts bound for a bucket must name one (the rule in

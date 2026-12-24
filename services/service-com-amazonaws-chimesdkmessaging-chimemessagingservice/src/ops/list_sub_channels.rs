@@ -238,11 +238,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One stable ordered view: the channel's sub-channels in the order they were
         // created, each id unique within the channel, so successive pages agree.
         let view: Vec<&str> = channel.sub_channels.iter().map(String::as_str).collect();
-        // A `NextToken` names the last sub-channel of the previous page, so this page
-        // resumes at the one after it in THIS ordered view — the one paging rule every
-        // listing of this service cuts its page by ([`crate::state::page_of`]).
+        // A `NextToken` names the last sub-channel of the previous page AND the view it was
+        // issued for — this channel's sub-channels — so this page resumes at the one after it
+        // in THAT ordered view, and a token presented to another channel's sub-channels,
+        // where the same id sits at another position, is refused instead
+        // ([`crate::state::page_of`]).
+        let identity = crate::state::view_identity(&[Some(channel.arn.as_str())]);
         let page = crate::state::page_of(
             &view,
+            &identity,
             page_size,
             token_key,
             input.next_token.as_deref(),

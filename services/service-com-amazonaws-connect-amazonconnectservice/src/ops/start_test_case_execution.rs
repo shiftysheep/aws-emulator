@@ -6,10 +6,12 @@
 //! past the bound its member declares is still answered as the resource it names and this account
 //! does not hold (404), in the one sentence this plane states for a resource it cannot resolve,
 //! never as a malformed request. Both labels carry `skip_validation` in `super::types` so that
-//! order is this operation's to state rather than the boundary's. The one exception is the bound
-//! this plane APPLIES to a `TestCaseId` (`crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH`, narrower
-//! than the one that member publishes), which its recorded refusals state in the validation
-//! envelope ahead of every lookup.
+//! order is this operation's to state rather than the boundary's. The exceptions are the
+//! requirements this plane APPLIES to a member beyond the ones that member publishes — the
+//! `TestCaseId` bound (`crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH`) and the `ClientToken`
+//! length and expression (`crate::state::CLIENT_TOKEN_APPLIED_MIN_LENGTH`,
+//! `crate::state::CLIENT_TOKEN_APPLIED_PATTERN`) — which its recorded refusals state in the
+//! validation envelope, every clause of one request in one envelope, ahead of every lookup.
 //!
 //! The test case an execution runs is what the test-case plane stores, and nothing stores one
 //! yet: `CreateTestCase` and every other writer of a test case is still a scaffold of its own. So
@@ -170,6 +172,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The member-level checks this operation makes, ahead of every lookup: the identifier of
+        // the test case, held to the bound this plane APPLIES to it
+        // (`crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH`, narrower than the one its member
+        // publishes), and the idempotency token, held to the length and the expression this plane
+        // applies to IT (`crate::state::CLIENT_TOKEN_APPLIED_MIN_LENGTH` and
+        // `crate::state::CLIENT_TOKEN_APPLIED_PATTERN`, neither of which its member publishes) —
+        // both stated in the validation envelope, which names each member path and the rule it
+        // broke and quotes no value. One request is refused once, so every clause it broke travels
+        // in one envelope (`crate::state::start_test_case_execution_clauses`). That envelope
+        // belongs to the layer in FRONT of the handlers, whose own validation shape it names, so it
+        // travels through the channel for a refusal this model declares no shape for — and it is
+        // stated BEFORE the store is reached at all, because a request that layer refused never
+        // reaches the service that would resolve the instance it names.
+        let clauses = crate::state::start_test_case_execution_clauses(
+            &input.test_case_id,
+            input.client_token.as_deref(),
+        );
+        if !clauses.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::stated_constraint_violations(&clauses),
+            ));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartTestCaseExecutionErrorModeled::InternalServiceException(
                 InternalServiceException {
@@ -177,24 +202,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-
-        // The one member-level check this operation makes, ahead of every lookup: the identifier
-        // of the test case, held to the bound this plane APPLIES to it
-        // (`crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH`, narrower than the one its member
-        // publishes), stated in the validation envelope — which names the member path and the
-        // rule it broke and quotes no value. That envelope belongs to the layer in front of the
-        // handlers, whose own validation shape it names, so it travels through the channel for a
-        // refusal this model declares no shape for.
-        if crate::state::test_case_id_past_its_bound(&input.test_case_id) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::constraint_violation(
-                    crate::state::TEST_CASE_ID_PARAMETER,
-                    &crate::state::length_at_most_rule(
-                        crate::state::TEST_CASE_ID_APPLIED_MAX_LENGTH,
-                    ),
-                ),
-            ));
-        }
 
         let store = state.lock();
         // The instance the execution belongs to, resolved against the instances this account

@@ -211,6 +211,8 @@ mod language_identification;
 pub use language_identification::*;
 mod media_audio;
 pub use media_audio::*;
+mod recognition;
+pub use recognition::*;
 mod recovered_speech;
 pub use recovered_speech::*;
 mod sync_audio;

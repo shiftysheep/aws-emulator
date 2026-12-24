@@ -17,11 +17,10 @@
 //!    and the revised description, that version and the recorded selection are what the
 //!    update answers AND what every later read of that profile reports: `GetProfile`, the
 //!    profile's `ListProfiles` summary, and the workload the profile is associated with.
-//! 3. A PROFILE REPORTS THE WHOLE PUBLISHED QUESTIONNAIRE. A read of a profile carries one
-//!    row per question the published template asks, so a question the profile has not
-//!    answered is reported with its published text, its choice catalog and its selection
-//!    bounds, carrying no selected choice — which is how a client discovers the question this
-//!    revision then answers.
+//! 3. A PROFILE REPORTS THE QUESTIONS IT HAS ANSWERED. A read of a profile carries one row
+//!    per question the profile holds an answer to, so a question the create left unanswered
+//!    has no row at all — a client discovers it, and the catalog it answers it from, by
+//!    reading the published template — and the row appears once a revision answers it.
 //!
 //! The rows differ along how many choices the revision selects (one, two, and the published
 //! maximum) and along WHICH members it carries (the questions, the description, or both), so
@@ -68,7 +67,7 @@ fn multi_choice_question() -> &'static state::ProfileTemplateQuestionEntry {
 /// The `ProfileQuestions` a create carries: one choice of every question the published
 /// template asks an ANSWER of, and nothing for a question it does not
 /// (`ProfileTemplateQuestionEntry::answer_required`), so the profile every row starts from
-/// leaves the multi-choice question unanswered — the question the revision then answers.
+/// has no answer at all to the question [`unanswered_question`] names.
 fn answers_of_the_required_questions() -> Value {
     Value::Array(
         state::PROFILE_TEMPLATE_QUESTIONS
@@ -85,6 +84,16 @@ fn answers_of_the_required_questions() -> Value {
             })
             .collect(),
     )
+}
+
+/// The question the published template asks that a create does NOT have to answer: the one a
+/// created profile holds no answer to, so a read of it carries no row for that question
+/// until a revision answers it.
+fn unanswered_question() -> &'static state::ProfileTemplateQuestionEntry {
+    state::PROFILE_TEMPLATE_QUESTIONS
+        .iter()
+        .find(|question| !question.answer_required)
+        .expect("the published template asks a question a create may leave unanswered")
 }
 
 /// The first `count` choices the multi-choice question offers, as a selection a request
@@ -236,43 +245,24 @@ async fn a_revision_the_template_admits_is_published_and_read_back_by_every_read
             "case {case:?}: expected a dotted ProfileVersion, got {created_version:?}"
         );
 
-        // Rule 3: the question this profile has not answered is still a row of its
-        // questionnaire, carrying the published catalog a client answers it from.
+        // Rule 3: the question this profile has not answered is no answer of it, so the read
+        // carries no row for it at all.
         let read = client.get_profile(&arn, None).await;
         assert_eq!(
             read.status, 200,
             "case {case:?}: expected GetProfile 200, got {read:?}"
         );
-        let unanswered = question_row(&profile_of(&read), question.question_id);
-        let offered: Vec<String> = unanswered
-            .get("QuestionChoices")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|choice| text(choice, "ChoiceId"))
-            .collect();
-        let published: Vec<String> = question
-            .choices
-            .iter()
-            .map(|choice| choice.choice_id.to_string())
-            .collect();
+        let unanswered = question_row(&profile_of(&read), unanswered_question().question_id);
         assert_eq!(
-            (
-                selected_of(&unanswered),
-                offered,
-                unanswered.get("MaxSelectedChoices").and_then(Value::as_i64),
-            ),
-            (
-                BTreeSet::new(),
-                published,
-                Some(i64::from(question.max_selected_choices))
-            ),
-            "case {case:?}: an unanswered published question is a row with its catalog and no \
-             selection, got {unanswered:?}"
+            unanswered,
+            Value::Null,
+            "case {case:?}: a question the create left unanswered must not be reported as one \
+             of the profile's answers, got {unanswered:?}"
         );
 
-        // The revision itself.
-        let expected_selection = selection(row.choices);
+        // The revision itself. A revision that names no question leaves the answer the create
+        // recorded for the multi-choice question — its first choice — in place.
+        let expected_selection = selection(if row.choices > 0 { row.choices } else { 1 });
         let mut revision = json!({});
         if row.choices > 0 {
             revision["ProfileQuestions"] = json!([{
@@ -378,6 +368,36 @@ async fn a_revision_the_template_admits_is_published_and_read_back_by_every_read
             })],
             "case {case:?}: the workload must report the profile at the revision it is \
              associated with, got {associations:?}"
+        );
+
+        // Rule 3's other half: once a revision answers the question the create left out, the
+        // profile reports it as a row, carrying the published text beside the choice selected.
+        let added_id = unanswered_question().question_id;
+        let added_choice = unanswered_question().choices[0].choice_id;
+        let answered_now = client
+            .update_profile(
+                &arn,
+                json!({ "ProfileQuestions": [{
+                    "QuestionId": added_id,
+                    "SelectedChoiceIds": [added_choice],
+                }] }),
+            )
+            .await;
+        assert_eq!(
+            answered_now.status, 200,
+            "case {case:?}: answering a question the create left out is accepted, got \
+             {answered_now:?}"
+        );
+        let read_back = client.get_profile(&arn, None).await;
+        let added = question_row(&profile_of(&read_back), added_id);
+        assert_eq!(
+            (selected_of(&added), text(&added, "QuestionTitle")),
+            (
+                [added_choice.to_string()].into_iter().collect(),
+                unanswered_question().title.to_string(),
+            ),
+            "case {case:?}: the question the revision answered must be a row carrying its \
+             published text, got {added:?}"
         );
     }
 }

@@ -199,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The mapped resources are ordered by ARN, so the token resolves against the
         // live set rather than a snapshot copy: a mapping dropped between pages simply
         // is not there.
-        let mut matching = store
+        let matching = store
             .region(&region)
             .mapped_resources(&stream_arn)
             .into_iter()
@@ -207,21 +207,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 resume_after
                     .as_deref()
                     .is_none_or(|after| item.arn.as_deref().is_some_and(|arn| arn > after))
-            })
-            .peekable();
+            });
 
-        let page: Vec<MappedResourceConfigurationListItem> =
-            matching.by_ref().take(page_size).collect();
-        // The token is emitted only when a mapping is actually left over, so the last
-        // page carries none.
-        let next_token = matching.peek().and_then(|_| {
-            page.last()
-                .and_then(|last| last.arn.as_deref())
-                .map(|arn| PAGE_TOKENS.encode(arn))
-        });
+        // The page and its token, taken under the ONE truncation rule every listing of
+        // this service shares ([`crate::state::PageTokenCodec::page`]): the token is
+        // emitted only when a mapping is actually left over, so the last page carries
+        // none. This listing's resume key is the reported mapping's ARN.
+        let crate::state::Page { items, next_token } = PAGE_TOKENS.page(
+            matching,
+            page_size,
+            |item: &MappedResourceConfigurationListItem| item.arn.as_deref(),
+        );
 
         Ok(Report::of(DescribeMappedResourceConfigurationOutput {
-            mapped_resource_configuration_list: Some(page),
+            mapped_resource_configuration_list: Some(items),
             // Absent on the last page, where it reaches the wire as JSON `null` (see
             // [`Report`]) rather than as a missing key.
             next_token,

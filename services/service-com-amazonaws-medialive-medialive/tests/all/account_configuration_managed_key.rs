@@ -21,9 +21,9 @@
 //! clearing it — is `crate::account_configuration`'s and
 //! `crate::account_configuration_key_fidelity`'s subject. What the account is left
 //! USING once it has configured nothing is asserted against a mounted KMS in
-//! `core/router/tests/all/medialive_account_configuration_managed_key.rs`, since
-//! only KMS can say which key that is; THIS suite mounts MediaLive alone and
-//! pins the other side of the same rule: with nothing to ask, nothing is named.
+//! `crate::account_configuration_managed_key_with_kms`, since only KMS can say
+//! which key that is; THIS suite mounts MediaLive alone and pins the other side
+//! of the same rule: with nothing to ask, nothing is named.
 //!
 //! The rows span the class the rule generalises over: the REGION the read is
 //! signed for (published Regions and one this emulator has never been reached

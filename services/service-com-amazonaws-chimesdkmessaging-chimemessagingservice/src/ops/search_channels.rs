@@ -259,13 +259,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .all(|field| matches_membership(channel, field))
             })
             .collect();
-        view.sort_by(|left, right| left.arn.cmp(&right.arn));
+        crate::state::ordered_by_cursor(&mut view, |channel| channel.arn.as_str());
 
-        // A `NextToken` names the last channel of the previous page, so this page resumes
-        // at the one after it in THIS ordered view — the one paging rule every listing of
-        // this service cuts its page by ([`crate::state::page_of`]).
+        // A `NextToken` names the last channel of the previous page AND the view it was
+        // issued for — the bearer's own scope, narrowed by the fields it searched on — so
+        // this page resumes at the one after it in THAT ordered view, and a token presented
+        // to a search on other fields is refused instead ([`crate::state::page_of`]). Each
+        // field's parts are rendered with the same function and handed back in, so no two
+        // different field sets render the same identity
+        // ([`crate::state::view_identity`]). The renderings are SORTED before they are handed
+        // in, because the fields narrow the view as a conjunction — every one of them has to
+        // match ([`matches_membership`] above) — so the same fields asked for in another
+        // order select the same rows in the same order and resume one another's tokens.
+        let mut searched: Vec<String> = input
+            .fields
+            .iter()
+            .map(|field| {
+                let mut parts: Vec<Option<&str>> =
+                    vec![Some(field.key.as_str()), Some(field.operator.as_str())];
+                parts.extend(field.values.iter().map(|value| Some(value.as_str())));
+                crate::state::view_identity(&parts)
+            })
+            .collect();
+        searched.sort_unstable();
+        let mut members: Vec<Option<&str>> = vec![Some(bearer)];
+        members.extend(searched.iter().map(|field| Some(field.as_str())));
+        let identity = crate::state::view_identity(&members);
         let page = crate::state::page_of(
             &view,
+            &identity,
             page_size,
             token_key,
             input.next_token.as_deref(),

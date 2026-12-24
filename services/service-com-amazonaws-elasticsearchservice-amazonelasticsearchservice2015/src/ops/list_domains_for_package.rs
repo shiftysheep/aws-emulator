@@ -176,16 +176,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .visible_package(&region, &input.package_id)
             .is_none()
         {
-            // The resource named is not there: HTTP 404
-            // (`crate::scaffolded::RESOURCE_NOT_FOUND_STATUS`), not the
-            // `@httpError(409)` the model annotates on the shape.
-            return Err(crate::scaffolded::Scaffolded::not_found(
-                ListDomainsForPackageErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(format!("Package not found: {}", input.package_id)),
-                    },
-                ),
-            ));
+            // An id that resolves to no package visible here is refused as the bad
+            // input VALUE the service treats it as — see
+            // [`crate::state::PACKAGE_NOT_FOUND_MESSAGE`].
+            return Err(ListDomainsForPackageErrorModeled::ValidationException(
+                crate::state::package_not_found(),
+            )
+            .into());
         }
 
         // Order-stable, because the store is keyed by domain name within one

@@ -42,6 +42,17 @@
 //!   resource is called: that service mints the replacement an identifier of its own, and two
 //!   of its resources may carry one name.
 //!
+//! A THIRD is not refused either, for a reason of its own: a resource whose IDENTIFIER IS NOT
+//! THAT NAME. A type whose resource is
+//! identified by an ARN, or by any other value the name is merely embedded in, has no identity
+//! of CloudFormation's own record to be found already taken — what the replacement will be
+//! created as is whatever the owning service answers the create with. So the create IS made,
+//! and the refusal of it the service that arbitrates the namespace answers is what fails the
+//! resource, reported as that service's provider reports one
+//! ([`super::provisioning::handler_failure_reason`]). The comparison below is therefore
+//! against the resource's physical identifier rather than against the name its record carries:
+//! this refusal is about the one identity a replacement cannot be created under.
+//!
 //! Whether the replacement is required at all is decided nowhere here — it is the plan's own
 //! `Replacement`, the one reading of "Update requires: `Replacement`" a change set's preview
 //! and a deployment share ([`super::change_plan`]) — so a change this service applies in
@@ -134,10 +145,10 @@ impl RefusedReplacement {
 /// The plan is walked in its own order, so the resource reported is the one the update would
 /// have reached first — which is the resource a client's event stream names.
 ///
-/// `deployed` is what the stack has in the services that own its resources: the name a
-/// resource really holds is read off its record there, exactly as the create of a replacement
-/// reads it ([`super::provisioner::declared_name`]), so this refusal and the name a
-/// replacement would be created under cannot disagree.
+/// `deployed` is what the stack has in the services that own its resources: the IDENTITY a
+/// resource really holds is read off its record there, which is the value a replacement would
+/// have to be created under again, so this refusal and the identity the deployment would ask
+/// that service for cannot disagree.
 pub fn refused_replacement(
     planned: &[StoredResourceChange],
     deployed: &[DeployedResource],
@@ -214,14 +225,20 @@ fn refused_change(
         .get(&property)
         .and_then(::serde_json::Value::as_str)
         .filter(|name| !name.is_empty())?;
-    // ...against the name the resource REALLY HOLDS. A declaration that states another name
-    // has named the resource the replacement is to be created under, so that replacement is
-    // performable and nothing is refused.
+    // ...against the IDENTITY the resource really holds, which this refusal requires to BE that
+    // name. Two things are settled by the one comparison. A declaration that states ANOTHER
+    // name has named the resource the replacement is to be created under, so that replacement
+    // is performable. And a resource whose identifier is something OTHER than the name its
+    // declaration states — an ARN, or an identifier the name is only embedded in — is one
+    // CloudFormation cannot establish a collision for from its own record: what the
+    // replacement will be created as is whatever the owning service answers the create with, so
+    // the create is made and that service's own refusal is what fails the resource
+    // ([`super::provisioning::handler_failure_reason`] reports it).
     let in_force = deployed.iter().find(|deployed| {
         deployed.resource.logical_id == change.logical_resource_id
             && deployed.resource.resource_type == change.resource_type
     })?;
-    if super::provisioner::declared_name(&in_force.resource) != declared_name {
+    if in_force.resource.physical_resource_id != declared_name {
         return None;
     }
     // ...and under the same PARENT. For a type whose resource lives inside one, the name
@@ -332,6 +349,114 @@ mod tests {
             nested_change_set_id: None,
             before_context: None,
             after_context: None,
+        }
+    }
+
+    /// A resource record as a deployment leaves one: the identity it is known by, and the
+    /// evaluated declaration it carries.
+    fn record(logical_id: &str, resource_type: &str, physical_resource_id: &str, properties: ::serde_json::Value) -> DeployedResource {
+        crate::state::DeployedResource::new(
+            crate::state::StoredResource {
+                logical_id: logical_id.to_string(),
+                resource_type: resource_type.to_string(),
+                physical_resource_id: physical_resource_id.to_string(),
+                attributes: ::std::collections::BTreeMap::new(),
+                metadata: None,
+                properties,
+                materialised: true,
+                deletion_policy: None,
+                update_replace_policy: None,
+            },
+            resource_status::UPDATE_COMPLETE,
+            ::std::time::SystemTime::now(),
+        )
+    }
+
+    /// RULE: a replacement is refused ahead of the deployment only where it would have to be
+    /// created under the very identifier the resource it replaces is known by — a resource whose
+    /// PHYSICAL ID is the name its declaration states.
+    ///
+    /// The rows span what the rule generalises over: a resource whose identifier IS that name
+    /// (refused), the same resource RENAMED by the update (the replacement has a name of its
+    /// own), a resource of another type whose identifier is an ARN the name is only embedded in
+    /// (nothing of CloudFormation's own record says that create collides, so it is attempted),
+    /// and a change the plan does not report as a replacement at all.
+    #[test]
+    fn only_a_replacement_under_the_identifier_in_force_is_refused() {
+        let group = crate::state::provisioning::logs_resources::LOGS_LOG_GROUP;
+        let analyzer = crate::state::provisioner::access_analyzer::ACCESSANALYZER_ANALYZER;
+        let analyzer_arn =
+            crate::state::provisioner::access_analyzer::analyzer_arn("us-east-1", "pinned");
+        struct Row {
+            case: &'static str,
+            resource_type: &'static str,
+            /// The identifier the resource in force is known by.
+            identifier: String,
+            /// The name the submitted declaration states for it, beside the kind of analyzer a
+            /// row of that type declares.
+            declared: ::serde_json::Value,
+            /// Whether the plan reports the change as a replacement at all.
+            replacement: &'static str,
+            refused: Option<&'static str>,
+        }
+        let rows = vec![
+            Row {
+                case: "a log group whose identifier is the name it is declared under",
+                resource_type: group,
+                identifier: "app-logs".to_string(),
+                declared: ::serde_json::json!({"LogGroupName": "app-logs"}),
+                replacement: replacement::TRUE,
+                refused: Some("app-logs"),
+            },
+            Row {
+                case: "that same log group, renamed by the update",
+                resource_type: group,
+                identifier: "app-logs".to_string(),
+                declared: ::serde_json::json!({"LogGroupName": "other-logs"}),
+                replacement: replacement::TRUE,
+                refused: None,
+            },
+            Row {
+                case: "an analyzer under the name it holds, identified by its ARN",
+                resource_type: analyzer,
+                identifier: analyzer_arn.clone(),
+                declared: ::serde_json::json!({"AnalyzerName": "pinned", "Type": "ACCOUNT_UNUSED_ACCESS"}),
+                replacement: replacement::TRUE,
+                refused: None,
+            },
+            Row {
+                case: "a change the plan does not report as a replacement",
+                resource_type: group,
+                identifier: "app-logs".to_string(),
+                declared: ::serde_json::json!({"LogGroupName": "app-logs"}),
+                replacement: replacement::FALSE,
+                refused: None,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let change = StoredResourceChange {
+                logical_resource_id: "Pinned".to_string(),
+                physical_resource_id: Some(row.identifier.clone()),
+                replacement: Some(row.replacement.to_string()),
+                after_context: Some(
+                    ::serde_json::json!({PROPERTIES_ATTRIBUTE: row.declared}).to_string(),
+                ),
+                ..modification(row.resource_type, Vec::new())
+            };
+            let deployed = vec![record(
+                "Pinned",
+                row.resource_type,
+                &row.identifier,
+                row.declared.clone(),
+            )];
+            let verdict = refused_replacement(&[change], &deployed);
+            let reported = verdict.as_ref().map(|refused| refused.name.as_str());
+            assert_eq!(
+                reported, row.refused,
+                "case {case:?}: expected the refusal to name {:?}, got {verdict:?}",
+                row.refused
+            );
         }
     }
 

@@ -273,13 +273,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // location is named for it.
             let (location_arn, seq) = store.mint_location_arn(&region);
 
-            // Where this location's credential ends up — the password a request
-            // authenticating with NTLM supplies, or the secret a request names instead.
+            // Where this location's credential ends up — the credential the
+            // authentication method in force presents (the password under NTLM, the
+            // Kerberos key table under KERBEROS), or the secret a request names instead.
+            // Neither the password nor the key table is stored or reported: DataSync
+            // keeps it in a Secrets Manager secret, and the location record holds only
+            // that secret's ARN.
             let secret = store.location_secret(
                 &region,
                 &location_arn,
                 &crate::state::LocationSecret::None,
-                crate::state::carries_credential(input.password.as_deref()),
+                crate::state::smb_carries_credential(
+                    &authentication_type,
+                    input.password.as_deref(),
+                    input.kerberos_keytab.as_deref(),
+                ),
                 input.cmk_secret_config.as_ref(),
                 input.custom_secret_config.as_ref(),
             );

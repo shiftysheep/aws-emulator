@@ -7,19 +7,19 @@
 //! emulator reports.** A stack reaches a terminal `StackStatus` and serves the outputs its
 //! template declares; a stale `ip` target of a routed target group reaches the `unhealthy` its
 //! group's checks decide and KEEPS it when the same target is registered again; a deregistered
-//! target of a group no caller configured a drain on leaves that group under the span this
-//! emulator owes a transition, so the group a client drained reads empty; and the teardown
-//! releases the domain's own network interfaces. A client polling any of them sees a settled
-//! value rather than one that never arrives.
+//! target leaves its group once the drain that group's own
+//! `deregistration_delay.timeout_seconds` carries is over, so a client that asks for the drain
+//! it is prepared to wait out reads the group empty; and the teardown releases the domain's own
+//! network interfaces. A client polling any of them sees a settled value rather than one that
+//! never arrives.
 //!
 //! Why it matters, and the reported symptom: a diagnosis lifecycle built on this estate is a
 //! chain of such polls — it deploys the stack, waits for the stale targets to be reported
 //! unhealthy, reads the diagnosis, drains both groups and deletes the stack. A single wait
 //! that never terminates abandons the whole chain, and a client cannot tell "still working"
 //! from "will never finish": every read behind that wait is unreachable. The drain was that
-//! wait — a target group no caller wrote `deregistration_delay.timeout_seconds` on held its
-//! deregistered targets for the documented five minutes, and a re-registration of a target the
-//! group already held threw away the verdict its health checks had reached.
+//! wait — a re-registration of a target the group already held threw away the verdict its
+//! health checks had reached, and the group a client asked to empty never did.
 //!
 //! Five services on one engine, which is why this suite lives here: CloudFormation reaches
 //! Amazon EC2, Elastic Load Balancing, Amazon OpenSearch Service and CloudWatch through the
@@ -350,6 +350,25 @@ async fn deregister_stale(router: &MultiServiceRouter, group: &str) {
     .await;
 }
 
+/// Write the drain `group` is to wait out before a deregistered target leaves it — what a
+/// client that wants the group emptied asks for.
+async fn set_drain(router: &MultiServiceRouter, group: &str, seconds: &str) {
+    elbv2(
+        router,
+        "asking for the drain the teardown waits out",
+        "ModifyTargetGroupAttributes",
+        &[
+            ("TargetGroupArn", group),
+            (
+                "Attributes.member.1.Key",
+                "deregistration_delay.timeout_seconds",
+            ),
+            ("Attributes.member.1.Value", seconds),
+        ],
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn the_alb_opensearch_stale_target_lifecycle_settles_at_every_wait() {
     let router = build_router();
@@ -438,8 +457,13 @@ async fn the_alb_opensearch_stale_target_lifecycle_settles_at_every_wait() {
     }
 
     // Phase 3 — clean up: both routed groups drain to empty, which is the wait a client makes
-    // before tearing the estate down. Neither group configured a deregistration delay.
+    // before tearing the estate down. A group no caller wrote
+    // `deregistration_delay.timeout_seconds` on carries the documented default and holds a
+    // deregistered target in `draining` for it, so the client asks for the drain it is
+    // prepared to wait out before deregistering. The drain itself is tabled by the Elastic
+    // Load Balancing crate's own suites.
     for group in [&dashboards, &api] {
+        set_drain(&router, group, "0").await;
         deregister_stale(&router, group).await;
     }
     both_groups_draining_empty(&router, [&dashboards, &api]).await;

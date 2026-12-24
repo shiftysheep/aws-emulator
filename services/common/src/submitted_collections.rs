@@ -83,6 +83,14 @@
 //! recordings show the submitted order passes, and [`in_hashed_entry_order`] the order a
 //! layer holding that map in a hash table keyed on each entry's own key walks it in.
 //!
+//! The one further fact a service states about a GROUPED clause is the SET it nests beyond the
+//! constraints the value shape declares ([`StatedValueSet`]): how it LISTS an enumerated type's
+//! admissible values ([`in_declared_value_order`], what every entry point that takes none
+//! states, against [`in_hashed_value_order`]) — the same choice it already makes for a clause
+//! about a member the walk REPORTED, so a set nested in a grouped clause reads exactly like one
+//! stated there — and whether the set ends with the PRESENCE requirement a non-sparse map's
+//! values carry. The SENTENCES are shared either way.
+//!
 //! A service that words its constraint refusal in its own PRE-DISPATCH layer, rather than
 //! through the wrapper, states the same one fact and reaches the same restating through
 //! [`quoting_submitted_maps`]: such a layer holds the request but has no echo to restate
@@ -151,6 +159,12 @@ pub struct MapQuoting {
     /// member and the requirement alone, the map quoted nowhere — rather than left to the
     /// framework's own per-entry clause.
     pub states_marked_maps: bool,
+    /// Whether such a clause QUOTES the marked map — the entries the request carried, values
+    /// and all — rather than stating the member and the requirement alone. The third answer
+    /// the same `@sensitive` marking leaves to the service: a service whose recordings show
+    /// the submitted entries inside the clause reports them, since the one caller the clause
+    /// reaches is the one that sent them.
+    pub quotes_marked_values: bool,
 }
 
 impl MapQuoting {
@@ -161,6 +175,84 @@ impl MapQuoting {
         Self {
             held_to: MAX_RESTORED_ECHO,
             states_marked_maps: false,
+            quotes_marked_values: false,
+        }
+    }
+}
+
+/// How a service LISTS an enumerated type's admissible values inside a requirement nested in
+/// a grouped clause: in the order the model declares them ([`in_declared_value_order`]), or in
+/// the order the service's own value table is walked ([`in_hashed_value_order`]) for a service
+/// whose recordings show that one.
+///
+/// The SENTENCE stays shared either way
+/// ([`crate::validation_message::requirement`]) — only the order of the bracketed set is the
+/// service's, and it is the same choice such a service already makes for a clause about a
+/// member the walk REPORTED
+/// ([`crate::validation_message::in_hashed_enum_order`]), so a set nested in a grouped clause
+/// reads exactly like one stated at a reported member.
+pub type ValueSetOrder = fn(&[String]) -> Vec<String>;
+
+/// The values in the order the MODEL declares them: the [`ValueSetOrder`] of a service whose
+/// recordings show the declaration order, and the one every entry point that takes no order
+/// states.
+#[must_use]
+pub fn in_declared_value_order(values: &[String]) -> Vec<String> {
+    values.to_vec()
+}
+
+/// The values in the order the HASH TABLE holding them is walked
+/// ([`crate::validation_message::hashed_enum_order`]), for the [`ValueSetOrder`] of a service
+/// whose refusals list an enumerated type's values that way.
+#[must_use]
+pub fn in_hashed_value_order(values: &[String]) -> Vec<String> {
+    let declared: Vec<&str> = values.iter().map(String::as_str).collect();
+    crate::validation_message::hashed_enum_order(&declared)
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+/// What a service states about the SET a grouped map clause nests, beyond the constraints the
+/// value shape declares — which are read off the model and are nobody's choice.
+///
+/// Both answers belong to the SERVICE because both are its recorded fact: the ORDER an
+/// enumerated type's values are listed in ([`ValueSetOrder`]), and whether the set ends with
+/// the PRESENCE requirement a non-sparse map's values carry (`Member must not be null`, the
+/// framework's own sentence for that class) — which the recordings of some services show after
+/// the declared set and those of others do not.
+#[derive(Clone, Copy)]
+pub struct StatedValueSet {
+    /// How this service lists an enumerated type's admissible values ([`ValueSetOrder`]).
+    pub values: ValueSetOrder,
+    /// Whether the set ends with the value's own presence requirement.
+    pub states_presence: bool,
+}
+
+impl StatedValueSet {
+    /// The set as the MODEL declares it: the values in declaration order and no presence
+    /// requirement, which is what every entry point that takes no [`StatedValueSet`] states.
+    #[must_use]
+    pub fn declared() -> Self {
+        Self {
+            values: in_declared_value_order,
+            states_presence: false,
+        }
+    }
+
+    /// The same set, with an enumerated type's values listed as `values` lists them.
+    #[must_use]
+    pub fn listing(self, values: ValueSetOrder) -> Self {
+        Self { values, ..self }
+    }
+
+    /// The same set, ending with the presence requirement a non-sparse map's values carry, for
+    /// a service whose recordings show it after the declared constraints.
+    #[must_use]
+    pub fn stating_presence(self) -> Self {
+        Self {
+            states_presence: true,
+            ..self
         }
     }
 }
@@ -848,7 +940,7 @@ fn element_clause(
     let quoted = lists.get(collection)?;
     let requirements: Vec<String> = declared
         .into_iter()
-        .map(|kind| stated_requirement(kind, pattern))
+        .map(|kind| stated_requirement(kind, pattern, in_declared_value_order))
         .collect();
     Some((
         collection.to_string(),
@@ -1031,6 +1123,37 @@ pub fn stated_map_value_clauses_quoting(
         order,
         quoting,
         TOP_LEVEL_MAP_MEMBER,
+        StatedValueSet::declared(),
+    )
+}
+
+/// [`stated_map_value_clauses`], with what this service states about the nested SET beyond
+/// the constraints the value shape declares ([`StatedValueSet`]).
+///
+/// For a service whose recordings show an enumerated type's values in an order other than the
+/// model's, or the presence requirement a non-sparse map's values carry after the declared
+/// constraints — the same choices it already makes for a clause about a member the walk
+/// reported, so a set nested in a grouped clause reads exactly like one stated there.
+/// Everything else is the same body [`stated_map_value_clauses`] runs, so the two cannot word
+/// one map differently.
+#[must_use]
+pub fn stated_map_value_clauses_stating(
+    violations: &[Violation],
+    req: &RtRequest,
+    input_schemas: &[&'static Schema],
+    pattern: PatternRendering,
+    order: MapEntryOrder,
+    set: StatedValueSet,
+) -> HashMap<String, String> {
+    stated_clauses_within(
+        violations,
+        req,
+        input_schemas,
+        pattern,
+        order,
+        MapQuoting::shared(),
+        TOP_LEVEL_MAP_MEMBER,
+        set,
     )
 }
 
@@ -1073,6 +1196,7 @@ pub fn stated_map_value_clauses_below(
         order,
         MapQuoting::shared(),
         deepest_member,
+        StatedValueSet::declared(),
     )
 }
 
@@ -1103,11 +1227,13 @@ pub fn stated_map_value_clauses_quoting_below(
         order,
         quoting,
         deepest_member,
+        StatedValueSet::declared(),
     )
 }
 
 /// The ONE body every entry point above runs, over member paths of at most `deepest_member`
 /// steps.
+#[allow(clippy::too_many_arguments)]
 fn stated_clauses_within(
     violations: &[Violation],
     req: &RtRequest,
@@ -1116,6 +1242,7 @@ fn stated_clauses_within(
     order: MapEntryOrder,
     quoting: MapQuoting,
     deepest_member: usize,
+    set: StatedValueSet,
 ) -> HashMap<String, String> {
     let mut submitted = SubmittedMaps::of(req);
     // What each map member earns, built the first time a violation names it — the NEGATIVE
@@ -1132,8 +1259,15 @@ fn stated_clauses_within(
         }
         for (member, key) in entries_of(&violation.path, deepest_member) {
             if !stated.contains_key(&member) {
-                let built =
-                    member_clause(&member, &mut submitted, input_schemas, pattern, order, quoting);
+                let built = member_clause(
+                    &member,
+                    &mut submitted,
+                    input_schemas,
+                    pattern,
+                    order,
+                    quoting,
+                    set,
+                );
                 stated.insert(member.clone(), built);
             }
             let Some(Some(member_clause)) = stated.get(&member) else {
@@ -1143,7 +1277,7 @@ fn stated_clauses_within(
             // REQUEST carried under that member, which is a set lookup rather than a scan of
             // the map once per violation.
             if member_clause.keys.contains(&key) {
-                let stated_clause = if violation.sensitive {
+                let stated_clause = if violation.sensitive && !quoting.quotes_marked_values {
                     &member_clause.withheld
                 } else {
                     &member_clause.clause
@@ -1199,15 +1333,22 @@ fn member_clause(
     pattern: PatternRendering,
     order: MapEntryOrder,
     quoting: MapQuoting,
+    set: StatedValueSet,
 ) -> Option<MemberClause> {
     let declared = element_constraint_set(input_schemas, declaring_member(member))?;
     let entries = submitted.of_path(member)?;
     let keys: HashSet<String> = entries.iter().map(|(key, _)| key.clone()).collect();
     let pairs = order(entries)?;
-    let requirements: Vec<String> = declared
+    let mut requirements: Vec<String> = declared
         .into_iter()
-        .map(|kind| stated_requirement(kind, pattern))
+        .map(|kind| stated_requirement(kind, pattern, set.values))
         .collect();
+    // The value's OWN requirement, after the ones its shape declares: an entry of a map that is
+    // not `@sparse` carries a value, which is a requirement of the ENTRY rather than of the
+    // shape and is therefore not among the declared constraints.
+    if set.states_presence {
+        requirements.push(requirement(ViolationKind::MissingRequiredMember));
+    }
     let requirement = map_value_set_requirement(&requirements);
     Some(MemberClause {
         clause: format!(
@@ -1243,6 +1384,7 @@ fn stated_map_value_clause(
         pattern,
         order,
         MapQuoting::shared(),
+        StatedValueSet::declared(),
     )?;
     stated
         .keys
@@ -1270,18 +1412,39 @@ fn entry_of(path: &str) -> Option<(&str, &str)> {
 /// several documents of one service. Two shapes declaring one name with DIFFERENT value
 /// bounds would need the whole path walked instead, and `element_constraint_set` already
 /// answers `None` where two of the handed-over shapes disagree.
-fn declaring_member(member: &str) -> &str {
+///
+/// `pub` because the same step is taken wherever a nested collection's set is looked up: a
+/// service that states a grouped clause at a LIST member nested inside a structure
+/// (`service-com-amazonaws-ses-simpleemailservice`) reads the declaring shape's member by
+/// this same last step, and a second spelling per crate is how one reading comes to differ
+/// between two of them.
+#[must_use]
+pub fn declaring_member(member: &str) -> &str {
     member.rsplit_once('.').map_or(member, |(_, leaf)| leaf)
 }
 
 /// One constraint of a collection's element/value shape as a clause states it: the
 /// framework's own words for the class ([`requirement`]), with a `@pattern` rendered as the
-/// service renders one — so a requirement nested into a map clause reads exactly like one a
-/// reported member gets.
-fn stated_requirement(kind: ViolationKind, pattern: PatternRendering) -> String {
+/// service renders one and an enumerated type's value set LISTED as it lists one — so a
+/// requirement nested into a map clause reads exactly like one a reported member gets.
+///
+/// `pub` for the reason [`declaring_member`] is: a service that nests the set in a clause of
+/// its OWN ([`crate::validation_message::element_set_requirement`], over the constraints
+/// [`crate::validation_message::element_constraint_set`] reads off the model) states each
+/// requirement of that set with the same two renderings, and a sentence re-derived per crate
+/// is how one constraint comes to be worded two ways.
+#[must_use]
+pub fn stated_requirement(
+    kind: ViolationKind,
+    pattern: PatternRendering,
+    values: ValueSetOrder,
+) -> String {
     match kind {
         ViolationKind::Pattern(expression) => {
             requirement(ViolationKind::Pattern(pattern(&expression)))
+        }
+        ViolationKind::EnumValue(declared) => {
+            requirement(ViolationKind::EnumValue(values(&declared)))
         }
         other => requirement(other),
     }

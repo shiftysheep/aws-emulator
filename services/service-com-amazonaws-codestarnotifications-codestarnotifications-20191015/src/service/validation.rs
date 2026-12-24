@@ -44,6 +44,16 @@
 //! rules the MODEL cannot express — which resource types this service supports, which
 //! event types it publishes, how many `Filters` entries one request may carry.
 //!
+//! ONE member is the exception, and it is an exception about WHICH ERROR rather than about
+//! the wording: the `Arn` a request names a notification rule by carries `skip_validation`
+//! in `crate::ops::types`, because a value of it that names another resource type is
+//! refused as an authorization failure rather than as a malformed parameter
+//! (`crate::state::rule_arn`). The walk therefore holds no trait for that member, and the
+//! operation that owns it states the constraint refusal through [`pattern_refusal`] — this
+//! module's own rendering, so the clause reads exactly as a clause the walk raises, with
+//! what it quotes held to the one ceiling this tree quotes a submitted value under
+//! ([`::service_common::validation::quoted_echo`]).
+//!
 //! A violation class this module has no wording for declines the WHOLE refusal (`None`),
 //! which keeps the framework's own sentence rather than inventing one: [`ViolationKind`]
 //! is `#[non_exhaustive]`, so a class can be added upstream.
@@ -107,6 +117,14 @@ fn clause(violation: &Violation) -> String {
     restated.message()
 }
 
+/// AWS's envelope over ONE clause — the whole text a refusal naming a single offending
+/// value carries. The one place that sentence is written, so the refusal a HANDLER states
+/// for a member the boundary walk no longer judges ([`pattern_refusal`]) cannot drift from
+/// the one the walk states for every member it still does.
+fn one_clause_envelope(clause: &str) -> String {
+    format!("1 validation error detected: {clause}")
+}
+
 /// The `ValidationException` message for a refused request: AWS's envelope over one
 /// clause per violation, in the order the walk found them.
 ///
@@ -118,12 +136,32 @@ fn envelope(violations: &[Violation]) -> Option<String> {
     let clauses: Vec<String> = violations.iter().map(clause).collect();
     match clauses.len() {
         0 => None,
-        1 => Some(format!("1 validation error detected: {}", clauses[0])),
+        1 => Some(one_clause_envelope(&clauses[0])),
         n => Some(format!(
             "{n} validation errors detected: {}",
             clauses.join("; ")
         )),
     }
+}
+
+/// The whole `ValidationException` text for a `value` a request carried at `path` that is
+/// outside the `pattern` its member's shape declares.
+///
+/// For a member the request boundary no longer judges — one carrying `skip_validation`,
+/// because its own operation has to answer some values of it with another modelled error
+/// (`crate::state::rule_arn`) — so that the value the HANDLER refuses reads exactly as the
+/// same value refused by the walk at any other member, down to the expression this service
+/// advertises for it. What the clause QUOTES is held to the one ceiling a clause of this
+/// tree quotes a submitted value under ([`::service_common::validation::quoted_echo`]), so
+/// no request can draw a longer message through a handler than through the walk; the CHECK
+/// is always made against the value as submitted.
+pub(crate) fn pattern_refusal(path: &str, pattern: &str, value: &str) -> String {
+    one_clause_envelope(&clause(&Violation {
+        path: path.to_string(),
+        kind: ViolationKind::Pattern(pattern.to_string()),
+        value: Some(::service_common::validation::quoted_echo(value).into_owned()),
+        sensitive: false,
+    }))
 }
 
 /// How this service states `refusal`, or `None` to keep the framework's wording.
@@ -456,6 +494,70 @@ mod tests {
         assert!(
             refused(&Refusal::Invalid(Vec::new())).is_none(),
             "expected no violations to state nothing"
+        );
+    }
+
+    /// RULE: the refusal a HANDLER states for a member the boundary walk no longer judges is
+    /// the one the walk states for the same value — the same envelope, the same member path,
+    /// the expression this service advertises, and the one ceiling this tree quotes a
+    /// submitted value under.
+    ///
+    /// The rows differ in the length of the submitted value, which is what the quoting
+    /// generalises over: one the clause carries whole, one exactly at the ceiling and one past
+    /// it, with the ceiling taken from the shared helper that states it rather than from a
+    /// figure restated here. The last row crosses the member with one whose published
+    /// expression is not the model's, so the advertised expression cannot be keyed to the path.
+    #[test]
+    fn a_handler_stated_pattern_refusal_reads_as_a_walk_stated_one() {
+        // The rule-ARN expression, which this service advertises as the model spells it
+        // (`smithy_query(query="shape",shape="NotificationRuleArn")`).
+        const ARN_PATTERN: &str =
+            r"^arn:aws[^:\s]*:codestar-notifications:[^:\s]+:\d{12}:notificationrule\/(.*\S)?$";
+        let ceiling = ::service_common::validation::MAX_RESTORED_ECHO;
+
+        // (case, the submitted value, the value the clause quotes)
+        let rows: [(&str, String, String); 3] = [
+            (
+                "a value the clause quotes whole",
+                "not-an-arn".to_string(),
+                "not-an-arn".to_string(),
+            ),
+            (
+                "a value exactly at the ceiling",
+                "v".repeat(ceiling),
+                "v".repeat(ceiling),
+            ),
+            (
+                "a value past the ceiling, quoted as a prefix and its whole length",
+                "v".repeat(ceiling + 7),
+                format!("{}... [{} bytes]", "v".repeat(ceiling), ceiling + 7),
+            ),
+        ];
+        for (case, value, shown) in rows {
+            let stated = pattern_refusal("arn", ARN_PATTERN, &value);
+            let walked = clause(&violation(
+                "arn",
+                ViolationKind::Pattern(ARN_PATTERN.to_string()),
+                Some(&shown),
+            ));
+            let expected = format!("1 validation error detected: {walked}");
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+            assert!(
+                stated.contains(&format!("Value '{shown}' at 'arn'")),
+                "case {case:?}: expected the clause to quote {shown:?}, got {stated:?}"
+            );
+        }
+
+        // A member whose published expression is not the model's advertises the published
+        // one here too, because the clause is built by the same formatter.
+        let stated = pattern_refusal("name", r"^[A-Za-z0-9\-_ ]+$", "a name!");
+        let expected = r"1 validation error detected: Value 'a name!' at 'name' failed to satisfy constraint: Member must satisfy regular expression pattern: [A-Za-z0-9\-_ ]+$";
+        assert_eq!(
+            stated, expected,
+            "case \"a member with a published expression\": expected {expected:?}, got {stated:?}"
         );
     }
 }

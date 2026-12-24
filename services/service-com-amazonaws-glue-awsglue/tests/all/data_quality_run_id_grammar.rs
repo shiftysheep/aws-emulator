@@ -6,14 +6,19 @@
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
 //!
-//! The rule under test: these operations publish no grammar a `RunId` has to carry beyond the
-//! constraints its member declares, so every value the member admits is an ADDRESS — resolved
-//! against the store, with the absence reported where it is found: as
-//! `EntityNotFoundException` naming the account and the requested id by a single read, and in
-//! `RunsNotFound` by the batch. A value the member's `@pattern` does NOT admit is no address at
-//! all and is refused before anything is read, by the request-validation layer for a single read
-//! and in the batch's own modelled input error, each stating the clause that fired. The id a
-//! start mints is one such address, so a run this service created is served by the same reads.
+//! The rule under test: an id that addresses one of this service's data quality runs carries
+//! the spelling every run id it MINTS carries (`dqrun-`), so a `RunId` without that prefix names
+//! no run that could ever exist and the single-run operations refuse it as a malformed request —
+//! their modelled `InvalidInputException`, stating the grammar and echoing nothing of the
+//! request — before anything is read. An id that DOES carry it is an ADDRESS: resolved against
+//! the store, with the absence reported where it is found, as `EntityNotFoundException` naming
+//! the account and the requested id. The BATCH read resolves every id it is handed as an
+//! address and reports the ones it holds nothing for in `RunsNotFound`, which is the member the
+//! model gives it for exactly that. A value the member's `@pattern` does NOT admit is no value
+//! at all and is refused before either question is asked, by the request-validation layer for a
+//! single read and in the batch's own modelled input error, each stating the clause that fired.
+//! The id a start mints carries the spelling, so a run this service created is served by the
+//! same reads.
 //!
 //! The rows differ along which operation addressed the run, which KIND of data quality run it
 //! addresses (a rule recommendation run and a ruleset evaluation run are both data quality
@@ -62,6 +67,12 @@ const MINTED_TOKEN_WIDTH: usize = 32;
 /// the account whose namespace was searched and the id the request sent.
 fn run_not_found(run_id: &str) -> String {
     format!("Cannot find Data Quality Run in account {ACCOUNT_ID} with id {run_id}")
+}
+
+/// The sentence a single-run operation states for a `RunId` written in no form a run id of
+/// this service takes: fixed text naming the member and the prefix every minted id carries.
+fn invalid_run_id() -> String {
+    format!("Invalid RunId: must start with '{DATA_QUALITY_RUN_ID_PREFIX}'")
 }
 
 /// The catalog state every start below is resolved against.
@@ -151,12 +162,12 @@ fn well_formed_id(length: usize) -> String {
     format!("{DATA_QUALITY_RUN_ID_PREFIX}{}", "f".repeat(length))
 }
 
-/// The ids every table below resolves as an address nothing was minted under: one row per way
-/// a value departs from the spelling a mint uses.
+/// The ids every table below refuses as malformed: one row per way a value departs from the
+/// spelling a mint uses, none of which names a run that could ever exist.
 ///
 /// `dqprofile-` is another of this service's own id spellings (a `ProfileId`), so an id of
-/// THAT class names no run either — and is still an address the run surface resolves.
-fn unminted_ids() -> Vec<(&'static str, String)> {
+/// THAT class names no run either.
+fn ids_outside_the_grammar() -> Vec<(&'static str, String)> {
     vec![
         ("an id of no recognisable form", "not-a-run-id".to_string()),
         (
@@ -195,46 +206,88 @@ const SINGLE_RUN_READS: &[&str] = &[
 ];
 
 // ---------------------------------------------------------------------------
-// An id the member admits reaches the lookup, whatever it spells
+// An id reaches the lookup exactly when it carries the minted spelling
 // ---------------------------------------------------------------------------
 
-/// Every read that addresses a data quality run by an id nothing was minted under answers 400
-/// with its modelled `EntityNotFoundException`, naming the account and the requested id —
-/// whichever kind of run it reads and however the id is spelled.
+/// Every operation that addresses a data quality run by an id written in no form a run id of
+/// this service takes answers 400 with its modelled `InvalidInputException`, stating the
+/// grammar and nothing else — whichever kind of run it addresses and however the id departs
+/// from that spelling.
 #[tokio::test]
-async fn an_unminted_id_is_the_entity_miss_for_every_single_run_read() {
+async fn an_id_outside_the_grammar_is_a_malformed_request_for_every_single_run_read() {
     let router = emulator_with_s3();
 
     for operation in SINGLE_RUN_READS {
-        for (case, run_id) in unminted_ids() {
+        for (case, run_id) in ids_outside_the_grammar() {
             let (status, body) = call(&router, operation, &json!({ "RunId": &run_id })).await;
             assert_eq!(
                 status, 400,
                 "case {operation}/{case}: expected 400 for {run_id:?}, got {status} with {body}"
             );
             assert!(
-                error_code(&body).ends_with("EntityNotFoundException"),
-                "case {operation}/{case}: expected EntityNotFoundException for {run_id:?}, got {} \
+                error_code(&body).ends_with("InvalidInputException"),
+                "case {operation}/{case}: expected InvalidInputException for {run_id:?}, got {} \
                  in {body}",
                 error_code(&body)
             );
             assert_eq!(
                 error_message(&body),
-                run_not_found(&run_id),
-                "case {operation}/{case}: expected the miss to name the requested id, got {:?}",
+                invalid_run_id(),
+                "case {operation}/{case}: expected the grammar's own sentence, got {:?}",
                 error_message(&body)
             );
         }
     }
 }
 
-/// The BATCH read resolves the same ids as addresses too: each is reported in `RunsNotFound`
-/// rather than refusing the request, because nothing about such an id is malformed.
+/// Every operation that addresses a data quality run by an id that CARRIES the minted spelling
+/// and names no stored run answers 400 with its modelled `EntityNotFoundException`, naming the
+/// account and the requested id.
+///
+/// The rows are the id's token: one character, the minted width, and the width that fills the
+/// member's published `length` ceiling.
+#[tokio::test]
+async fn an_unminted_id_of_the_minted_spelling_is_the_entity_miss_for_every_single_run_read() {
+    let router = emulator_with_s3();
+
+    for operation in SINGLE_RUN_READS {
+        for width in [
+            1,
+            MINTED_TOKEN_WIDTH,
+            MAX_RUN_ID_LENGTH - DATA_QUALITY_RUN_ID_PREFIX.len(),
+        ] {
+            let run_id = well_formed_id(width);
+            let (status, body) = call(&router, operation, &json!({ "RunId": &run_id })).await;
+            assert_eq!(
+                status, 400,
+                "case {operation}/token of {width}: expected 400 for {run_id:?}, got {status} \
+                 with {body}"
+            );
+            assert!(
+                error_code(&body).ends_with("EntityNotFoundException"),
+                "case {operation}/token of {width}: expected EntityNotFoundException, got {} in \
+                 {body}",
+                error_code(&body)
+            );
+            assert_eq!(
+                error_message(&body),
+                run_not_found(&run_id),
+                "case {operation}/token of {width}: expected the miss to name the requested id, \
+                 got {:?}",
+                error_message(&body)
+            );
+        }
+    }
+}
+
+/// The BATCH read resolves every id it is handed as an ADDRESS — the model gives it a
+/// `RunsNotFound` member for exactly that — so an id of any spelling the member admits is
+/// reported there rather than refusing the request.
 #[tokio::test]
 async fn an_unminted_id_is_reported_as_an_absence_by_the_batch_read() {
     let router = emulator_with_s3();
 
-    for (case, run_id) in unminted_ids() {
+    for (case, run_id) in ids_outside_the_grammar() {
         let body = ok(
             &router,
             "BatchGetDataQualityRulesetEvaluationRun",

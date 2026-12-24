@@ -550,7 +550,14 @@ fn in_place_rows() -> Vec<InPlaceRow> {
             updated: |name| {
                 let mut properties = base_project(name);
                 properties["Description"] = json!("rebuilt nightly");
-                properties["Source"]["BuildSpec"] = json!("version: 0.2");
+                // A build badge reports the state of the builds of a REPOSITORY, so the
+                // deployment that turns one on states a source that has one: CodeBuild
+                // refuses a badge for a project whose source names no repository.
+                properties["Source"] = json!({
+                    "Type": "GITHUB",
+                    "Location": "https://github.com/example/orders",
+                    "BuildSpec": "version: 0.2",
+                });
                 properties["Environment"]["ComputeType"] = json!(BUILD_GENERAL1_2XLARGE);
                 properties["ConcurrentBuildLimit"] = json!(3);
                 properties["BadgeEnabled"] = json!(true);
@@ -560,6 +567,7 @@ fn in_place_rows() -> Vec<InPlaceRow> {
             reported: || {
                 vec![
                     ("description", json!("rebuilt nightly")),
+                    ("source.type", json!("GITHUB")),
                     ("source.buildspec", json!("version: 0.2")),
                     ("environment.computeType", json!(BUILD_GENERAL1_2XLARGE)),
                     ("concurrentBuildLimit", json!(3)),

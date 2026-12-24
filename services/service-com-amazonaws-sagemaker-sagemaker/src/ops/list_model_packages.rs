@@ -237,7 +237,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `ModelPackageGroupName` is an `ArnOrName`, so a caller may name the group by
-        // its ARN; the store keys versions by the group's NAME.
+        // its ARN; the store keys versions by the group's NAME. The ARN FORM is held to the
+        // model-package-group ARN's own grammar first, because the member's own pattern admits
+        // an ARN of any resource type (`crate::state::arn_or_name`).
+        if let Some(refusal) = input
+            .model_package_group_name
+            .as_deref()
+            .and_then(crate::state::model_package_group_arn_form_refusal)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let group_filter = input
             .model_package_group_name
             .as_deref()

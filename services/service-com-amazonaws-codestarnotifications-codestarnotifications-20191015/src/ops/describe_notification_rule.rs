@@ -62,6 +62,8 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 403) — widened in through `extra_errors` (see below):
+//!   the `Arn` names a resource no policy for these actions can grant.
 //! * `ResourceNotFoundException` (HTTP 404) — CodeStar Notifications can't find a resource
 //!   that matches the provided ARN.
 //! * `ValidationException` (HTTP 400) — One or more parameter values are not valid.
@@ -80,9 +82,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-codestarnotifications-c
 // here — hence the `DescribeNotificationRuleError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.codestarnotifications#DescribeNotificationRule")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this operation
+// does not list: `AccessDeniedException` (HTTP 403), which is what a request naming a
+// resource no policy for these actions can grant is refused with, before anything is
+// validated or looked up (`crate::state::rule_arn`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.codestarnotifications#DescribeNotificationRule",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum DescribeNotificationRuleErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
 }
@@ -100,6 +110,27 @@ impl From<DescribeNotificationRuleErrorModeled> for DescribeNotificationRuleErro
     fn from(modeled: DescribeNotificationRuleErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
+}
+
+/// The modelled error this operation answers a refused `Arn` with. The CLASS is
+/// [`crate::state::rule_arn_refusal`]'s — an ARN naming a resource type these actions
+/// cannot be granted on is an authorization failure, any other value outside the member's
+/// modelled expression is a malformed parameter — so every operation that names a rule by
+/// ARN answers one submitted value with the same code, status and text.
+fn refused_arn(refusal: crate::state::RuleArnRefusal) -> DescribeNotificationRuleError {
+    match refusal {
+        crate::state::RuleArnRefusal::NotAuthorized(message) => {
+            DescribeNotificationRuleErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(message),
+            })
+        }
+        crate::state::RuleArnRefusal::OutsideModelledForm(message) => {
+            DescribeNotificationRuleErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        }
+    }
+    .into()
 }
 
 /// The `DescribeNotificationRule` operation.
@@ -142,9 +173,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = st::request_region(ctx.parts());
 
-        // `Arn` arrives in the form `NotificationRuleArn`'s `@pattern` requires: the
-        // boundary walk refused anything outside it before this handler was reached, so
-        // the only absence this operation reports is the 404 below.
+        // The `Arn` is judged FIRST, and by what it NAMES before the form it is in: a
+        // request that addresses a resource by ARN is authorized on that resource ahead of
+        // being validated or looked up, so a value naming a resource type no policy for
+        // these actions can grant is refused 403 here — ahead of the 404 below, which is
+        // what keeps a caller from learning which rules exist. Everything that judgement
+        // rests on lives in `crate::state::rule_arn`, which is why the member carries
+        // `skip_validation` in `super::types`.
+        if let Some(refusal) = st::rule_arn_refusal(&input.arn) {
+            return Err(refused_arn(refusal));
+        }
 
         let Some(state) = st::service_state(&*self.engine) else {
             // This service's store is the shared `InMemoryEngine`. Mounted on any other

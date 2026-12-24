@@ -96,6 +96,7 @@
 //! REPORTING operation (`GetQueueAttributes`, `ListQueueTags`) may make this decision:
 //! what a later caller sees is unchanged by the read itself.
 
+use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
@@ -1138,22 +1139,28 @@ fn role_arn_of_session(
 /// Why a `Policy` attribute value cannot be stored, or `None` when it is one Amazon SQS
 /// accepts.
 ///
-/// A queue policy is validated when it is WRITTEN, not only when it is evaluated: a
-/// statement this service can never act on cannot ever grant anything, so the document is
-/// refused and the attribute is left as it was. A statement is one it can act on when
+/// A queue policy is validated when it is WRITTEN, not only when it is evaluated: a value
+/// that is no resource-based policy at all, and a statement this service can never act on,
+/// cannot ever grant anything, so the document is refused and the attribute is left as it
+/// was. Two readings, in this order:
 ///
-/// * its `Effect` is `Allow` or `Deny` — the only two effects the grammar has;
-/// * it states an `Action` or a `NotAction`, each of whose values NAMES an action of this
-///   service ([`names_an_action`]) — a statement about no action of this service is about
-///   nothing this queue does;
-/// * every principal its `Principal`/`NotPrincipal` names in the `AWS` form exists, where
-///   this account is the authority on that ([`names_a_principal`]).
+/// 1. the value is a document in the IAM JSON policy language, by the tree's one grammar of
+///    a RESOURCE-based one ([`::service_common::iam_policy::resource_policy_defect_of`]):
+///    an object, a policy-language version that exists, at least one statement, and in each
+///    statement an `Effect` of the two the language defines, an action by `Action` or
+///    `NotAction`, and — since a resource-based document states WHO it grants to — a
+///    principal by `Principal` or `NotPrincipal`;
+/// 2. the statements are ones this service can act on: every `Action`/`NotAction` value NAMES
+///    an action of this service ([`names_an_action`]) — a statement about no action of this
+///    service is about nothing this queue does — every principal is written in one of the
+///    FORMS the policy language defines for its type
+///    ([`::service_common::iam_policy_principals::unreadable_principal`]), and every principal
+///    named in the `AWS` form exists, where this account is the authority on that
+///    ([`names_a_principal`]).
 ///
 /// Everything a document can state that this service cannot judge — the `Resource` element,
 /// a condition key, a principal of another account — is accepted, because a resource policy
-/// may name resources and principals that do not exist yet. So is a statement that is
-/// INEFFECTIVE: one stating no effect, or no action, grants nothing and refuses nothing. A
-/// document that states no statement at all is accepted too, for the same reason.
+/// may name resources and principals that do not exist yet.
 pub fn policy_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     document: &str,
@@ -1174,11 +1181,17 @@ pub fn policy_refusal_for(
     account: Option<&iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State>,
     document: &str,
 ) -> Option<PolicyRefusal> {
+    // A value that is not JSON at all is no document for this reading to judge: what such a
+    // value IS for the attribute is the attribute's own form rules
+    // ([`super::validate_attributes`]), which is also what leaves the EMPTY value — the one
+    // that takes the attribute away rather than storing a document — unjudged here.
     let parsed: ::serde_json::Value = ::serde_json::from_str(document).ok()?;
-    // A policy document is a JSON OBJECT — `{"Version": …, "Statement": …}`; a value that
-    // is some other JSON is not a document at all, so there is nothing for this service to
-    // act on in it.
-    if !parsed.is_object() {
+    // What the value has to BE before anything it says is read: a document in the IAM JSON
+    // policy language, in the RESOURCE-based form a queue's own policy takes — the tree's one
+    // grammar, so every service handed the same text agrees about whether it is a policy. A
+    // value breaking any clause of it states no permission a queue could enforce, so the
+    // attribute is left as it was rather than stored.
+    if ::service_common::iam_policy::resource_policy_defect_of(&parsed).is_some() {
         return Some(PolicyRefusal::Document(super::invalid_attribute_value(
             super::POLICY,
         )));
@@ -1233,22 +1246,33 @@ fn statement_is_acceptable(
     account: Option<&iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State>,
     statement: &::serde_json::Value,
 ) -> bool {
-    if !statement.is_object() {
+    let Some(members) = statement.as_object() else {
         return false;
-    }
-    // Only the elements this service is the authority on are judged. A statement that
-    // states no effect, no action or no resource is INEFFECTIVE rather than unacceptable —
-    // it grants nothing and refuses nothing — which is a document a caller may store.
+    };
+    // What the LANGUAGE requires of a statement — an effect, an action, a principal — is
+    // already settled before this is reached ([`policy_refusal_for`]); what is judged here is
+    // only what this service is the authority on: whether the actions are its own and whether
+    // the principals are identities the account holds.
     for element in ["Action", "NotAction"] {
         let Some(named) = statement.get(element) else {
             continue;
         };
-        // An element that IS stated has to name an action: one naming none — an empty list,
-        // or a value the grammar does not admit — is about nothing this queue does.
+        // An element that IS stated has to name an action of this service. A value naming
+        // nothing at all is the language's own clause rather than this one, so the emptiness
+        // is the defensive half of the check and the names are its subject.
         let actions = string_or_list(Some(named));
         if actions.is_empty() || !actions.iter().all(|named| names_an_action(named)) {
             return false;
         }
+    }
+    // Every principal the statement names is written in one of the FORMS the policy language
+    // defines for its principal type — the tree's one reading of them
+    // ([`::service_common::iam_policy_principals::unreadable_principal`]): the untyped
+    // shorthand stands for the wildcard alone, a typed map is keyed by a type the language
+    // defines, and each type has its own form. A value outside them denotes no identity any
+    // policy engine could evaluate.
+    if ::service_common::iam_policy_principals::unreadable_principal(members).is_some() {
+        return false;
     }
     ["Principal", "NotPrincipal"]
         .into_iter()
@@ -1257,8 +1281,9 @@ fn statement_is_acceptable(
 }
 
 /// The statements of a policy document, which "can be a single statement or an array of
-/// statements" — and nothing at all for a document that states none, which is a document
-/// this service accepts and that grants nothing.
+/// statements" — and nothing at all for a document that states none, which the grammar this
+/// service holds a submitted document to refuses before any of them is read
+/// ([`policy_refusal_for`]).
 fn statements(document: &::serde_json::Value) -> Vec<&::serde_json::Value> {
     match document.get("Statement") {
         Some(::serde_json::Value::Array(statements)) => statements.iter().collect(),
@@ -1280,6 +1305,12 @@ fn string_or_list(element: Option<&::serde_json::Value>) -> Vec<String> {
     }
 }
 
+/// The principal TYPE whose values name an AWS account or an identity of one — the only kind
+/// whose existence this account is the authority on, and the only one a bare account id is a
+/// spelling of a principal in. The tree states the name once
+/// ([`::service_common::iam_attached_policy::ACCOUNT_PRINCIPAL_TYPE`]).
+const ACCOUNT_PRINCIPAL_TYPE: &str = ::service_common::iam_attached_policy::ACCOUNT_PRINCIPAL_TYPE;
+
 /// The `AWS` principals a `Principal` element names — the only kind whose existence this
 /// account is the authority on.
 ///
@@ -1290,7 +1321,7 @@ fn string_or_list(element: Option<&::serde_json::Value>) -> Vec<String> {
 fn principals(element: Option<&::serde_json::Value>) -> Vec<String> {
     match element {
         Some(::serde_json::Value::Object(map)) => map
-            .get("AWS")
+            .get(ACCOUNT_PRINCIPAL_TYPE)
             .map(|aws| string_or_list(Some(aws)))
             .unwrap_or_default(),
         _ => Vec::new(),
@@ -1453,15 +1484,22 @@ fn normalise_statements(document: &mut ::serde_json::Value) -> bool {
     }
 }
 
-/// Rewrite the bare-account-id principals of ONE statement, and hold each of them once.
+/// Rewrite the bare-account-id principals of ONE statement, and hold each principal it names
+/// once.
 fn normalise_statement(statement: &mut ::serde_json::Value) -> bool {
     let mut rewritten = false;
     for element in ["Principal", "NotPrincipal"] {
-        if let Some(::serde_json::Value::Object(map)) = statement.get_mut(element) {
-            if let Some(aws) = map.get_mut("AWS") {
-                rewritten |= normalise_account_ids(aws);
-                rewritten |= collapse_repeated_principals(aws);
+        let Some(::serde_json::Value::Object(map)) = statement.get_mut(element) else {
+            continue;
+        };
+        // Every principal TYPE the element keys is held in the form a policy member states
+        // its values in; the bare account id is a spelling only the account-principal type
+        // has, since a service principal and a canonical user name no account by its number.
+        for (kind, named) in map.iter_mut() {
+            if kind == ACCOUNT_PRINCIPAL_TYPE {
+                rewritten |= normalise_account_ids(named);
             }
+            rewritten |= collapse_repeated_principals(named);
         }
     }
     rewritten
@@ -1485,23 +1523,36 @@ fn normalise_account_ids(value: &mut ::serde_json::Value) -> bool {
     }
 }
 
-/// Hold each principal one `AWS` element names ONCE, in the order the document first names
-/// it, and hold a list left with a single principal as that value alone.
+/// Hold each principal one principal-type element names ONCE, in the order the document first
+/// names it, and hold a list left naming a SINGLE principal as that value alone.
 ///
 /// Called after the account ids are rewritten ([`normalise_account_ids`]), so two entries
 /// naming one account in its two spellings are the one principal they both name by the time
 /// the repetitions are collapsed.
+///
+/// The collapse to the bare value is the form a policy member states ONE value in — the same
+/// rule the document this service GENERATES is written under ([`super::one_or_many`]) — so a
+/// list naming one principal is held as that principal whether or not it also repeated it.
 fn collapse_repeated_principals(value: &mut ::serde_json::Value) -> bool {
     let ::serde_json::Value::Array(values) = value else {
         return false;
     };
+    // Whether an entry names a principal already held is asked of an ordered SET of the
+    // entries seen, keyed by each value's own rendering, so one pass over the list settles
+    // the whole collapse: the work grows with the entries a document names rather than with
+    // their square, however many a caller writes into the attribute (whose own text is
+    // bounded by [`super::MAX_ATTRIBUTE_VALUE_BYTES`] before this is reached).
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut held: Vec<::serde_json::Value> = Vec::new();
     for named in values.iter() {
-        if !held.contains(named) {
+        if seen.insert(named.to_string()) {
             held.push(named.clone());
         }
     }
-    if held.len() == values.len() {
+    // Nothing to rewrite only where the entries name distinct principals AND there is more
+    // than one of them: a list naming exactly one principal is held as that value alone, which
+    // is a rewrite even when the list held no repetition at all.
+    if held.len() == values.len() && held.len() != 1 {
         return false;
     }
     *value = match held.len() {

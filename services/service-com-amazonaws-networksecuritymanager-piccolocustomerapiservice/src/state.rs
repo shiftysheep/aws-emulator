@@ -16,7 +16,8 @@
 //! delete consults before removing anything — live in [`references`], a policy's
 //! published version and the snapshots taken of it in [`policy_snapshots`], and a rule's
 //! in [`rule_snapshots`]. The coverage those records imply — which protected resource each
-//! entity covers, and through which deployment — is derived in [`coverage`].
+//! entity covers, and through which deployment — is derived in [`coverage`]. The tag set any
+//! one of them carries, addressed by the ARN a tag call takes, is read in [`tags`].
 
 mod coverage;
 mod deployments;
@@ -25,6 +26,7 @@ mod references;
 mod rule_snapshots;
 mod rules;
 mod scopes;
+mod tags;
 mod templates;
 
 pub use coverage::*;
@@ -34,6 +36,7 @@ pub use references::*;
 pub use rule_snapshots::*;
 pub use rules::*;
 pub use scopes::*;
+pub use tags::*;
 pub use templates::*;
 
 use std::collections::BTreeMap;

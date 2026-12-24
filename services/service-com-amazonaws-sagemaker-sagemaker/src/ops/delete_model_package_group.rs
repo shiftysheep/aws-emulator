@@ -153,7 +153,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ModelPackageGroupName` is modelled `ArnOrName`: the caller may address the group
         // by name or by its full ARN, and both name the same stored record — the same
-        // resolution `DescribeModelPackageGroup` performs.
+        // resolution `DescribeModelPackageGroup` performs, the ARN FORM's own grammar included
+        // (`crate::state::arn_or_name`).
+        if let Some(refusal) =
+            crate::state::model_package_group_arn_form_refusal(&input.model_package_group_name)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let name = crate::state::name_from_arn_or_name(&input.model_package_group_name);
 
         let mut store = state.lock();

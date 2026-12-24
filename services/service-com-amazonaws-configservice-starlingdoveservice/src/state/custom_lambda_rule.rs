@@ -697,6 +697,41 @@ pub async fn invoke_due_rule_evaluators<Eng: Send + Sync + 'static>(
     }
 }
 
+/// Make the evaluator invocations Config ALREADY OWES, for a request whose answer is read
+/// from the verdicts those invocations deliver.
+///
+/// A rule whose verdicts are DELIVERED to Config is evaluated by invoking the function the
+/// account pointed it at, and that invocation is owed from the call that invoked the
+/// evaluation pass — a write of the rule, an on-demand evaluation, or a configuration item
+/// recorded in its scope — whether or not a pump has got round to making it. So a read that
+/// REPORTS what such a rule was evaluated at makes the owed invocation before it answers,
+/// exactly as a read that reports the resources of a recorded type observes that type before
+/// it answers ([`super::materialise_recorded_types`]): what the read reports is then the
+/// verdict the rule owed at the instant it was asked for, rather than the absence of one that
+/// only means nothing has run yet.
+///
+/// It makes no invocation that is not owed — a rule whose pass has already been invoked owes
+/// none ([`ConfigRuleEntry::owes_evaluator_invocation`]), so two reads cost one invocation —
+/// and nothing here computes a verdict: the verdict is the function's own, delivered with
+/// `PutEvaluations`.
+///
+/// Bounded like the observation a request performs
+/// ([`super::recording::INLINE_PASS_ANSWERS_WITHIN`]): an evaluator that does not answer
+/// delays the request by that much at most, and the invocation it did not make is owed
+/// again. No lock is held across the await, because the function it runs calls back into
+/// this same emulator — including into this service, which is how its verdict is delivered.
+pub async fn materialise_delivered_evaluations<Eng: Send + Sync + 'static>(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    engine: &Eng,
+    region: &str,
+) {
+    let _ = ::tokio::time::timeout(
+        super::recording::INLINE_PASS_ANSWERS_WITHIN,
+        invoke_due_rule_evaluators(callback, engine, region),
+    )
+    .await;
+}
+
 /// What the function ANSWERED, as text: the error document a failed run produced, which is
 /// what says why that run failed.
 ///

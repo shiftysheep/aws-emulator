@@ -18,10 +18,10 @@
 //! > member and asks a resolver about what it composed. The member therefore carries a bare,
 //! > port-free HOST this emulator answers on: the host of the endpoint this emulator answered
 //! > the create at, with no scheme, no userinfo and no path. The host a client composes from
-//! > the two members resolves to the addresses this emulator serves that app's sites at, and a
-//! > label under the app's domain that names no branch of it does not exist. What a host cannot
-//! > carry — which port this emulator answers on, WHICH app, and which of its branches — is
-//! > carried by the PATH the plane serves the same site under, so the complete address of one
+//! > the two members resolves to the addresses this emulator publishes for that app's hosting,
+//! > and a label under the app's domain that names no branch of it does not exist. What a host
+//! > cannot carry — which port this emulator answers on, WHICH app, and which of its branches —
+//! > is carried by the PATH the plane serves the same site under, so the complete address of one
 //! > branch's site is composable from what the API hands back.
 //!
 //! The table below spans the class that rule generalises over: every spelling of the
@@ -40,7 +40,6 @@
 //! The harness (`Emulator`) and the deployment driver (`Hosted`) are the ones
 //! `app_branch_lifecycle` and `hosted_branch_site` already drive.
 
-use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -53,6 +52,7 @@ use crate::app_branch_lifecycle::{
     announced_domain, list_member, string_member, Emulator, HOSTING_LABEL, REGION,
 };
 use crate::hosted_branch_site::{Hosted, SUCCEED};
+use crate::published_hosting_addresses::resolved_hosting_addresses;
 
 /// The root document the rows deploy, so a `GET` of the site has something to answer with.
 const ROOT_DOCUMENT: &str = "index.html";
@@ -96,22 +96,6 @@ fn rows() -> Vec<Row> {
             endpoint: "amplify.us-east-1.amazonaws.com",
         },
     ]
-}
-
-/// The ADDRESSES the host composed from an app created at `endpoint` resolves to: the host of
-/// that endpoint where it is an address literal — the interface this emulator answered on — and
-/// otherwise the loopback interface every listener this emulator opens is bound on.
-///
-/// Written here independently of the service, for the reason `announced_domain` is.
-fn announced_addresses(endpoint: &str) -> Vec<IpAddr> {
-    let host = endpoint.rsplit('@').next().unwrap_or(endpoint);
-    let bare = match host.find(']') {
-        Some(end) => &host[1..end],
-        None => host.split(':').next().unwrap_or(host),
-    };
-    vec![bare
-        .parse::<IpAddr>()
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))]
 }
 
 /// The `app` record `GetApp` reports, addressed at `endpoint`.
@@ -250,16 +234,14 @@ async fn an_app_announces_a_domain_the_resolvers_of_this_emulator_answer() {
         );
 
         // The composed host RESOLVES: a resolver of this emulator answers it with the
-        // addresses this emulator serves that app's sites at, and a label under the app's
-        // own domain that names no branch of it does not exist — answered with that domain's
-        // own authority rather than with an address.
+        // addresses this emulator publishes for that app's hosting — globally routable unicast
+        // addresses, the class a hosting edge is published at, asserted by the reading the
+        // sibling suite holds every published hosting name to
+        // (`crate::published_hosting_addresses`) — and a label under the app's own domain that
+        // names no branch does not exist, answered with that domain's own authority rather than
+        // with an address.
         let composed = format!("{display_name}.{reported}");
-        let expected_addresses = announced_addresses(row.endpoint);
-        assert_eq!(
-            answered(&engine, &composed),
-            Some(PublishedNameAnswer::Addresses(expected_addresses.clone())),
-            "case {case:?}: {composed:?} must resolve to {expected_addresses:?}"
-        );
+        let expected_addresses = resolved_hosting_addresses(&engine, case, &composed);
         // The spellings a resolver may be handed the same name in.
         for spelling in [
             format!("{composed}."),
@@ -531,14 +513,11 @@ async fn each_app_is_announced_under_a_domain_of_its_own() {
         "case \"the second app's branch\": expected HTTP 200 from CreateBranch, got {branched:?}"
     );
 
-    // The composed host still resolves to this emulator's own address — the register answers the
-    // name whatever the host then resolves to inside this service.
-    assert_eq!(
-        answered(&engine, &composed),
-        Some(PublishedNameAnswer::Addresses(announced_addresses(endpoint))),
-        "case \"the first app's composed host\": {composed:?} must resolve to this emulator's \
-         own address"
-    );
+    // The composed host still resolves — to the addresses this emulator publishes for the
+    // hosting of the app whose record answers it, which are the class a hosting edge is
+    // published at (`crate::published_hosting_addresses`): the register answers the name
+    // whatever the host then resolves to inside this service.
+    resolved_hosting_addresses(&engine, "the first app's composed host", &composed);
     // But that host now names a branch label TWO apps of this emulator hold, and the announced
     // value is a host of this emulator's rather than an app's, so the host names no single
     // site and none is served for it: WHICH app is what the path carries.

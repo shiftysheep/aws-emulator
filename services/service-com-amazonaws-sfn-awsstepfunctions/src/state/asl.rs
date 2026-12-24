@@ -263,6 +263,11 @@ use map_items::*;
 // this file.
 use echo::*;
 use instant::*;
+// The ONE rendering of an instant this service writes into a string a caller READS is
+// reached from outside this module too: the timestamp members of the result an AWS SDK
+// integration's call answers are such strings ([`super::integration::in_instants`]), so
+// the crate reads that rendering here rather than carrying a second one.
+pub(crate) use instant::iso_at_millis;
 use intrinsics::*;
 // The order a definition writes its members in, which is the order the problems found
 // in them are reported in: one concern in a file of its own, reachable unqualified from
@@ -2332,18 +2337,30 @@ impl Context {
     /// resolved against it ([`CONTEXT_PATH_OPENING`], [`intrinsic_path_not_found`]):
     /// that diagnosis is one string, so the order the members are built in is part of
     /// what a client comparing the message reads. RECORDED order: under `Execution`,
-    /// the id, the input, the instant the run started, the name, the role and the
-    /// redrive count.
+    /// the id, the input, the instant the run started, the name and the role.
+    ///
+    /// `RedriveCount` is written after them for a run that HAS one, which is a STANDARD
+    /// workflow's: redriving an execution is served for that workflow type alone — "this
+    /// API action is not supported by EXPRESS state machines"
+    /// (`smithy_query(query="operation",operation="RedriveExecution")`), which
+    /// `crate::ops::redrive_execution` refuses an Express run by its own ARN's resource
+    /// type for. So an Express run's context object carries no such member for a path to
+    /// read or a diagnosis to quote.
     fn value(&self, input: &Value, start: SystemTime) -> Value {
+        let mut execution = Map::new();
+        execution.insert("Id".to_string(), json!(self.execution_arn));
+        execution.insert("Input".to_string(), input.clone());
+        execution.insert("StartTime".to_string(), json!(iso(start)));
+        execution.insert("Name".to_string(), json!(self.execution_name));
+        execution.insert("RoleArn".to_string(), json!(self.role_arn));
+        if !self.express {
+            execution.insert(
+                REDRIVE_COUNT_MEMBER.to_string(),
+                json!(self.redrive_count),
+            );
+        }
         json!({
-            "Execution": {
-                "Id": self.execution_arn,
-                "Input": input,
-                "StartTime": iso(start),
-                "Name": self.execution_name,
-                "RoleArn": self.role_arn,
-                "RedriveCount": self.redrive_count,
-            },
+            "Execution": execution,
             "StateMachine": {
                 "Id": self.state_machine_arn,
                 "Name": self.state_machine_name,
@@ -2351,6 +2368,14 @@ impl Context {
         })
     }
 }
+
+/// The member of the context object's `Execution` block that carries how many times the
+/// run has been redriven, which only a STANDARD workflow's run has at all
+/// ([`Context::value`]).
+///
+/// `pub(super)` because the walk writes the same member for a CHILD workflow execution's
+/// own context ([`walk::Interpreter::child_context`]), and one member is spelled once.
+pub(super) const REDRIVE_COUNT_MEMBER: &str = "RedriveCount";
 
 /// Why an execution, a `Map` iteration or a `Parallel` branch failed: the `error` and
 /// `cause` the service reports, which `Catch` and `Retry` match against.

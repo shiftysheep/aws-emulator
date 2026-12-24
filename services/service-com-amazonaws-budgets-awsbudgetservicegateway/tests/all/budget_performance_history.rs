@@ -331,7 +331,7 @@ async fn a_history_spans_the_retained_periods_of_the_budgets_time_unit() {
         for record in &reported {
             assert_eq!(
                 record["BudgetedAmount"],
-                json!({"Amount": "250.0", "Unit": row.unit}),
+                json!({"Amount": "250", "Unit": row.unit}),
                 "case {case}: expected the limit in force as the budgeted amount, got {record}"
             );
             assert_eq!(
@@ -735,6 +735,9 @@ async fn each_record_carries_the_limit_in_force_for_its_own_period() {
             .rev()
             .find(|(at, _)| *at <= months)
             .map_or(planned[0].1, |(_, amount)| *amount);
+        // A record states the limit in the shortest exact decimal naming the value, so a
+        // whole-number limit written with a fractional part is reported without one.
+        let expected = expected.strip_suffix(".0").unwrap_or(expected);
         assert_eq!(
             record["BudgetedAmount"],
             json!({"Amount": expected, "Unit": "USD"}),

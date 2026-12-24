@@ -956,97 +956,103 @@ async fn an_off_enum_member_is_refused() {
     );
 }
 
-/// RULE: an import is accepted only for a (`HubContentType`, `DocumentSchemaVersion`) pair
-/// this service has a document validator registered for — the schema versions registered for
-/// THAT content type, which differ per type; any other pair is refused with HTTP 400
-/// `ValidationException` naming the content type and the schema version the request sent, and
-/// records nothing.
+/// RULE: an import is accepted for a `DocumentSchemaVersion` within the modelled dotted form
+/// whenever the named `HubContentType`'s document schema has reached that major revision, and
+/// refused with HTTP 400 `ValidationException` naming the content type and the version sent —
+/// recording nothing — only when it names a major revision beyond that type's schema.
 #[tokio::test]
 async fn a_schema_version_with_no_document_validator_is_refused() {
     let emulator = emulator_with_hub().await;
 
-    // Rows differ along the content type and the schema version the request names: every
-    // version registered for a content type (`state::HUB_CONTENT_DOCUMENT_VALIDATORS`, one
-    // row per member of the modelled `HubContentType` enum) is accepted, and a version
-    // below, just above, far above, and the second major revision are refused for every
-    // content type whose own row does not register them.
-    let unregistered = ["0.0.1", "1.0.1", "1.1.0", "2.0.0", "9999.9999.9999"];
-    let mut index = 0;
-    for (content_type, registered) in state::HUB_CONTENT_DOCUMENT_VALIDATORS {
-        for schema_version in *registered {
-            index += 1;
-            let name = format!("validated-{index}");
-            let accepted = emulator
-                .ok(
-                    "ImportHubContent",
-                    &import_request(
-                        HUB,
-                        &name,
-                        content_type,
-                        "{}",
-                        json!({ "DocumentSchemaVersion": schema_version }),
-                    ),
-                )
-                .await;
-            assert_eq!(
-                str_field(&accepted, "HubContentArn"),
-                content_arn(content_type, &name, "1.0.0"),
-                "case {content_type}/{schema_version}: a registered pair must be imported, \
-                 got {accepted:?}"
-            );
-        }
-
-        for (unregistered_index, version) in unregistered
-            .iter()
-            .filter(|version| !registered.contains(version))
-            .enumerate()
-        {
-            // `HubContentName`'s pattern admits no `.`, so the row's name is built from the
-            // row's position rather than from the version it names.
-            let refused_name = format!("unvalidated-{index}-{unregistered_index}");
-            let (status, refused) = emulator
-                .call(
-                    "ImportHubContent",
-                    &import_request(
-                        HUB,
-                        &refused_name,
-                        content_type,
-                        "{}",
-                        json!({ "DocumentSchemaVersion": version }),
-                    ),
-                )
-                .await;
-            assert_eq!(
-                status, 400,
-                "case {content_type}/{version}: expected HTTP 400, got {status} {refused}"
-            );
-            assert_eq!(
-                error_code(&refused),
-                "ValidationException",
-                "case {content_type}/{version}: error code, got {refused:?}"
-            );
-            assert_eq!(
-                message(&refused),
-                format!(
-                    "Document validator does not exist for content type {content_type} \
-                     with version {version}."
+    // Accepted rows differ along the content type (every member of the modelled
+    // `HubContentType` enum, `smithy_query(query="shape",shape="HubContentType")`) and along
+    // the schema version: the first dotted revision, later patch and minor revisions, higher
+    // major revisions, and the top of the modelled four-digit range.
+    let accepted_pairs = [
+        ("Model", "1.0.0"),
+        ("Model", "2.0.0"),
+        ("Model", "9999.9999.9999"),
+        ("Notebook", "1.0.0"),
+        ("Notebook", "1.9999.9999"),
+        ("ModelReference", "3.2.1"),
+        ("DataSet", "1.0.0"),
+        ("DataSet", "5.0.0"),
+        ("DataSet", "6.0.0"),
+        ("JsonDoc", "0.0.1"),
+        ("JsonDoc", "2.0.0"),
+    ];
+    for (index, (content_type, schema_version)) in accepted_pairs.into_iter().enumerate() {
+        // `HubContentName`'s pattern admits no `.`, so the row's name is built from its
+        // position rather than from the version it names.
+        let name = format!("validated-{index}");
+        let accepted = emulator
+            .ok(
+                "ImportHubContent",
+                &import_request(
+                    HUB,
+                    &name,
+                    content_type,
+                    "{}",
+                    json!({ "DocumentSchemaVersion": schema_version }),
                 ),
-                "case {content_type}/{version}: refusal message, got {refused:?}"
-            );
+            )
+            .await;
+        assert_eq!(
+            str_field(&accepted, "HubContentArn"),
+            content_arn(content_type, &name, "1.0.0"),
+            "case {content_type}/{schema_version}: a schema revision this content type's \
+             document schema has reached must be imported, got {accepted:?}"
+        );
+    }
 
-            // The refused import recorded nothing: the content it named is not there.
-            let (status, described) = emulator
-                .call(
-                    "DescribeHubContent",
-                    &describe_request(HUB, content_type, &refused_name, None),
-                )
-                .await;
-            assert_eq!(
-                status, 400,
-                "case {content_type}/{version}: a refused import must record nothing, \
-                 got {status} {described}"
-            );
-        }
+    // The refused rows are the content type whose document schema recorded wire behaviour
+    // shows has not moved past its first major revision, at the major revisions above it:
+    // the next one and the top of the modelled range.
+    let refused_pairs = [("Notebook", "2.0.0"), ("Notebook", "9999.0.0")];
+    for (index, (content_type, schema_version)) in refused_pairs.into_iter().enumerate() {
+        let refused_name = format!("unvalidated-{index}");
+        let (status, refused) = emulator
+            .call(
+                "ImportHubContent",
+                &import_request(
+                    HUB,
+                    &refused_name,
+                    content_type,
+                    "{}",
+                    json!({ "DocumentSchemaVersion": schema_version }),
+                ),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {content_type}/{schema_version}: expected HTTP 400, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {content_type}/{schema_version}: error code, got {refused:?}"
+        );
+        assert_eq!(
+            message(&refused),
+            format!(
+                "Document validator does not exist for content type {content_type} \
+                 with version {schema_version}."
+            ),
+            "case {content_type}/{schema_version}: refusal message, got {refused:?}"
+        );
+
+        // The refused import recorded nothing: the content it named is not there.
+        let (status, described) = emulator
+            .call(
+                "DescribeHubContent",
+                &describe_request(HUB, content_type, &refused_name, None),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {content_type}/{schema_version}: a refused import must record nothing, \
+             got {status} {described}"
+        );
     }
 }
 
@@ -1149,6 +1155,131 @@ async fn deleting_a_version_releases_only_that_version() {
             message(&refused),
             "Hub with name no-such-hub does not exist.",
             "case {released}: the hub refusal message, got {refused:?}"
+        );
+    }
+}
+
+/// The document a content of each `HubContentType` carries, so every row below imports a
+/// document of the kind that type describes rather than one empty object for all of them.
+///
+/// The `DataSet` row's members are the ones a bring-your-own-data dataset document declares
+/// — the dataset's file format, its type, and the bucket and prefix the data sits under —
+/// and the `Model` row's are the dependency locations a model document declares
+/// (`smithy_query(query="doc",shape="HubContentDependency")`).
+fn document_for(content_type: &str) -> &'static str {
+    match content_type {
+        "DataSet" => {
+            r#"{"DatasetFileFormat":"Custom","DatasetType":"BYOD","DatasetS3Bucket":"corpus-bucket","DatasetS3Prefix":"corpus/input"}"#
+        }
+        "Model" | "ModelReference" => {
+            r#"{"Dependencies":[{"DependencyOriginPath":"s3://artifacts/model.tar.gz"}]}"#
+        }
+        "Notebook" => r#"{"Url":"https://example.invalid/notebook.ipynb"}"#,
+        _ => r#"{"Document":{"Key":"a value"}}"#,
+    }
+}
+
+/// RULE: an import whose `DocumentSchemaVersion` names a major revision the named
+/// `HubContentType`'s document schema has reached is STORED — answering the hub's ARN and the
+/// content ARN minted at the imported version, replaying the document and the schema version
+/// it declared through `DescribeHubContent`, and released by `DeleteHubContent`.
+#[tokio::test]
+async fn a_validated_document_is_stored_read_back_and_released() {
+    let emulator = emulator_with_hub().await;
+
+    // Rows differ along the content type (every member of the modelled `HubContentType`
+    // enum, `smithy_query(query="shape",shape="HubContentType")`), along the schema version
+    // the document declares — the first dotted revision, a later minor revision, a second
+    // major revision and the dataset document schema's own (fifth) — and along the shape of
+    // the document each type carries.
+    let stored_pairs = [
+        ("Model", "1.0.0"),
+        ("Notebook", "1.2.0"),
+        ("ModelReference", "1.0.0"),
+        ("DataSet", "1.0.0"),
+        ("DataSet", "5.0.0"),
+        ("JsonDoc", "2.0.0"),
+    ];
+    let imported_version = "1.0.0";
+    for (index, (content_type, schema_version)) in stored_pairs.into_iter().enumerate() {
+        let case = format!("{content_type}/{schema_version}");
+        // `HubContentName`'s pattern admits no `.`, so the row's name is built from its
+        // position rather than from the version it names.
+        let name = format!("stored-{index}");
+        let document = document_for(content_type);
+
+        let imported = emulator
+            .ok(
+                "ImportHubContent",
+                &import_request(
+                    HUB,
+                    &name,
+                    content_type,
+                    document,
+                    json!({
+                        "DocumentSchemaVersion": schema_version,
+                        "HubContentVersion": imported_version,
+                    }),
+                ),
+            )
+            .await;
+        assert_eq!(
+            str_field(&imported, "HubArn"),
+            hub_arn(HUB),
+            "case {case}: HubArn must name the hub imported into, got {imported:?}"
+        );
+        assert_eq!(
+            str_field(&imported, "HubContentArn"),
+            content_arn(content_type, &name, imported_version),
+            "case {case}: HubContentArn must carry the imported version, got {imported:?}"
+        );
+
+        // What was stored is what the import carried: the reader replays the document and
+        // the schema version verbatim.
+        let described = emulator
+            .ok(
+                "DescribeHubContent",
+                &describe_request(HUB, content_type, &name, Some(imported_version)),
+            )
+            .await;
+        for (member, want) in [
+            ("HubContentDocument", document.to_string()),
+            ("DocumentSchemaVersion", schema_version.to_string()),
+            ("HubContentType", content_type.to_string()),
+            (
+                "HubContentArn",
+                content_arn(content_type, &name, imported_version),
+            ),
+        ] {
+            assert_eq!(
+                optional_field(&described, member),
+                Some(want.clone()),
+                "case {case}: {member} must replay what was imported, expected {want}, \
+                 got {described:?}"
+            );
+        }
+
+        // The stored version is releasable, and nothing of it is left behind.
+        emulator
+            .ok(
+                "DeleteHubContent",
+                &json!({
+                    "HubName": HUB,
+                    "HubContentType": content_type,
+                    "HubContentName": name,
+                    "HubContentVersion": imported_version,
+                }),
+            )
+            .await;
+        let (status, gone) = emulator
+            .call(
+                "DescribeHubContent",
+                &describe_request(HUB, content_type, &name, Some(imported_version)),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: a released version must be gone, got {status} {gone}"
         );
     }
 }

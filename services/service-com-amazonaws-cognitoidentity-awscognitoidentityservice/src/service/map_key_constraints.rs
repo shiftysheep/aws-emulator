@@ -112,7 +112,12 @@ const ROLE_MAPPINGS_MEMBER: &str = "roleMappings";
 /// itself. So a key within this bound is decided by the operation's own rule about which
 /// provider a mapping may be keyed by, and a long provider name is answered over the pool's
 /// configuration rather than over the shape's maximum.
-const ROLE_MAPPINGS_KEY_LENGTH: (usize, usize) = (1, 2048);
+///
+/// The maximum is the endpoint's own for a provider NAME
+/// ([`crate::state::ADMITTED_PROVIDER_NAME_MAX`]), which the provider-name LIST
+/// `UnlinkIdentity` takes is admitted by as well
+/// ([`super::unapplied_element_bounds`]) — one figure, so the two members cannot drift apart.
+const ROLE_MAPPINGS_KEY_LENGTH: (usize, usize) = (1, crate::state::ADMITTED_PROVIDER_NAME_MAX);
 
 /// The `@length` `IdentityProviderName` declares, the key shape of
 /// [`ROLE_MAPPINGS_MEMBER`]'s map — stated as the row's modelled bound, beside the wider one it

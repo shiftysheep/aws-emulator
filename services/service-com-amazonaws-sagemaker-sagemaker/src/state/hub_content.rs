@@ -153,58 +153,42 @@ pub const HUB_CONTENT_TYPE_MODEL_REFERENCE: &str = "ModelReference";
 /// `Restricted`, `Supported`).
 pub const HUB_CONTENT_SUPPORT_STATUS_SUPPORTED: &str = "Supported";
 
-/// The second schema version of a hub content DOCUMENT, in the dotted form
-/// `DocumentSchemaVersion` carries: the major revision a content type whose document schema
-/// has moved on declares ([`HUB_CONTENT_DOCUMENT_VALIDATORS`]).
-pub const HUB_CONTENT_SECOND_SCHEMA_VERSION: &str = "2.0.0";
-
-/// Every `DocumentSchemaVersion` this service has a hub content DOCUMENT VALIDATOR for, per
-/// `HubContentType` — one row per member of the modelled `HubContentType` enum (`Model`,
-/// `Notebook`, `ModelReference`, `DataSet`, `JsonDoc`,
-/// `smithy_query(query="shape",shape="HubContentType")`), each naming the schema versions
-/// registered for that content type.
+/// The MAJOR revision a content type's hub content DOCUMENT schema has reached, for the
+/// content types whose schema has not moved past it.
 ///
-/// `DocumentSchemaVersion` is "the version of the hub content schema to import", and its
-/// modelled pattern bounds only the dotted FORM of the value: which schema versions the
-/// service can actually validate a document against is a property of the service AND OF THE
-/// CONTENT TYPE — each type's document has a schema of its own, so each has its own set of
-/// registered versions — which is why an import naming a pair no validator is registered for
-/// is refused ([`document_validator_missing`]) rather than stored, and why the refusal names
-/// BOTH the content type and the version. Recorded wire behaviour refuses a `Notebook`
-/// document declaring schema `2.0.0` while accepting the same content at `1.0.0`, and accepts
-/// a `JsonDoc` document declaring `2.0.0`: the registered set differs per content type, so a
-/// schema version joins a type by being added to that type's own row.
-pub const HUB_CONTENT_DOCUMENT_VALIDATORS: &[(&str, &[&str])] = &[
-    (HUB_CONTENT_TYPE_MODEL, &[HUB_CONTENT_FIRST_VERSION]),
-    ("Notebook", &[HUB_CONTENT_FIRST_VERSION]),
-    (
-        HUB_CONTENT_TYPE_MODEL_REFERENCE,
-        &[HUB_CONTENT_FIRST_VERSION],
-    ),
-    ("DataSet", &[HUB_CONTENT_FIRST_VERSION]),
-    (
-        "JsonDoc",
-        &[HUB_CONTENT_FIRST_VERSION, HUB_CONTENT_SECOND_SCHEMA_VERSION],
-    ),
-];
+/// `DocumentSchemaVersion` is "the version of the hub content schema to import", and the only
+/// bound this service publishes on it is the modelled dotted form (`@length 5..14`,
+/// `^\d{1,4}.\d{1,4}.\d{1,4}$`): a document declaring a revision of a schema the service has
+/// is validated against it, so a version within the form is accepted for a content type whose
+/// document schema has reached that major revision, however far the minor and patch
+/// components have moved. A content type whose schema has NOT reached the major revision a
+/// request declares has no validator for it, which is the refusal
+/// ([`document_validator_missing`]) and why that refusal names BOTH the content type and the
+/// version. Recorded wire behaviour shows one such type — a notebook document declaring a
+/// second major revision is refused while the same content at the first is accepted — while a
+/// JSON document at a second major revision and a dataset document at the dataset schema's own
+/// (fifth) major revision are both accepted, so a type this table does not name has a schema
+/// at every revision the modelled form spells.
+const HUB_CONTENT_DOCUMENT_SCHEMA_REVISION: &[(&str, u32)] = &[("Notebook", 1)];
 
-/// The `DocumentSchemaVersion`s this service has a document validator registered for at
-/// `content_type` — that type's own row of [`HUB_CONTENT_DOCUMENT_VALIDATORS`], and nothing
-/// at all for a content type no row names.
+/// The major revision `content_type`'s document schema has reached, or `None` for a content
+/// type whose schema this service has at every revision the modelled form spells
+/// ([`HUB_CONTENT_DOCUMENT_SCHEMA_REVISION`]).
 #[must_use]
-pub fn hub_content_document_validators(content_type: &str) -> &'static [&'static str] {
-    HUB_CONTENT_DOCUMENT_VALIDATORS
+pub fn hub_content_document_schema_revision(content_type: &str) -> Option<u32> {
+    HUB_CONTENT_DOCUMENT_SCHEMA_REVISION
         .iter()
-        .find(|(registered_type, _)| *registered_type == content_type)
-        .map_or(&[], |(_, registered_versions)| *registered_versions)
+        .find(|(named_type, _)| *named_type == content_type)
+        .map(|(_, revision)| *revision)
 }
 
-/// Whether this service has a document validator registered for `content_type` at
-/// `schema_version` — i.e. whether that version is one of the versions registered for that
-/// content type ([`hub_content_document_validators`]).
+/// Whether this service has a document validator for `content_type` at `schema_version` —
+/// i.e. whether that content type's document schema has reached the major revision the
+/// version names ([`HUB_CONTENT_DOCUMENT_SCHEMA_REVISION`]).
 #[must_use]
 pub fn hub_content_document_validator(content_type: &str, schema_version: &str) -> bool {
-    hub_content_document_validators(content_type).contains(&schema_version)
+    let (major, _, _) = version_key(schema_version);
+    hub_content_document_schema_revision(content_type).is_none_or(|reached| major <= reached)
 }
 
 /// How an import naming a (`HubContentType`, `DocumentSchemaVersion`) pair with no
@@ -504,42 +488,42 @@ impl ComAmazonawsSagemakerSagemakerState {
 mod tests {
     use super::*;
 
-    /// RULE: a document validator is registered per CONTENT TYPE, so a schema version one
-    /// content type's document declares is not thereby registered for another's.
+    /// RULE: a document validator exists for a content type at every major revision its
+    /// document schema has reached, so a version within the modelled dotted form is validated
+    /// unless it names a major revision beyond that content type's schema.
     #[test]
-    fn a_document_validator_is_registered_per_content_type() {
-        // Every registered pair is accepted — read off the registry itself, so a row added
-        // there is covered here — and a version no row of that type names is not, whichever
-        // type registers it.
-        for (content_type, registered) in HUB_CONTENT_DOCUMENT_VALIDATORS {
-            for version in *registered {
-                assert!(
-                    hub_content_document_validator(content_type, version),
-                    "case {content_type}/{version}: a registered pair must have a validator"
-                );
-            }
-            // Rows differ along the version asked for: below the registered one, just above
-            // it, far above it, and the second major revision another content type
-            // registers.
-            let unregistered = ["0.0.1", "1.0.1", "1.1.0", "2.0.0", "9999.9999.9999"];
-            for version in unregistered
-                .iter()
-                .filter(|version| !registered.contains(version))
-            {
-                assert!(
-                    !hub_content_document_validator(content_type, version),
-                    "case {content_type}/{version}: a version this content type does not \
-                     register must have no validator"
-                );
-            }
+    fn a_document_validator_covers_every_revision_a_schema_reached() {
+        // Rows differ along the content type (every member of the modelled `HubContentType`
+        // enum, `smithy_query(query="shape",shape="HubContentType")`) and along the version
+        // asked for: the first revision, later minor and patch revisions, higher major
+        // revisions, and both ends of the modelled four-digit range. Only the notebook
+        // document schema is one recorded wire behaviour shows a revision for, so only its
+        // rows above that revision have no validator.
+        let cases: [(&str, &str, bool); 16] = [
+            ("Model", "1.0.0", true),
+            ("Model", "1.0.1", true),
+            ("Model", "2.0.0", true),
+            ("Model", "9999.9999.9999", true),
+            ("Notebook", "0.0.1", true),
+            ("Notebook", "1.0.0", true),
+            ("Notebook", "1.9999.9999", true),
+            ("Notebook", "2.0.0", false),
+            ("Notebook", "9999.0.0", false),
+            ("ModelReference", "1.0.0", true),
+            ("ModelReference", "3.2.1", true),
+            ("DataSet", "1.0.0", true),
+            ("DataSet", "5.0.0", true),
+            ("DataSet", "6.0.0", true),
+            ("JsonDoc", "0.0.1", true),
+            ("JsonDoc", "2.0.0", true),
+        ];
+        for (content_type, version, expected) in cases {
+            assert_eq!(
+                hub_content_document_validator(content_type, version),
+                expected,
+                "case {content_type}/{version}: expected a validator to exist = {expected}"
+            );
         }
-        // A content type no row names registers nothing at all.
-        assert!(
-            hub_content_document_validators("NoSuchType").is_empty(),
-            "case NoSuchType: an unregistered content type registers no schema version, got \
-             {:?}",
-            hub_content_document_validators("NoSuchType")
-        );
     }
 
     /// RULE: the next version above one the hub holds is the next revision in the modelled

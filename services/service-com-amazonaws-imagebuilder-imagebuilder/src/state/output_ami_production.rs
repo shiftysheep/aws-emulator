@@ -204,6 +204,22 @@ pub fn planned_image_build(
             &record.name,
             queued.queued_at,
         ),
+        // Whether the instance the build runs on is given back when that build ENDS is the
+        // infrastructure configuration's to state, one answer per way a build can end, so both
+        // members travel with the plan ([`super::PlannedImageBuild`]).
+        terminate_instance_on_completion: record
+            .infrastructure_configuration_arn
+            .as_deref()
+            .and_then(|reference| store.infrastructure_configuration(reference, region))
+            .and_then(|configuration| configuration.terminate_instance_on_completion),
+        terminate_instance_on_failure: record
+            .infrastructure_configuration_arn
+            .as_deref()
+            .and_then(|reference| store.infrastructure_configuration(reference, region))
+            .map_or(
+                super::DEFAULT_TERMINATE_INSTANCE_ON_FAILURE,
+                |configuration| configuration.terminate_instance_on_failure,
+            ),
     })
 }
 

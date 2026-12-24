@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The ALPN policy a TLS listener is configured with: how many policies one listener names,
+//! and which names the service publishes — stated once for every write that sets the member.
+//!
+//! `AlpnPolicy` is modelled as a LIST (`smithy_query(query="shape",shape="AlpnPolicyName")`)
+//! whose entries the model constrains by nothing, while the member's own documentation states
+//! both clauses: "[TLS listeners] The name of the Application-Layer Protocol Negotiation
+//! (ALPN) policy. You can specify one policy name. The following are the possible values:
+//! `HTTP1Only`, `HTTP2Only`, `HTTP2Optional`, `HTTP2Preferred`, `None`"
+//! (`CreateListenerInput$AlpnPolicy`, and the same sentence on
+//! `ModifyListenerInput$AlpnPolicy`). So the list is single-valued
+//! ([`ALPN_POLICIES_PER_LISTENER`]) and each entry comes out of the published catalogue
+//! ([`ALPN_POLICY_NAMES`]), and a request that breaks either clause asks for a listener whose
+//! handshake this service could not negotiate:
+//!
+//! * a list longer than one names no single policy to negotiate under, which is the request's
+//!   own shape to fix — this service's `ValidationError`, stating the bound and the count the
+//!   request sent ([`alpn_policy_count_message`]);
+//! * a name outside the catalogue names no policy at all, which is the modelled
+//!   `ALPNPolicyNotSupportedException` — the distinct `ALPNPolicyNotFound` code, stating the
+//!   name from the request ([`alpn_policy_not_found_message`]).
+//!
+//! Both are read off the request alone, so they are judged before anything is looked up or
+//! written: a refused create mints no listener, and a refused modify leaves the listener the
+//! policy it already holds.
+//!
+//! What each published name then OFFERS a client during the handshake is
+//! [`crate::service::alpn_protocols`], which reads the same catalogue — so a name a write
+//! accepts is a name the data plane can negotiate under.
+
+/// How many ALPN policies ONE listener names: `AlpnPolicy` is "the name of the
+/// Application-Layer Protocol Negotiation (ALPN) policy. You can specify one policy name."
+pub const ALPN_POLICIES_PER_LISTENER: usize = 1;
+
+/// The published `AlpnPolicy` names, from that member's own value list: "The following are
+/// the possible values: `HTTP1Only`, `HTTP2Only`, `HTTP2Optional`, `HTTP2Preferred`, `None`"
+/// (`CreateListenerInput$AlpnPolicy`).
+pub const ALPN_POLICY_HTTP1_ONLY: &str = "HTTP1Only";
+/// See [`ALPN_POLICY_HTTP1_ONLY`].
+pub const ALPN_POLICY_HTTP2_ONLY: &str = "HTTP2Only";
+/// See [`ALPN_POLICY_HTTP1_ONLY`].
+pub const ALPN_POLICY_HTTP2_OPTIONAL: &str = "HTTP2Optional";
+/// See [`ALPN_POLICY_HTTP1_ONLY`].
+pub const ALPN_POLICY_HTTP2_PREFERRED: &str = "HTTP2Preferred";
+/// See [`ALPN_POLICY_HTTP1_ONLY`]; this one offers no protocol at all.
+pub const ALPN_POLICY_NONE: &str = "None";
+
+/// The WHOLE published catalogue, which is what a requested name is resolved against.
+pub const ALPN_POLICY_NAMES: &[&str] = &[
+    ALPN_POLICY_HTTP1_ONLY,
+    ALPN_POLICY_HTTP2_ONLY,
+    ALPN_POLICY_HTTP2_OPTIONAL,
+    ALPN_POLICY_HTTP2_PREFERRED,
+    ALPN_POLICY_NONE,
+];
+
+/// Whether `name` is one of the ALPN policies this service publishes
+/// ([`ALPN_POLICY_NAMES`]).
+///
+/// The names are compared AS THE MEMBER SPELLS THEM — the value list is a set of names, not
+/// of spellings — so a differently cased value names no published policy, exactly as the
+/// data plane reads them ([`crate::service::alpn_protocols`]).
+pub fn publishes_alpn_policy(name: &str) -> bool {
+    ALPN_POLICY_NAMES.contains(&name)
+}
+
+/// The message a request naming MORE ALPN policies than one listener may hold is refused
+/// with: the bound the member states and the count the request sent, which are the two things
+/// the caller reads off its own call.
+pub fn alpn_policy_count_message(allowed: usize, requested: usize) -> String {
+    format!("Up to '{allowed}' ALPN policy can be specified, but '{requested}' were specified")
+}
+
+/// The message a request naming an ALPN policy outside the published catalogue is refused
+/// with: the name FROM THE REQUEST, which is the one thing the caller has to fix.
+pub fn alpn_policy_not_found_message(name: &str) -> String {
+    format!("ALPN policy [{name}] is not found")
+}
+
+/// Why a requested `AlpnPolicy` cannot be stored — each class under the code Elastic Load
+/// Balancing answers it with, which the operation translates into its own error channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlpnPolicyRefusal {
+    /// More policies than one listener names: the request's own shape has to be fixed, so it
+    /// answers under this service's `ValidationError` with [`alpn_policy_count_message`].
+    TooMany(String),
+    /// A name the service publishes no policy under, which is the modelled
+    /// `ALPNPolicyNotSupportedException` (`ALPNPolicyNotFound`) with
+    /// [`alpn_policy_not_found_message`].
+    NotFound(String),
+}
+
+/// Hold a requested `AlpnPolicy` list to both clauses above, before anything is stored.
+///
+/// The COUNT is judged FIRST — how many policies a listener names does not depend on which
+/// names they are, so a list past the bound is refused on the count whatever it carries, and
+/// the per-entry walk below is bounded by that number rather than by the length a caller
+/// chose to send. A request naming the member at all is held to both clauses, including the
+/// EMPTY list, which names no policy and leaves the listener negotiating nothing.
+pub fn check_alpn_policy(policies: &[String]) -> Result<(), AlpnPolicyRefusal> {
+    if policies.len() > ALPN_POLICIES_PER_LISTENER {
+        return Err(AlpnPolicyRefusal::TooMany(alpn_policy_count_message(
+            ALPN_POLICIES_PER_LISTENER,
+            policies.len(),
+        )));
+    }
+    for policy in policies {
+        if !publishes_alpn_policy(policy) {
+            return Err(AlpnPolicyRefusal::NotFound(alpn_policy_not_found_message(
+                policy,
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: every published name is accepted, one at a time, and nothing else is.
+    #[test]
+    fn one_published_name_is_accepted_and_an_unpublished_one_is_not() {
+        for name in ALPN_POLICY_NAMES {
+            let accepted = check_alpn_policy(&[name.to_string()]);
+            assert_eq!(
+                accepted,
+                Ok(()),
+                "case the published name {name:?}: expected it to be accepted, got {accepted:?}"
+            );
+        }
+        // Names outside the catalogue: a near miss of a published one, a differently cased
+        // spelling, a protocol identifier of the wire rather than a policy, and the empty
+        // value.
+        for name in [
+            "HTTP2Required",
+            "HTTP3Only",
+            "http2only",
+            "NONE",
+            "h2",
+            "",
+            " HTTP2Only",
+        ] {
+            let refusal = check_alpn_policy(&[name.to_string()]);
+            assert_eq!(
+                refusal,
+                Err(AlpnPolicyRefusal::NotFound(format!(
+                    "ALPN policy [{name}] is not found"
+                ))),
+                "case the unpublished name {name:?}: expected the not-found refusal, got \
+                 {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE: a list past the one policy a listener names is refused on the COUNT, whatever
+    /// names it carries, and the bound itself is accepted.
+    #[test]
+    fn a_list_past_the_bound_is_refused_on_its_count() {
+        // Rows: the empty list, the bound, and lists past it — of published names, of
+        // unpublished ones, and of the same name repeated.
+        let rows: &[&[&str]] = &[
+            &[],
+            &["HTTP2Only"],
+            &["HTTP1Only", "HTTP2Only"],
+            &["HTTP2Only", "HTTP1Only"],
+            &["HTTP2Only", "HTTP2Only"],
+            &["HTTP2Required", "HTTP2Optional"],
+            &["HTTP1Only", "HTTP2Only", "HTTP2Preferred"],
+        ];
+        for row in rows {
+            let policies: Vec<String> = row.iter().map(|name| name.to_string()).collect();
+            let answer = check_alpn_policy(&policies);
+            let expected = match row.len() > ALPN_POLICIES_PER_LISTENER {
+                true => Err(AlpnPolicyRefusal::TooMany(format!(
+                    "Up to '{ALPN_POLICIES_PER_LISTENER}' ALPN policy can be specified, but \
+                     '{}' were specified",
+                    row.len()
+                ))),
+                false => Ok(()),
+            };
+            assert_eq!(
+                answer, expected,
+                "case {row:?}: expected {expected:?}, got {answer:?}"
+            );
+        }
+    }
+}

@@ -14,12 +14,13 @@
 //! leaves NO channel behind. Where nothing is KNOWN about the role the create is SERVED — an
 //! emulator with no IAM mounted to ask is the complement the last test pins.
 //!
-//! SECOND RULE: the role is settled BEFORE any resource the channel would act on is resolved,
-//! so a create whose role this service cannot assume is refused for the role whatever the
-//! source streams beside it name — a stream this account and Region hold nothing for included —
-//! and a missing source stream refuses the create only once the role has been admitted. What
-//! the request says ON ITS OWN is judged ahead of both, so a create naming no destination
-//! configuration or both of them is refused for that.
+//! SECOND RULE: the resources the request NAMES are resolved BEFORE the role is, so a create
+//! naming a source stream this account and Region hold nothing for is refused for that missing
+//! resource whatever the role beside it names — a role IAM answered about as unassumable
+//! included — and a role this service cannot assume refuses only a create whose named streams
+//! all resolve, in whatever state they are held. What the request says ON ITS OWN is judged
+//! ahead of both, so a create naming no destination configuration or both of them is refused
+//! for that.
 //!
 //! The rows differ along what the rules generalise over: whether this account's IAM holds the
 //! role at all, what its trust policy says (this principal admitted, admitted beside another,
@@ -491,14 +492,13 @@ async fn a_create_is_served_only_where_iam_lets_this_service_assume_the_role() {
     }
 }
 
-/// The role is resolved BEFORE the source streams are: a create whose role IAM ANSWERED about
-/// as one this service cannot assume is refused for the ROLE whatever state the source stream
-/// beside it is in — held and active, held and still creating, or held nowhere at all — while
-/// the same create carrying a role IAM holds and trusts is refused for the stream it could not
-/// resolve, so the streams are reached only once the identity the channel would deliver as has
-/// been admitted.
+/// The source streams are resolved BEFORE the role is: a create naming a source stream this
+/// account and Region hold nothing for is refused for that MISSING RESOURCE whatever the role
+/// beside it names — one IAM holds nothing under, one whose trust policy admits another service
+/// only, or one IAM holds and trusts — while a create whose named stream IS held is refused for
+/// the role, whichever state that stream is in.
 #[tokio::test]
-async fn the_role_is_resolved_before_the_source_streams() {
+async fn the_source_streams_are_resolved_before_the_role() {
     let emulator = Emulator::new();
     // Two roles IAM ANSWERED about, differing in WHY the answer refuses: one this account's
     // IAM holds nothing under, and one it holds whose trust policy admits another service only.
@@ -519,20 +519,60 @@ async fn the_role_is_resolved_before_the_source_streams() {
         .creating_stream("channel-role-creating-source", "channel-role-creating-source")
         .await;
     let absent_stream = stream_arn(REGION, "channel-role-no-such-source");
+    let trusted_role = emulator
+        .role(
+            "channel-role-trusted-before-streams",
+            "channel-role-trusted-before-streams",
+            &trusted_by_kinesis(),
+        )
+        .await;
 
-    // Every pairing of a role IAM refuses with a source stream in any of those states earns the
-    // ROLE refusal: the streams are not reached at all.
-    let rows: [(&str, &String, &String); 6] = [
+    // Every pairing of a stream nothing holds with a role of ANY standing earns the MISSING
+    // RESOURCE refusal, naming that stream: the role is not reached at all.
+    let absent_rows: [(&str, &String); 3] = [
+        ("a stream nothing holds under an absent role", &absent_role),
+        (
+            "a stream nothing holds under an untrusting role",
+            &untrusting_role,
+        ),
+        (
+            "a stream nothing holds under a trusted role",
+            &trusted_role,
+        ),
+    ];
+    for (index, (case, role)) in absent_rows.into_iter().enumerate() {
+        let name = format!("channel-streams-before-role-{index}");
+        let (status, response) = emulator
+            .call("CreateChannel", &create_body(&name, role, &absent_stream))
+            .await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ResourceNotFoundException"),
+            "case {case:?}: expected the missing source stream ahead of the role, got {status} \
+             with body {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            stream_not_found_message(&absent_stream),
+            "case {case:?}: expected the sentence this service states for a stream nothing \
+             holds, naming that stream, got {}",
+            error_message(&response)
+        );
+        assert!(
+            !emulator.lists_channel(case, &name).await,
+            "case {case:?}: a refused create leaves no channel behind"
+        );
+    }
+
+    // The complement: with a source stream this account and Region DO hold, the role IAM
+    // answered about is what the create is refused for — whichever state that stream is in,
+    // because the role is reached as soon as the stream resolved.
+    let rows: [(&str, &String, &String); 4] = [
         ("an absent role over an active stream", &absent_role, &active),
         (
             "an absent role over a creating stream",
             &absent_role,
             &creating,
-        ),
-        (
-            "an absent role over a stream nothing holds",
-            &absent_role,
-            &absent_stream,
         ),
         (
             "an untrusting role over an active stream",
@@ -544,22 +584,17 @@ async fn the_role_is_resolved_before_the_source_streams() {
             &untrusting_role,
             &creating,
         ),
-        (
-            "an untrusting role over a stream nothing holds",
-            &untrusting_role,
-            &absent_stream,
-        ),
     ];
     for (index, (case, role, source)) in rows.into_iter().enumerate() {
-        let name = format!("channel-role-before-streams-{index}");
+        let name = format!("channel-role-over-held-stream-{index}");
         let (status, response) = emulator
             .call("CreateChannel", &create_body(&name, role, source))
             .await;
         assert_eq!(
             (status, error_code(&response).as_str()),
             (400, "ValidationException"),
-            "case {case:?}: expected the role refusal ahead of the source stream, got {status} \
-             with body {response}"
+            "case {case:?}: expected the role refusal once the source stream resolved, got \
+             {status} with body {response}"
         );
         assert_eq!(
             error_message(&response),
@@ -573,33 +608,6 @@ async fn the_role_is_resolved_before_the_source_streams() {
             "case {case:?}: a refused create leaves no channel behind"
         );
     }
-
-    // The complement: with a role IAM holds and trusts, the stream nothing holds is what the
-    // create is refused for — the resource it could not resolve, reached because the role was
-    // admitted.
-    let case = "a trusted role over a stream nothing holds";
-    let trusted = emulator
-        .role(case, "channel-role-trusted-before-streams", &trusted_by_kinesis())
-        .await;
-    let (status, response) = emulator
-        .call(
-            "CreateChannel",
-            &create_body("channel-role-trusted-source", &trusted, &absent_stream),
-        )
-        .await;
-    assert_eq!(
-        (status, error_code(&response).as_str()),
-        (400, "ResourceNotFoundException"),
-        "case {case:?}: with an assumable role the source stream nothing holds is what refuses \
-         the create, got {status} with body {response}"
-    );
-    assert_eq!(
-        error_message(&response),
-        stream_not_found_message(&absent_stream),
-        "case {case:?}: expected the sentence this service states for a stream nothing holds, \
-         naming that stream, got {}",
-        error_message(&response)
-    );
 }
 
 /// What the request says ON ITS OWN is judged ahead of the role: a create that does not name

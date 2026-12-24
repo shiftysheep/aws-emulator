@@ -103,7 +103,7 @@ const WRAPPER_TOKEN: &str = ", RequestToken: ";
 ///
 /// A case asserts on each of the three rather than on one opaque sentence, so a refusal
 /// that drops any of them fails here.
-fn handler_failure(stated: &str, type_name: &str, case: &str) -> (String, String, String) {
+pub(crate) fn handler_failure(stated: &str, type_name: &str, case: &str) -> (String, String, String) {
     let opening = format!("{type_name}{WRAPPER_OPENING}");
     let body = stated
         .strip_prefix(&opening)

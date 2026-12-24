@@ -61,9 +61,19 @@ const OTHER_REGION: &str = "eu-west-1";
 /// account's.
 const PARTNER_ACCOUNT: &str = "210987654321";
 
-/// A long-form AMI id of the shape the documentation examples take, which no mint of this
-/// service ever allots: a value the copy's validator cannot READ as an AMI id at all.
-const UNREADABLE_IMAGE_ID: &str = "ami-0123456789abcdef0";
+/// A long-form AMI id whose leading digit is not the form digit an issued id carries, so it is
+/// no id this service could have issued however its remaining digits read: a value the copy's
+/// validator cannot READ as an AMI id at all.
+const UNREADABLE_IMAGE_ID: &str = "ami-1234567890abcdef0";
+
+/// A long-form AMI id of the shape the documentation examples take, which this account's mints
+/// never allotted: an id another account's AMI can carry, which this emulator holds no record
+/// of.
+const UNSEEN_DOCUMENTATION_IMAGE_ID: &str = "ami-0123456789abcdef0";
+
+/// A long-form AMI id no mint of this account allotted, of the shape an issued id carries: the
+/// same case as [`UNSEEN_DOCUMENTATION_IMAGE_ID`] with different digits.
+const UNSEEN_IMAGE_ID: &str = "ami-0fe9dc8b7a6543220";
 
 /// A SHORT-form AMI id this store mints no image under — one this service CAN read, so the
 /// account simply has no image for it.
@@ -1050,7 +1060,7 @@ fn refusal_rows(source_id: &str, duplicate_name: &str) -> Vec<RefusalRow> {
             "InvalidAMIID.Malformed",
         ),
         (
-            "a long-form source id no mint of this service ever allotted",
+            "a long-form source id whose leading digit is not the form digit",
             copy_params(
                 "copy-unreadable-source",
                 UNREADABLE_IMAGE_ID,
@@ -1297,10 +1307,10 @@ async fn a_source_the_account_cannot_resolve_is_refused_with_the_class_that_says
         ("an upper-case suffix", "ami-0123456789ABCDEF0"),
         ("another resource kind's id", "snap-0123456789abcdef0"),
         ("no resource-id prefix at all", "image-1"),
-        // Inside the printed long form, but above every identifier this account's mint has
-        // issued: it names no image the account could ever have held.
+        // Inside the printed long form, but under a leading digit no issued id carries, so it is
+        // an id no mint of any account could have handed out.
         (
-            "a long id whose identifier no mint of this account allotted",
+            "a long id whose leading digit is not the form digit",
             UNREADABLE_IMAGE_ID,
         ),
     ];
@@ -1596,5 +1606,149 @@ async fn a_copy_that_was_deregistered_is_reported_absent_and_keeps_its_owed_move
         restored.member("sourceImageId"),
         source_id,
         "case {case:?}: the restored copy is the one the token minted"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// RULE 8: a copy is SERVED from an AMI this emulator holds no record of
+// ---------------------------------------------------------------------------
+
+/// RULE 8: a `SourceImageId` in the long form this service issues an AMI id in, whose
+/// identifier lies outside the runs this account's own mints cover and is no placeholder,
+/// names an AMI this emulator HOLDS NO RECORD OF — one of another account the caller can
+/// see — so the copy is SERVED from it rather than refused, exactly as a launch from such an
+/// AMI is.
+///
+/// The copy is then a stored AMI in its own right: its own id, the request's name, the
+/// lineage back to the id the request named and the Region it named it in, the facts of the
+/// crate's default EBS-backed Linux image for the contents no record publishes, and an Amazon
+/// EBS root device restoring from a NEW snapshot of this account that `DescribeSnapshots`
+/// reports.
+///
+/// The rows differ along what the rule generalises over — the magnitude of the identifier, its
+/// digits (repeated, all but one of the alphabet, the top of the space) and whether the source
+/// Region is this call's own or another Region of the partition — so no row is the
+/// specification. The refusals of the same surface are tested beside this
+/// (`a_source_the_account_cannot_resolve_is_refused_with_the_class_that_says_why`): only a
+/// value outside the printed form, a placeholder identifier, or an id this store DOES hold an
+/// image under elsewhere is refused.
+#[tokio::test]
+async fn a_copy_of_an_ami_this_emulator_holds_no_record_of_is_served() {
+    let (router, engine) = emulator();
+    let defaults = ImageSpec::default();
+
+    // (case, the AMI id the request names as its source, the Region it names)
+    let unseen: [(&str, &str, &str); 6] = [
+        (
+            "an identifier with every digit repeated",
+            "ami-0aaaaaaaaaaaaaaaa",
+            REGION,
+        ),
+        (
+            "an identifier one digit short of the whole alphabet",
+            "ami-0123456789abcdeed",
+            REGION,
+        ),
+        (
+            "an identifier at the top of the space",
+            "ami-0ffffffffffffffff",
+            REGION,
+        ),
+        (
+            "an identifier of the shape a documentation example prints",
+            UNSEEN_DOCUMENTATION_IMAGE_ID,
+            REGION,
+        ),
+        (
+            "an identifier of the shape an issued id carries",
+            UNSEEN_IMAGE_ID,
+            REGION,
+        ),
+        (
+            "the same kind of identifier in another Region of the partition",
+            "ami-0b7c3e91a2d4f5061",
+            OTHER_REGION,
+        ),
+    ];
+
+    let mut minted: Vec<String> = Vec::new();
+    for (index, (case, source_image_id, source_region)) in unseen.iter().copied().enumerate() {
+        let name = format!("copy-of-an-unseen-ami-{index}");
+        let copy_id = copy_ok(&router, case, &name, source_image_id, source_region, Vec::new()).await;
+        assert_ne!(
+            copy_id, source_image_id,
+            "case {case:?}: the copy is an AMI of its own, got {copy_id}"
+        );
+        assert!(
+            !minted.contains(&copy_id),
+            "case {case:?}: every copy carries an id of its own, got {copy_id} twice"
+        );
+        minted.push(copy_id.clone());
+
+        // "Initiates an AMI copy operation": the copy is stored `pending` with the `available`
+        // move owed by the clock, exactly as a copy of a stored AMI is.
+        let (stored, owed) = stored_state(&engine, &copy_id);
+        assert_eq!(
+            stored, IMAGE_STATE_PENDING,
+            "case {case:?}: a copy is stored {IMAGE_STATE_PENDING}, got {stored:?}"
+        );
+        assert!(owed, "case {case:?}: the clock owes {copy_id} its move");
+
+        let reported = described(&router, case, &copy_id).await;
+        assert_eq!(
+            reported.member("name"),
+            name,
+            "case {case:?}: the copy carries the request's name"
+        );
+        assert_eq!(
+            reported.member("sourceImageId"),
+            source_image_id,
+            "case {case:?}: the copy records the AMI it was made from"
+        );
+        assert_eq!(
+            reported.member("sourceImageRegion"),
+            source_region,
+            "case {case:?}: the copy records the Region the request named"
+        );
+        // The contents no record publishes are the crate's default EBS-backed Linux image's,
+        // the same fallback a launch from such an AMI reads — not values invented per call.
+        assert_eq!(
+            reported.member("architecture"),
+            defaults.architecture,
+            "case {case:?}: the copy reports the default image's architecture"
+        );
+        assert_eq!(
+            reported.member("rootDeviceType"),
+            IMAGE_ROOT_DEVICE_TYPE_EBS,
+            "case {case:?}: the copy is EBS-backed"
+        );
+        assert_eq!(
+            reported.member("rootDeviceName"),
+            defaults.root_device_name,
+            "case {case:?}: the copy reports the default image's root device"
+        );
+
+        // Its root device restores from a snapshot of THIS account that the copy made.
+        let snapshot_ids = reported.snapshot_ids();
+        assert_eq!(
+            snapshot_ids.len(),
+            1,
+            "case {case:?}: the copy restores its root device from one snapshot, got \
+             {snapshot_ids:?}"
+        );
+        assert!(
+            snapshot_exists(&router, &snapshot_ids[0]).await,
+            "case {case:?}: DescribeSnapshots reports the snapshot {} the copy restores from",
+            snapshot_ids[0]
+        );
+    }
+
+    // And the move the clock owes falls due, so a caller that waits sees the copy finish.
+    let first = minted.first().expect("the table copies at least one AMI");
+    let settled = available(&router, "an identifier with every digit repeated", first).await;
+    assert_eq!(
+        settled.member("imageState"),
+        IMAGE_STATE_AVAILABLE,
+        "the copy of an unseen AMI reaches {IMAGE_STATE_AVAILABLE}"
     );
 }

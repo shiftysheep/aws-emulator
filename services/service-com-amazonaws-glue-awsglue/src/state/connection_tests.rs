@@ -20,11 +20,11 @@ use super::*;
 /// connector, and the two view-validation kinds — and, beside them, the per-source connectors
 /// of the UNIFIED connection surface (`SALESFORCE`, `SERVICENOW`, `BIGQUERY`, `POSTGRESQL`,
 /// one per source). RECORDED behaviour: a test of a connection of a legacy kind is refused
-/// with the operation's modelled `InvalidInputException`, which is a restriction on the KIND
+/// with the service's modelled `ValidationException`, which is a restriction on the KIND
 /// and so is read off this one list wherever the definition under test came from — and the
-/// SENTENCE it is reported with names the kind that was refused
-/// ([`messages::test_connection_type_not_supported`]), whichever form the request named the
-/// connection in.
+/// SENTENCE it is reported with names the kind the operation DOES serve
+/// ([`messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS`]), whichever form the request
+/// named the connection in.
 pub const LEGACY_CONNECTION_TYPES: [&str; 9] = [
     "JDBC",
     "SFTP",

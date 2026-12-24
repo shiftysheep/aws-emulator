@@ -442,6 +442,9 @@ async fn every_minted_resource_reaches_the_status_the_clock_owes_it() {
     // === what a client's LAST wait of the chain reads ===
     // The service-software options a quiescent poll compares: no deployment is in flight on
     // a domain nothing was deployed to, and three agreeing reads are what the poll needs.
+    // This domain was created on the newest release the service publishes, so there is also
+    // no later build for it to be offered ([`super::service_software_eligibility`] is where
+    // the offer itself is asserted).
     let mut reads = Vec::new();
     for _ in 0..3 {
         reads.push(service_software(&emulator, domain).await);

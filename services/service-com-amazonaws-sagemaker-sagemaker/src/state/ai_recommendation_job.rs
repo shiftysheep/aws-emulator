@@ -164,9 +164,11 @@ pub const AI_RECOMMENDATION_RANKING_ONLY_METRICS: &[&str] = &["cost", "throughpu
 /// [`request-latency-ms`, `requests-per-second`, `cost-per-million-tokens`] where numeric
 /// performance targets are enabled, and you must set a `Target` on them"
 /// (`smithy_query(query="doc",shape="AIRecommendationConstraint",member="Metric")`). They
-/// are also the metrics a job carrying `AdapterSource` cannot be constrained on at all:
-/// "Numeric targets can't be combined with `AdapterSource` (LoRA adapters) yet: such a
-/// request with a constraint on another metric is rejected"
+/// are also the metrics a job with no numeric performance target of its own
+/// ([`NumericTargetsUnavailable`]) cannot be constrained on at all: "Numeric targets can't
+/// be combined with `AdapterSource` (LoRA adapters) yet: such a request with a constraint
+/// on another metric is rejected", and on a job benchmarked on a HyperPod cluster "any
+/// other numeric performance target is rejected"
 /// (`…,member="Target"`). `ttft-ms` is in neither list: it ranks with or without a
 /// `Target`.
 pub const AI_RECOMMENDATION_TARGET_ONLY_METRICS: &[&str] = &[
@@ -180,6 +182,66 @@ pub const AI_RECOMMENDATION_TARGET_ONLY_METRICS: &[&str] = &[
 /// ([`AI_RECOMMENDATION_RANKING_ONLY_METRICS`],
 /// [`AI_RECOMMENDATION_TARGET_ONLY_METRICS`]), so it is admissible in every context.
 const AI_RECOMMENDATION_ALWAYS_METRIC: &str = "ttft-ms";
+
+/// What a `CreateAIRecommendationJob` request names that leaves its constraints NO numeric
+/// performance target, i.e. the facts the gating of
+/// [`ai_recommendation_admissible_metrics`] reads out of the job.
+///
+/// A numeric performance target is available only "where numeric performance targets are
+/// enabled" (`smithy_query(query="doc",shape="AIRecommendationConstraint",member="Metric")`),
+/// and the model documents the two job-level facts that disable them, each naming the member
+/// it is read from: "Numeric targets can't be combined with `AdapterSource` (LoRA adapters)
+/// yet" and "A job with `ComputeSpec.ClusterConfig` (a HyperPod cluster) doesn't support
+/// numeric performance targets yet: there a single constraint on `ttft-ms`, `throughput`, or
+/// `cost` keeps its `Target` unapplied, as before, and any other numeric performance target is
+/// rejected" (`…,member="Target"`). Both leave a constraint the same admissible metrics and
+/// the same `Stat` requirement — "on a job with `ComputeSpec.ClusterConfig` (a HyperPod
+/// cluster) and on a job with `AdapterSource`, it is required whenever `Target` is set"
+/// (`…,member="Stat"`) — so they are ONE fact about the job with two sources, and a refusal
+/// names the source it was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumericTargetsUnavailable {
+    /// The job carries `AdapterSource`, i.e. LoRA adapters.
+    AdapterSource,
+    /// The job is benchmarked on a HyperPod cluster (`ComputeSpec.ClusterConfig`).
+    ClusterConfig,
+}
+
+impl NumericTargetsUnavailable {
+    /// Which fact of `CreateAIRecommendationJob`'s input leaves its constraints no numeric
+    /// performance target, or `None` when they have one.
+    ///
+    /// Read from the job and never from one constraint: both members are the JOB's, so every
+    /// constraint of one request is gated alike.
+    pub fn of(has_adapter_source: bool, has_cluster_config: bool) -> Option<Self> {
+        if has_adapter_source {
+            Some(Self::AdapterSource)
+        } else if has_cluster_config {
+            Some(Self::ClusterConfig)
+        } else {
+            None
+        }
+    }
+
+    /// The member a refusal names this fact by, as the request spells it.
+    fn member(self) -> &'static str {
+        match self {
+            Self::AdapterSource => "AdapterSource",
+            Self::ClusterConfig => "ComputeSpec.ClusterConfig",
+        }
+    }
+
+    /// Why that member leaves no numeric performance target, as a refusal states it.
+    fn because(self) -> &'static str {
+        match self {
+            Self::AdapterSource => "a numeric performance target is not supported with LoRA adapters",
+            Self::ClusterConfig => {
+                "a job benchmarked on a HyperPod cluster does not support numeric performance \
+                 targets"
+            }
+        }
+    }
+}
 
 /// The `AIRecommendationMetric` members ONE constraint of a `PerformanceTarget` may name,
 /// in the context the request puts that constraint in.
@@ -195,10 +257,11 @@ const AI_RECOMMENDATION_ALWAYS_METRIC: &str = "ttft-ms";
 /// * a constraint carrying NO `Target` ranks the recommendations by its metric, and a metric
 ///   a `Target` is required on cannot be named without one: it admits `ttft-ms` and the
 ///   ranking metrics;
-/// * a constraint carrying a `Target`, on a job with no `AdapterSource`, is a numeric
-///   performance target, which `throughput` and `cost` are rejected on: it admits `ttft-ms`
-///   and the target-only metrics;
-/// * on a job carrying `AdapterSource` no numeric performance target is supported at all, so
+/// * a constraint carrying a `Target`, on a job numeric performance targets are available to,
+///   is a numeric performance target, which `throughput` and `cost` are rejected on: it admits
+///   `ttft-ms` and the target-only metrics;
+/// * on a job that has none ([`NumericTargetsUnavailable`] — one carrying `AdapterSource`, one
+///   benchmarked on a HyperPod cluster) no numeric performance target is supported at all, so
 ///   a constraint there admits the ranking metrics whichever way it is written — a `Target`
 ///   on one of them is simply not applied.
 ///
@@ -209,10 +272,10 @@ const AI_RECOMMENDATION_ALWAYS_METRIC: &str = "ttft-ms";
 /// could have named.
 pub fn ai_recommendation_admissible_metrics(
     carries_target: bool,
-    has_adapter_source: bool,
+    unavailable: Option<NumericTargetsUnavailable>,
 ) -> Vec<&'static str> {
     let mut admissible = vec![AI_RECOMMENDATION_ALWAYS_METRIC];
-    if carries_target && !has_adapter_source {
+    if carries_target && unavailable.is_none() {
         admissible.extend_from_slice(AI_RECOMMENDATION_TARGET_ONLY_METRICS);
     } else {
         admissible.extend_from_slice(AI_RECOMMENDATION_RANKING_ONLY_METRICS);
@@ -230,32 +293,34 @@ pub fn ai_recommendation_admissible_metrics(
 /// operation models no bad-request error of its own, so the caller sees the 400
 /// `ValidationException` this sentence is carried in.
 ///
-/// `has_adapter_source` is whether the request carries `AdapterSource`, which decides
-/// which refusals apply: numeric performance targets are not combined with LoRA adapters,
-/// so there a constraint on a target-only metric is rejected outright and a `Target` on
-/// one of the remaining metrics is kept unapplied — and `Stat` "is required whenever
-/// `Target` is set" there
+/// `unavailable` is what the request names that leaves its constraints no numeric
+/// performance target ([`NumericTargetsUnavailable::of`]), which decides which refusals
+/// apply: where there is none — a job carrying `AdapterSource`, or one benchmarked on a
+/// HyperPod cluster — a constraint on a target-only metric is rejected outright and a
+/// `Target` on one of the remaining metrics is kept unapplied, and `Stat` "is required
+/// whenever `Target` is set" there
 /// (`smithy_query(query="doc",shape="AIRecommendationConstraint",member="Stat")`).
 pub fn ai_recommendation_performance_target_refusal(
     performance_target: &AIRecommendationPerformanceTarget,
-    has_adapter_source: bool,
+    unavailable: Option<NumericTargetsUnavailable>,
 ) -> Option<String> {
     let mut numeric_targets = 0usize;
     for (index, constraint) in performance_target.constraints.iter().enumerate() {
         let metric = constraint.metric.as_str();
         let target_only = AI_RECOMMENDATION_TARGET_ONLY_METRICS.contains(&metric);
         let member = format!("PerformanceTarget.Constraints[{index}]");
-        if has_adapter_source {
+        if let Some(unavailable) = unavailable {
             if target_only {
                 return Some(format!(
-                    "{member}.Metric {metric:?} cannot be combined with AdapterSource: a \
-                     numeric performance target is not supported with LoRA adapters."
+                    "{member}.Metric {metric:?} cannot be combined with {}: {}.",
+                    unavailable.member(),
+                    unavailable.because()
                 ));
             }
             if constraint.target.is_some() && constraint.stat.is_none() {
                 return Some(format!(
-                    "{member}.Stat is required whenever Target is set on a job with \
-                     AdapterSource."
+                    "{member}.Stat is required whenever Target is set on a job with {}.",
+                    unavailable.member()
                 ));
             }
             continue;

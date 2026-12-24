@@ -117,10 +117,13 @@ pub fn emulator_with_organizations_mounted() -> (MultiServiceRouter, Arc<engine:
     (router, engine)
 }
 
-/// Call `CreateOrganization` on the Organizations control plane mounted beside this
-/// service, over THAT service's wire protocol. The request names no `FeatureSet`, so
-/// that control plane applies its own default.
-pub async fn create_organization(router: &MultiServiceRouter) -> Answer {
+/// Call `operation` on the Organizations control plane mounted beside this service, over
+/// THAT service's own `awsJson1_1` wire, and answer what it replied.
+pub async fn dispatch_organizations(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: Value,
+) -> Answer {
     let request = ::http::Request::builder()
         .method("POST")
         .uri("/")
@@ -139,11 +142,18 @@ pub async fn create_organization(router: &MultiServiceRouter) -> Answer {
         .header("content-type", "application/x-amz-json-1.1")
         .header(
             "x-amz-target",
-            format!("{ORGANIZATIONS_TARGET_PREFIX}.CreateOrganization"),
+            format!("{ORGANIZATIONS_TARGET_PREFIX}.{operation}"),
         )
-        .body(Bytes::from(json!({}).to_string()))
+        .body(Bytes::from(body.to_string()))
         .expect("the test request is well formed");
-    answer_of(router, "CreateOrganization", request).await
+    answer_of(router, operation, request).await
+}
+
+/// Call `CreateOrganization` on the Organizations control plane mounted beside this
+/// service, over THAT service's wire protocol. The request names no `FeatureSet`, so
+/// that control plane applies its own default.
+pub async fn create_organization(router: &MultiServiceRouter) -> Answer {
+    dispatch_organizations(router, "CreateOrganization", json!({})).await
 }
 
 /// Build a [`WithOrganization`] emulator: both services mounted, and the organization

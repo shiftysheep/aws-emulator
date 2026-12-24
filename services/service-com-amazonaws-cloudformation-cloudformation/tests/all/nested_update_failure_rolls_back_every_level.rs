@@ -25,12 +25,26 @@
 //! it: the `Parameters` a stack declares for an `AWS::RDS::DBParameterGroup` reach that
 //! service as `ModifyDBParameterGroup`, which refuses a value outside the range the parameter
 //! publishes.
+//!
+//! Nothing here waits for a SPAN. A stack operation's conclusion is due at an instant this
+//! service records, and a nesting owes one such instant per level and per operation — the
+//! update of every level, and the rollback of every level at or above the failure — so a case
+//! that let the wall clock run past each of them in turn would be deciding its outcome by how
+//! fast the host runs. The due instants are pulled into the past between reads instead
+//! ([`stack_once_settled`], the settle-interleaved waiter this crate's suites share), so every
+//! wait here is a look at the CONDITION the rule names: the status the stack settled on, and
+//! the value the owning service holds. What the emulator decides is unchanged — the
+//! in-progress statuses, the barriers a parent is held at and the order the levels conclude in
+//! are all its own — only the waiting for the clock is gone.
+
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
+use crate::change_set_lifecycle::stack_once_settled;
 use crate::harness::{
-    call, create_stack, member, physical_resource_id, router_with_engine, settled_stack_status,
-    xml_text, xml_texts, REGION,
+    call, create_stack, member, physical_resource_id, router_with_engine, xml_text, xml_texts,
+    SETTLE_DEADLINE,
 };
 use crate::nested_stacks::{staged_url, STACK_RESOURCE_TYPE};
 use crate::stack_lifecycle::rds;
@@ -57,6 +71,24 @@ const REFUSED_VALUE: &str = "200000";
 /// parameter group under.
 const CHILD: &str = "Child";
 const GROUP: &str = "Group";
+
+/// The `StackStatus` one level SETTLED on — the first status it reports that is no operation
+/// in flight, read through `DescribeStacks` exactly as a client's waiter reads it.
+///
+/// The waiter is the settle-interleaved one: it makes what the store owes due before each
+/// read, so the nesting is carried through its levels as fast as the reads can drive it rather
+/// than one recorded span at a time, and it gives up only once [`SETTLE_DEADLINE`] has passed
+/// — a deadline nothing here is timed against, only held to in case a level never settles at
+/// all.
+async fn settled_level_status(
+    case: &str,
+    router: &smithy_server_runtime::MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    stack: &str,
+) -> String {
+    let body = stack_once_settled(case, router, engine, stack, SETTLE_DEADLINE).await;
+    xml_text(&body, "StackStatus").unwrap_or_default()
+}
 
 /// One row: a nesting of `levels` stacks below the root and the level whose own resource the
 /// owning service refuses the change of (1 is the first stack below the root).
@@ -249,7 +281,7 @@ async fn value_in_rds(
 
 #[tokio::test]
 async fn a_failed_update_inside_a_nested_stack_rolls_every_level_back() {
-    let (router, _engine) = router_with_engine();
+    let (router, engine) = router_with_engine();
     create_staging_bucket(&router).await;
 
     for row in rows() {
@@ -260,7 +292,7 @@ async fn a_failed_update_inside_a_nested_stack_rolls_every_level_back() {
             code, 200,
             "case {case:?}: CreateStack must answer 200, got {code} {body}"
         );
-        let created = settled_stack_status(case, &router, REGION, row.name).await;
+        let created = settled_level_status(case, &router, &engine, row.name).await;
         assert_eq!(
             created,
             status::CREATE_COMPLETE,
@@ -273,7 +305,7 @@ async fn a_failed_update_inside_a_nested_stack_rolls_every_level_back() {
             "case {case:?}: expected one stack per level, got {stacks:?}"
         );
         for (level, stack) in stacks.iter().enumerate() {
-            let settled = settled_stack_status(case, &router, REGION, stack).await;
+            let settled = settled_level_status(case, &router, &engine, stack).await;
             assert_eq!(
                 settled,
                 status::CREATE_COMPLETE,
@@ -306,7 +338,7 @@ async fn a_failed_update_inside_a_nested_stack_rolls_every_level_back() {
             } else {
                 status::UPDATE_COMPLETE
             };
-            let settled = settled_stack_status(case, &router, REGION, stack).await;
+            let settled = settled_level_status(case, &router, &engine, stack).await;
             assert_eq!(
                 settled, expected,
                 "case {case:?}: expected level {level} ({stack}) to settle at {expected}, got \

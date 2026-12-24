@@ -9,10 +9,10 @@
 //!
 //! The rules these tables check:
 //!
-//! * a reported rule is answered ONE `SamplingTargetDocument` carrying the
-//!   rule's STORED `FixedRate` (to its full precision), so a rule created or
-//!   updated with another rate serves that rate from the next call on, and the
-//!   reporting interval the share it grants comes with
+//! * a reported rule is answered ONE `SamplingTargetDocument` PER STATISTICS
+//!   DOCUMENT carrying the rule's STORED `FixedRate` (to its full precision),
+//!   so a rule created or updated with another rate serves that rate from the
+//!   next call on, and the reporting interval the share it grants comes with
 //!   (`sampling_target_cadence_and_processed_window.rs` owns that rule);
 //! * a service is told the allocation of a cycle it already took part in, so its
 //!   FIRST report carries no reservoir share at all, and deleting the rule does
@@ -20,7 +20,9 @@
 //! * a rule's `ReservoirSize` is a pool shared by every service reporting for
 //!   it: each service is allocated the share of it its own reported
 //!   `RequestCount` is of everything reported, the shares never add up to more
-//!   than the pool, and the only service reporting gets all of it;
+//!   than the pool, and the only service reporting gets all of it — and a share
+//!   that comes to NOTHING is no allocation, so the document carries no quota,
+//!   no expiry for one and no interval;
 //! * statistics reported against a rule the account does not hold and no
 //!   division of a reservoir stands for are answered in `UnprocessedStatistics`,
 //!   never with an allocation;
@@ -29,8 +31,9 @@
 //! * reported statistics are READ BACK by `GetSamplingStatisticSummaries`,
 //!   accumulated per rule into ten-second windows, counter for counter and to
 //!   the full range of the wire member — and reading them changes nothing;
-//! * a rule is boosted only where its configuration asked for it, at a rate no
-//!   greater than the configured maximum and at most once per cooldown window.
+//! * a rule is boosted only where its configuration asked for it, at the rate
+//!   that would have recorded every anomaly reported, no greater than the
+//!   configured maximum and at most once per cooldown window.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -303,25 +306,34 @@ async fn a_reported_rule_is_served_its_stored_rate_and_a_share_only_once_a_cycle
             case.case,
             case.fixed_rate
         );
+        // The only service reporting for the rule is allocated the whole pool —
+        // and a rule with no pool at all allocates nothing, so its document
+        // carries no quota, no expiry and no cadence.
+        let allocated = (case.reservoir_size > 0).then_some(case.reservoir_size);
         let interval = target.get("Interval").and_then(Value::as_i64);
         assert_eq!(
             interval,
-            Some(i64::from(SAMPLING_TARGET_INTERVAL_SECONDS)),
-            "case {:?}: a granted share comes with the interval to come back at ({SAMPLING_TARGET_INTERVAL_SECONDS}), got {interval:?}",
+            allocated.map(|_| i64::from(SAMPLING_TARGET_INTERVAL_SECONDS)),
+            "case {:?}: the interval to come back at ({SAMPLING_TARGET_INTERVAL_SECONDS}) goes with a granted share and nothing else, got {interval:?}",
             case.case
         );
-        // The only service reporting for the rule is allocated the whole pool.
         let quota = target.get("ReservoirQuota").and_then(Value::as_i64);
         assert_eq!(
             quota,
-            Some(case.reservoir_size),
+            allocated,
             "case {:?}: the only reporting service takes the whole pool of {}, got {quota:?}",
             case.case,
             case.reservoir_size
         );
         let ttl = target.get("ReservoirQuotaTTL").and_then(Value::as_f64);
+        assert_eq!(
+            ttl.is_some(),
+            allocated.is_some(),
+            "case {:?}: an expiry is served with an allocated quota and only with one, got {ttl:?}",
+            case.case
+        );
         assert!(
-            ttl.is_some_and(|ttl| ttl > reported_at),
+            ttl.is_none_or(|ttl| ttl > reported_at),
             "case {:?}: an allocated quota must expire in the future (after {reported_at}), got {ttl:?}",
             case.case
         );
@@ -428,23 +440,21 @@ async fn the_reservoir_is_shared_between_the_services_reporting_for_the_rule() {
             let target = target_for(&answer, rule).unwrap_or_else(|| {
                 panic!("case {label:?}: the rule must be answered a target, got {answer:?}")
             });
-            let quota = target
-                .get("ReservoirQuota")
-                .and_then(Value::as_i64)
-                .unwrap_or_else(|| {
-                    panic!("case {label:?}: a target must carry a quota, got {target:?}")
-                });
+            let quota = target.get("ReservoirQuota").and_then(Value::as_i64);
             #[allow(clippy::cast_precision_loss)]
-            let expected = if total > 0 {
+            let share = if total > 0 {
                 ((reservoir_size as f64) * (*count as f64) / (total as f64)).floor() as i64
             } else {
                 ((reservoir_size as f64) / (requests.len() as f64)).floor() as i64
             };
+            // A share that floors to nothing is no allocation, so the document
+            // carries no quota at all and claims none of the pool.
+            let expected = (share > 0).then_some(share);
             assert_eq!(
                 quota, expected,
-                "case {label:?}: a service reporting {count} of {total} requests takes {expected} of a pool of {reservoir_size}, got {quota}"
+                "case {label:?}: a service reporting {count} of {total} requests takes {expected:?} of a pool of {reservoir_size}, got {quota:?}"
             );
-            allocated += quota;
+            allocated += share;
         }
         assert!(
             allocated <= reservoir_size,
@@ -454,7 +464,7 @@ async fn the_reservoir_is_shared_between_the_services_reporting_for_the_rule() {
 }
 
 #[tokio::test]
-async fn a_service_joining_a_divided_reservoir_is_told_a_share_of_nothing_until_the_next_cycle() {
+async fn a_service_joining_a_divided_reservoir_is_told_no_share_until_the_next_cycle() {
     let xray = Xray::new();
     let rule = "joining";
     let reservoir_size = 4;
@@ -498,7 +508,8 @@ async fn a_service_joining_a_divided_reservoir_is_told_a_share_of_nothing_until_
     );
 
     // A service joining a pool that has already been divided is told its share
-    // of that division, which is nothing — but it IS told it.
+    // of that division, which is nothing at all — and a share of nothing is no
+    // allocation, so the document carries no quota.
     let joining = get_targets(
         &xray,
         &[statistics(rule, &second_client, reported_at, 10, 1, 0)],
@@ -506,8 +517,8 @@ async fn a_service_joining_a_divided_reservoir_is_told_a_share_of_nothing_until_
     .await;
     assert_eq!(
         quota_of(&joining, "a service joining a divided pool"),
-        Some(0),
-        "a service reporting into a live cycle is told its share even when it is zero, got {joining:?}"
+        None,
+        "a service reporting into a live cycle holds no share of it yet, got {joining:?}"
     );
 
     // And from the next cycle on it is told the share its traffic earns.
@@ -846,7 +857,7 @@ async fn a_rules_lifecycle_moves_what_the_targets_serve() {
     );
     // And a service that was NOT in the division is answered out of it too: the
     // rate it was made under, and what it left unclaimed — nothing, the earlier
-    // service having claimed the whole pool of 6.
+    // service having claimed the whole pool of 6, so no quota at all.
     let stranger = get_targets(
         &xray,
         &[statistics(rule, &client_id(44), reported_at, 20, 2, 0)],
@@ -858,8 +869,8 @@ async fn a_rules_lifecycle_moves_what_the_targets_serve() {
             target.get("FixedRate").and_then(Value::as_f64),
             target.get("ReservoirQuota").and_then(Value::as_i64)
         ),
-        (Some(0.75), Some(0)),
-        "a service that was not in the division is told what it left unclaimed, got {target:?}"
+        (Some(0.75), None),
+        "a service that was not in the division is told the rate, and no share of a pool that is fully claimed, got {target:?}"
     );
     assert!(
         list(&stranger, "UnprocessedStatistics").is_empty(),
@@ -906,9 +917,11 @@ async fn the_service_managed_default_rule_serves_targets_on_a_fresh_account() {
 
 #[tokio::test]
 async fn a_boost_is_granted_only_where_it_is_configured_and_once_per_cooldown_window() {
-    // Rows: the configured maximum rate and the anomalies reported, against the
-    // boost rate that may be granted — never more than the maximum, and none at
-    // all without an anomaly or without a configuration asking for one.
+    // Rows: the configured maximum rate and the anomalies reported — how many
+    // there were and how many of them the service RECORDED — against the boost
+    // rate that may be granted: the rule's own rate lifted by the factor its
+    // anomalies went unrecorded by, never more than the maximum, and none at all
+    // without an anomaly or without a configuration asking for one.
     struct BoostCase {
         case: &'static str,
         /// `SamplingRateBoost` as `(MaxRate, CooldownWindowMinutes)`, or no
@@ -916,9 +929,14 @@ async fn a_boost_is_granted_only_where_it_is_configured_and_once_per_cooldown_wi
         configured: Option<(f64, i64)>,
         anomalies: i64,
         total: i64,
+        /// `SampledAnomalyCount`: how many of the anomalies were recorded.
+        sampled_anomalies: i64,
         /// The `BoostRate` the rule may be granted.
         expected: Option<f64>,
     }
+
+    // Every row's rule serves FIXED_RATE, which is the rate a boost lifts.
+    const FIXED_RATE: f64 = 0.1;
 
     let rows = vec![
         BoostCase {
@@ -926,27 +944,39 @@ async fn a_boost_is_granted_only_where_it_is_configured_and_once_per_cooldown_wi
             configured: None,
             anomalies: 10,
             total: 100,
+            sampled_anomalies: 0,
             expected: None,
         },
         BoostCase {
-            case: "anomalies below the configured maximum",
+            case: "every anomaly already recorded, so the rate the rule serves",
             configured: Some((0.4, 5)),
             anomalies: 10,
             total: 100,
-            expected: Some(0.1),
+            sampled_anomalies: 10,
+            expected: Some(FIXED_RATE),
         },
         BoostCase {
-            case: "anomalies above the configured maximum, capped by it",
+            case: "half the anomalies recorded, so twice the rate",
+            configured: Some((0.4, 5)),
+            anomalies: 10,
+            total: 100,
+            sampled_anomalies: 5,
+            expected: Some(0.2),
+        },
+        BoostCase {
+            case: "a tenth of the anomalies recorded, held back by the maximum",
             configured: Some((0.25, 5)),
             anomalies: 90,
             total: 100,
+            sampled_anomalies: 9,
             expected: Some(0.25),
         },
         BoostCase {
-            case: "every request an anomaly, the maximum at its modelled ceiling",
+            case: "no anomaly recorded at all, the maximum at its modelled ceiling",
             configured: Some((1.0, 5)),
             anomalies: 50,
             total: 50,
+            sampled_anomalies: 0,
             expected: Some(1.0),
         },
         BoostCase {
@@ -954,6 +984,7 @@ async fn a_boost_is_granted_only_where_it_is_configured_and_once_per_cooldown_wi
             configured: Some((0.5, 5)),
             anomalies: 0,
             total: 100,
+            sampled_anomalies: 0,
             expected: None,
         },
         BoostCase {
@@ -961,6 +992,7 @@ async fn a_boost_is_granted_only_where_it_is_configured_and_once_per_cooldown_wi
             configured: Some((0.5, 5)),
             anomalies: 0,
             total: 0,
+            sampled_anomalies: 0,
             expected: None,
         },
     ];
@@ -970,12 +1002,13 @@ async fn a_boost_is_granted_only_where_it_is_configured_and_once_per_cooldown_wi
         configured: boost,
         anomalies,
         total,
+        sampled_anomalies,
         expected,
     } in rows
     {
         let xray = Xray::new();
         let rule = "boosted";
-        let created = create_rule(&xray, rule, 100, 0.1, 2, boost).await;
+        let created = create_rule(&xray, rule, 100, FIXED_RATE, 2, boost).await;
         assert_eq!(
             created.status, 200,
             "case {label:?}: CreateSamplingRule must succeed, got {created:?}"
@@ -988,7 +1021,7 @@ async fn a_boost_is_granted_only_where_it_is_configured_and_once_per_cooldown_wi
             "Timestamp": reported_at,
             "AnomalyCount": anomalies,
             "TotalCount": total,
-            "SampledAnomalyCount": 0,
+            "SampledAnomalyCount": sampled_anomalies,
         });
         let answer = get_targets_with_boost(
             &xray,
@@ -1116,8 +1149,8 @@ async fn a_rule_keeps_serving_boosts_past_the_services_it_records_grants_for() {
             .and_then(Value::as_f64);
         assert_eq!(
             granted,
-            Some(0.1),
-            "batch starting at {:?}: every reporting service is granted the anomaly rate it reported, got {target:?}",
+            Some(0.5),
+            "batch starting at {:?}: none of the reported anomalies was recorded, so every reporting service is granted the configured maximum, got {target:?}",
             batch.first()
         );
     }

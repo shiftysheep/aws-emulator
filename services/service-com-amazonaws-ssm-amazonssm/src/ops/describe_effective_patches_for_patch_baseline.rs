@@ -162,9 +162,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::patch_catalog::{effective_patch_page_size, effective_patches};
         use crate::state::{request_region, INVALID_NEXT_TOKEN};
 
-        // `BaselineId` is required and its length and pattern, and the `MaxResults` range,
-        // are MODELLED constraints the centralized walk has already refused anything
-        // outside of.
+        // `BaselineId` is required and its length and pattern are MODELLED constraints the
+        // centralized walk has already refused anything outside of. `MaxResults` is declared
+        // `skip_validation` for this read (`crate::ops::types`) because the live service
+        // enforces the FLOOR of its modelled range alone, so the page size is judged here
+        // ([`effective_patch_page_size`]).
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeEffectivePatchesForPatchBaselineErrorModeled::InternalServerError(
                 InternalServerError {

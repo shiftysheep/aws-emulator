@@ -273,6 +273,67 @@ pub(super) fn kubelet_version(cluster: &ClusterRecord) -> String {
     format!("v{version}.0-eks")
 }
 
+/// What a node's own `kubelet` POSTS about it, as `(the condition's type, the
+/// status it posts for a node that is up, the reason it words it with, the
+/// sentence it words it with)`.
+///
+/// A kubelet says more about its node than whether it is ready: it posts one
+/// condition for each resource it would stop admitting pods under pressure on —
+/// memory, disk and process ids — beside the `Ready` condition a client waits on,
+/// and it posts them in that order. A node that came up is under none of those
+/// pressures and is ready, so those are the statuses a registered node reports.
+pub const KUBELET_NODE_CONDITIONS: &[(&str, &str, &str, &str)] = &[
+    (
+        "MemoryPressure",
+        "False",
+        "KubeletHasSufficientMemory",
+        "kubelet has sufficient memory available",
+    ),
+    (
+        "DiskPressure",
+        "False",
+        "KubeletHasNoDiskPressure",
+        "kubelet has no disk pressure",
+    ),
+    (
+        "PIDPressure",
+        "False",
+        "KubeletHasSufficientPID",
+        "kubelet has sufficient PID available",
+    ),
+    (
+        "Ready",
+        "True",
+        "KubeletReady",
+        "kubelet is posting ready status",
+    ),
+];
+
+/// The `status.conditions` of a node that has joined its cluster, reported as of
+/// `reported_at` — the instant the node registered, which is both the last time
+/// its kubelet was heard from and the last time any of these conditions changed.
+///
+/// ONE projection, read by every kind of node a cluster serves — a node group's
+/// instance ([`node_json`]) and the AWS Fargate capacity a profile provisioned
+/// ([`super::kubernetes_fargate`]) — so two readings of a node cannot disagree
+/// about what its kubelet posts.
+#[must_use]
+pub fn kubelet_node_conditions(reported_at: &str) -> Vec<::serde_json::Value> {
+    KUBELET_NODE_CONDITIONS
+        .iter()
+        .map(|(kind, status, reason, message)| {
+            ::serde_json::json!({
+                "type": kind,
+                "status": status,
+                "reason": reason,
+                "message": message,
+                "lastHeartbeatTime": reported_at,
+                "lastTransitionTime": reported_at,
+            })
+        })
+        .collect()
+}
+
 /// The processor architecture a node group's nodes run, read from the AMI type
 /// the node group was created with: an `ARM` AMI runs `arm64` nodes, every other
 /// published Amazon EKS AMI type runs `amd64` ones.
@@ -409,14 +470,7 @@ fn node_json(
             "taints": taints,
         },
         "status": {
-            "conditions": [{
-                "type": "Ready",
-                "status": "True",
-                "reason": "KubeletReady",
-                "message": "kubelet is posting ready status",
-                "lastHeartbeatTime": joined_at,
-                "lastTransitionTime": joined_at,
-            }],
+            "conditions": kubelet_node_conditions(&joined_at),
             "addresses": addresses,
             "nodeInfo": {
                 "architecture": architecture,

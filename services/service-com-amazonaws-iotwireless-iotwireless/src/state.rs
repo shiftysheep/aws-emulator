@@ -1158,6 +1158,12 @@ pub struct WirelessDevice {
     /// `ThingName` identifier kind resolves the device by the name.
     pub thing_name: Option<String>,
     pub thing_arn: Option<String>,
+    /// The identity the plane that OWNS thing records reported for the thing this binding was
+    /// written against (`DescribeThing$thingId`), when it reported one. It identifies that one
+    /// creation of the name, so a thing deleted and created again under the same name is told
+    /// apart from the thing the association names — which is what keeps a binding released once
+    /// its thing is gone. Read by [`thing_binding_is_released`]; never reported.
+    pub thing_id: Option<String>,
     /// The FUOTA task this device belongs to, set by `AssociateWirelessDeviceWithFuotaTask`
     /// and cleared by `DisassociateWirelessDeviceFromFuotaTask`, so a device created
     /// today belongs to none. `ListWirelessDevices?fuotaTaskId=` selects on it, and a
@@ -2787,10 +2793,7 @@ impl ComAmazonawsIotwirelessIotwirelessState {
                 .dev_eui_index
                 .get(identifier)
                 .and_then(|id| self.wireless_devices.get(id)),
-            "ThingName" => self
-                .wireless_devices
-                .values()
-                .find(|d| d.thing_name.as_deref() == Some(identifier)),
+            "ThingName" => self.device_holding_thing(identifier),
             "SidewalkManufacturingSn" => self.wireless_devices.values().find(|d| {
                 d.sidewalk
                     .as_ref()
@@ -2799,6 +2802,44 @@ impl ComAmazonawsIotwirelessIotwirelessState {
             }),
             _ => None,
         }
+    }
+
+    /// The wireless device that currently carries the AWS IoT thing named `thing_name`, or
+    /// `None` when no device carries it.
+    ///
+    /// A thing is held by AT MOST ONE wireless device, exactly as it is by at most one
+    /// wireless gateway ([`Self::gateway_holding_thing`]), so this answers with one record: it
+    /// is both what `GetWirelessDevice`'s `ThingName` identifier kind resolves by and what
+    /// `AssociateWirelessDeviceWithThing` consults before it binds a thing to a device. The
+    /// name is the identity the binding is exclusive on — it is what this service indexes a
+    /// held thing by and what the association's refusals are worded in terms of — so an ARN
+    /// spelling a name another device holds names a thing that is already held.
+    pub fn device_holding_thing(&self, thing_name: &str) -> Option<&WirelessDevice> {
+        self.wireless_devices
+            .values()
+            .find(|device| Self::device_carries_thing(device, thing_name))
+    }
+
+    /// Whether `device` carries the AWS IoT thing named `thing_name` — the one predicate both
+    /// readers of a carried thing ask, so "carries this thing" is spelled once.
+    fn device_carries_thing(device: &WirelessDevice, thing_name: &str) -> bool {
+        device.thing_name.as_deref() == Some(thing_name)
+    }
+
+    /// Every wireless device that carries the AWS IoT thing named `thing_name`.
+    ///
+    /// At most one of them can be HOLDING the thing: a binding is released once the plane that
+    /// owns thing records stops holding the record it was written against, and the association
+    /// that takes the name next releases every carrier whose binding is no longer that record,
+    /// so what is carried stays single-held. This is what the association weighs the request
+    /// against, because a carrier that holds nothing stands in nobody's way.
+    pub fn devices_holding_thing<'store>(
+        &'store self,
+        thing_name: &'store str,
+    ) -> impl Iterator<Item = &'store WirelessDevice> {
+        self.wireless_devices
+            .values()
+            .filter(move |device| Self::device_carries_thing(device, thing_name))
     }
 
     /// What a `CreateNetworkAnalyzerConfiguration` `ClientRequestToken` already minted,

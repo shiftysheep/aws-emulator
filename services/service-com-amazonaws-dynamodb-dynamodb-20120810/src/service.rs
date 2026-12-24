@@ -2512,19 +2512,17 @@ fn region_refusal<Eng: Send + Sync + 'static>(
 ///
 /// A COLLECTION member outside its bound is a clause like any other: in the item-request
 /// form the member and the bound, with nothing echoed — which is what the two transactional
-/// `TransactItems` lists state BELOW their minimum, and what the batched read's key
+/// `TransactItems` lists state at BOTH ends of their bound, and what the batched read's key
 /// list past the same cap states. For those members AWS states no value clause, so
 /// nothing of the rejected list reaches the message.
-/// The recorded refusals of a capped list that DO echo their value are the three lists past
-/// their `@length` MAXIMUM — the PartiQL transaction's `TransactStatements` and the two
-/// transactional `TransactItems` lists — each echoing the rejected list as the service's OWN
-/// object rendering of it (`[ParameterizedStatement(statement=…, parameters=null,
-/// returnValuesOnConditionCheckFailure=null)]`, `[TransactGetItem(get=Get(key={…}, …))]`,
-/// `[TransactWriteItem(conditionCheck=null, put=Put(…), delete=null, update=null)]`).
-/// Those clauses are not rendered BY THIS
+/// The one recorded refusal of a capped list that DOES echo its value is the PartiQL
+/// transaction's `TransactStatements` past its `@length` MAXIMUM, echoing the rejected list
+/// as the service's OWN object rendering of it (`[ParameterizedStatement(statement=…,
+/// parameters=null, returnValuesOnConditionCheckFailure=null)]`).
+/// That clause is not rendered BY THIS
 /// FUNCTION, for a reason about this seam rather than about the rendering: the framework
 /// hands it a count (`<n> items`) rather than the collection, so there is nothing here to
-/// render FROM. They are rendered where the REQUEST still is and substituted for this
+/// render FROM. It is rendered where the REQUEST still is and substituted for this
 /// function's clause about that member
 /// (`request_constraints::capped_list_clause`), exactly as the one member whose
 /// refusal the HANDLER quotes is rendered where that handler has the request
@@ -3384,9 +3382,10 @@ const OPERATIONS_IN_DECLARED_ORDER: &[(&str, &::aws_smithy_schema::Schema)] =
 /// member set is stated in a different order by another operation.
 ///
 /// The single-item WRITE states its `Item`'s clause before its table name's, and the
-/// single-item DELETE states the RETURNED-VALUES member's clause first, then the capacity
+/// single-item DELETE states the CAPACITY member's clause first, then the returned-values
 /// member's, then the item-collection member's, and then the key it addresses and its table
-/// name — where the keyed UPDATE states the SAME members with the capacity member first
+/// name — where the keyed UPDATE states the SAME members with the table name between the
+/// capacity member and the returned-values one
 /// ([`STATED_MEMBER_ORDERS`]'s item-request entry) and the keyed READ states them in the order
 /// the model declares them ([`OPERATIONS_IN_DECLARED_ORDER`]) — one member set, four
 /// operations, three orders. Nothing about the model distinguishes them, so the operation is
@@ -3398,8 +3397,8 @@ const OPERATION_STATED_ORDERS: &[(&str, &[&str])] = &[
     (
         "DeleteItem",
         &[
-            "returnValues",
             "returnConsumedCapacity",
+            "returnValues",
             "returnItemCollectionMetrics",
             "key",
             "tableName",

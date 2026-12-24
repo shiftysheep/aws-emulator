@@ -56,7 +56,9 @@
 //!    embedded 8x8 font, a pre-rasterised sans-serif face at several weights and sizes, the
 //!    X11 fixed bitmap faces, and a proportional outline face rasterised at the sizes a page
 //!    is set at — by how much of its ink and the character's is the same ink ([`glyphs`]).
-//!    The best match above [`glyphs::MIN_MATCH`] is the character;
+//!    The best match above [`glyphs::MIN_MATCH`] is the character, and ink that is a filled
+//!    AREA rather than strokes is matched to no character at all ([`glyphs::solid_of`]), since
+//!    no face draws one that way;
 //!    the mean winning score is the `Confidence` the blocks report, because it is the only
 //!    confidence anything here actually measured — per word, per line and per page, each
 //!    over the characters that block was read from.
@@ -70,7 +72,10 @@
 //!    at all. Each turn that is read is read once more every
 //!    way something that is NOT a character can be joining the marks of a line — a rule
 //!    drawn across it, a panel of light text on a dark ground ([`Ink::variants`]) — and
-//!    again the reading that accounts for most of the ink is the one reported.
+//!    again the reading that accounts for most of the ink is the one reported. A reading that
+//!    accounts for next to none of the frame's ink names the shapes of a PICTURE rather than
+//!    the characters of a page, and that frame is reported as carrying no text at all
+//!    ([`MIN_TEXT_READING`]).
 //! 6. **Measure** — every line and every word also reports WHERE its ink was found, as
 //!    the fraction of the SUBMITTED page it covers ([`MeasuredLine`], [`MeasuredWord`],
 //!    mapped back out of the turn it was read at by [`Orientation`]), so the `Geometry`
@@ -178,6 +183,31 @@ pub const MAX_NAMINGS_PER_PAGE: usize = 30_000;
 /// taken at all. NOT an AWS limit: it is what keeps the ordinary page — read as it stands —
 /// from costing the readings an obscured one needs.
 const SETTLED_READING: f32 = 0.3;
+
+/// How much of a frame's own ink the reading of it must account for ([`PageRead::read_share`])
+/// for that reading to be the TEXT THE FRAME CARRIES at all.
+///
+/// A frame carrying no text is not a frame carrying no INK: a picture's ink is the dark part
+/// of what it shows — a head of hair, a garment, a shadow, the far side of a surface — and that
+/// ink falls into marks of its own, along rows of its own, exactly as a page's characters do.
+/// Some of those marks agree with some character of some face of the bank well enough to clear
+/// the floor a reported character has to clear ([`glyphs::MIN_MATCH`]), because a bank of every
+/// printable character in a few dozen faces holds a shape for nearly any ink; what such a frame
+/// does NOT have is text, and reporting the handful of characters its shapes came nearest to
+/// says a frame carries words that carries none.
+///
+/// What separates the two is how much of the frame's OWN INK the reading accounts for. The text
+/// of a page IS that page's ink: nearly every mark on it is a character agreeing closely with
+/// the letterform it was drawn as, so a reading of it stands near the ceiling one that named
+/// every mark perfectly would reach ([`MOST_PAGE_INK_A_READING_NAMES`]) — and it stands there
+/// however little of the sheet the text covers, since the share is taken over the ink and not
+/// over the page. A picture's ink is the other way about: the few marks of it that were named
+/// are a sliver of what it carries. So a reading accounting for less of the frame than this
+/// names the shapes of a picture rather than the characters of a page, and the frame is
+/// reported as carrying no text — the answer for an image that carries none. Where the line
+/// sits: well clear of both. NOT an AWS limit; AWS states no such share, and what it is for is
+/// to tell a reading of text from a reading of a picture.
+const MIN_TEXT_READING: f32 = 0.3;
 
 /// How far apart the two Otsu classes must be, in grey levels, for the darker one to be
 /// ink. Below this the page holds one tone plus noise, which is a blank page.
@@ -977,6 +1007,14 @@ pub fn read_pixels(gray: &GrayImage) -> Result<Recognised, Unreadable> {
         }
     }
     let best = turned.unwrap_or(upright);
+    // And WHETHER what was read is the text of a frame at all: a reading that accounts for
+    // next to none of the frame's own ink has named the shapes of a picture rather than the
+    // characters of a page ([`MIN_TEXT_READING`]).
+    let best = if best.read_share() >= MIN_TEXT_READING {
+        best
+    } else {
+        PageRead::nothing()
+    };
 
     Ok(Recognised {
         confidence: percentage(best.score_total, best.score_count),
@@ -1174,6 +1212,9 @@ struct PageRead {
     score_count: usize,
     /// How much of the page's ink was named, and how well: see [`PageRead::strength`].
     named_ink: f32,
+    /// The same over EVERY mark this reading named, a word of one character included: see
+    /// [`PageRead::read_share`].
+    read_ink: f32,
     /// How much ink the page carries for its text to be read out of, which that is measured
     /// against: the ink that is left once its RULES are struck, since a ruling line is
     /// structure rather than a mark any reading could name ([`rules`]).
@@ -1183,6 +1224,44 @@ struct PageRead {
 }
 
 impl PageRead {
+    /// The reading of a frame that carries NO TEXT: no line, no character and nothing
+    /// recognised, which is what a frame whose ink is not the ink of characters reads as. Read
+    /// as submitted, since there is no character on it to have been drawn turned.
+    fn nothing() -> Self {
+        Self {
+            text: String::new(),
+            score_total: 0.0,
+            score_count: 0,
+            named_ink: 0.0,
+            read_ink: 0.0,
+            page_ink: 0.0,
+            lines: Vec::new(),
+            rotation: 0.0,
+        }
+    }
+
+    /// How much of the FRAME'S OWN INK this reading accounts for: the share of it the marks
+    /// this reading named carry, weighted by how far each of their matches beat the floor a
+    /// reported character has to clear ([`glyphs::MIN_MATCH`]).
+    ///
+    /// What tells a reading of TEXT from a reading of a PICTURE ([`MIN_TEXT_READING`]).
+    ///
+    /// Every mark the reading named counts, a word of ONE character included — which is what
+    /// tells this measure from [`PageRead::strength`]. The two ask different questions: that
+    /// one asks which of two readings of the SAME ink describes it better, where a reading
+    /// falling into single marks standing apart is what reading a page across its own lines
+    /// gives and has accounted for nothing; this one asks whether the ink is the ink of
+    /// characters at all, and a page that really does set a word of one letter — an article, an
+    /// initial, a figure — has its ink accounted for by that letter as by any other. Bounded
+    /// like that measure, and for the same reason: two marks' boxes may overlap, and the ink
+    /// they share is the page's once however many marks were read from it.
+    fn read_share(&self) -> f32 {
+        if self.page_ink <= 0.0 {
+            return 0.0;
+        }
+        (self.read_ink / self.page_ink).clamp(0.0, MOST_PAGE_INK_A_READING_NAMES)
+    }
+
     /// How well this reading of the page holds up as a whole, which is what one reading of
     /// a page is chosen over another by.
     ///
@@ -1275,12 +1354,14 @@ fn recognise_page(
     let mut score_total = 0.0f32;
     let mut score_count = 0usize;
     let mut named_ink = 0.0f32;
+    let mut read_ink = 0.0f32;
     for rendered in rendered.into_iter().flatten() {
         text.push_str(&rendered.text);
         text.push('\n');
         score_total += rendered.score_total;
         score_count += rendered.score_count;
         named_ink += rendered.named_ink;
+        read_ink += rendered.read_ink;
         measured.push(rendered.measured(ink, orientation));
     }
 
@@ -1289,6 +1370,7 @@ fn recognise_page(
         score_total,
         score_count,
         named_ink,
+        read_ink,
         page_ink: ink.total_ink(),
         lines: measured,
         rotation: orientation.angle(),
@@ -3600,6 +3682,9 @@ struct RenderedLine {
     /// word of several characters, weighted by how far its match beat
     /// [`glyphs::MIN_MATCH`].
     named_ink: f32,
+    /// The same over EVERY word of the line, a word of one character included: see
+    /// [`PageRead::read_share`].
+    read_ink: f32,
     /// The line's words, in reading order: one per run of glyphs the text does NOT
     /// separate with a space or a tab, so `words[k]` is the k-th whitespace-separated
     /// word of `text`.
@@ -4404,6 +4489,9 @@ impl InkLine {
                 .filter(|word| word.score_count >= MIN_WORD_CHARACTERS)
                 .map(|word| word.named_ink)
                 .sum(),
+            // Every word of it counts towards whether the frame's ink is the ink of characters
+            // at all: see [`PageRead::read_share`].
+            read_ink: words.iter().map(|word| word.named_ink).sum(),
             words,
         }))
     }
@@ -4895,6 +4983,15 @@ mod serif_pages;
 #[cfg(test)]
 #[path = "ocr/zzz_word_probe.rs"]
 mod serif_pages_at_every_size;
+
+/// Reading a frame that carries NO TEXT: a picture, whose ink is no character's; and a page
+/// that carries both a picture and text.
+#[cfg(test)]
+mod pictures;
+
+#[cfg(test)]
+#[path = "ocr/zz_blob_probe.rs"]
+mod pictures_beside_text;
 
 #[cfg(test)]
 mod tests;

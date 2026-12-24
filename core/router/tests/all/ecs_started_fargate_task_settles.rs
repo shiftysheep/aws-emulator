@@ -15,6 +15,12 @@
 //! SigV4-signed calls and every service of the emulator mounted — because that is the
 //! configuration a client is in, and the in-process suites of the service crate cannot show
 //! that the lifecycle settles there.
+//!
+//! ONE run reads the whole rule: the task it places carries the `secrets` the differential
+//! below needs, so the plain settle (placed -> `STOPPED`, the container's own `exitCode`, the
+//! line its program wrote delivered to its `awslogs` stream) is read by the same task that
+//! reads the json-key selector, rather than by a second started emulator asserting the same
+//! three things over a program that only echoes.
 
 use std::time::{Duration, Instant};
 
@@ -46,11 +52,6 @@ const SUBNET_CIDR: &str = "10.93.1.0/24";
 const EXECUTION_ROLE: &str = "startedFargateRunExecutionRole";
 const ECS_TASKS_TRUST: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
  "Principal":{"Service":"ecs-tasks.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#;
-const LOG_DELIVERY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
- "Action":["logs:CreateLogStream","logs:PutLogEvents"],"Resource":"*"}]}"#;
-
-/// The line the container's program writes, which is what its stream must carry.
-const MARKER: &str = "started-fargate-run-marker";
 
 /// `Task$lastStatus` of a settled task.
 const STOPPED: &str = "STOPPED";
@@ -194,168 +195,6 @@ fn network(emulator: &Started, case: &str) -> Network {
     }
 }
 
-/// RULE: a placed standalone Fargate task settles — it reaches `STOPPED` with its container's
-/// own exit code, and the line its program wrote is in the stream its log configuration names.
-#[test]
-fn a_placed_fargate_task_settles_and_delivers_its_output_on_a_started_emulator() {
-    let case = "a standalone Fargate task on the started emulator";
-    let emulator = Started::start();
-    let network = network(&emulator, case);
-    form(
-        &emulator,
-        case,
-        "iam",
-        "2010-05-08",
-        "CreateRole",
-        &[
-            ("RoleName", EXECUTION_ROLE),
-            ("AssumeRolePolicyDocument", ECS_TASKS_TRUST),
-        ],
-    );
-    form(
-        &emulator,
-        case,
-        "iam",
-        "2010-05-08",
-        "PutRolePolicy",
-        &[
-            ("RoleName", EXECUTION_ROLE),
-            ("PolicyName", "log-delivery"),
-            ("PolicyDocument", LOG_DELIVERY),
-        ],
-    );
-    let (status, created) = logs(&emulator, "CreateLogGroup", &json!({ "logGroupName": LOG_GROUP }));
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected CreateLogGroup to answer 200, got {status} with {created}; the \
-         log:\n{}",
-        emulator.log()
-    );
-    ecs(&emulator, case, "CreateCluster", &json!({ "clusterName": CLUSTER }));
-    ecs(
-        &emulator,
-        case,
-        "RegisterTaskDefinition",
-        &json!({
-            "family": FAMILY,
-            "networkMode": "awsvpc",
-            "requiresCompatibilities": ["FARGATE"],
-            "cpu": "256",
-            "memory": "512",
-            "executionRoleArn": format!("arn:aws:iam::000000000000:role/{EXECUTION_ROLE}"),
-            "containerDefinitions": [{
-                "name": CONTAINER,
-                "image": IMAGE,
-                "essential": true,
-                "command": ["sh", "-c", format!("echo {MARKER}")],
-                "logConfiguration": {
-                    "logDriver": "awslogs",
-                    "options": {
-                        "awslogs-group": LOG_GROUP,
-                        "awslogs-region": REGION,
-                        "awslogs-stream-prefix": STREAM_PREFIX,
-                    },
-                },
-            }],
-        }),
-    );
-    let placed = ecs(
-        &emulator,
-        case,
-        "RunTask",
-        &json!({
-            "cluster": CLUSTER,
-            "taskDefinition": FAMILY,
-            "launchType": "FARGATE",
-            "networkConfiguration": {
-                "awsvpcConfiguration": {
-                    "subnets": [network.subnet_id],
-                    "securityGroups": [network.group_id],
-                    "assignPublicIp": "ENABLED",
-                },
-            },
-        }),
-    );
-    assert_eq!(
-        placed["failures"],
-        json!([]),
-        "case {case:?}: expected RunTask to place the task, got {placed}; the log:\n{}",
-        emulator.log()
-    );
-    let task_arn = placed["tasks"][0]["taskArn"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a placed task, got {placed}"))
-        .to_string();
-
-    // The task settles on its own: the only call made from here on is the reporting one a
-    // client polls with.
-    let giving_up_at = Instant::now() + DEADLINE;
-    let settled = loop {
-        let described = ecs(
-            &emulator,
-            case,
-            "DescribeTasks",
-            &json!({ "cluster": CLUSTER, "tasks": [task_arn] }),
-        );
-        if described["tasks"][0]["lastStatus"] == json!(STOPPED) {
-            break described;
-        }
-        assert!(
-            Instant::now() < giving_up_at,
-            "case {case:?}: expected the task to reach {STOPPED}, got {described}; the log:\n{}",
-            emulator.log()
-        );
-        std::thread::sleep(LOOK_INTERVAL);
-    };
-    let container = &settled["tasks"][0]["containers"][0];
-    assert_eq!(
-        container["exitCode"],
-        json!(0),
-        "case {case:?}: expected the container to report the status its program ended with, got \
-         {settled}; the log:\n{}",
-        emulator.log()
-    );
-
-    let stream = format!(
-        "{STREAM_PREFIX}/{CONTAINER}/{}",
-        task_arn.rsplit('/').next().unwrap_or_default()
-    );
-    let delivered = loop {
-        let (_, body) = logs(
-            &emulator,
-            "GetLogEvents",
-            &json!({
-                "logGroupName": LOG_GROUP,
-                "logStreamName": stream,
-                "startFromHead": true,
-            }),
-        );
-        let lines: Vec<String> = body["events"]
-            .as_array()
-            .map(|events| {
-                events
-                    .iter()
-                    .filter_map(|event| event["message"].as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !lines.is_empty() {
-            break lines;
-        }
-        assert!(
-            Instant::now() < giving_up_at,
-            "case {case:?}: expected the container's line in {stream}, got {body}; the log:\n{}",
-            emulator.log()
-        );
-        std::thread::sleep(LOOK_INTERVAL);
-    };
-    assert_eq!(
-        delivered,
-        vec![MARKER.to_string()],
-        "case {case:?}: expected the container's own line in {stream}, got {delivered:?}"
-    );
-}
-
 /// The document the secret of the probe below holds, and the key its selector names.
 const SECRET_NAME: &str = "started-probe-credentials";
 const PASSWORD: &str = "pa55w0rd-with-length";
@@ -374,10 +213,12 @@ fn probe_program() -> String {
         .to_string()
 }
 
-/// RULE, carried over a container whose `secrets` take one Secrets Manager document both whole
-/// and through a json-key selector: the task settles the same way, its probe reports the value
-/// each reference selected, and a selector naming a key the document does not state stops the
-/// task before its container runs.
+/// RULE, read in one run: a placed standalone Fargate task SETTLES on the started binary — it
+/// reaches `STOPPED` with its container's own exit code and the line its program wrote is in the
+/// `awslogs` stream its log configuration names — and, carried over a container whose `secrets`
+/// take one Secrets Manager document both whole and through a json-key selector, its probe
+/// reports the value each reference selected, while a selector naming a key the document does
+/// not state stops the task before its container runs.
 #[test]
 fn a_json_key_secret_probe_settles_on_a_started_emulator() {
     let case = "a Fargate task probing a json-key secret on the started emulator";
@@ -513,6 +354,12 @@ fn a_json_key_secret_probe_settles_on_a_started_emulator() {
                     },
                 },
             }),
+        );
+        assert_eq!(
+            placed["failures"],
+            json!([]),
+            "case {case:?}: expected RunTask to place the task, got {placed}; the log:\n{}",
+            emulator.log()
         );
         placed["tasks"][0]["taskArn"]
             .as_str()

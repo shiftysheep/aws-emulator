@@ -83,6 +83,7 @@ mod newest_generation_graviton_memory_rows;
 mod newest_generation_graviton_general_purpose_rows;
 mod newest_generation_graviton_rows;
 mod newest_generation_graviton_storage_compute_rows;
+mod newest_generation_graviton_storage_general_purpose_rows;
 mod newest_generation_graviton_storage_memory_rows;
 mod previous_generation_rows;
 mod published_accelerator_inventories;
@@ -96,6 +97,7 @@ mod sixth_generation_graviton_memory_rows;
 mod sixth_generation_graviton_nvme_rows;
 mod sixth_generation_graviton_rows;
 mod sixth_generation_intel_compute_rows;
+mod sixth_generation_intel_memory_nvme_rows;
 mod storage_optimized_graviton_rows;
 mod xen_high_memory_rows;
 mod xen_storage_optimized_rows;
@@ -4758,7 +4760,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// sibling is carved out of, and the memory optimized family on the newest AWS Graviton hardware
 /// with no local store, and the eighth generation Intel general purpose family with local NVMe
 /// devices, and the general purpose family on that newest AWS Graviton hardware with no local
-/// store.
+/// store, and the general purpose family with local NVMe devices on that same hardware, and the
+/// sixth generation Intel memory optimized family with local NVMe devices.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4831,6 +4834,8 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     seventh_generation_graviton_general_purpose_rows::SEVENTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
     block_storage_optimized_graviton_general_purpose_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
     newest_generation_graviton_general_purpose_rows::NEWEST_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
+    newest_generation_graviton_storage_general_purpose_rows::NEWEST_GENERATION_GRAVITON_STORAGE_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
+    sixth_generation_intel_memory_nvme_rows::SIXTH_GENERATION_INTEL_MEMORY_NVME_INSTANCE_TYPE_FACTS,
 ];
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

@@ -11,24 +11,27 @@
 //! subnets the way anything else in a subnet does, so `ec2:DeleteSubnet` is refused with
 //! `DependencyViolation` until the domain that placed them is deleted, and is served once it
 //! is. A domain created with no `VPCOptions` is reached on a public endpoint and holds none.
+//! The set FOLLOWS the nodes: a configuration change that re-provisions the cluster replaces
+//! every interface it held, at addresses that are none of the replaced cluster's, while a
+//! change that re-provisions nothing leaves each node reached exactly where it was.
 //!
 //! A network interface is Amazon EC2's resource, so this suite mounts Amazon EC2 beside this
 //! service on ONE shared engine ([`Emulator::with_network`]) and reads every interface back
 //! through EC2's own `DescribeNetworkInterfaces` — the inventory the interfaces live in —
-//! rather than out of this service's store. The router's own
-//! `opensearch_domain_vpc_network_interfaces` suite drives the other half of the rule, where
-//! a change that re-provisions the cluster replaces them.
+//! rather than out of this service's store.
 //!
 //! The rows differ along what the rule generalises over: how many subnets the placement
 //! names, how many data nodes the cluster runs, how many of them share a subnet, whether the
-//! placement names a security group, and whether the domain is in a VPC at all.
+//! placement names a security group, and whether the domain is in a VPC at all; and, for the
+//! change half, whether the change re-provisions the cluster and which way it moves the node
+//! count.
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 
 use serde_json::{json, Value};
 
-use super::domain_lifecycle::{Emulator, REGION};
+use super::domain_lifecycle::{settled_domain, Emulator, REGION};
 
 /// The engine release every domain below runs.
 const ENGINE_VERSION: &str = "OpenSearch_2.11";
@@ -187,6 +190,13 @@ const ROWS: &[Row] = &[
         name: "vpc-eni-doubled",
         subnets: &[0, 1],
         nodes: 4,
+        own_group: true,
+    },
+    Row {
+        case: "a two-zone domain naming one subnet twice",
+        name: "vpc-eni-repeated",
+        subnets: &[1, 1],
+        nodes: 2,
         own_group: true,
     },
     Row {
@@ -429,4 +439,193 @@ async fn every_data_node_of_a_vpc_domain_holds_an_in_use_interface_in_its_subnet
         .send()
         .await
         .expect("a subnet nothing holds any longer must be deleted");
+}
+
+/// Where one interface is REACHED: the subnet it sits in and the address it holds, as one
+/// value, so a case compares the places a cluster's nodes answer at rather than ids the
+/// service draws.
+fn reached_at(interface: &::aws_sdk_ec2::types::NetworkInterface) -> String {
+    format!(
+        "{}/{}",
+        interface.subnet_id().unwrap_or_default(),
+        interface.private_ip_address().unwrap_or_default()
+    )
+}
+
+/// One change applied to the domain of the second test: the `UpdateDomainConfig` body it
+/// sends, how many data nodes the domain runs afterwards, and whether the change
+/// re-provisions the cluster — which is what decides whether its nodes, and so its
+/// interfaces, are replaced.
+struct Change {
+    case: &'static str,
+    body: fn() -> Value,
+    nodes: usize,
+    replaces: bool,
+}
+
+/// The changes, spanning both sides of that half of the rule: one that leaves the cluster
+/// standing, and two that re-provision it, one growing the cluster and one shrinking it
+/// again.
+const CHANGES: &[Change] = &[
+    Change {
+        case: "a change that re-provisions nothing",
+        body: || json!({ "SnapshotOptions": { "AutomatedSnapshotStartHour": 3 } }),
+        nodes: 2,
+        replaces: false,
+    },
+    Change {
+        case: "a change that doubles the data nodes",
+        body: || {
+            json!({
+                "ClusterConfig": {
+                    "InstanceType": INSTANCE_TYPE,
+                    "InstanceCount": 4,
+                    "ZoneAwarenessEnabled": true,
+                    "ZoneAwarenessConfig": { "AvailabilityZoneCount": 2 },
+                }
+            })
+        },
+        nodes: 4,
+        replaces: true,
+    },
+    Change {
+        case: "a change that halves the data nodes again",
+        body: || {
+            json!({
+                "ClusterConfig": {
+                    "InstanceType": INSTANCE_TYPE,
+                    "InstanceCount": 2,
+                    "ZoneAwarenessEnabled": true,
+                    "ZoneAwarenessConfig": { "AvailabilityZoneCount": 2 },
+                }
+            })
+        },
+        nodes: 2,
+        replaces: true,
+    },
+];
+
+#[tokio::test]
+async fn a_re_provisioning_change_replaces_the_interfaces_a_domain_held() {
+    let emulator = Emulator::with_network();
+    let client = ec2(&emulator);
+    let (subnets, group) = given_network(&client).await;
+
+    let name = "vpc-eni-replaced";
+    let case = "the domain every change below is applied to";
+    let created = emulator
+        .create(json!({
+            "DomainName": name,
+            "EngineVersion": ENGINE_VERSION,
+            "ClusterConfig": {
+                "InstanceType": INSTANCE_TYPE,
+                "InstanceCount": 2,
+                "ZoneAwarenessEnabled": true,
+                "ZoneAwarenessConfig": { "AvailabilityZoneCount": 2 },
+            },
+            "EBSOptions": { "EBSEnabled": true, "VolumeType": "gp3", "VolumeSize": 10 },
+            "VPCOptions": {
+                "SubnetIds": subnets.clone(),
+                "SecurityGroupIds": [group.clone()],
+            },
+        }))
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "case {case:?}: CreateDomain must be served, got {} with {}",
+        created.status, created.body
+    );
+
+    let mut held = domain_interfaces(&client, case, name).await;
+    assert_eq!(
+        held.len(),
+        2,
+        "case {case:?}: the domain must start out holding one interface per data node, got \
+         {held:?}"
+    );
+
+    for change in CHANGES {
+        let case = change.case;
+        // The change in flight falls due before the next one is asked for: the domain
+        // reporting itself idle is the CONDITION a client waits for, and nothing here waits
+        // for a stretch of time.
+        settled_domain(&emulator, name).await;
+        let stale_places: BTreeSet<String> = held.iter().map(reached_at).collect();
+        let stale_addresses: BTreeSet<String> = held
+            .iter()
+            .filter_map(|held| held.private_ip_address().map(str::to_string))
+            .collect();
+
+        let applied = emulator.update_config(name, (change.body)()).await;
+        assert_eq!(
+            applied.status, 200,
+            "case {case:?}: UpdateDomainConfig must be served, got {} with {}",
+            applied.status, applied.body
+        );
+
+        let now_held = domain_interfaces(&client, case, name).await;
+        assert_eq!(
+            now_held.len(),
+            change.nodes,
+            "case {case:?}: the domain must hold one interface per data node, got {now_held:?}"
+        );
+        for interface in &now_held {
+            assert!(
+                subnets
+                    .iter()
+                    .any(|subnet| Some(subnet.as_str()) == interface.subnet_id()),
+                "case {case:?}: the interface must sit in one of the domain's subnets \
+                 {subnets:?}, got {interface:?}"
+            );
+            // Where the node is REACHED, which is what the comparison below is about: an
+            // interface reporting no address, or one outside the range of the subnet it sits
+            // in, would make every one of those comparisons vacuous.
+            let index = interface
+                .subnet_id()
+                .and_then(|subnet| subnets.iter().position(|held| held == subnet))
+                .unwrap_or_else(|| panic!("case {case:?}: {interface:?} names no subnet of the row"));
+            let address = interface
+                .private_ip_address()
+                .unwrap_or_else(|| panic!("case {case:?}: {interface:?} holds no address"));
+            assert!(
+                inside_subnet(index, address),
+                "case {case:?}: the address must fall inside {}, got {address}",
+                subnet_block(index)
+            );
+            let groups: Vec<&str> = interface
+                .groups()
+                .iter()
+                .filter_map(|held| held.group_id())
+                .collect();
+            assert_eq!(
+                groups,
+                vec![group.as_str()],
+                "case {case:?}: the interface must carry the group the domain names, got \
+                 {groups:?}"
+            );
+        }
+        if change.replaces {
+            // The cluster was re-provisioned, so its nodes are NEW nodes: none of them is
+            // reached at an address of the cluster they replaced, which is what makes a
+            // target registered beforehand stale.
+            for interface in &now_held {
+                let address = interface.private_ip_address().unwrap_or_default();
+                assert!(
+                    !stale_addresses.contains(address),
+                    "case {case:?}: a re-provisioned node must not be reached at one of the \
+                     replaced cluster's addresses {stale_addresses:?}, got {address}"
+                );
+            }
+        } else {
+            // Nothing was re-provisioned, so the nodes are the SAME nodes: each is still
+            // reached where it was.
+            let still: BTreeSet<String> = now_held.iter().map(reached_at).collect();
+            assert_eq!(
+                still, stale_places,
+                "case {case:?}: a change that re-provisions nothing must leave every node \
+                 where it was"
+            );
+        }
+        held = now_held;
+    }
 }

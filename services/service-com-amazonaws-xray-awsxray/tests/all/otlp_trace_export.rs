@@ -31,12 +31,14 @@ use opentelemetry_proto::tonic::resource::v1::Resource;
 use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans, Span};
 use prost::Message as _;
 use serde_json::{json, Value};
+use service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
+use std::sync::Arc;
 
 use super::identity_authorization::{
     allow, emulator_with_identity, given_user_key, given_user_policy, not_authorized, user_arn,
-    Refusal, ACCESS_DENIED_STATUS, ACTION_PREFIX, USER_KEY_ID,
+    Refusal, ACCESS_DENIED, ACCESS_DENIED_STATUS, ACTION_PREFIX, USER_KEY_ID,
 };
-use super::xray_wire::{array, RawAnswer, Xray, DEFAULT_ACCESS_KEY_ID};
+use super::xray_wire::{array, RawAnswer, Xray, DEFAULT_ACCESS_KEY_ID, DEFAULT_REGION};
 
 /// The route the protocol's trace export is posted to, and the media type it travels in.
 const EXPORT_PATH: &str = "/v1/traces";
@@ -128,31 +130,51 @@ fn exported(answer: &RawAnswer) -> ExportTraceServiceResponse {
 
 /// `google.rpc.Status`, the message the protocol states a REJECTED export in: an exporter
 /// decodes a rejection as this to learn whether to retry or to re-authenticate. Declared here
-/// with the field numbers the protocol's own definition assigns, so a rejection is read back
-/// with the published layout rather than with the declarations that wrote it.
+/// with the field number the protocol's own definition assigns the message, so a rejection is
+/// read back with the published layout rather than with the declarations that wrote it.
+///
+/// The MESSAGE is the whole body: this endpoint states the classification of a refusal in the
+/// answer's HTTP status and in `x-amzn-errortype`, so the status code field of that definition
+/// is not in the body and the body begins at the message's own field.
 #[derive(Clone, PartialEq, ::prost::Message)]
 struct Status {
-    #[prost(int32, tag = "1")]
-    code: i32,
     #[prost(string, tag = "2")]
     message: String,
 }
 
+/// The byte a `google.rpc.Status` carrying its message field FIRST begins with: the protobuf
+/// tag of field 2 with the length-delimited wire type (`2 << 3 | 2`). A body stating the code
+/// field would begin at field 1 instead.
+const MESSAGE_FIELD_TAG: u8 = 0x12;
+
 /// The rejection an answer carries, as the protocol's own message.
-fn rejected(answer: &RawAnswer) -> Status {
+fn rejected(answer: &RawAnswer) -> String {
     assert_eq!(
         answer.content_type.as_deref(),
         Some(PROTOBUF),
         "a rejection is stated in the protocol the export was sent in, got {answer:?}"
     );
+    assert_eq!(
+        answer.body.first(),
+        Some(&MESSAGE_FIELD_TAG),
+        "the rejection body carries the message field and nothing ahead of it, got {:?}",
+        &answer.body[..answer.body.len().min(16)]
+    );
     Status::decode(answer.body.as_slice())
         .expect("the answer is the protocol's own rejection message")
+        .message
 }
 
-/// The canonical `google.rpc.Code` of a refusal: the codes the statuses this endpoint answers
-/// map onto (gRPC's own "HTTP to gRPC Status Code Mapping").
-const INVALID_ARGUMENT: i32 = 3;
-const PERMISSION_DENIED: i32 = 7;
+/// The error shape this endpoint classifies a refusal of the REQUEST as
+/// (`smithy_query(query="operation",operation="PutTraceSegments")` declares
+/// `InvalidRequestException`).
+const INVALID_REQUEST: &str = "InvalidRequestException";
+
+/// The span kind the protocol numbers 2
+/// (`opentelemetry_proto::tonic::trace::v1::span::SpanKind::Server`), and the name a delivered
+/// event spells it with.
+const SPAN_KIND_SERVER: i32 = 2;
+const SERVER_KIND_NAME: &str = "SERVER";
 
 /// RULE: an exported span becomes the segment it records, so the trace it belongs to is read
 /// back through `BatchGetTraces` with the service its resource named and the instants it
@@ -374,24 +396,23 @@ async fn the_export_is_authorized_as_the_ingest_it_performs() {
             .post_bytes(USER_KEY_ID, EXPORT_PATH, PROTOBUF, NO_HEADERS, body())
             .await;
         if refused {
-            assert_eq!(
-                answered.status, ACCESS_DENIED_STATUS,
-                "case {case:?}: expected the authorization refusal, got {answered:?}"
-            );
             let expected = not_authorized(
                 &user_arn(),
                 &format!("{ACTION_PREFIX}:{EXPORT_ACTION}"),
                 None,
                 Refusal::DefaultDeny,
             );
-            // The rejection is the protocol's own message, carrying the canonical code of the
-            // class and IAM's sentence: an exporter decodes that, not an AWS envelope.
+            // The rejection is the protocol's own message, carrying IAM's sentence and nothing
+            // ahead of it: an exporter decodes that, not an AWS envelope, and reads the class
+            // off the answer's own status and error type.
+            assert_eq!(
+                (answered.status, answered.error_type.as_deref()),
+                (ACCESS_DENIED_STATUS, Some(ACCESS_DENIED)),
+                "case {case:?}: expected the authorization refusal, got {answered:?}"
+            );
             assert_eq!(
                 rejected(&answered),
-                Status {
-                    code: PERMISSION_DENIED,
-                    message: expected.clone(),
-                },
+                expected,
                 "case {case:?}: expected the rejection to state IAM's wording, got {answered:?}"
             );
             let read = emulator.batch_get(std::slice::from_ref(&id), None).await;
@@ -485,13 +506,14 @@ async fn a_partially_accepted_export_reports_what_it_rejected() {
         )
         .await;
     assert_eq!(
-        answered.status, 400,
+        (answered.status, answered.error_type.as_deref()),
+        (400, Some(INVALID_REQUEST)),
         "a body that is no export must be refused as a bad request, got {answered:?}"
     );
     assert_eq!(
-        rejected(&answered).code,
-        INVALID_ARGUMENT,
-        "the rejection carries the canonical code of its class, got {answered:?}"
+        rejected(&answered),
+        "The request body is not an OTLP ExportTraceServiceRequest",
+        "the rejection states why the body was not read, got {answered:?}"
     );
 
     // An export carrying more spans than the ingest takes in one batch is refused whole, in
@@ -514,38 +536,42 @@ async fn a_partially_accepted_export_reports_what_it_rejected() {
         )
         .await;
     assert_eq!(
-        (answered.status, rejected(&answered).code),
-        (400, INVALID_ARGUMENT),
+        (answered.status, answered.error_type.as_deref()),
+        (400, Some(INVALID_REQUEST)),
         "an export past the ingest's batch maximum must be refused whole, got {answered:?}"
+    );
+    assert!(
+        !rejected(&answered).is_empty(),
+        "the rejection states the ingest's own sentence, got {answered:?}"
     );
 }
 
 /// RULE: an export that NAMES its destination log group has its accepted spans delivered
-/// there — each span's own document as the event, readable through CloudWatch Logs' own
-/// reads — while a span the ingest refused is delivered nowhere; an export that names no
-/// group delivers to no group of its own.
+/// there — each span as one JSON log event carrying the identifiers, the name, the kind, the
+/// producing service's attributes and the instants the span itself carried, in the stream the
+/// export named and in no other — while a span the ingest refused is delivered nowhere; an
+/// export that names no group delivers to no group of its own.
 #[tokio::test]
 async fn an_export_naming_a_log_group_delivers_its_spans_there() {
     let xray = Xray::with_cloud_watch_logs();
     let group = "otlp-spans-probe";
+    let stream = "spans";
     let trace: [u8; 16] = [0x5a; 16];
-    let id = xray_trace_id(trace);
 
     // Two spans: one that records a segment, and one carrying no span id, which records no
     // entity this service could hold.
+    let mut delivered = span(trace, [0x41; 8], Vec::new(), ENDED_NANOS);
+    delivered.kind = SPAN_KIND_SERVER;
     let body = export(
         "checkout",
-        vec![
-            span(trace, [0x41; 8], Vec::new(), ENDED_NANOS),
-            span(trace, [0; 8], Vec::new(), ENDED_NANOS),
-        ],
+        vec![delivered, span(trace, [0; 8], Vec::new(), ENDED_NANOS)],
     );
     let answered = xray
         .post_bytes(
             DEFAULT_ACCESS_KEY_ID,
             EXPORT_PATH,
             PROTOBUF,
-            &[(LOG_GROUP_HEADER, group), (LOG_STREAM_HEADER, "spans")],
+            &[(LOG_GROUP_HEADER, group), (LOG_STREAM_HEADER, stream)],
             body,
         )
         .await;
@@ -559,7 +585,7 @@ async fn an_export_naming_a_log_group_delivers_its_spans_there() {
     let events = xray
         .logs_call(
             "FilterLogEvents",
-            &json!({ "logGroupName": group, "logStreamNames": ["spans"] }),
+            &json!({ "logGroupName": group, "logStreamNames": [stream] }),
         )
         .await;
     assert_eq!(
@@ -576,9 +602,37 @@ async fn an_export_naming_a_log_group_delivers_its_spans_there() {
         1,
         "exactly the accepted span must be delivered, got {messages:?}"
     );
-    assert!(
-        messages[0].contains(&id),
-        "the delivered event must be the span's own document, got {messages:?}"
+    let event: Value = serde_json::from_str(&messages[0]).expect("the event is a JSON document");
+    assert_eq!(
+        event,
+        json!({
+            "resource": {"attributes": {"service.name": "checkout"}},
+            "traceId": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "spanId": "4141414141414141",
+            "name": "handler",
+            "kind": SERVER_KIND_NAME,
+            "startTimeUnixNano": STARTED_NANOS,
+            "endTimeUnixNano": ENDED_NANOS,
+            "durationNano": ENDED_NANOS - STARTED_NANOS,
+        }),
+        "the delivered event must be the span the exporter sent, got {event}"
+    );
+
+    // And it is delivered into the stream the export named, and into no other stream of that
+    // group: the stream is opened by the delivery itself.
+    let streams = xray
+        .logs_call("DescribeLogStreams", &json!({ "logGroupName": group }))
+        .await;
+    let named: Vec<String> = array(&streams.body, "logStreams")
+        .iter()
+        .filter_map(|held| held.get("logStreamName").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        named,
+        vec![stream.to_string()],
+        "the export's spans go to exactly the stream it named, got {:?}",
+        streams.body
     );
 
     // An export naming no group delivers to no group of its own: the account's own
@@ -615,4 +669,220 @@ async fn an_export_naming_a_log_group_delivers_its_spans_there() {
         "the export must still be taken in as a trace, got {:?}",
         read.body
     );
+}
+
+/// This service beside IAM, STS and CloudWatch Logs over ONE engine: an export that names a
+/// destination log group is decided against the policies the IAM store holds and delivered
+/// into the store CloudWatch Logs' own readers answer from, so the rule needs all four.
+fn emulator_with_identity_and_logs() -> (Xray, Arc<engine::InMemoryEngine>) {
+    let (mut emulator, engine) = emulator_with_identity();
+    emulator.mount(
+        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    (emulator, engine)
+}
+
+/// One policy document holding `statements`.
+fn policy(statements: Vec<Value>) -> Value {
+    json!({ "Version": "2012-10-17", "Statement": statements })
+}
+
+/// An `Allow` of `actions` on `resource`.
+fn allow_on(actions: Value, resource: Value) -> Value {
+    json!({ "Effect": "Allow", "Action": actions, "Resource": resource })
+}
+
+/// A `Deny` of `actions` on `resource`.
+fn deny_on(actions: Value, resource: Value) -> Value {
+    json!({ "Effect": "Deny", "Action": actions, "Resource": resource })
+}
+
+/// The actions CloudWatch Logs publishes for the ingestion an export addressed at a log group
+/// performs: the put of the events, and the creation that opens the stream they go into
+/// (`service_com_amazonaws_cloudwatchlogs_logs_20140328::state::log_stream_creation`).
+const LOG_WRITE_ACTIONS: [&str; 2] = ["logs:CreateLogStream", "logs:PutLogEvents"];
+const PUT_LOG_EVENTS: &str = "logs:PutLogEvents";
+
+/// The sentence an export naming a log group its caller may not write to is refused with —
+/// fixed text for the class, naming the header the destination was named in and the grant to
+/// add, with nothing of the request in it.
+const LOG_WRITE_DENIED: &str = "The caller is not authorized to write to the log group in \
+                                x-aws-log-group. Allow logs:PutLogEvents on the log group and \
+                                log stream in the caller's identity-based policies, and retry.";
+
+/// RULE: an export that names a destination log group performs CloudWatch Logs' own ingestion
+/// into it on the caller's behalf, so the caller's identity-based policies have to allow the
+/// log writes that ingestion asks for on the named group and stream; an export they do not is
+/// refused HTTP 400 `InvalidRequestException` with that class's fixed sentence, having
+/// ingested nothing and written nothing into the group.
+///
+/// The rows span what the rule generalises over: which actions a document grants, the resource
+/// a grant is scoped to (every resource, the group and the streams under it, exactly the stream
+/// the export names, another group), the creation a stream that does not exist yet needs, and
+/// an explicit deny of the put.
+#[tokio::test]
+async fn an_export_is_authorized_for_the_log_group_it_names() {
+    let (emulator, engine) = emulator_with_identity_and_logs();
+    given_user_key(&engine);
+    let group = "otlp-authorized";
+    let elsewhere = "otlp-another-group";
+    let ingest = json!(format!("{ACTION_PREFIX}:{EXPORT_ACTION}"));
+    let writes = json!(LOG_WRITE_ACTIONS.to_vec());
+    for held in [group, elsewhere] {
+        let made = emulator
+            .logs_call("CreateLogGroup", &json!({ "logGroupName": held }))
+            .await;
+        assert_eq!(
+            made.status, 200,
+            "the destination log group must be creatable, got {made:?}"
+        );
+    }
+
+    // (case, the stream this row's export names, the document in force, whether it is taken)
+    let rows: Vec<(&str, &str, Value, bool)> = vec![
+        (
+            "the ingest alone",
+            "spans-ingest-only",
+            policy(vec![allow_on(ingest.clone(), json!("*"))]),
+            false,
+        ),
+        (
+            "the log writes on every resource",
+            "spans-any-resource",
+            policy(vec![
+                allow_on(ingest.clone(), json!("*")),
+                allow_on(writes.clone(), json!("*")),
+            ]),
+            true,
+        ),
+        (
+            "the log writes on the group and the streams under it",
+            "spans-group-scoped",
+            policy(vec![
+                allow_on(ingest.clone(), json!("*")),
+                allow_on(
+                    writes.clone(),
+                    json!([
+                        logs::log_group_arn(DEFAULT_REGION, group, false),
+                        logs::log_group_arn(DEFAULT_REGION, group, true),
+                    ]),
+                ),
+            ]),
+            true,
+        ),
+        (
+            "the log writes on exactly the stream the export names",
+            "spans-exact-stream",
+            policy(vec![
+                allow_on(ingest.clone(), json!("*")),
+                allow_on(
+                    writes.clone(),
+                    json!(logs::log_stream_arn(
+                        DEFAULT_REGION,
+                        group,
+                        "spans-exact-stream"
+                    )),
+                ),
+            ]),
+            true,
+        ),
+        (
+            "the log writes on another group",
+            "spans-elsewhere",
+            policy(vec![
+                allow_on(ingest.clone(), json!("*")),
+                allow_on(
+                    writes.clone(),
+                    json!(logs::log_group_arn(DEFAULT_REGION, elsewhere, true)),
+                ),
+            ]),
+            false,
+        ),
+        (
+            "the put without the creation the stream it names needs",
+            "spans-no-creation",
+            policy(vec![
+                allow_on(ingest.clone(), json!("*")),
+                allow_on(json!(PUT_LOG_EVENTS), json!("*")),
+            ]),
+            false,
+        ),
+        (
+            "a deny of the put beside an allow of everything",
+            "spans-denied",
+            policy(vec![
+                allow_on(json!("*"), json!("*")),
+                deny_on(json!(PUT_LOG_EVENTS), json!("*")),
+            ]),
+            false,
+        ),
+    ];
+
+    for (index, (case, stream, document, taken)) in rows.into_iter().enumerate() {
+        given_user_policy(&engine, Some(&document));
+        let trace: [u8; 16] = [u8::try_from(index).expect("the index fits") + 0x70; 16];
+        let span_id: [u8; 8] = [u8::try_from(index).expect("the index fits") + 0xa0; 8];
+        let answered = emulator
+            .post_bytes(
+                USER_KEY_ID,
+                EXPORT_PATH,
+                PROTOBUF,
+                &[(LOG_GROUP_HEADER, group), (LOG_STREAM_HEADER, stream)],
+                export("checkout", vec![span(trace, span_id, Vec::new(), ENDED_NANOS)]),
+            )
+            .await;
+        let events = emulator
+            .logs_call("FilterLogEvents", &json!({ "logGroupName": group }))
+            .await;
+        let delivered: Vec<String> = array(&events.body, "events")
+            .iter()
+            .filter_map(|event| event.get("message").and_then(Value::as_str))
+            .filter(|message| message.contains(&hex::encode(trace)))
+            .map(str::to_string)
+            .collect();
+        let read = emulator
+            .batch_get(std::slice::from_ref(&xray_trace_id(trace)), None)
+            .await;
+        if taken {
+            assert_eq!(
+                answered.status, 200,
+                "case {case:?}: an export the policies allow must be taken, got {answered:?}"
+            );
+            assert_eq!(
+                delivered.len(),
+                1,
+                "case {case:?}: the span must be delivered into the named group, got \
+                 {delivered:?}"
+            );
+            assert_eq!(
+                array(&read.body, "Traces").len(),
+                1,
+                "case {case:?}: the span must be ingested as a trace, got {:?}",
+                read.body
+            );
+        } else {
+            assert_eq!(
+                (answered.status, answered.error_type.as_deref()),
+                (400, Some(INVALID_REQUEST)),
+                "case {case:?}: expected the log-group write refusal, got {answered:?}"
+            );
+            assert_eq!(
+                rejected(&answered),
+                LOG_WRITE_DENIED,
+                "case {case:?}: expected the fixed sentence of the class, got {answered:?}"
+            );
+            assert!(
+                delivered.is_empty(),
+                "case {case:?}: a refused export writes nothing into the group, got \
+                 {delivered:?}"
+            );
+            assert!(
+                array(&read.body, "Traces").is_empty(),
+                "case {case:?}: a refused export ingests nothing, got {:?}",
+                read.body
+            );
+        }
+    }
 }

@@ -16,8 +16,12 @@
 //!   not itself a state;
 //! * a branch whose generation has reached end of life is published `Retired`,
 //!   the state under which no environment can be launched — a state of its own,
-//!   not the same as `Deprecated`, which is the announced-retirement window a
-//!   branch passes through while an account can still launch it;
+//!   not the same as `Deprecated`;
+//! * `Deprecated` is the announced-retirement window between the two: a branch
+//!   whose release has reached ITS SUPPLIER's end of life while the platform
+//!   still offers a version of it is published in that state, keeps the version
+//!   an account launches it from, and ranks below its platform's supported
+//!   branches and above its retired ones;
 //! * because the life cycle runs in one direction and a platform issues its
 //!   ordinals oldest-lowest ("a larger `BranchOrder` value designates a newer
 //!   platform branch within the platform"), a branch earlier in the life cycle
@@ -65,7 +69,6 @@ const OLDEST_OFFERED_BRANCHES: &[(&str, &str)] = &[
     ),
     ("Java", "Corretto 8 running on 64bit Amazon Linux 2023"),
     ("Node.js", "Node.js 22 running on 64bit Amazon Linux 2023"),
-    ("PHP", "PHP 8.2 running on 64bit Amazon Linux 2023"),
     ("Python", "Python 3.11 running on 64bit Amazon Linux 2023"),
     ("Ruby", "Ruby 3.3 running on 64bit Amazon Linux 2023"),
     (
@@ -82,6 +85,13 @@ const RETIRED_BRANCHES: &[(&str, &str)] = &[
     ("Node.js", "Node.js 20 running on 64bit Amazon Linux 2023"),
     ("PHP", "PHP 8.1 running on 64bit Amazon Linux 2023"),
 ];
+
+/// The branches standing in the announced-retirement window: the release they
+/// run has reached its supplier's end of life, and the platform still offers a
+/// version of it. A platform that retires one release a year stands its two
+/// oldest releases one window apart, which is why the PHP release below the row
+/// here is among [`RETIRED_BRANCHES`].
+const DEPRECATED_BRANCHES: &[(&str, &str)] = &[("PHP", "PHP 8.2 running on 64bit Amazon Linux 2023")];
 
 /// How far through its life cycle a documented state leaves a branch: released
 /// for preview (0), supported (1), deprecated (2), retired (3) — the order
@@ -177,6 +187,65 @@ async fn the_oldest_release_a_platform_still_offers_is_published_supported() {
             "case {case:?}: expected a retired branch of the platform below ordinal {}, got \
              {reported_branches:?}",
             branch.branch_order
+        );
+    }
+}
+
+/// RULE: a branch whose release has reached its supplier's end of life while the
+/// platform still offers a version of it stands in the announced-retirement
+/// window: it is published `Deprecated`, it still publishes a platform version
+/// (so an account can still launch it), and within its platform it ranks below
+/// every supported branch and above every retired one.
+#[tokio::test]
+async fn a_branch_in_the_announced_retirement_window_is_published_deprecated() {
+    let emulator = Emulator::new();
+
+    for (platform_name, branch_name) in DEPRECATED_BRANCHES {
+        let case = format!("{platform_name}/{branch_name}");
+        let reported_branches = of_platform(&emulator, platform_name).await;
+        let branch = find(&reported_branches, branch_name).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the platform to publish this branch, got \
+                 {reported_branches:?}"
+            )
+        });
+        assert_eq!(
+            branch.lifecycle_state,
+            reported("deprecated"),
+            "case {case:?}: expected the deprecated state, got {:?}",
+            branch.lifecycle_state
+        );
+        for other in &reported_branches {
+            if other.lifecycle_state == reported("supported") {
+                assert!(
+                    other.branch_order > branch.branch_order,
+                    "case {case:?}: expected every supported branch of the platform above \
+                     ordinal {}, got {other:?}",
+                    branch.branch_order
+                );
+            }
+            if other.lifecycle_state == reported("retired") {
+                assert!(
+                    other.branch_order < branch.branch_order,
+                    "case {case:?}: expected every retired branch of the platform below \
+                     ordinal {}, got {other:?}",
+                    branch.branch_order
+                );
+            }
+        }
+
+        // Still launchable: the version catalog publishes a version of it, and
+        // that version reports the branch's own state.
+        let (names, states) = published_versions(&emulator, &case, Some(branch_name)).await;
+        assert!(
+            names.iter().all(|reported| reported == branch_name) && !names.is_empty(),
+            "case {case:?}: expected the version catalog to publish a version of this branch, \
+             got {names:?}"
+        );
+        assert!(
+            states.iter().all(|state| *state == reported("deprecated")) && !states.is_empty(),
+            "case {case:?}: expected every version to report the branch's own state, got \
+             {states:?}"
         );
     }
 }
@@ -347,9 +416,9 @@ async fn the_launchable_states_together_select_the_launchable_catalog() {
     }
 }
 
-/// The four documented states partition the catalog, so a state the catalog
-/// publishes no branch in — the announced-retirement window, which no branch of
-/// the published inventory stands in — answers an empty page: it is a state like
+/// The four documented states partition the catalog: each term selects exactly
+/// the branches recorded in its state, and every branch is selected once. A
+/// state the catalog publishes no branch in answers an empty page — a state like
 /// any other, not a gap in the value set.
 #[tokio::test]
 async fn every_documented_state_selects_exactly_its_own_branches() {

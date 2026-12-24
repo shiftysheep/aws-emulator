@@ -8,9 +8,10 @@
 //! publishes a FAMILY of names — one per branch it holds — and what each one stands for follows
 //! from one rule:
 //!
-//! * `<displayName>.<defaultDomain>` resolves to the addresses this emulator serves that app's
-//!   sites at ([`super::hosting_address::announced_hosting_addresses`], read off the app's own
-//!   record);
+//! * `<displayName>.<defaultDomain>` resolves to the addresses this emulator publishes for that
+//!   app's hosting ([`super::hosting_edge_address::hosting_edge_addresses`], read off the app's
+//!   own record — the addresses of its own hosting edge, which carry the class a hosting edge is
+//!   published at);
 //! * every other name under the app's domain, the domain itself included, resolves to nothing —
 //!   which is the name that does not exist a resolver answers `NXDOMAIN` for, carrying the `SOA`
 //!   of the app's own domain ([`app_domain_authority`]), so a client can tell a branch that is

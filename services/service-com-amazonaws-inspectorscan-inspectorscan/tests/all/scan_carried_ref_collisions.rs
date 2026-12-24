@@ -359,7 +359,7 @@ fn accepted_cases() -> Vec<Case> {
 
 /// Every `bom-ref` `value` carries, at any depth and under any member, with the
 /// path it sits at.
-fn bom_refs(value: &Value, path: &str, into: &mut Vec<(String, String)>) {
+pub(crate) fn bom_refs(value: &Value, path: &str, into: &mut Vec<(String, String)>) {
     match value {
         Value::Array(entries) => {
             for (index, entry) in entries.iter().enumerate() {

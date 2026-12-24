@@ -3,13 +3,13 @@
 //! End-to-end tests for how `GetFunctionScalingConfig` reports a
 //! `PutFunctionScalingConfig` request once it has been APPLIED.
 //!
-//! The rule under test: `RequestedFunctionScalingConfig` is the configuration that is
-//! still waiting to take effect, so the response carries it only while a request is
-//! outstanding. Once the request has become
-//! `AppliedFunctionScalingConfig` — "the scaling configuration that is currently applied
-//! to the function ... the actual scaling settings in effect" — there is no outstanding
-//! request left, the member is omitted entirely, and its ABSENCE is what tells a client
-//! reconciling the bounds that its request landed. A further call re-opens the window: the
+//! The rule under test: `RequestedFunctionScalingConfig` is "the scaling configuration that
+//! was requested for the function", so the response carries it at every instant — while the
+//! request is still waiting to take effect and once it HAS taken effect, when it is also
+//! `AppliedFunctionScalingConfig`, "the scaling configuration that is currently applied
+//! to the function ... the actual scaling settings in effect". The two AGREEING is what tells
+//! a client reconciling the bounds that its request landed. A further call re-opens the
+//! window: the
 //! new bounds are reported as requested again until the clock applies them, while the
 //! previous ones stay in effect.
 //!
@@ -102,11 +102,6 @@ impl Answer {
         self.json().pointer(pointer).cloned().unwrap_or(Value::Null)
     }
 
-    /// Whether the body carries a member at `pointer` at all.
-    fn has(&self, pointer: &str) -> bool {
-        self.json().pointer(pointer).is_some()
-    }
-
     /// The body text, for a failure message.
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).to_string()
@@ -166,6 +161,14 @@ fn reported(bounds: Bounds) -> Value {
         config["MaxExecutionEnvironments"] = json!(maximum);
     }
     config
+}
+
+/// The configuration the SERVICE manages a qualifier by until a call asks for one, which
+/// is what is in effect before the first request lands. The floor is written as the number
+/// itself rather than as a crate constant, so a changed floor fails here; it sits inside
+/// the modelled `0..15000` range of both `FunctionScalingConfig` members.
+fn service_managed() -> Value {
+    json!({ "MinExecutionEnvironments": 3 })
 }
 
 /// `PutFunctionScalingConfig`.
@@ -383,10 +386,10 @@ fn cases() -> Vec<Case> {
 }
 
 /// Every row: while the last request is outstanding the response carries it as the
-/// requested configuration; once the clock has applied it the member is gone and the
-/// response carries the ARN and the applied configuration alone.
+/// requested configuration beside the service-managed one still in effect; once the clock
+/// has applied it the response carries the ARN and that one configuration as both.
 #[tokio::test]
-async fn an_applied_request_is_no_longer_reported_as_requested() {
+async fn an_applied_request_is_the_requested_and_the_applied_configuration() {
     for case in cases() {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
@@ -419,8 +422,8 @@ async fn an_applied_request_is_no_longer_reported_as_requested() {
 
         make_scaling_applied(&engine);
 
-        // Applied: the request is gone from the response, and the bounds it asked for are
-        // the ones in effect.
+        // Applied: the bounds the request asked for are the ones in effect, and they are
+        // still the ones that were requested.
         let applied = get_scaling(&router, function, case.qualifier).await;
         assert_eq!(
             applied.status,
@@ -430,10 +433,11 @@ async fn an_applied_request_is_no_longer_reported_as_requested() {
             applied.status,
             applied.text()
         );
-        assert!(
-            !applied.has("/RequestedFunctionScalingConfig"),
-            "case {:?}: an applied request must leave no RequestedFunctionScalingConfig \
-             member at all, got {}",
+        assert_eq!(
+            applied.at("/RequestedFunctionScalingConfig"),
+            reported(last),
+            "case {:?}: an applied request is still the configuration that was requested, \
+             got {}",
             case.name,
             applied.text()
         );
@@ -449,8 +453,9 @@ async fn an_applied_request_is_no_longer_reported_as_requested() {
             json!({
                 "FunctionArn": expected_arn(function, case.qualifier),
                 "AppliedFunctionScalingConfig": reported(last),
+                "RequestedFunctionScalingConfig": reported(last),
             }),
-            "case {:?}: expected the ARN and the applied configuration alone, got {}",
+            "case {:?}: expected the ARN and that one configuration as both, got {}",
             case.name,
             applied.text()
         );
@@ -469,8 +474,8 @@ async fn an_applied_request_is_no_longer_reported_as_requested() {
 }
 
 /// A further request re-opens the window: it is reported as requested again until the
-/// clock applies it, the bounds in effect stay the previous ones until then, and the
-/// member disappears once more when it lands.
+/// clock applies it, the bounds in effect stay the previous ones until then, and the two
+/// agree once more when it lands.
 #[tokio::test]
 async fn a_further_request_is_reported_until_it_too_is_applied() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -492,17 +497,18 @@ async fn a_further_request_is_reported_until_it_too_is_applied() {
         );
         assert_eq!(
             pending.at("/AppliedFunctionScalingConfig"),
-            in_effect.map_or(Value::Null, reported),
+            in_effect.map_or_else(service_managed, reported),
             "request {bounds:?}: the bounds in effect must still be {in_effect:?}, got {}",
             pending.text()
         );
 
         make_scaling_applied(&engine);
         let settled = get_scaling(&router, function, LATEST_PUBLISHED).await;
-        assert!(
-            !settled.has("/RequestedFunctionScalingConfig"),
-            "request {bounds:?}: once applied no requested configuration must be reported, \
-             got {}",
+        assert_eq!(
+            settled.at("/RequestedFunctionScalingConfig"),
+            reported(*bounds),
+            "request {bounds:?}: once applied it is still the configuration that was \
+             requested, got {}",
             settled.text()
         );
         assert_eq!(

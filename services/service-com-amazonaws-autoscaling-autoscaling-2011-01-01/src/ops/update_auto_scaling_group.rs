@@ -680,6 +680,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(refusal);
             }
         }
+        // And the AMI the version it launches from names has to EXIST, exactly as it must when
+        // the group is created: an instance has nothing to run without that image, so an update
+        // pointing the group at an id the account can see no image under would leave it unable
+        // to launch anything
+        // ([`crate::state::group_configuration::unresolvable_launch_image_error`]). Asked of the
+        // configuration the update LEAVES the group with, for the reason the rule above is, and
+        // before anything is written, so a refused update leaves the group on the launch source
+        // it already had.
+        if input.launch_template.is_some() || input.mixed_instances_policy.is_some() {
+            if let Some(refusal) =
+                crate::state::group_configuration::unresolvable_launch_image_error(
+                    &*self.engine,
+                    &region,
+                    input.launch_template.as_ref().or(held_template.as_ref()),
+                    input
+                        .mixed_instances_policy
+                        .as_ref()
+                        .or(held_policy.as_ref()),
+                )
+            {
+                return Err(refusal);
+            }
+        }
         // And the AMI the version it launches from names has to be one that type can run,
         // exactly as it must when the group is created: an update pointing the group at a
         // pairing of another architecture would leave it unable to launch anything

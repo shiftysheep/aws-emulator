@@ -63,7 +63,7 @@ async fn get_core_network_attachment(emulator: &Emulator, id: &str) -> (u16, Val
 }
 
 /// `CreateSseConnectTransitGatewayAttachment`.
-async fn create_gateway_attachment(emulator: &Emulator, body: Value) -> (u16, Value) {
+pub(crate) async fn create_gateway_attachment(emulator: &Emulator, body: Value) -> (u16, Value) {
     emulator.post("/sse-connect-tgw-attachments", body).await
 }
 

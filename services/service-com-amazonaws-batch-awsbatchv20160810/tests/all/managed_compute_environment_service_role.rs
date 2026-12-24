@@ -44,6 +44,11 @@ fn service_linked_role_arn() -> String {
     )
 }
 
+/// The sentence AWS Batch refuses a create that leaves out the service role its type makes
+/// required with, written out here rather than read from the crate under test, so the test pins
+/// the STRING a client reads: the member AWS names in the refusal, then `is required.`
+const SERVICE_ROLE_REQUIRED: &str = "ServiceRole is required.";
+
 /// An IAM role ARN of the account, for the rows that name a role of their own.
 fn role_arn(path_and_name: &str) -> String {
     format!(
@@ -320,11 +325,19 @@ async fn an_environment_outside_the_substitution_must_name_its_own_role() {
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        assert!(
-            message.contains(state::SERVICE_ROLE_REQUIRED_FOR_UNMANAGED),
-            "case {case:?}: expected the refusal to state {:?}, got {message:?}",
-            state::SERVICE_ROLE_REQUIRED_FOR_UNMANAGED
+        // The whole message a client reads, envelope and sentence: Batch's frontend wraps this
+        // refusal, and the sentence inside it is AWS's, not one worded per request.
+        let request_id = state::enveloped_request_id(message).unwrap_or_default();
+        assert_eq!(
+            message,
+            format!(
+                "Error executing request, Exception : {SERVICE_ROLE_REQUIRED}, \
+                 RequestId: {request_id}"
+            ),
+            "case {case:?}: expected the refusal to state {SERVICE_ROLE_REQUIRED:?} inside Batch's \
+             envelope, got {message:?}"
         );
+
         // A refused create records nothing: the environment is not there to be read.
         let listed = batch
             .ok("/v1/describecomputeenvironments", json!({}))

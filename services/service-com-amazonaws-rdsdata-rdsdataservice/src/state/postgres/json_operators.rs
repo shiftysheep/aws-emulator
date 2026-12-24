@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
-use sqlparser::ast::{visit_expressions, BinaryOperator, Expr, Statement, Value};
+use sqlparser::ast::{BinaryOperator, Expr, Statement, Value};
 use sqlparser::tokenizer::TokenWithSpan;
 
 use super::{Catalog, PgType, SqlError, TypeClass};
@@ -312,7 +312,7 @@ pub(super) fn json_operands(
     let written_at = operator_positions(sql, tokens);
     let mut applied = HashMap::<String, usize>::new();
     let mut applications = Vec::new();
-    let _ = visit_expressions(statement, |expr| {
+    let _ = super::for_each_expression(statement, &mut |expr| {
         if let Expr::BinaryOp { left, op, right } = expr {
             if extraction(op).is_some() {
                 let operator = op.to_string();

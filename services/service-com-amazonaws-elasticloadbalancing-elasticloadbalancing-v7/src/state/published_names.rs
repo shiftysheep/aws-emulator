@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The DNS name a Classic load balancer PUBLISHES, the addresses it resolves to, and whether
-//! anything behind it is serving.
+//! The values a Classic load balancer PUBLISHES for a client to resolve, the addresses they
+//! resolve to, and whether anything behind it is serving.
 //!
 //! `CreateAccessPointOutput$DNSName` is "the DNS name of the load balancer" — the value a client
 //! is handed and then RESOLVES — and what it stands for is the load balancer's NODES: `Scheme` is
@@ -15,6 +15,17 @@
 //! inventory to put an interface in, is answered at the one address this emulator serves it at
 //! ([`super::LoadBalancerEndpoint::dialled_authority`]), which is where its traffic is taken
 //! here.
+//!
+//! A load balancer of this emulator publishes TWO values for one client to resolve, and BOTH
+//! stand for those same nodes ([`published_values`]): the NAME Elastic Load Balancing's own form
+//! gives it ([`super::LoadBalancer::published_host`]) and the VALUE the control plane really
+//! handed the client as `DNSName`, which is that name ahead of the port of the socket this
+//! emulator serves the load balancer at ([`super::LoadBalancer::dns_name`],
+//! [`super::load_balancer_endpoint`], which states why the port travels in it). The published
+//! value is the one a client — a Route 53 alias record set naming this load balancer among them —
+//! was HANDED, so it has to resolve to the load balancer it was handed for rather than to the
+//! interface a listener of this process bound; it is matched AS IT STANDS, nothing sitting under
+//! it.
 //!
 //! Beside the addresses, the register states whether the load balancer is SERVING: "either no
 //! Amazon EC2 instances are healthy or the load balancer itself is unhealthy" is what makes such
@@ -133,7 +144,7 @@ impl PublishedResourceNames for PublishedClassicLoadBalancerNames {
             .regions
             .values()
             .flat_map(|region| region.values())
-            .find(|record| normalized(&record.published_host) == asked)?;
+            .find(|record| publishes(record, &asked))?;
         // "Either no Amazon EC2 instances are healthy or the load balancer itself is unhealthy":
         // the load balancer is serving exactly while one of its registered instances is in
         // service, which is the verdict its own health checks have reached — a READING of what
@@ -147,18 +158,17 @@ impl PublishedResourceNames for PublishedClassicLoadBalancerNames {
 }
 
 impl PublishedClassicLoadBalancerNames {
-    /// The published name `asked` names and what it stands for, or `None` for a name no load
+    /// The published value `asked` names and what it stands for, or `None` for a value no load
     /// balancer of this service publishes — a name this service decides nothing about.
     fn asked(&self, asked: &str) -> Option<(String, Asked)> {
         let store = self.state.lock();
         for (region, records) in &store.regions {
             for record in records.values() {
-                let published = normalized(&record.published_host);
-                if published.is_empty() || published != asked {
+                if !publishes(record, asked) {
                     continue;
                 }
                 return Some((
-                    published,
+                    asked.to_string(),
                     Asked {
                         interfaces: record.network_interface_ids.clone(),
                         public_nodes: super::service_interfaces::carries_public_addresses(record),
@@ -228,20 +238,61 @@ fn normalized(name: &str) -> String {
     name.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// Every value ONE load balancer publishes for a client to resolve it by, in the form a value is
+/// compared in ([`normalized`]) and empty for a load balancer that publishes none.
+///
+/// A client of this emulator is handed TWO values for one load balancer and BOTH name it: the
+/// NAME Elastic Load Balancing's own form gives it ([`super::LoadBalancer::published_host`]), and
+/// the VALUE the control plane published as its `DNSName` ([`super::LoadBalancer::dns_name`]),
+/// which is that name ahead of the port of the socket this emulator serves it at. `DNSName` is
+/// "the DNS name of the load balancer" — the one value a Classic client is handed and then
+/// RESOLVES — so the value really handed out stands for this load balancer's nodes exactly as the
+/// name kept beside it does, and a client that resolves what it was given is answered the
+/// addresses of the load balancer it was given it for. A value carrying a port is one a client
+/// was handed whole, so it is matched as it stands and nothing sits under it.
+fn published_values(record: &super::LoadBalancer) -> Vec<String> {
+    let mut values: Vec<String> = Vec::new();
+    for value in [
+        normalized(&record.published_host),
+        normalized(&record.dns_name),
+    ] {
+        if !value.is_empty() && !values.contains(&value) {
+            values.push(value);
+        }
+    }
+    values
+}
+
+/// Whether `asked` is one of the values `record` publishes ([`published_values`]), which is what
+/// makes it a value this service answers for at all.
+fn publishes(record: &super::LoadBalancer, asked: &str) -> bool {
+    published_values(record)
+        .iter()
+        .any(|published| published == asked)
+}
+
 /// The AUTHORITY the zone a load balancer's name sits in states for a name it publishes nothing
 /// under: that zone's own `SOA`, which a negative answer carries so a resolver can cache the
 /// absence (RFC 2308 §3).
 ///
 /// The ZONE is the published name without its first label — that label names the load balancer
-/// itself, and the rest is the zone its name sits in. The `SOA` names where the authority really
+/// itself, and the rest is the zone its name sits in. A published value carries the port of the
+/// socket this emulator serves the load balancer at, which is no part of any zone, so the zone is
+/// read off the HOST of it; a published value whose host is an ADDRESS of this machine names no
+/// zone to take a label off at all, and the zone reserved for the interface the core binds its
+/// listeners on is the one the names under it sit in. The `SOA` names where the authority really
 /// is: this machine's own name, the zone being answered by the resolvers of this emulator, which
 /// run here — read through the tree's one reading of what the `SOA` of a zone Amazon Web Services
 /// operates carries.
 fn zone_authority(published: &str) -> ZoneAuthority {
-    let zone = published
-        .split_once('.')
-        .map_or(published, |(_label, zone)| zone)
-        .to_string();
+    let host = ::service_common::data_plane_addressing::host_only(published);
+    let zone = match host.parse::<IpAddr>().is_ok() {
+        true => ::service_common::data_plane_addressing::LOOPBACK_ZONE.to_string(),
+        false => host
+            .split_once('.')
+            .map_or(host, |(_label, zone)| zone)
+            .to_string(),
+    };
     ZoneAuthority {
         start_of_authority: format!(
             "{}. {}",

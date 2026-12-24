@@ -402,8 +402,20 @@ pub struct ActionRun {
     /// request is the id of the run answering it settles
     /// ([`super::driver`] publishes it, `PutApprovalResult` consumes it).
     pub token: Option<String>,
-    /// A human-readable summary of what the action did.
+    /// A human-readable summary of what the action's work DID, as the run that performed
+    /// it reported: the provider's summary of the revision a source action delivered, the
+    /// text a job worker reported for the job, the comment the reviewer answered an
+    /// approval with. `None` while nothing has been performed or reported.
     pub summary: Option<String>,
+    /// What the REQUEST this action is waiting at says of itself, for an action whose work
+    /// is a decision a human makes: an approval action's own `CustomData`, published when
+    /// the action starts so the reviewer can read what is being approved.
+    ///
+    /// It is the action's message rather than a report of work performed, so it is what
+    /// `ActionExecution$summary` falls back to ([`Self::to_state`]) and is not a summary of
+    /// any external run ([`super::action_executions::action_execution_output`]): nothing
+    /// has run while the request is still waiting to be answered.
+    pub request_summary: Option<String>,
     /// Who last moved the action (the approver, for an approval).
     pub last_updated_by: Option<String>,
     /// Why the action failed, when it did.
@@ -483,7 +495,10 @@ impl ActionRun {
             latest_execution: self.status.as_ref().map(|status| ActionExecution {
                 action_execution_id: Some(self.action_execution_id.clone()),
                 status: Some(status.clone()),
-                summary: self.summary.clone(),
+                // What the action reports about itself: what the run that performed its
+                // work said of it, and — while nothing has performed it — what the request
+                // it is waiting at says.
+                summary: self.summary.clone().or_else(|| self.request_summary.clone()),
                 last_status_change: Some(to_date_time(self.last_status_change)),
                 token: self.token.clone(),
                 last_updated_by: self.last_updated_by.clone(),
@@ -640,6 +655,7 @@ impl StageRun {
             action.claimed = None;
             action.error = None;
             action.summary = None;
+            action.request_summary = None;
             action.token = None;
             action.external_execution_id = None;
             action.external_run = None;
@@ -774,6 +790,7 @@ fn plan_action(action: &ActionDeclaration, now: SystemTime) -> ActionRun {
         claimed: None,
         token: None,
         summary: None,
+        request_summary: None,
         last_updated_by: None,
         error: None,
         last_status_change: now,

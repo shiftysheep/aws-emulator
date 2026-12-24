@@ -25,10 +25,10 @@
 //! object and whether a write of a key supersedes the stored version or replaces it, the
 //! AppConfig control plane owns the configuration profile and the deployment that puts one
 //! version in force, and what a running application receives is read where that application
-//! reads it — out of the AppConfig DATA plane, through a session it keeps polling.
-//! `appconfig_s3_sourced_configuration.rs` states the pinning half of the rule for a bucket
-//! that DOES keep its superseded versions, where a write of the key mints a version no
-//! deployment names.
+//! reads it — out of the AppConfig DATA plane, through a session it keeps polling. The pinning
+//! half of the rule, for a bucket that DOES keep its superseded versions — where a write of the
+//! key mints a version no deployment names — is read in the AppConfig crate's own
+//! `tests/all/s3_sourced_configuration.rs`.
 //!
 //! The rows differ along what the rule generalises over: whether the bucket keeps its
 //! superseded versions (the last row does, and is the control), the shape of the object key,

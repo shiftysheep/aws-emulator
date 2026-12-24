@@ -113,6 +113,12 @@ use super::types::*;
 // there rather than spelling the clause and the envelope a second time.
 use crate::service::validation;
 
+/// The crate's one home for the sentence this service refuses an identifier
+/// with when the store holds no entry under it, worded from the stored entry's
+/// own noun — here as this batch's per-entry message rather than as the modelled
+/// exception shape.
+use crate::state::{missing_resource_message, ResourceEntry};
+
 /// Every recommendation-resource ARN the entry list names more than once, in the
 /// order in which each one first repeats.
 ///
@@ -327,10 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 errors.push(entry_error(
                     &exclusion.arn,
                     "ResourceNotFoundException",
-                    format!(
-                        "no recommendation resource with the identifier {}",
-                        exclusion.arn
-                    ),
+                    missing_resource_message::<ResourceEntry>(&exclusion.arn),
                 ));
                 continue;
             };

@@ -354,10 +354,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rename refused for one leaves both keys exactly as they were. S3 answers a
         // precondition that does not hold `PreconditionFailed` (412) naming the header that
         // did not hold ([`crate::scaffolded::Scaffolded::precondition_failed`]).
-        if let Some(condition) = unmet_source_condition(&input, &source) {
+        let now = ::std::time::SystemTime::now();
+        if let Some(condition) = unmet_source_condition(&input, &source, now) {
             return Err(crate::scaffolded::Scaffolded::precondition_failed(condition));
         }
-        if let Some(condition) = unmet_destination_condition(&input, destination.as_ref()) {
+        if let Some(condition) = unmet_destination_condition(&input, destination.as_ref(), now) {
             return Err(crate::scaffolded::Scaffolded::precondition_failed(condition));
         }
 
@@ -462,10 +463,14 @@ fn source_key(source: &str, bucket: &str) -> Option<String> {
 /// object if the source exists and if its entity tag (ETag) matches the specified ETag"
 /// (`RenameObjectRequest$SourceIfMatch`) and the three beside it — so they are judged by the
 /// one rule every source precondition in this service is judged by
-/// ([`crate::state::unmet_copy_source_precondition`], which carries the RFC 7232 precedence
+/// ([`crate::state::unmet_copy_source_precondition`], which carries the precedence
 /// between the tag and the date members), and only the HEADER a refusal names is this
 /// operation's own ([`renamed_condition`]).
-fn unmet_source_condition(input: &RenameObjectInput, source: &crate::state::Object) -> Option<&'static str> {
+fn unmet_source_condition(
+    input: &RenameObjectInput,
+    source: &crate::state::Object,
+    now: ::std::time::SystemTime,
+) -> Option<&'static str> {
     let conditions = crate::state::CopySourceConditions {
         if_match: input.source_if_match.as_deref(),
         if_none_match: input.source_if_none_match.as_deref(),
@@ -478,7 +483,7 @@ fn unmet_source_condition(input: &RenameObjectInput, source: &crate::state::Obje
             .as_ref()
             .map(::aws_smithy_types::DateTime::secs),
     };
-    let unmet = crate::state::unmet_copy_source_precondition(&conditions, source)?;
+    let unmet = crate::state::unmet_copy_source_precondition(&conditions, source, now)?;
     Some(renamed_condition(unmet, SOURCE_CONDITION_HEADERS))
 }
 
@@ -503,6 +508,7 @@ fn unmet_source_condition(input: &RenameObjectInput, source: &crate::state::Obje
 fn unmet_destination_condition(
     input: &RenameObjectInput,
     held: Option<&crate::state::Object>,
+    now: ::std::time::SystemTime,
 ) -> Option<&'static str> {
     if let Some(unmet) = crate::state::unmet_write_precondition(
         held.map(|object| object.etag.as_str()),
@@ -536,7 +542,7 @@ fn unmet_destination_condition(
             .as_ref()
             .map(::aws_smithy_types::DateTime::secs),
     };
-    let unmet = crate::state::unmet_copy_source_precondition(&conditions, held)?;
+    let unmet = crate::state::unmet_copy_source_precondition(&conditions, held, now)?;
     Some(renamed_condition(unmet, DESTINATION_CONDITION_HEADERS))
 }
 

@@ -76,9 +76,9 @@ const SQS_TARGET_BATCH_CAP: i64 = 10;
 
 /// The batch size a read of a pipe over a stream reports where its source parameters name
 /// none, written out here rather than imported from the crate, so a row fails if the
-/// service's number changes: it is the number this service's own refusal names as the
-/// default a batch may not pass without a batching window.
-const DEFAULT_BATCH_SIZE: i64 = 100;
+/// service's number changes: it is RECORDED, the one number every source of this service is
+/// polled with where a configuration names none.
+const DEFAULT_BATCH_SIZE: i64 = 10;
 
 /// How far in the future the position of the row that must read nothing lies. Far enough
 /// that a record put while the row runs is well before it however slow or fast the host is.

@@ -1992,6 +1992,25 @@ fn is_statement_keyword(word: &str) -> bool {
         .any(|keyword| word.eq_ignore_ascii_case(keyword))
 }
 
+/// Whether `statement` is written as the verb that CARRIES the item it writes: an `INSERT`,
+/// whose `VALUE` IS the item, as against the verbs that address an item the store already
+/// holds (`UPDATE`, `DELETE`) or read one (`SELECT`).
+///
+/// The VERB is the word a statement opens with — the parser reads it the same way, without
+/// regard to case ([`StatementParser::peek_word`]) — so it is a fact about the request that is
+/// settled before the statement is parsed at all. That matters because a value a `?` marker
+/// stands for is held to this service's value rules ahead of the parse
+/// ([`parse_statement`]), and one refusal it can earn is worded differently for the statement
+/// that carries its item ([`crate::state::stated_for_a_single_statement`]).
+#[must_use]
+pub fn statement_carries_the_item_it_writes(statement: &str) -> bool {
+    statement
+        .trim_start()
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .next()
+        .is_some_and(|verb| verb.eq_ignore_ascii_case("insert"))
+}
+
 /// Parse one statement, resolving each `?` against `parameters` in order.
 ///
 /// A `Parameters` entry is a value the statement carries, so each is held to the same

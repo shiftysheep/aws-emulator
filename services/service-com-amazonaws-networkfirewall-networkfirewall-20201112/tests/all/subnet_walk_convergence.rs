@@ -434,3 +434,207 @@ async fn the_subnet_mapping_walk_settles_at_every_step() {
             });
     }
 }
+
+/// RULE: a firewall endpoint is instantiated IN its subnet as the attachment's provisioning
+/// completes — "the current status of the firewall endpoint instantiation in the subnet …
+/// when this value is `READY`, the endpoint is available to handle network traffic.
+/// Otherwise, this value reflects its state, for example `CREATING`"
+/// (`smithy_query(query="doc",shape="Attachment",member="Status")`). So a subnet whose
+/// attachment is still being provisioned carries no endpoint network interface of the
+/// firewall's and is still the caller's to delete; once the attachment reports `READY` the
+/// endpoint is in that subnet, in service, and holds it the way every service-placed interface
+/// holds the subnet it sits in — until the mapping or the firewall goes away.
+///
+/// The rows span what the rule generalises over: WHICH call placed the attachment (the create,
+/// an `AssociateSubnets`), how many mappings the firewall carries, and WHAT releases the
+/// subnet again (a `DisassociateSubnets` of that mapping, the firewall's own delete).
+#[tokio::test]
+async fn a_firewall_endpoint_occupies_its_subnet_only_once_its_attachment_is_in_service() {
+    /// What releases the subnet of a mapping the firewall has taken into service.
+    #[derive(Clone, Copy, Debug)]
+    enum Release {
+        /// `DisassociateSubnets` of that mapping, the firewall keeping another.
+        Disassociate,
+        /// The firewall's own delete, which takes every endpoint with it.
+        DeleteFirewall,
+    }
+    struct Case {
+        label: &'static str,
+        vpc_cidr: &'static str,
+        subnet_cidrs: &'static [&'static str],
+        /// Whether the subnet under test is one an `AssociateSubnets` added rather than the
+        /// one the create placed.
+        associated: bool,
+        release: Release,
+    }
+    let cases = [
+        Case {
+            label: "the only mapping, released by the firewall's delete",
+            vpc_cidr: "10.94.0.0/16",
+            subnet_cidrs: &["10.94.1.0/24"],
+            associated: false,
+            release: Release::DeleteFirewall,
+        },
+        Case {
+            label: "a mapping an association added, released by disassociating it",
+            vpc_cidr: "10.95.0.0/16",
+            subnet_cidrs: &["10.95.1.0/24", "10.95.2.0/24"],
+            associated: true,
+            release: Release::Disassociate,
+        },
+        Case {
+            label: "the mapping the create placed, released by disassociating it",
+            vpc_cidr: "10.96.0.0/16",
+            subnet_cidrs: &["10.96.1.0/24", "10.96.2.0/24"],
+            associated: false,
+            release: Release::Disassociate,
+        },
+    ];
+
+    for case in cases {
+        let label = case.label;
+        let harness = Harness::with_ec2();
+        let ec2 = harness.ec2();
+        let (vpc_id, subnet_ids) =
+            available_network(&ec2, label, case.vpc_cidr, case.subnet_cidrs).await;
+
+        let policy_arn = harness.shared_policy("mapped-subnet-policy").await;
+        let created = harness
+            .ok(
+                "CreateFirewall",
+                &json!({
+                    "FirewallName": "mapped-subnet-fw",
+                    "FirewallPolicyArn": policy_arn,
+                    "VpcId": vpc_id,
+                    "SubnetMappings": [{ "SubnetId": subnet_ids[0] }],
+                }),
+            )
+            .await;
+        let firewall_arn = string_at(&created, &["Firewall", "FirewallArn"]).to_string();
+        // The attachment the create placed is reported in the state its endpoint is still
+        // being instantiated in, so nothing of the firewall's is in the subnet yet.
+        assert_eq!(
+            attachment_statuses(&created),
+            vec!["CREATING".to_string()],
+            "case {label:?}: the create reports its attachment being provisioned, got {created:?}"
+        );
+        if subnet_ids.len() > 1 {
+            harness
+                .ok(
+                    "AssociateSubnets",
+                    &json!({
+                        "FirewallArn": firewall_arn,
+                        "SubnetMappings": [{ "SubnetId": subnet_ids[1] }],
+                    }),
+                )
+                .await;
+        }
+        let occupied = &subnet_ids[usize::from(case.associated)];
+        assert_eq!(
+            interfaces_in_subnet(&ec2, label, occupied).await,
+            Vec::<String>::new(),
+            "case {label:?}: a subnet whose attachment is still being provisioned carries no \
+             interface of the firewall's"
+        );
+
+        // Once the attachment is in service, its endpoint IS in the subnet: EC2 holds one
+        // interface there and the caller's delete of that subnet is refused.
+        let ready = ready_firewall(&harness, label, &firewall_arn).await;
+        assert_eq!(
+            interfaces_in_subnet(&ec2, label, occupied).await.len(),
+            1,
+            "case {label:?}: a READY attachment's endpoint must be in its subnet, firewall \
+             {ready:?}"
+        );
+        let refused = ec2
+            .delete_subnet()
+            .subnet_id(occupied)
+            .send()
+            .await
+            .err()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {label:?}: deleting {occupied}, which the firewall's endpoint sits \
+                     in, must be refused"
+                )
+            });
+        assert_eq!(
+            ::aws_sdk_ec2::error::ProvideErrorMetadata::code(&refused),
+            Some("DependencyViolation"),
+            "case {label:?}: expected DependencyViolation, got {refused:?}"
+        );
+
+        // And what the caller CAN take away releases it: the mapping, or the firewall.
+        match case.release {
+            Release::Disassociate => {
+                harness
+                    .ok(
+                        "DisassociateSubnets",
+                        &json!({
+                            "FirewallArn": firewall_arn,
+                            "SubnetIds": [occupied],
+                        }),
+                    )
+                    .await;
+            }
+            Release::DeleteFirewall => {
+                harness
+                    .ok("DeleteFirewall", &json!({ "FirewallArn": firewall_arn }))
+                    .await;
+            }
+        }
+        assert_eq!(
+            interfaces_in_subnet(&ec2, label, occupied).await,
+            Vec::<String>::new(),
+            "case {label:?}: the release must give the subnet's interface back"
+        );
+        ec2.delete_subnet()
+            .subnet_id(occupied)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "case {label:?}: nothing must hold {occupied} once the mapping is gone: \
+                     {error:?}"
+                )
+            });
+    }
+}
+
+/// The `Attachment.Status` of every attachment a response reports, in the order the response
+/// carries them.
+fn attachment_statuses(answered: &Value) -> Vec<String> {
+    answered["FirewallStatus"]["SyncStates"]
+        .as_object()
+        .unwrap_or_else(|| panic!("expected FirewallStatus.SyncStates in {answered:?}"))
+        .values()
+        .map(|sync_state| string_at(sync_state, &["Attachment", "Status"]).to_string())
+        .collect()
+}
+
+/// The network interfaces Amazon EC2 holds in `subnet_id`, which is where an endpoint it has
+/// instantiated for a firewall shows up.
+async fn interfaces_in_subnet(
+    ec2: &::aws_sdk_ec2::Client,
+    case: &str,
+    subnet_id: &str,
+) -> Vec<String> {
+    let by_subnet = ::aws_sdk_ec2::types::Filter::builder()
+        .name("subnet-id")
+        .values(subnet_id.to_string())
+        .build();
+    let described = ec2
+        .describe_network_interfaces()
+        .filters(by_subnet)
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: EC2 must report the interfaces of {subnet_id}: {error:?}")
+        });
+    described
+        .network_interfaces()
+        .iter()
+        .filter_map(::aws_sdk_ec2::types::NetworkInterface::network_interface_id)
+        .map(str::to_string)
+        .collect()
+}

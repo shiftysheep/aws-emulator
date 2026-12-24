@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDBClusterGroupAutomatedBackup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDBClusterGroupAutomatedBackup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation removes the `retained` automated backups a deleted DB cluster
+//! group left in this service's store, which is what `DescribeDBClusterGroupAutomatedBackups`
+//! stops reporting afterwards. It is the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDBClusterGroupAutomatedBackup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! broken".
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +140,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDBClusterGroupAutomatedBackup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDBClusterGroupAutomatedBackupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDBClusterGroupAutomatedBackup"))
+        // RDS is regional: only the backups of the Region the request was signed for are in
+        // scope.
+        let region = crate::state::request_region(ctx)
+            .map_err(DeleteDBClusterGroupAutomatedBackupError::validation)?;
+        // "The resource ID of the DB cluster group whose automated backups you want to delete.
+        // The resource ID identifies the backups even after the DB cluster group is deleted" —
+        // the one spelling this member takes, whose `clustergroup-` form is its own
+        // `@pattern`, already refused before this handler runs.
+        let requested = input.db_cluster_group_resource_id.as_str();
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a delete nothing performed.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        // The transitions the clock already made due — owed at this instant whether or not
+        // anybody called — so the backups this delete is judged against are the current ones: a
+        // group whose own delete has run its course is gone by now, which is what leaves its
+        // RETAINED backups as the only ones under this id.
+        store.settle_due_transitions(&region);
+
+        // "The automated backup of the DB cluster group isn't in a valid state": the backups of
+        // a group this store still holds go with that group — `DeleteDBClusterGroup` is what
+        // retires them — so this call refuses them and deletes nothing.
+        let active = store
+            .cluster_group_with_automated_backup_named(&region, requested)
+            .map(|group| group.identifier.clone());
+        if let Some(identifier) = active {
+            return Err(
+                DeleteDBClusterGroupAutomatedBackupErrorModeled::InvalidDBClusterGroupAutomatedBackupStateFault(
+                    InvalidDBClusterGroupAutomatedBackupStateFault {
+                        message: Some(
+                            crate::state::cluster_group_automated_backup_active_message(
+                                &identifier,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The retained backups are REMOVED and reported back as the call leaves them, so a
+        // client confirming the removal reads the status it put them in. A resource id that
+        // names no backups of this Region at all is the modelled not-found fault — "the
+        // specified automated backup of the DB cluster group wasn't found. Verify that the DB
+        // cluster group identifier or resource ID is correct" — which is also the answer for a
+        // second call naming backups the first one removed.
+        let Some(removed) = store.remove_retained_cluster_group_backup(&region, requested) else {
+            return Err(
+                DeleteDBClusterGroupAutomatedBackupErrorModeled::DBClusterGroupAutomatedBackupNotFoundFault(
+                    DBClusterGroupAutomatedBackupNotFoundFault {
+                        message: Some(
+                            crate::state::DB_CLUSTER_GROUP_AUTOMATED_BACKUP_NOT_FOUND_MESSAGE
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(DeleteDBClusterGroupAutomatedBackupOutput {
+            db_cluster_group_automated_backup: Some(removed.to_wire_deleting()),
+        })
     }
 }

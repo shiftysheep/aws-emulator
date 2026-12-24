@@ -640,14 +640,15 @@ async fn describing_the_catalog_twice_reports_the_same_updates() {
 /// estimated length of time the service update will take"
 /// (`ServiceUpdate$EstimatedUpdateTime`).
 ///
-/// A security update replaces the engine binary the nodes run and is estimated
-/// as one figure for the update; an engine major-version upgrade is applied node
-/// by node, so its estimate is stated per node. The two literals are the
-/// published ones, written out here rather than read from the crate: they are
-/// what a client reads off the catalog, so a case must fail when the constant
-/// behind one changes.
+/// Every published update is applied node by node — a security update replaces
+/// the engine binary a node runs and the next node follows, and an engine
+/// major-version upgrade carries the nodes over one at a time — so both kinds
+/// state their estimate PER NODE. The two literals are the published ones,
+/// written out here rather than read from the crate: they are what a client
+/// reads off the catalog, so a case must fail when the constant behind one
+/// changes.
 const ESTIMATES_PER_KIND: [(&str, &str); 2] = [
-    (state::SERVICE_UPDATE_TYPE, "15 minutes"),
+    (state::SERVICE_UPDATE_TYPE, "15 minutes per node"),
     (
         state::SERVICE_UPDATE_TYPE_ENGINE_MAJOR_VERSION,
         "30 minutes per node",

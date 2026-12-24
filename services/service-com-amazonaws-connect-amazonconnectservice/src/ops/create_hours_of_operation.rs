@@ -206,17 +206,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The store is bounded: an hours of operation is kept for the life of the
         // process, so a create that would grow this instance's map past the quota is
-        // refused.
+        // refused, in this service's one sentence for an exceeded limit.
         if instance.hours_of_operations.len() >= crate::state::HOURS_OF_OPERATIONS_PER_INSTANCE_QUOTA
         {
             return Err(CreateHoursOfOperationErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "The maximum number of hours of operation ({}) for this instance \
-                         has been reached; delete one before creating another",
-                        crate::state::HOURS_OF_OPERATIONS_PER_INSTANCE_QUOTA
-                    )),
-                },
+                crate::state::limit_exceeded(),
             )
             .into());
         }

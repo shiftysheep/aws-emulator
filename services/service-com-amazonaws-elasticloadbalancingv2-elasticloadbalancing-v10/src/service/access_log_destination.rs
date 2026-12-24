@@ -68,6 +68,53 @@ const LOG_DELIVERY_SERVICE_PRINCIPALS: [&str; 3] = [
     "elasticloadbalancing.amazonaws.com",
 ];
 
+/// The Elastic Load Balancing LOG-DELIVERY ACCOUNT published for a Region, paired with that
+/// Region: in a Region opened before the service principal was introduced, the documented
+/// access-logging bucket policy grants the delivery's write to THIS account rather than to a
+/// service principal, so a grant to its id — or to its root, which is the same principal —
+/// is a grant to the delivery. A Region AWS publishes no such account for is served by the
+/// service principals alone ([`LOG_DELIVERY_SERVICE_PRINCIPALS`]).
+///
+/// Source: the bucket-policy requirement in Elastic Load Balancing's own access-logging
+/// documentation (`enable-access-logging`), whose table pairs each of these Regions with the
+/// account below. No other account is the delivery: an account named by a bucket policy
+/// because it OWNS the bucket, or because it is some other account of the caller's, is a
+/// grant to somebody who is not the one writing the logs.
+const LOG_DELIVERY_ACCOUNTS: [(&str, &str); 26] = [
+    ("us-east-1", "127311923021"),
+    ("us-east-2", "033677994240"),
+    ("us-west-1", "027434742980"),
+    ("us-west-2", "797873946194"),
+    ("af-south-1", "098369216593"),
+    ("ap-east-1", "754344448648"),
+    ("ap-south-1", "718504428378"),
+    ("ap-northeast-1", "582318560864"),
+    ("ap-northeast-2", "600734575887"),
+    ("ap-northeast-3", "383597477331"),
+    ("ap-southeast-1", "114774131450"),
+    ("ap-southeast-2", "783225319266"),
+    ("ap-southeast-3", "589379963580"),
+    ("ca-central-1", "985666609251"),
+    ("eu-central-1", "054676820928"),
+    ("eu-west-1", "156460612806"),
+    ("eu-west-2", "652711504416"),
+    ("eu-west-3", "009996457667"),
+    ("eu-south-1", "635631232127"),
+    ("eu-north-1", "897822967062"),
+    ("me-south-1", "076674570225"),
+    ("sa-east-1", "507241528517"),
+    ("us-gov-east-1", "190560391635"),
+    ("us-gov-west-1", "048591011584"),
+    ("cn-north-1", "638102146993"),
+    ("cn-northwest-1", "037604701340"),
+];
+
+/// The vendor and resource an AWS account's ROOT is named by, which is the other spelling of
+/// the same principal a bucket policy may grant the delivery as: `arn:<partition>:iam::<account
+/// id>:root`.
+const ACCOUNT_ROOT_ARN_VENDOR: &str = "iam";
+const ACCOUNT_ROOT_ARN_RESOURCE: &str = "root";
+
 /// The error code Amazon S3 answers a policy read of a bucket carrying NO policy with, which
 /// its own documentation names. For this question it is an answer and not a failure: a bucket
 /// with no policy grants the delivery nothing.
@@ -351,7 +398,7 @@ impl PendingDestination {
             self.destination.bucket,
             super::access_logs::delivery_prefix(&self.destination)
         );
-        let principals = self.delivery_principals(policy);
+        let principals = self.delivery_principals();
         let context = super::access_logs::delivery_condition_context(
             &self.destination,
             &self.load_balancer_arn,
@@ -362,20 +409,27 @@ impl PendingDestination {
         resource_decision(policy, &request) == Decision::Allowed
     }
 
-    /// Every spelling of the log-delivery identity a bucket policy may grant that write to:
-    /// the service principals AWS publishes for it, and the AWS ACCOUNTS `policy` itself names
-    /// — because the older documented log-delivery policy grants the write to a per-Region
-    /// Elastic Load Balancing account, whose id AWS publishes per Region and which this
-    /// emulator does not model, so there is no id of its own to compare against. Only
-    /// account-level principals count for that second reading (a root ARN or a bare account
-    /// id, [`account_identities_named_by`]): a grant to one IAM user or role of an account is
-    /// not a grant to the delivery.
-    fn delivery_principals(&self, policy: &str) -> Vec<String> {
+    /// Every spelling of the log-delivery IDENTITY a bucket policy may grant that write to:
+    /// the service principals AWS publishes for it, and — where the destination's Region has
+    /// one — the Elastic Load Balancing log-delivery account published for that Region
+    /// ([`log_delivery_account`]), in both spellings of that principal, its bare id and its
+    /// root ARN in the load balancer's own partition.
+    ///
+    /// Nothing else is the delivery. A policy naming some OTHER account — the account that
+    /// owns the bucket, say — grants that account, not the identity that writes the logs; and
+    /// an identity INSIDE the delivery account, one of its users or roles, is not the account.
+    fn delivery_principals(&self) -> Vec<String> {
         let mut principals: Vec<String> = LOG_DELIVERY_SERVICE_PRINCIPALS
             .iter()
             .map(|principal| (*principal).to_string())
             .collect();
-        principals.extend(account_identities_named_by(policy));
+        if let Some(account) = log_delivery_account(&self.destination.region) {
+            principals.push(account.to_string());
+            principals.push(format!(
+                "arn:{}:{ACCOUNT_ROOT_ARN_VENDOR}::{account}:{ACCOUNT_ROOT_ARN_RESOURCE}",
+                self.partition
+            ));
+        }
         principals
     }
 
@@ -456,39 +510,16 @@ fn names_the_aws_managed_s3_key(identifier: &str) -> bool {
     named == AWS_MANAGED_S3_KEY_ALIAS
 }
 
-/// The AWS-ACCOUNT identities `policy` names as principals: an account by its id, and an
-/// account's root by its ARN. An identity INSIDE an account — an IAM user, a role, a session —
-/// is not one of them. Read with the tree's own reading of the forms a policy names a
-/// principal in ([`::service_common::iam_policy_principals`]), so nothing else counts as one.
-fn account_identities_named_by(policy: &str) -> Vec<String> {
-    let Ok(::serde_json::Value::Object(document)) = ::serde_json::from_str(policy) else {
-        return Vec::new();
-    };
-    let Some(::serde_json::Value::Array(statements)) = document.get("Statement") else {
-        return Vec::new();
-    };
-    statements
+/// The Elastic Load Balancing log-delivery account published for `region`, or `None` for a
+/// Region AWS publishes none for — one served by the log-delivery service principal instead.
+///
+/// Read off the one published pairing ([`LOG_DELIVERY_ACCOUNTS`]), so a Region the table does
+/// not carry adds no account principal rather than admitting any account a policy names.
+fn log_delivery_account(region: &str) -> Option<&'static str> {
+    LOG_DELIVERY_ACCOUNTS
         .iter()
-        .filter_map(|statement| statement.get("Principal"))
-        .filter_map(|principal| principal.get("AWS"))
-        .flat_map(|named| match named {
-            ::serde_json::Value::String(value) => vec![value.clone()],
-            ::serde_json::Value::Array(values) => values
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_string))
-                .collect(),
-            _ => Vec::new(),
-        })
-        .filter(|value| names_an_account(value))
-        .collect()
-}
-
-/// Whether `value` names a whole AWS account: its bare id, or its root's ARN — the two
-/// spellings of the same principal.
-fn names_an_account(value: &str) -> bool {
-    ::service_common::arn::is_account_id(value)
-        || ::service_common::arn::parse(value)
-            .is_some_and(|arn| arn.vendor == "iam" && arn.resource == "root")
+        .find(|(published, _)| *published == region)
+        .map(|(_, account)| *account)
 }
 
 /// Why a bucket Amazon S3 holds nothing under is refused, naming the bucket the attributes
@@ -586,38 +617,53 @@ mod tests {
         }
     }
 
-    /// RULE: the account identities a policy names are the ones a grant may be read for; a
-    /// service principal or a value in no principal form is not an account.
+    /// RULE: the log-delivery account a bucket policy may grant the write to is the one
+    /// published for the destination's own Region, and a Region AWS publishes none for has
+    /// none — so no account stands in for the delivery where the service principal is what
+    /// grants it.
     #[test]
-    fn only_the_account_identities_a_policy_names_are_read_off_it() {
-        let rows: [(&str, &str, Vec<&str>); 5] = [
-            (
-                "an account root",
-                r#"{"Statement":[{"Principal":{"AWS":"arn:aws:iam::123456789012:root"}}]}"#,
-                vec!["arn:aws:iam::123456789012:root"],
-            ),
-            (
-                "a list of an id and a non-principal",
-                r#"{"Statement":[{"Principal":{"AWS":["210987654321","nobody"]}}]}"#,
-                vec!["210987654321"],
-            ),
-            (
-                "a service principal alone",
-                r#"{"Statement":[{"Principal":{"Service":"x.amazonaws.com"}}]}"#,
-                vec![],
-            ),
-            (
-                "an identity inside an account, which is not the account",
-                r#"{"Statement":[{"Principal":{"AWS":"arn:aws:iam::123456789012:role/delivery"}}]}"#,
-                vec![],
-            ),
-            ("text that is no policy", "not-a-policy", vec![]),
+    fn only_the_account_published_for_a_region_is_its_log_delivery_account() {
+        // (case, the Region the destination is in, the account published for it). The rows
+        // span what the pairing generalises over: Regions of three partitions, a Region
+        // published with no account of its own, and text that is no Region at all.
+        let rows: [(&str, &str, Option<&str>); 6] = [
+            ("a commercial Region", "eu-west-1", Some("156460612806")),
+            ("another commercial Region", "ap-southeast-2", Some("783225319266")),
+            ("a GovCloud Region", "us-gov-west-1", Some("048591011584")),
+            ("a China Region", "cn-northwest-1", Some("037604701340")),
+            ("a Region served by the service principal alone", "eu-central-2", None),
+            ("text that names no Region", "nowhere", None),
         ];
-        for (case, policy, expected) in rows {
-            let read = account_identities_named_by(policy);
+        for (case, region, expected) in rows {
+            let found = log_delivery_account(region);
             assert_eq!(
-                read, expected,
-                "case {case:?}: expected {expected:?}, got {read:?}"
+                found, expected,
+                "case {case:?}: expected {expected:?} for {region:?}, got {found:?}"
+            );
+        }
+    }
+
+    /// RULE: every Region the pairing carries is paired with ONE twelve-digit account id, and
+    /// no Region is carried twice — the table is read by Region, so a duplicate or a malformed
+    /// id would silently decide a grant.
+    #[test]
+    fn every_published_log_delivery_account_is_one_account_of_one_region() {
+        let mut regions: Vec<&str> = LOG_DELIVERY_ACCOUNTS
+            .iter()
+            .map(|(region, _)| *region)
+            .collect();
+        regions.sort_unstable();
+        let published = regions.len();
+        regions.dedup();
+        assert_eq!(
+            regions.len(),
+            published,
+            "every Region must be published once, got {regions:?}"
+        );
+        for (region, account) in LOG_DELIVERY_ACCOUNTS {
+            assert!(
+                ::service_common::arn::is_account_id(account),
+                "case {region:?}: expected an account id, got {account:?}"
             );
         }
     }

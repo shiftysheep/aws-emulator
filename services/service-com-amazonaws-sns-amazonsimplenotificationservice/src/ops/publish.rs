@@ -2614,6 +2614,35 @@ pub(super) fn notification_document(
     )
 }
 
+/// The notification a delivery that could NOT be made leaves in its subscription's dead-letter
+/// queue: the same document, addressed to the reader it actually ends up with.
+///
+/// "RedrivePolicy – When specified, sends undeliverable messages to the specified Amazon SQS
+/// dead-letter queue" (`SetSubscriptionAttributesInput$AttributeName`): a parked copy is read
+/// off that QUEUE, by a consumer polling it — a client of this emulator that DIALS the
+/// addresses the document carries — and never by the endpoint the delivery was owed to, which
+/// is precisely the endpoint that did not take it. So the copy announces its URL members at the
+/// address that consumer reaches this process at, port included, rather than at the one an
+/// endpoint resolved inside this process would have been handed
+/// ([`state::notification_signature::Recipient`]).
+///
+/// `pub(super)` because every endpoint kind whose delivery can fail parks its copy through this
+/// one definition ([`function_delivery`], [`endpoint_delivery`]), so no two of them address the
+/// held document differently.
+pub(super) fn parked_notification(
+    published: &PublishedMessage,
+    body: &str,
+    subscription_arn: &str,
+    signer: &state::notification_signature::Signer,
+) -> String {
+    notification_envelope(
+        published,
+        body,
+        subscription_arn,
+        &signer.addressed_to(state::notification_signature::Recipient::ClientOfTheEmulator),
+    )
+}
+
 /// The member the JSON notification envelope carries the unsubscribe link under, as that
 /// envelope spells it — a function's event record spells the same link `UnsubscribeUrl`
 /// ([`function_delivery`]).

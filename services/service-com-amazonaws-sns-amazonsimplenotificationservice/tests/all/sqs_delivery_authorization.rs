@@ -230,9 +230,14 @@ async fn a_queue_receives_a_notification_only_where_its_policy_grants_the_send()
             0,
         ),
         (
-            "a statement that states no effect at all",
+            // A statement that only DENIES grants nothing, so the delivery is withheld. (A
+            // statement that states no effect at all is not a document Amazon SQS stores:
+            // what a `Policy` value has to BE is pinned by that service's own
+            // `queue_policy_document_form` suite.)
+            "a statement that only denies the send",
             |queue, _| {
                 Some(policy(json!({
+                    "Effect": "Deny",
                     "Principal": {"Service": "sns.amazonaws.com"},
                     "Action": "sqs:SendMessage",
                     "Resource": queue,
@@ -757,8 +762,25 @@ async fn the_shape_of_the_grant_decides_whether_the_notification_arrives() {
             0,
         ),
         (
-            "a well-formed JSON document that states no policy",
-            |_, _| Some(json!({"queue": "open"}).to_string()),
+            // The queue's URL is not the queue's ARN, so a grant naming it names no resource
+            // this delivery is about. (A value that is no policy document at all is not one
+            // Amazon SQS stores: that is pinned by its own `queue_policy_document_form`
+            // suite.)
+            "a grant whose resource is the queue's url rather than its ARN",
+            |queue, _| {
+                let url = format!(
+                    "https://sqs.{}.amazonaws.com/{}/{}",
+                    region_of(queue),
+                    account_of(queue),
+                    queue.rsplit(':').next().unwrap_or_default()
+                );
+                Some(policy(json!({
+                    "Effect": "Allow",
+                    "Principal": {"Service": "sns.amazonaws.com"},
+                    "Action": "sqs:SendMessage",
+                    "Resource": url,
+                })))
+            },
             0,
         ),
     ];

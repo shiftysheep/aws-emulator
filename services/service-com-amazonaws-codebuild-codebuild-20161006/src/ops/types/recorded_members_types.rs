@@ -118,7 +118,9 @@ pub struct ProjectEnvironment {
     pub docker_server: Option<DockerServer>,
     pub host_kernel: Option<String>,
     /// The member the snapshot does not declare: set once an environment has been
-    /// provisioned for the build, and absent on a configuration that was never run.
+    /// provisioned for the build, and absent on a configuration that was never run — and
+    /// carried forward with the rest of a build's environment when that build is RESTARTED,
+    /// which is what a retry's own recorded answer reports (`crate::ops::retry_build`).
     pub custom_entrypoint: Option<bool>,
 }
 

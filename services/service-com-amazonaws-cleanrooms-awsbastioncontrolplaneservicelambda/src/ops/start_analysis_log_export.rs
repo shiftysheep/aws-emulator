@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartAnalysisLogExport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartAnalysisLogExport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartAnalysisLogExport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts the export of one protected query's analysis logs: the export is RECORDED against
+//! the persisted membership, collaboration and protected query the request names, reported
+//! IN_PROGRESS as the operation documents, and the log object it copies is written into the
+//! caller's bucket a span later — see [`crate::state::analysis_log_exports`] for the stored
+//! record and the write the clock owes it.
 //!
 //! ## Shape of an operation
 //!
@@ -175,20 +172,219 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartAnalysisLogExport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartAnalysisLogExportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartAnalysisLogExport"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(StartAnalysisLogExportErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        // Both slices this call reads report what the clock ALREADY owes them: the query
+        // whose run fell due has run, and the export whose log object fell due has been
+        // written. Both are materialized BEFORE the store's guard is taken, because neither
+        // is work a guard may be held for.
+        st::settle_protected_queries(&self.engine, now).await;
+        st::settle_analysis_log_exports(&self.engine, now).await;
+
+        let caller = st::caller_account_id().to_string();
+        let membership_id = input.membership_identifier;
+        let analysis_id = input.analysis_id;
+
+        let mut store = state.lock();
+
+        let Some(membership) = store.memberships.get(&membership_id).cloned() else {
+            return Err(StartAnalysisLogExportErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(&membership_id, &caller),
+                    resource_id: membership_id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // The logs belong to a query that ran inside the collaboration the membership
+        // joined, so a membership left behind by a deleted collaboration has nothing to
+        // export.
+        let Some(record) = store
+            .collaborations
+            .get(&membership.collaboration_id)
+            .cloned()
+        else {
+            return Err(StartAnalysisLogExportErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: format!(
+                        "collaboration {} of membership {membership_id} not found",
+                        membership.collaboration_id
+                    ),
+                    resource_id: membership.collaboration_id,
+                    resource_type: st::RESOURCE_TYPE_COLLABORATION.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // "To use this operation, you must have the CAN_EXPORT_QUERY_ANALYSIS_LOG ability
+        // for your membership" — the ability the collaboration granted this account, from
+        // the model's `MemberAbility` catalog (CAN_QUERY | CAN_RECEIVE_RESULTS |
+        // CAN_RUN_JOB | CAN_EXPORT_QUERY_ANALYSIS_LOG). Decided before the query is
+        // resolved: an account without the ability is not authorized to export under this
+        // membership whichever query it names.
+        let can_export = record.grant_for(&caller).is_some_and(|grant| {
+            grant
+                .member_abilities
+                .iter()
+                .any(|ability| ability == st::ABILITY_CAN_EXPORT_QUERY_ANALYSIS_LOG)
+        });
+        if !can_export {
+            return Err(StartAnalysisLogExportErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    // Worded as every authorization failure of this service is worded
+                    // (`st::authorization_denied_message`): the principal, the action and
+                    // the resource. This operation binds the membership identifier as its
+                    // URI label, so the membership is the resource the decision was taken
+                    // on — the same refusal `StartProtectedQuery`, `StartProtectedJob` and
+                    // `CreateIntermediateTable` answer a membership that was not granted
+                    // the ability they need.
+                    message: Some(st::authorization_denied_message(Self::NAME, &membership.arn)),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // "A unique identifier for the membership to export the analysis logs for" is the
+        // path label, and the analysis is a protected query of THAT membership — the
+        // membership that ran it. One stored under another membership is not addressable
+        // here. (The operation also admits the query's PAYER; every membership of this
+        // emulator belongs to the one account it serves, so the payer clause cannot
+        // distinguish a caller the runner clause already covers.)
+        let Some(query) = store
+            .protected_query(&membership_id, &analysis_id)
+            .map(|record| record.query.clone())
+        else {
+            return Err(StartAnalysisLogExportErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::protected_query_not_found_message(&membership_id, &analysis_id),
+                    resource_id: analysis_id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // "The query must have reached a terminal state, and it must have reached the
+        // execution stage. A query that failed validation or that was canceled before it
+        // started produces no Spark logs."
+        if !st::protected_query_produced_analysis_logs(&query.status) {
+            return Err(StartAnalysisLogExportErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(st::analysis_logs_not_exportable_message(
+                        &analysis_id,
+                        &query.status,
+                    )),
+                    reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
+
+        // "Log export isn't supported for queries that use differential privacy" — which is
+        // the queries whose analysis rules put sensitivity parameters in force, as the stored
+        // query reports them (`ProtectedQuery$differentialPrivacy`).
+        if query
+            .differential_privacy
+            .as_ref()
+            .is_some_and(|parameters| !parameters.sensitivity_parameters.is_empty())
+        {
+            return Err(StartAnalysisLogExportErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(format!(
+                        "You can't export the analysis logs for protected query {analysis_id} \
+                         because it uses differential privacy."
+                    )),
+                    reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
+
+        // "Only one export can be in progress at a time for a given query and destination. To
+        // export the same query twice at once, use a different key prefix for the second
+        // export" (`AnalysisLogExportS3OutputConfiguration$keyPrefix`).
+        let target = input.result_configuration.output_configuration.s3.clone();
+        if let Some(running) = store.analysis_log_export_in_progress_to(
+            &analysis_id,
+            &target.bucket,
+            target.key_prefix.as_deref(),
+        ) {
+            let message = st::analysis_log_export_destination_busy_message(
+                &analysis_id,
+                &running.analysis_log_export_id,
+            );
+            return Err(StartAnalysisLogExportErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message.clone()),
+                    reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: RESULT_CONFIGURATION_MEMBER.to_string(),
+                        message,
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        // Last, AFTER the resource and request checks, so an unknown membership still
+        // answers 404 and a bad request still answers 400 at the cap.
+        if store.analysis_log_exports.len() >= st::MAX_ANALYSIS_LOG_EXPORTS {
+            return Err(
+                StartAnalysisLogExportErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "the number of analysis log exports would exceed the limit of {}",
+                            st::MAX_ANALYSIS_LOG_EXPORTS
+                        ),
+                        quota_name: st::ANALYSIS_LOG_EXPORT_QUOTA_NAME.to_string(),
+                        quota_value: st::MAX_ANALYSIS_LOG_EXPORTS as f64,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let id = store.start_analysis_log_export(
+            &membership_id,
+            &analysis_id,
+            &input.analysis_type,
+            input.result_configuration,
+            now,
+        );
+
+        // Answer out of the STORED record, so this response cannot differ from what
+        // GetAnalysisLogExport reports for the same export.
+        let Some(record) = store.analysis_log_export(&membership_id, &id) else {
+            return Err(StartAnalysisLogExportErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!("analysis log export {id} was not persisted")),
+                },
+            )
+            .into());
+        };
+        Ok(StartAnalysisLogExportOutput {
+            analysis_log_export: record.export.clone(),
+        })
     }
 }
+
+/// The member whose value names where the exported logs go, as the refusal about it names it.
+const RESULT_CONFIGURATION_MEMBER: &str = "resultConfiguration";

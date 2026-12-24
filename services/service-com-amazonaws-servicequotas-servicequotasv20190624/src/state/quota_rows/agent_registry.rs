@@ -68,6 +68,23 @@ fn agent_registry_carve_out_sentence(api_name: &str, carved_out: &str) -> String
     )
 }
 
+/// The sentence the registry publishes for the row that throttles the KEYWORD searches of
+/// its MCP invocation: the operation whose requests are counted, the account-and-Region
+/// plane of the class, and which of that operation's requests are counted against the
+/// quota — the ones that run a keyword search with the registry's own search tool.
+///
+/// SOURCE: the recorded default-quota listing of `agent-registry`, which states exactly this
+/// sentence under `L-7AB80D39`, naming the tool the carve-out sentences of this catalog name
+/// ([`agent_registry_carve_out_sentence`]). It words the counted requests as the operation's
+/// own rather than as its `API` requests, which is why it is not the class's sentence
+/// ([`agent_registry_rate_sentence`]) with a clause after it.
+fn agent_registry_keyword_search_sentence(api_name: &str, search_tool: &str) -> String {
+    format!(
+        "The maximum number of {api_name} requests per second per account per Region that \
+         run a KEYWORD search with the {search_tool} tool"
+    )
+}
+
 /// The requests per second each of the three rows below is published at.
 ///
 /// SOURCE: the recorded default-quota listing of `agent-registry`. It is cited PER ROW,
@@ -202,12 +219,16 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
         .fixed(),
         // The KEYWORD-SEARCH share of the registry's MCP invocation rate: the quota the two
         // carve-out sentences of this catalog name as the one those searches are counted
-        // against, published under the code the recorded listing states its name, its unit
-        // and its rate under. Its own published sentence is not among that listing's data,
-        // so the row carries the sentence of its own CLASS around the quota's own subject —
-        // a choice of this catalog rather than a published fact, replaced the moment the
-        // row's own sentence can be sourced.
-        agent_registry_request_rate("InvokeRegistryMcp KEYWORD search", 50.0).code("L-7AB80D39"),
+        // against, published under the code the recorded listing states its name, its unit,
+        // its rate and its own sentence under — the sentence that names the search tool the
+        // counted requests are made with ([`agent_registry_keyword_search_sentence`]) rather
+        // than reading the class's wording off the row's own name.
+        agent_registry_request_rate("InvokeRegistryMcp KEYWORD search", 50.0)
+            .code("L-7AB80D39")
+            .describe(&agent_registry_keyword_search_sentence(
+                "InvokeRegistryMcp",
+                "search_discoverable_registry_records_paginated",
+            )),
         agent_registry_request_rate("InvokeRegistryMcp", AGENT_REGISTRY_REQUEST_RATE)
             .code("L-7F384C37")
             // The KEYWORD searches made through the registry's own search tool are counted
@@ -240,16 +261,22 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
         agent_registry_request_rate("CreateRegistryRecord", 5.0)
             .code("L-85B05706")
             .fixed(),
-        // The registry-record QUARANTINE, published under the code the recorded listing
-        // states the operation and the adjustability of. That listing states no figure this
-        // catalog can cite for the row, so it carries the rate of its own CLASS
-        // ([`AGENT_REGISTRY_REQUEST_RATE`], the figure every sourced row of the class but
-        // the registry's own operations publishes) rather than a number chosen here, and it
-        // is replaced the moment this code's own figure can be sourced.
-        agent_registry_request_rate("QuarantineRegisteredWorkload", AGENT_REGISTRY_REQUEST_RATE)
-            .code("L-C39ACAB3"),
-        // The two rows below are published at the class's rate and, like the rows above
-        // them, as NOT adjustable.
+        // The RECORD update, published under the code the recorded listing states the
+        // operation, the rate and the adjustability of — a rate of its own, the figure this
+        // registry publishes for the operations of the registry itself.
+        agent_registry_request_rate("UpdateRegistryRecord", 5.0)
+            .code("L-98282C16")
+            .fixed(),
+        // The registry-record UNQUARANTINE, published under the code the recorded listing
+        // states the operation, the unit, the window, the call count, the rate and the
+        // adjustability of — one of the few rate rows this registry publishes as ADJUSTABLE,
+        // at the rate the workload rows of this catalog carry.
+        agent_registry_request_rate("UnquarantineRegisteredWorkload", 1.0).code("L-BDB6B2DC"),
+        // The registry-record QUARANTINE, published under the code that listing states the
+        // operation, the rate and the adjustability of.
+        agent_registry_request_rate("QuarantineRegisteredWorkload", 1.0).code("L-C39ACAB3"),
+        // The two rows below are published at the class's rate and, like the registry's
+        // record and tag operations above, as NOT adjustable.
         agent_registry_request_rate("UpdateRegistryRecordStatus", AGENT_REGISTRY_REQUEST_RATE)
             .code("L-ECDA7BFC")
             .fixed(),

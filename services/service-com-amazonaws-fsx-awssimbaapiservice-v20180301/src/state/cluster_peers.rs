@@ -241,11 +241,11 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClusterPeerLimitReached;
 
-/// The `ClusterPeerNotFound$Message` for a cluster-peer id this store holds nothing for,
-/// from the shared wording in [`super::ontap_not_found_message`] under this resource's own
-/// name.
-pub fn cluster_peer_not_found_message(cluster_peer_id: &str) -> String {
-    super::ontap_not_found_message(CLUSTER_PEER, cluster_peer_id)
+/// The `ClusterPeerNotFound$Message` for a cluster-peer id this store holds nothing for, as
+/// asked about by the operation named in `action`, from the shared wording in
+/// [`super::ontap_not_found_message`] under this resource's own name.
+pub fn cluster_peer_not_found_message(action: super::OntapLookup) -> String {
+    super::ontap_not_found_message(CLUSTER_PEER, action)
 }
 
 /// The `BadRequest$Message` for an update of a cluster peer the service is deleting, from
@@ -254,8 +254,9 @@ pub fn cluster_peer_is_deleting_message(cluster_peer_id: &str) -> String {
     super::ontap_is_deleting_message(CLUSTER_PEER, cluster_peer_id)
 }
 
-/// This resource's name as AWS writes it in prose, which its messages are built from.
-const CLUSTER_PEER: &str = "Cluster peer";
+/// This resource's name as AWS writes it inside a sentence, which its messages are built
+/// from.
+const CLUSTER_PEER: &str = "cluster peer";
 
 /// The `BadRequest$Message` for a create that would hold more cluster peers than
 /// [`MAX_CLUSTER_PEERS_PER_FILE_SYSTEM`], worded once beside the bound itself.

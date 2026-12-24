@@ -170,10 +170,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The same authorization check the ARN-addressed operations run, for the parent
-        // this create would attach to: decided from the request alone, so it runs before
-        // the ARN is looked up and before the request's idempotency token is honoured.
-        crate::state::read_resource_arn(Self::NAME, &input.cluster_arn).map_err(|refused| {
+        // The same ARN gate this service's other ARN-taking operations run, for the parent
+        // this create would attach to: the value's FORM, the KIND of resource it names — a
+        // control panel lives in a cluster, so an ARN naming anything else is malformed
+        // input — then whose account it names. All three are decided from the request
+        // alone, so they run before the ARN is looked up and before the request's
+        // idempotency token is honoured.
+        crate::state::read_resource_arn_naming(
+            Self::NAME,
+            &input.cluster_arn,
+            &[crate::state::ResourceKind::Cluster],
+        )
+        .map_err(|refused| {
             refused.lifted(
                 CreateControlPanelErrorModeled::ValidationException,
                 CreateControlPanelErrorModeled::AccessDeniedException,

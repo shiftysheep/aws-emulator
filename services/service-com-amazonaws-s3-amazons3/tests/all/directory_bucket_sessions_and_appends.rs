@@ -287,11 +287,16 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
             "InvalidRequest",
         ),
         (
+            // A `Location` with no `Bucket` beside it states HALF the placement a directory
+            // bucket is created by: the two containers are declared together, so a document
+            // naming one without the other is no configuration the published schema declares
+            // and S3 answers that the document did not validate (recorded behaviour; the suite
+            // [`super::refused_writes_and_listings`] holds the table of that rule).
             "a zone named for a bucket that is not a directory bucket",
             "general-purpose-with-a-zone",
             directory_configuration(Some("AvailabilityZone"), Some("use1-az4"), None, None),
             400,
-            "InvalidRequest",
+            "MalformedXML",
         ),
         (
             "a redundancy that names the other kind of zone",

@@ -175,11 +175,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.route_throttles.clear_api(&input.api_id);
         // The api's SOCKETS go too: dropping the core's listener handle closes the port and
         // severs every connection that was open on it, which is what makes a deleted api stop
-        // answering on the address it announced — a WEBSOCKET api's data plane, and the socket
-        // an HTTP api's OWN endpoint was served on, which its exported definitions advertised.
+        // answering on the address it announced — a WEBSOCKET api's data plane, whose protocol
+        // has no answer for a client but the connection it cannot complete.
+        //
+        // The socket an HTTP api's OWN endpoint was served on is RETIRED rather than closed: an
+        // `Api$ApiEndpoint` is a URI a caller stores and keeps dialling, and the `execute-api`
+        // endpoint space answers an address whose api this account no longer holds itself — the
+        // `404` `{"message":"Not Found"}` it answers every other addressing of a deleted api's
+        // endpoint with ([`crate::service::invoke`]). So that address keeps answering, with no
+        // api resolving at it
+        // ([`crate::state::invoke_plane_transport::InvokePlaneTransport::retire_own_endpoint`]).
         // The account's shared data-plane socket is nobody's one api and stays open.
         store.websocket_transport.forget_api(&input.api_id);
-        store.invoke_plane_transport.forget_own_endpoint(&input.api_id);
+        store
+            .invoke_plane_transport
+            .retire_own_endpoint(&input.api_id);
 
         Ok(DeleteApiOutput)
     }

@@ -381,7 +381,8 @@ async fn a_snapshot_nothing_stored_is_stated_over_its_application() {
     // no application in this account.
     for (case, name) in absent_snapshots {
         let (status, refused) = described_snapshot(&router, "no-such-app", name).await;
-        let expected = format!("Application no-such-app does not exist under accountId {ACCOUNT}");
+        let expected =
+            format!("Application 'no-such-app' does not exist under account '{ACCOUNT}'.");
         let actual = error_message(&refused);
         assert_eq!(
             (status, error_code(&refused).as_str(), actual.as_str()),

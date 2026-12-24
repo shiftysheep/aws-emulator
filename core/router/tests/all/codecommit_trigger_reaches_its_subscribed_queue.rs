@@ -11,8 +11,9 @@
 //! branches"), and whose `events` name that class or `all` — and each trigger that runs
 //! sends ONE record to the destination it names, labelled `ReferenceChanges` and naming
 //! the repository's ARN, the trigger, the stored `configurationId` and the fully qualified
-//! reference with the commit it now points at; a write no stored trigger is in scope for
-//! sends nothing.** The record `TestRepositoryTriggers` sends is labelled
+//! reference with the commit it points at — the commit a REMOVED reference held, which is
+//! what tells its consumer what the removal took away; a write no stored trigger is in
+//! scope for sends nothing.** The record `TestRepositoryTriggers` sends is labelled
 //! `TriggerEventTest` instead, so a consumer tells a probe apart from a reference that
 //! really moved. Delivery past the topic follows each subscribed queue's OWN policy: a
 //! queue whose policy does not allow the publishing topic receives nothing while it stays
@@ -54,10 +55,6 @@ const CODECOMMIT_SIGNING_NAME: &str = "codecommit";
 const EVENT_SOURCE: &str = "aws:codecommit";
 const REFERENCE_CHANGES: &str = "ReferenceChanges";
 const TRIGGER_EVENT_TEST: &str = "TriggerEventTest";
-
-/// git's null object name: the value a reference update carries for a reference that
-/// points at nothing, which is what the record of a REMOVED reference names.
-const NULL_COMMIT: &str = "0000000000000000000000000000000000000000";
 
 /// The service principal SNS delivers to a subscribed queue as, which is what that
 /// queue's own policy has to allow.
@@ -673,8 +670,11 @@ async fn a_reference_write_runs_the_triggers_in_scope_and_no_others() {
                     "case {case:?}: the removal must report the reference it removed, got \
                      {removed}"
                 );
-                // A removed reference points at nothing, which is what its record names.
-                NULL_COMMIT.to_string()
+                // A removed reference's record names the commit that reference HELD,
+                // marked as the reference that went out of existence.
+                parent
+                    .clone()
+                    .unwrap_or_else(|| panic!("case {case:?}: {branch} holds no tip"))
             }
         };
         match write {

@@ -1052,9 +1052,9 @@ async fn a_global_cluster_identifier_outside_the_published_rule_is_refused() {
 
 /// A global database created AROUND an existing DB cluster adopts that cluster as its
 /// primary, and its writer endpoint is the ADDRESS this emulator answers that primary's writer
-/// plane at — the very address the cluster publishes for its own writer endpoint —, read back
-/// unchanged by `DescribeGlobalClusters` (`global_cluster_writer_endpoint.rs` holds the whole
-/// derivation).
+/// plane at — the host the cluster publishes for its own writer endpoint, the shape carrying no
+/// port of its own —, read back unchanged by `DescribeGlobalClusters`
+/// (`global_cluster_writer_endpoint.rs` holds the whole derivation).
 ///
 /// This is the create path the identifier rule above does not reach: it names a source DB
 /// cluster rather than an engine, so the global database it mints holds a member.
@@ -1100,9 +1100,10 @@ async fn a_global_database_created_around_a_cluster_reports_its_writer_endpoint(
         "the cluster it was created around is its primary, got {created}"
     );
     let endpoint = text(&created, "Endpoint");
+    let primary = text(&source, "Endpoint");
+    let primary_host = service_common::data_plane_addressing::host_only(&primary);
     assert_eq!(
-        endpoint,
-        text(&source, "Endpoint"),
+        endpoint, primary_host,
         "the global writer endpoint must be the address its primary cluster publishes for its \
          own writer endpoint, got {endpoint:?} in {created}"
     );

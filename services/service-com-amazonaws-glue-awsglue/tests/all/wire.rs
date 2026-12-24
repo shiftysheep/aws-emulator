@@ -246,13 +246,15 @@ pub fn qualified_asset_type_id(name: &str) -> String {
     format!("glue_{ACCOUNT_ID}::{name}")
 }
 
-/// The `Message` this surface answers a miss it restates nothing about the request in with:
-/// its refusal document ([`constraint_message`] is the other member a refusal may carry a
-/// wording in) carrying no sentence at all.
+/// Whether a refusal body states NOTHING about the request: it carries no `Message` member at
+/// all, so the error class is the whole refusal ([`constraint_message`] and [`error_message`]
+/// read the two members a wording can arrive in).
 ///
-/// One copy, shared: the attachment delete answers a name the asset holds nothing under with
-/// it, and a suite that drives that refusal reads the same expectation.
-pub const EMPTY_REFUSAL_DOCUMENT: &str = "{}";
+/// One copy, shared: the attachment delete answers a name the asset holds nothing under that
+/// way, and a suite that drives that refusal asserts the same thing.
+pub fn states_no_message(body: &Value) -> bool {
+    body.get("Message").is_none() && body.get("message").is_none()
+}
 
 /// The `Message` the metadata-form surface refuses a write whose form type this account has
 /// not registered with: the type it could not resolve, addressed as a form type OF this

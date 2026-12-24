@@ -800,6 +800,77 @@ fn value_form_fault(spec: &AttributeSpec, value: &str) -> AttributeFault {
     }
 }
 
+/// The page size a request SUPPLIED for a listing, or `None` when it named none.
+///
+/// A page-size member of this service is boxed — it carries a value only when the caller
+/// set one — so a request asking for ZERO results names no page size at all: it is the
+/// request that sets none, which every listing answers with its own default page
+/// ("If you do not set MaxResults, the response includes a maximum of 1,000 results"). A
+/// value the member's published range excludes otherwise is a page size the caller DID ask
+/// for, and is refused ([`max_results_refusal`]) rather than replaced.
+pub fn supplied_page_size(given: Option<i32>) -> Option<i32> {
+    given.filter(|requested| *requested != 0)
+}
+
+/// How a refusal states that a tag key the request named reaches the reserved
+/// [`RESERVED_TAG_KEY_PREFIX`] namespace without being WRITTEN in it: the reservation is on
+/// one spelling of the prefix, so a key that matches it only once case is ignored is a
+/// system tag key of the wrong form rather than a namespace a caller may not write.
+///
+/// RECORDED: Amazon SQS frames this as a key-FORM fault and names the offending key, which
+/// is the only thing that says WHICH of a request's tags was refused. The key is taken from
+/// the request and bounded by [`MAX_TAG_KEY_LENGTH`], which [`tag_key_refusal`] judges
+/// first, and the prefix is the reserved one spelled as the reservation spells it.
+pub fn malformed_system_tag_key_message(key: &str) -> String {
+    format!(
+        "Invalid System Tag: {key} must be prefixed with {RESERVED_TAG_KEY_PREFIX:?} in \
+         lowercase."
+    )
+}
+
+/// The reason a refusal of a `ReceiptHandle` gives when the handle names no message whose
+/// visibility there is to change: the message a visibility change acts on is gone, or is not
+/// one this queue can hand a new lease on.
+///
+/// RECORDED: the sentence is Amazon SQS's for this fault wherever it is reported — inside
+/// the parameter template a single call is refused with
+/// ([`no_message_for_receipt_handle_message`]) and, as the rule alone
+/// ([`batch_entry_reason`]), on the entry of a batch that failed on it.
+pub const NO_MESSAGE_FOR_VISIBILITY_CHANGE_REASON: &str =
+    "Message does not exist or is not available for visibility timeout change.";
+
+/// The `Code` and `Message` a `ChangeMessageVisibilityBatch` entry fails with when its
+/// receipt handle names no message this queue can change the visibility of.
+///
+/// A per-entry failure reports the fault of the ACTION on that entry, so a handle THIS
+/// QUEUE issued, under which it no longer holds a message — deleted, purged or expired —
+/// fails on the MESSAGE's availability ([`NO_MESSAGE_FOR_VISIBILITY_CHANGE_REASON`]): there
+/// was a message, and a visibility change is not something the queue can do to it any more.
+///
+/// A value that names no message of any queue is reported as the handle it is not, exactly
+/// as every operation taking a handle reports it: one no receive of this service minted is
+/// refused for its form ([`receipt_handle_is_invalid`]), and one naming another queue, or an
+/// incarnation that is gone, for the queue it names
+/// ([`unresolvable_receipt_handle_batch_failure`]).
+pub fn no_changeable_message_batch_failure(
+    origin: ReceiptHandleOrigin<'_>,
+    parts: &::http::request::Parts,
+) -> (&'static str, Option<String>) {
+    match origin {
+        // `Unrecognised` is the queue addressed or nobody at all, so a handle naming an
+        // incarnation at all here names THIS queue's — a message it issued the handle for.
+        ReceiptHandleOrigin::Unrecognised(receipt_handle)
+            if receipt_handle_incarnation(receipt_handle).is_some() =>
+        {
+            (
+                RECEIPT_HANDLE_IS_INVALID_CODE,
+                Some(batch_entry_reason(NO_MESSAGE_FOR_VISIBILITY_CHANGE_REASON)),
+            )
+        }
+        other => unresolvable_receipt_handle_batch_failure(other, parts),
+    }
+}
+
 /// Which step a DOCUMENT attribute's unreadable value is answered in.
 ///
 /// RECORDED: a write naming BOTH redrive documents unreadably is refused for the PERMISSION

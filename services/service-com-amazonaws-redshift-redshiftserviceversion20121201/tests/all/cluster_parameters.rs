@@ -20,7 +20,7 @@
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::ops::types::ClusterParameterGroup;
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Emulator};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Emulator};
 
 /// The parameter group family of the engine version this service publishes,
 /// read off the same catalog the handlers do rather than spelled out here.
@@ -626,9 +626,8 @@ async fn parameters_are_paged_over_the_documented_window() {
         }
     }
 
-    // A cursor this service did not hand out names a position past the end of
-    // the sequence rather than a mid-page offset: the read is SERVED with that
-    // empty last page.
+    // A cursor this service did not hand out names no position in the sequence
+    // at all: the read is REFUSED with the service's own invalid-marker sentence.
     for (case, cursor) in [
         ("not a cursor at all", "bogus"),
         ("a bare offset", "0"),
@@ -645,9 +644,9 @@ async fn parameters_are_paged_over_the_documented_window() {
             )
             .await;
         assert_eq!(
-            (answer.status, answer.text("Marker")),
-            (200, None),
-            "case {case}: expected the cursor {cursor:?} served with an empty last page, got {} \
+            (answer.status, answer.text("Message")),
+            (400, Some(invalid_marker_message(cursor))),
+            "case {case}: expected the cursor {cursor:?} refused as an invalid marker, got {} \
              / {:?} with body {}",
             answer.status,
             answer.error_code(),

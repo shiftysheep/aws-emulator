@@ -43,15 +43,16 @@ pub const BUILD_RESULT_ASSET_SOURCE_DOCUMENT: &str = "SOURCE_DOCUMENT";
 pub const BUILD_RESULT_ASSET_MANIFEST: &str = "ASSET_MANIFEST";
 
 /// What a read of a build workflow's result assets answers as its `ResourceNotFoundException`
-/// message when that workflow has published no asset of the type the request named: a build
-/// that has not run to completion yet, and a completed build that produced nothing of that
-/// kind.
+/// message when a build whose status DOES serve assets published none of the type the request
+/// named: a completed build that produced nothing of that kind.
+///
+/// A build whose status serves no asset at all is a different refusal — the request asks for an
+/// asset of a build that never published one, which is a fault in the request rather than a
+/// resource that is missing ([`build_result_asset_status_message`]).
 ///
 /// A message with NO variable parts, like every other refusal of a resource addressed by this
-/// policy's pair of identifiers, and worded as this service words the absence of the other
-/// child set of a build workflow ([`super::AUTOMATED_REASONING_POLICY_NO_SCENARIOS`]): the
-/// sentence states which resource is missing and names neither the workflow nor the asset type
-/// the request carried.
+/// policy's pair of identifiers: the sentence states which resource is missing and names
+/// neither the workflow nor the asset type the request carried.
 pub const AUTOMATED_REASONING_POLICY_NO_BUILD_ASSETS: &str = "No assets found";
 
 /// What a read of a `SOURCE_DOCUMENT` result asset that named no `assetId` is refused with as
@@ -59,11 +60,43 @@ pub const AUTOMATED_REASONING_POLICY_NO_BUILD_ASSETS: &str = "No assets found";
 ///
 /// The requirement is the member's own: `assetId` "is required when retrieving SOURCE_DOCUMENT
 /// assets, as multiple source documents may have been used in the workflow"
-/// (`smithy_query(query="operation",operation="GetAutomatedReasoningPolicyBuildWorkflowResultAssets")`),
-/// so the sentence states that requirement and the asset type it is stated for, and nothing
-/// about the workflow the request addressed.
+/// (`smithy_query(query="operation",operation="GetAutomatedReasoningPolicyBuildWorkflowResultAssets")`).
+/// RECORDED behaviour, and wholly FIXED text: the sentence states that the request is invalid
+/// and which asset type requires the member, and carries nothing of the workflow the request
+/// addressed.
 pub const BUILD_RESULT_ASSET_ID_REQUIRED: &str =
-    "assetId is required when retrieving SOURCE_DOCUMENT assets.";
+    "Invalid request. assetId must be specified for SOURCE_DOCUMENT asset type.";
+
+/// What a read of a build workflow's result assets is refused with as its `ValidationException`
+/// message when the build's own status serves no asset at all.
+///
+/// Assets are "the resulting assets from a COMPLETED Automated Reasoning policy build workflow"
+/// (`smithy_query(query="operation",operation="GetAutomatedReasoningPolicyBuildWorkflowResultAssets")`),
+/// so a build that has not reached [`super::BUILD_WORKFLOW_STATUS_COMPLETED`] — one still
+/// working through its progression, and one that wound down cancelled or failed — has published
+/// nothing, and asking it for an asset is a request the caller must change rather than retry
+/// against another id. The workflow record EXISTS, so the refusal is not the absence of a
+/// resource.
+///
+/// RECORDED behaviour: the fixed text `Workflow execution status `,
+/// ` does not allow retrieving asset `, `. Policy: ` and `, execution ID: ` around the build's
+/// CURRENT status, the `assetType` the request named and the two identifiers the request
+/// addressed, so a caller learns which status refused it and which asset of which build it
+/// asked for. The same shape of refusal as the one a request to test a build that never built
+/// the policy is answered with ([`super::BUILD_WORKFLOW_STATUS_COMPLETED`] gating
+/// `StartAutomatedReasoningPolicyTestWorkflow`).
+#[must_use]
+pub fn build_result_asset_status_message(
+    status: &str,
+    asset_type: &str,
+    policy_arn: &str,
+    build_workflow_id: &str,
+) -> String {
+    format!(
+        "Workflow execution status {status} does not allow retrieving asset {asset_type}. \
+         Policy: {policy_arn}, execution ID: {build_workflow_id}"
+    )
+}
 
 /// One source document a build workflow ran on, held with the `assetId` its own result asset is
 /// addressed by.

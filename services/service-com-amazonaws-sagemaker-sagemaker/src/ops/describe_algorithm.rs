@@ -3,8 +3,8 @@
 //! @op DescribeAlgorithm
 //! IMPLEMENTED: reconstructs the algorithm from `crate::state` — the round-trip reader
 //! for `CreateAlgorithm` — materialising the `Pending` -> `Completed` transition the
-//! clock already owes, and refuses an unknown name. This is the ONLY file to touch for
-//! this operation.
+//! clock already owes, refusing a value written in ARN form that is no algorithm ARN, and
+//! refusing an unknown name. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -152,7 +152,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         // `AlgorithmName` is modelled `ArnOrName`: either the bare name or a full
-        // algorithm ARN names the same resource, and the store is keyed by name.
+        // algorithm ARN names the same resource, and the store is keyed by name. The ARN FORM
+        // is held to the algorithm ARN's own grammar first — the member's own pattern admits an
+        // ARN of any resource type, so a value that clears it and names no algorithm ARN is
+        // refused as malformed input rather than reported as an algorithm the account does not
+        // hold (`crate::state::arn_or_name`).
+        if let Some(refusal) = crate::state::algorithm_arn_form_refusal(&input.algorithm_name) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let name = crate::state::name_from_arn_or_name(&input.algorithm_name);
 
         let mut store = state.lock();

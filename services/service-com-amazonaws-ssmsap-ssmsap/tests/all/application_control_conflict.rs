@@ -15,14 +15,14 @@
 //! 409) while it is outstanding, in the one wording this service words that condition
 //! with, and is served against an application that owes none.
 //!
-//! Two calls answer a REGISTRATION still running on their own terms instead, because what
+//! Four calls answer a REGISTRATION still running on their own terms instead, because what
 //! the registration owes is not an operation that call has to wait for:
 //! `StopApplication` is SERVED (stopping an SAP application is no change to what the
-//! registration is establishing), and `StartApplicationRefresh` and
-//! `StartConfigurationChecks` refuse the precondition that application has not met — it
-//! has not been registered successfully — in the fixed wording that names nothing of the
-//! request. Both are part of the same rule: what a control call does is decided by the
-//! state of the application, not by the order calls arrive in.
+//! registration is establishing), and `StartApplicationRefresh`,
+//! `StartConfigurationChecks` and `UpdateApplicationSettings` refuse the precondition that
+//! application has not met — it has not been registered successfully — in the fixed wording
+//! that names nothing of the request. Both are part of the same rule: what a control call
+//! does is decided by the state of the application, not by the order calls arrive in.
 //!
 //! The rows span what the rule generalises over: WHICH control call runs into the gate,
 //! which call left the change owed (a registration still settling, a start, a stop, a
@@ -131,18 +131,16 @@ impl Control {
     ///
     /// A registration that has not settled is not an operation every control call has to
     /// wait for: it is the application not having been registered successfully yet, which
-    /// the two calls whose precondition that is state in their own fixed wording, while a
-    /// stop is served and the other two refuse the work in flight as they do for any
-    /// other call.
+    /// the three calls whose precondition that is state in their own fixed wording, while a
+    /// stop is served and a start — whose precondition is only that the registration did
+    /// not FAIL — refuses the work in flight as it does for any other call.
     fn against_a_running_registration(self, application: &str, status: &str) -> Expected {
         match self {
             Self::Stop => Expected::Served,
-            Self::Refresh | Self::ConfigurationChecks => {
+            Self::Refresh | Self::ConfigurationChecks | Self::SettingsUpdate => {
                 Expected::Refused(NOT_REGISTERED_SUCCESSFULLY.to_string())
             }
-            Self::Start | Self::SettingsUpdate => {
-                Expected::Refused(self.refusal(application, status))
-            }
+            Self::Start => Expected::Refused(self.refusal(application, status)),
         }
     }
 }
@@ -215,7 +213,7 @@ impl InFlight {
     ///
     /// Every call that runs into work in flight on a registered application is refused in
     /// the one wording this service words that condition with; a registration still
-    /// running is the application not yet being registered successfully, which two of them
+    /// running is the application not yet being registered successfully, which four of them
     /// answer on their own terms ([`Control::against_a_running_registration`]).
     fn expected(self, control: Control, application: &str) -> Expected {
         match self {

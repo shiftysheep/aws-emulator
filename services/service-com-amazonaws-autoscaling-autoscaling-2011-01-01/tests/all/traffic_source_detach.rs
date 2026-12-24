@@ -682,8 +682,15 @@ async fn a_detach_of_an_absent_group_is_refused() {
     );
 }
 
-/// The instance ids Elastic Load Balancing v2 reports as registered with `arn`, sorted — read
-/// through its own `DescribeTargetHealth`, the service that owns the registration.
+/// The instance ids Elastic Load Balancing v2 reports as registered with `arn` and still IN
+/// SERVICE, sorted — read through its own `DescribeTargetHealth`, the service that owns the
+/// registration.
+///
+/// A registration reported `draining` is one a deregistration has already taken out of
+/// service: "the load balancer is draining connections to the target" (`TargetHealth$State`),
+/// which it reports until the group's `deregistration_delay.timeout_seconds` has passed. It is
+/// no longer a registration the group has in that target group, which is the question these
+/// rows ask.
 async fn registered_ids(router: &MultiServiceRouter, arn: &str) -> Vec<String> {
     let (status, body) =
         elbv2_query(router, "DescribeTargetHealth", &[p("TargetGroupArn", arn)]).await;
@@ -693,6 +700,7 @@ async fn registered_ids(router: &MultiServiceRouter, arn: &str) -> Vec<String> {
     );
     let mut ids: Vec<String> = list_members(&body, "TargetHealthDescriptions")
         .into_iter()
+        .filter(|member| tag_value(member, "State") != "draining")
         .map(|member| tag_value(member, "Id"))
         .collect();
     ids.sort();

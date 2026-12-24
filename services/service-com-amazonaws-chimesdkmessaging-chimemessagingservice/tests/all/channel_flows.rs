@@ -59,7 +59,11 @@ const OTHER_APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-insta
 const BEARER: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai1/user/alice";
 /// A processor Lambda ARN inside the modelled `LambdaFunctionArn` pattern
 /// `^arn:aws:lambda:[a-z]{2}-[a-z]+-\d{1}:\d{12}:function:[a-zA-Z0-9\-_\.]+(:(\$LATEST|[a-zA-Z0-9\-_]+))?$`.
-const PROCESSOR_LAMBDA: &str = "arn:aws:lambda:us-east-1:111122223333:function:redact-profanity";
+///
+/// `pub(crate)` because the sibling suites in this ONE test binary create their channel
+/// flows from the same statement of the model's pattern rather than copying an ARN.
+pub(crate) const PROCESSOR_LAMBDA: &str =
+    "arn:aws:lambda:us-east-1:111122223333:function:redact-profanity";
 
 /// The `FallbackAction` wire values, from
 /// `smithy_query(query="shape", shape="FallbackAction")`.
@@ -384,7 +388,11 @@ impl Emulator {
 }
 
 /// One modelled `Processor` as the wire carries it.
-fn processor(
+///
+/// `pub(crate)` for the reason [`PROCESSOR_LAMBDA`] is: one statement of the processor's
+/// wire shape for the whole test binary, so two suites cannot declare a processor
+/// differently.
+pub(crate) fn processor(
     name: &str,
     execution_order: i64,
     fallback_action: &str,

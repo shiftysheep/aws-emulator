@@ -27,6 +27,12 @@
 //!
 //! Nothing is cached: a subnet created a moment ago resolves at once, and one that was
 //! deleted stops resolving at once.
+//!
+//! The ZONES of a Region are read the same way and for the same reason
+//! ([`resolve_availability_zones`]): a zone name is mapped onto a physical zone per account,
+//! so the id a zone carries is the account's own fact and is EC2's to report — which is what
+//! keeps the zone a mount target reports and the zone a mount session's endpoint reports the
+//! same zone.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -155,6 +161,66 @@ pub async fn resolve_subnet(
             .find_map(|association| association.ipv6_cidr_block())
             .map(str::to_string),
     })
+}
+
+/// One Availability Zone of a Region, exactly as Amazon EC2 reports it.
+///
+/// A zone NAME is mapped onto a physical zone per account ("we independently map
+/// Availability Zones to names for each Amazon Web Services account", the Amazon EC2 User
+/// Guide's "Regions and Zones"), so the ID a zone carries is the ACCOUNT's fact and is read
+/// off EC2 — the owner of zones — rather than derived from the name here.
+#[derive(Debug, Clone)]
+pub struct AvailabilityZonePlacement {
+    /// `<region><letter>` — `AvailabilityZone$ZoneName`.
+    pub zone_name: String,
+    /// `<region abbreviation>-az<n>` — `AvailabilityZone$ZoneId`.
+    pub zone_id: String,
+}
+
+/// The state EC2 reports for a zone that is usable, `AvailabilityZone$State`'s `available`.
+const ZONE_STATE_AVAILABLE: &str = "available";
+
+/// The Availability Zones the account has in `region`, in the order EC2 lists them — the
+/// zones a resource of this service can be served in.
+///
+/// EMPTY when EC2 could not be asked or reports none, which is evidence of nothing and so
+/// names no zone: a caller that cannot resolve the zones has nothing to report an endpoint
+/// in (see this module's documentation).
+///
+/// ONE hop, asking for the zones of the Region the request was signed for.
+pub async fn resolve_availability_zones(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> Vec<AvailabilityZonePlacement> {
+    let Some(client) = ec2(ctx, region) else {
+        ::tracing::warn!("the request names no Region label, so EC2 cannot be asked");
+        return Vec::new();
+    };
+    let described = match client.describe_availability_zones().send().await {
+        Ok(described) => described,
+        Err(error) => {
+            ::tracing::warn!(
+                %region,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the Availability Zones of this Region could not be resolved against EC2"
+            );
+            return Vec::new();
+        }
+    };
+    described
+        .availability_zones()
+        .iter()
+        .filter(|zone| {
+            zone.state()
+                .is_some_and(|state| state.as_str() == ZONE_STATE_AVAILABLE)
+        })
+        .filter_map(|zone| {
+            Some(AvailabilityZonePlacement {
+                zone_name: zone.zone_name()?.to_string(),
+                zone_id: zone.zone_id()?.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// The `DescribeSecurityGroups` filter that selects security groups BY ID (`group-id`,

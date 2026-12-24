@@ -11,7 +11,9 @@
 //! `Location` and `x-amz-bucket-arn`).
 //!
 //! The rows differ along the state the value names, the case it names it in, and the values that
-//! name neither state — including the header sent with no value at all.
+//! name neither state — including the header sent with no value at all. A state spelled in
+//! another CASE names the state it spells: a boolean field carries the NAME of a state, which S3
+//! reads case-insensitively ([`super::request_value_parse_refusals`] pins that reading).
 //!
 //! The strict side of the same reading — a boolean header naming something the operation must
 //! CARRY OUT, which is refused for a value naming neither state — is pinned beside this suite
@@ -27,8 +29,8 @@ async fn the_object_lock_flag_of_a_create_states_a_state_and_refuses_nothing() {
     // (case, the value the flag carries, whether the bucket must be minted with Object Lock)
     let rows: [(&str, &str, bool); 7] = [
         ("the model's own spelling of the enabled state", "true", true),
-        ("that state in upper case", "TRUE", false),
-        ("that state in mixed case", "True", false),
+        ("that state in upper case", "TRUE", true),
+        ("that state in mixed case", "True", true),
         ("the disabled state", "false", false),
         ("the disabled state in upper case", "FALSE", false),
         ("a value that states neither", "yes", false),

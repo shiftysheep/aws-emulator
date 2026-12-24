@@ -47,11 +47,19 @@
 //!    ([`super::clause_order`]). The members themselves stay in the order the walk found
 //!    them, which is the order the operation's input shape declares them
 //!    (`service_common::unapplied_patterns::stated_together_keeping_clause_order`, applied
-//!    where the violations are collected rather than here).
+//!    where the violations are collected rather than here);
+//! 7. a constraint broken by one of a MAP's VALUES is stated once at the MAP member — no key
+//!    step — quoting the map the caller sent and nesting the VALUE shape's WHOLE declared
+//!    constraint set inside `Map value must satisfy constraint: [ … ]`, which is rule 5 one
+//!    collection over. The constraint a map's KEY shape declares is the class no walk ahead
+//!    of a handler reports at all, so the layer that applies it states its clause in the same
+//!    form ([`crate::state`], `Map keys must satisfy constraint: [ … ]`), and both quote the
+//!    map in KEY order — the one order a layer holding the built input can state.
 //!
-//! Rules 1, 2 and 5 are the shared renderer's
-//! (`service_common::validation_message::aws_validation_refusal_over_elements_stating_quoting_withholding`),
-//! which owns AWS's envelope, the clause and the nesting; this module states only the parts
+//! Rules 1, 2, 5 and 7 are the shared renderer's
+//! (`service_common::validation_message::aws_validation_refusal_over_collections_stating_quoting_withholding_violations`
+//! over `service_common::submitted_collections::stated_map_value_clauses_below`), which owns
+//! AWS's envelope, the clause and the nesting; this module states only the parts
 //! that are this service's — rules 3 and 4, and the collection a clause quotes. Rule 6 is
 //! about the violations rather than about a clause and is applied where they are collected
 //! ([`crate::service`]), which is also the only layer that knows WHICH operation was
@@ -63,11 +71,12 @@
 
 use std::collections::HashMap;
 
+use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use ::service_common::validation_message::{
-    aws_validation_refusal_over_elements_stating_quoting_withholding, element_constraint_set,
-    element_set_requirement, in_hashed_enum_order, requirement,
+    aws_validation_refusal_over_collections_stating_quoting_withholding_violations,
+    element_constraint_set, element_set_requirement, in_hashed_enum_order, requirement,
 };
 use ::smithy_server_runtime::{Refusal, Refused};
 
@@ -131,6 +140,66 @@ fn nested_collection_shapes() -> [&'static Schema; 1] {
     [crate::ops::types::AWS_VPC_CONFIGURATION_SCHEMA]
 }
 
+/// The shapes a MAP member's VALUE constraints are read off (rule 7), for the same reason
+/// [`nested_collection_shapes`] exists: codegen attaches a collection member's element
+/// constraints to that member's own schema, so a map declared inside a structure carries them
+/// on the structure's schema.
+///
+/// `EventBridgePutRawEventsParameters` is the one shape of this model that declares a map of
+/// constrained values (`Metadata`, whose value shape declares `@length min 1`,
+/// `smithy_query(query="shape", shape="com.amazonaws.scheduler#EventBridgeMetadataMap")`).
+/// Every other map of this model declares no constraint on its values, so a map missing from
+/// here is not a wrong clause — only the framework's own clause, stated at the offending
+/// entry.
+fn map_declaring_shapes() -> [&'static Schema; 1] {
+    [crate::ops::types::EVENT_BRIDGE_PUT_RAW_EVENTS_PARAMETERS_SCHEMA]
+}
+
+/// How many steps of the path a clause about a map's entry is reported at may belong to the
+/// MEMBER rather than to the caller's own key: this model's constrained map sits on a
+/// structure nested one member below the operation's input
+/// (`target.eventBridgePutRawEventsParameters.metadata`), and no path can say for itself
+/// which of its steps is the member.
+const DEEPEST_MAP_MEMBER: usize = 3;
+
+/// The order this service states a submitted map's entries in inside a clause: KEY order,
+/// which is the one order a layer holding the BUILT input can state (a string map arrives as
+/// a hash table that keeps no order of its own) and the order the clause about this same
+/// member's KEYS already quotes it in ([`crate::state`]).
+fn in_key_order(entries: &[(String, String)]) -> Option<Vec<(&str, &str)>> {
+    let mut stated: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    stated.sort_by(|left, right| left.0.cmp(right.0));
+    Some(stated)
+}
+
+/// The clause each violation of `violations` earns as a MAP VALUE's (rule 7), keyed by the
+/// path the violation was reported at — empty for a refusal naming no map value, which keeps
+/// the framework's own per-entry clause.
+///
+/// It takes the REQUEST because the map a clause quotes is the value that member held, which
+/// no violation carries: the walk reports the one constraint that failed, at the entry it
+/// failed at. The sentence, the set read off [`map_declaring_shapes`] and every bound on what
+/// one clause may quote are the shared layer's
+/// (`service_common::submitted_collections::stated_map_value_clauses_below`); what this
+/// states is the shapes, the depth, the entry order and the expression rendering — the same
+/// four facts rules 3, 4 and 5 already state.
+pub(super) fn stated_map_value_clauses(
+    violations: &[Violation],
+    req: &RtRequest,
+) -> HashMap<String, String> {
+    ::service_common::submitted_collections::stated_map_value_clauses_below(
+        violations,
+        req,
+        &map_declaring_shapes(),
+        as_printed_expression,
+        in_key_order,
+        DEEPEST_MAP_MEMBER,
+    )
+}
+
 /// This service's wording for the violations the framework found, or `None` when there is
 /// nothing to word (no violations), which keeps the framework's own.
 ///
@@ -139,15 +208,18 @@ fn nested_collection_shapes() -> [&'static Schema; 1] {
 /// which falls back to the nested shapes alone. `lists` carries every list of scalars the
 /// request held, keyed by the member path a clause names that list at and already rendered
 /// (`service_common::validation::refusing_violations_with_mapped_echoes_over`) — the value a
-/// clause states AT a list member, which no violation carries.
+/// clause states AT a list member, which no violation carries. `map_values` is the same one
+/// collection over ([`stated_map_value_clauses`]): the clause a map's VALUE constraint earns,
+/// keyed by the path the violation was reported at.
 pub(super) fn refusal(
     violations: &[Violation],
     input_schema: Option<&'static Schema>,
     lists: &HashMap<String, String>,
+    map_values: &HashMap<String, String>,
 ) -> Option<Refused> {
     Some(Refused {
         code: VALIDATION_EXCEPTION.to_string(),
-        message: message(violations, input_schema, lists)?,
+        message: message(violations, input_schema, lists, map_values)?,
     })
 }
 
@@ -164,12 +236,13 @@ fn message(
     violations: &[Violation],
     input_schema: Option<&'static Schema>,
     lists: &HashMap<String, String>,
+    map_values: &HashMap<String, String>,
 ) -> Option<String> {
     let reported: Vec<Violation> = violations
         .iter()
         .map(listed_value_set)
         .collect();
-    aws_validation_refusal_over_elements_stating_quoting_withholding(
+    aws_validation_refusal_over_collections_stating_quoting_withholding_violations(
         &Refusal::Invalid(reported),
         as_printed_expression,
         |collection| lists.get(collection).cloned(),
@@ -178,6 +251,7 @@ fn message(
         // states the value the caller submitted.
         |_| false,
         |collection| stated_element_set(collection, input_schema),
+        |path| map_values.get(path).cloned(),
     )
     .map(|refused| refused.message)
 }
@@ -505,12 +579,18 @@ mod tests {
         };
 
         assert_eq!(
-            message(&[], None, &HashMap::new()),
+            message(&[], None, &HashMap::new(), &HashMap::new()),
             None,
             "case \"nothing to word\": expected no message at all"
         );
         assert_eq!(
-            message(std::slice::from_ref(&one), None, &HashMap::new()).as_deref(),
+            message(
+                std::slice::from_ref(&one),
+                None,
+                &HashMap::new(),
+                &HashMap::new()
+            )
+            .as_deref(),
             Some(
                 "1 validation error detected: Value 'x' at 'name' failed to satisfy \
                  constraint: Member must have length less than or equal to 64"
@@ -518,7 +598,7 @@ mod tests {
             "case \"one clause\": expected AWS's single-error envelope"
         );
         assert_eq!(
-            message(&[one, other], None, &HashMap::new()).as_deref(),
+            message(&[one, other], None, &HashMap::new(), &HashMap::new()).as_deref(),
             Some(
                 "2 validation errors detected: Value 'x' at 'name' failed to satisfy \
                  constraint: Member must have length less than or equal to 64; Value '' at \
@@ -566,7 +646,7 @@ mod tests {
             ),
         ];
         for (case, collected, expected) in rows {
-            let actual = message(&collected, None, &HashMap::new());
+            let actual = message(&collected, None, &HashMap::new(), &HashMap::new());
             assert_eq!(
                 actual.as_deref(),
                 Some(expected.as_str()),
@@ -590,7 +670,12 @@ mod tests {
             sensitive: false,
         };
         let lists = HashMap::from([(LIST.to_string(), "[]".to_string())]);
-        let actual = message(std::slice::from_ref(&violation), None, &lists);
+        let actual = message(
+            std::slice::from_ref(&violation),
+            None,
+            &lists,
+            &HashMap::new(),
+        );
         assert_eq!(
             actual.as_deref(),
             Some(
@@ -617,7 +702,12 @@ mod tests {
             sensitive: false,
         };
         let lists = HashMap::from([(SUBNETS.to_string(), "[a, s]".to_string())]);
-        let actual = message(std::slice::from_ref(&too_long), None, &lists);
+        let actual = message(
+            std::slice::from_ref(&too_long),
+            None,
+            &lists,
+            &HashMap::new(),
+        );
         assert_eq!(
             actual.as_deref(),
             Some(
@@ -630,6 +720,64 @@ mod tests {
                 .as_str()
             ),
             "case \"an over-long subnet entry\": expected the clause at the list, got \
+             {actual:?}"
+        );
+    }
+
+    /// RULE 7, over the two halves this module states about a MAP member's clause: the set it
+    /// nests is read off the shape that DECLARES the map, and a clause stated at the map
+    /// member replaces the per-entry clause the walk reported.
+    #[test]
+    fn a_maps_value_constraint_set_is_read_off_the_model() {
+        // The value shape of this model's one constrained map declares `@length min 1` and
+        // nothing else (`smithy_query(query="shape",
+        // shape="com.amazonaws.scheduler#EventBridgeMetadataMap")`), read off the shape that
+        // declares the member rather than off the operation's input.
+        let declared = element_constraint_set(&map_declaring_shapes(), "metadata");
+        assert_eq!(
+            declared,
+            Some(vec![ViolationKind::MinLength(1)]),
+            "case \"the metadata map's value shape\": expected the model's own set, got \
+             {declared:?}"
+        );
+
+        // A map is quoted in KEY order, whatever order the request wrote its entries in.
+        let written = [
+            ("tier".to_string(), "gold".to_string()),
+            ("lane".to_string(), String::new()),
+        ];
+        let stated = in_key_order(&written);
+        assert_eq!(
+            stated,
+            Some(vec![("lane", ""), ("tier", "gold")]),
+            "case \"two entries written out of key order\": expected them in key order, got \
+             {stated:?}"
+        );
+
+        // ...and the clause stated at the map member is the one the message carries, in place
+        // of the clause the walk reported at the offending entry.
+        const MAP: &str = "target.eventBridgePutRawEventsParameters.metadata";
+        let violation = Violation {
+            path: format!("{MAP}.tenant"),
+            kind: ViolationKind::MinLength(1),
+            value: Some(String::new()),
+            sensitive: false,
+        };
+        let grouped = format!(
+            "Value '{{tenant=}}' at '{MAP}' failed to satisfy constraint: Map value must \
+             satisfy constraint: [Member must have length greater than or equal to 1]"
+        );
+        let map_values = HashMap::from([(violation.path.clone(), grouped.clone())]);
+        let actual = message(
+            std::slice::from_ref(&violation),
+            None,
+            &HashMap::new(),
+            &map_values,
+        );
+        assert_eq!(
+            actual.as_deref(),
+            Some(format!("1 validation error detected: {grouped}").as_str()),
+            "case \"an empty metadata value\": expected the clause at the map member, got \
              {actual:?}"
         );
     }

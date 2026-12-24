@@ -311,6 +311,20 @@ pub(crate) async fn rds(
     action: &str,
     params: &[(&str, &str)],
 ) -> (u16, String) {
+    rds_in(router, REGION, action, params).await
+}
+
+/// [`rds`], signed for `region`: Amazon RDS is Regional, so the credential scope of the request
+/// is what decides which Region's DB instances, snapshots and export tasks it reads and writes —
+/// the counterpart of [`crate::harness::call_in`] for the service a stack's RDS resources live
+/// in, so a suite that deploys an estate OUTSIDE the Region these suites default to reads it
+/// back through the same envelope.
+pub(crate) async fn rds_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    action: &str,
+    params: &[(&str, &str)],
+) -> (u16, String) {
     let mut body = format!("Action={action}&Version=2014-10-31");
     for (name, value) in params {
         body.push('&');
@@ -321,12 +335,12 @@ pub(crate) async fn rds(
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
-        .header("host", format!("rds.{REGION}.amazonaws.com"))
+        .header("host", format!("rds.{region}.amazonaws.com"))
         .header("content-type", "application/x-www-form-urlencoded")
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/rds/aws4_request, \
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/rds/aws4_request, \
                  SignedHeaders=host, Signature=0123456789abcdef"
             ),
         )
@@ -515,6 +529,31 @@ pub(crate) async fn resource_event_reason(
         .await
 }
 
+/// Every `<member>` of one stack's event stream, newest first — `DescribeStackEvents` "returns
+/// all stack related events for a specified stack in reverse chronological order".
+///
+/// The ONE fetch of that stream in this target: a caller that wants ONE resource's statuses takes
+/// [`resource_event_statuses`], which is built on this, and a caller that derives SEVERAL views of
+/// one stack's walk (which resources failed to delete, what each reported, the physical resource
+/// each named) reads the stream once here rather than fetching it per logical id.
+pub(crate) async fn stack_event_members(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack: &str,
+) -> Vec<String> {
+    let (code, body) = call(
+        router,
+        "DescribeStackEvents",
+        &[member("StackName", stack)],
+    )
+    .await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: DescribeStackEvents({stack}) must answer 200, got {code} {body}"
+    );
+    xml_blocks(&body, "member")
+}
+
 /// Every `ResourceStatus` the stack's event stream carries for `logical_id`, newest first —
 /// `DescribeStackEvents` "returns all stack related events for a specified stack in reverse
 /// chronological order".
@@ -528,17 +567,8 @@ pub(crate) async fn resource_event_statuses(
     stack: &str,
     logical_id: &str,
 ) -> Vec<String> {
-    let (code, body) = call(
-        router,
-        "DescribeStackEvents",
-        &[member("StackName", stack)],
-    )
-    .await;
-    assert_eq!(
-        code, 200,
-        "case {case:?}: DescribeStackEvents({stack}) must answer 200, got {code} {body}"
-    );
-    xml_blocks(&body, "member")
+    stack_event_members(router, case, stack)
+        .await
         .iter()
         .filter(|entry| xml_text(entry, "LogicalResourceId").as_deref() == Some(logical_id))
         .filter_map(|entry| xml_text(entry, "ResourceStatus"))

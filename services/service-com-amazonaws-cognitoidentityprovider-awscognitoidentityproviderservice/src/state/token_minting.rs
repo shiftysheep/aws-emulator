@@ -16,6 +16,27 @@
 
 use super::*;
 
+/// The sign-in a generation of tokens CONTINUES rather than performs: what the record of
+/// the refresh token it was presented holds about the authentication that established the
+/// session.
+///
+/// A refresh "receive[s] new ID and access tokens when you pass a `REFRESH_TOKEN`
+/// parameter with a valid refresh token as the value" (`InitiateAuth.AuthFlow` in this
+/// service's model), which is not a new authentication: the tokens it mints join the
+/// session that sign-in established, so they carry its lineage and state ITS
+/// authentication time. Only the per-token claims (`jti`, `iat`, `exp`) are the new
+/// generation's own.
+#[derive(Debug, Clone)]
+pub(super) struct ContinuedSignIn {
+    /// The `origin_jti` the continued sign-in opened ([`TokenRecord::origin`]), which the
+    /// tokens minted for it join, so a revocation naming any token of the session reaches
+    /// them all.
+    pub origin: String,
+    /// When that sign-in authenticated the user ([`TokenRecord::authenticated_at`]),
+    /// which is what the minted tokens state as their `auth_time`.
+    pub authenticated_at: SystemTime,
+}
+
 impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// The stored pool and user that an ACCESS token identifies as the currently
     /// signed-in user, as of `now`.
@@ -228,7 +249,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         credentials: &::emulator_server::CredentialStore,
         overrides: &lambda_triggers::TokenOverrides,
     ) -> Option<AuthenticationResultType> {
-        let lineage = self.token_lineage(presented_refresh_token);
+        let continued = self.continued_sign_in(presented_refresh_token);
         // The tokens continue a SIGN-IN, so they state the authentication that sign-in
         // performed: the methods the record of the presented refresh token holds
         // ([`TokenRecord::authentication`]), rather than methods this exchange proved,
@@ -241,7 +262,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             username,
             now,
             Some(refresh_token),
-            lineage,
+            continued,
             overrides,
             None,
             None,
@@ -268,7 +289,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         presented_refresh_token: &str,
         overrides: &lambda_triggers::TokenOverrides,
     ) -> Option<AuthenticationResultType> {
-        let lineage = self.token_lineage(presented_refresh_token);
+        let continued = self.continued_sign_in(presented_refresh_token);
         let authentication = self.recorded_authentication(presented_refresh_token);
         self.mint_tokens(
             user_pool_id,
@@ -276,7 +297,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             username,
             now,
             None,
-            lineage,
+            continued,
             overrides,
             None,
             None,
@@ -296,13 +317,18 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             })
     }
 
-    /// The sign-in lineage ([`TokenRecord::origin`]) of the token `token`, or
-    /// `None` when this emulator issued no such token — in which case the tokens
-    /// minted next start a lineage of their own.
-    pub(super) fn token_lineage(&self, token: &str) -> Option<String> {
+    /// The sign-in the token `token` belongs to — its lineage
+    /// ([`TokenRecord::origin`]) and the instant it authenticated the user
+    /// ([`TokenRecord::authenticated_at`]) — or `None` when this emulator issued no
+    /// such token, in which case the tokens minted next establish a session of their
+    /// own.
+    pub(super) fn continued_sign_in(&self, token: &str) -> Option<ContinuedSignIn> {
         self.issued_tokens
             .get(token)
-            .map(|record| record.origin.clone())
+            .map(|record| ContinuedSignIn {
+                origin: record.origin.clone(),
+                authenticated_at: record.authenticated_at,
+            })
     }
 
     /// Issue the machine-to-machine access token of the app client `client_id`
@@ -389,6 +415,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 // Issued to the app client itself, which authenticated no user: there
                 // is no sign-in whose methods this record could state.
                 authentication: Vec::new(),
+                // Issued to the app client, which authenticated no user: the record holds
+                // the instant it was issued, and the token states no `auth_time` claim.
+                authenticated_at: now,
                 issued_at: now,
                 expires_at,
                 revoked: false,
@@ -421,8 +450,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// its holder, and the record this writes for it is the only place its sign-in is
     /// stated.
     ///
-    /// `lineage` is the `origin_jti` the minted tokens join — the sign-in of the
-    /// refresh token a refresh presented — and `None` starts a new one, which is
+    /// `continued` is the sign-in these tokens CONTINUE — the one the refresh token a
+    /// refresh presented belongs to ([`ContinuedSignIn`]), whose lineage they join and
+    /// whose authentication time they state — and `None` establishes a session, which is
     /// what a first sign-in does.
     ///
     /// The `iss` claim is the minting pool's own issuer ([`UserPool::issuer`]):
@@ -452,7 +482,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         username: &str,
         now: SystemTime,
         refresh_token: Option<String>,
-        lineage: Option<String>,
+        continued: Option<ContinuedSignIn>,
         overrides: &lambda_triggers::TokenOverrides,
         device_key: Option<&str>,
         granted_scopes: Option<&[String]>,
@@ -536,11 +566,21 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         let (groups, role_claims) = overrides.group_claims(groups, role_claims);
 
         let issued_at = unix_seconds(now);
-        // A generation that joins no lineage ESTABLISHES a session; one that
-        // continues the lineage its refresh token names joins the session that
-        // sign-in already established, and establishes none.
-        let establishes_session = lineage.is_none();
-        let origin_jti = lineage.unwrap_or_else(new_uuid);
+        // A generation that continues no sign-in ESTABLISHES a session, and it is the
+        // authentication being performed right now; one that continues the sign-in its
+        // refresh token names joins the session that sign-in already established, and
+        // establishes none — so it states THAT sign-in's lineage and the time IT
+        // authenticated the user. `auth_time` is "time when the End-User authentication
+        // occurred" (OpenID Connect Core 1.0 §2), and a refresh performs no
+        // authentication, so the claim does not move with it: a relying party enforcing a
+        // maximum authentication age reads the sign-in's own instant however many times
+        // the session has been refreshed since.
+        let establishes_session = continued.is_none();
+        let (origin_jti, authenticated_at) = match continued {
+            Some(continued) => (continued.origin, continued.authenticated_at),
+            None => (new_uuid(), now),
+        };
+        let auth_time = unix_seconds(authenticated_at);
 
         // Every expiry is derived from the app client's configured validity, which
         // the request chose, so each sum is computed with CHECKED arithmetic and
@@ -570,7 +610,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             "username": stored_username,
             "token_use": "access",
             "scope": access_scopes.join(" "),
-            "auth_time": issued_at,
+            "auth_time": auth_time,
             "iat": issued_at,
             "exp": access_exp,
             "jti": new_uuid(),
@@ -583,7 +623,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             "aud": client_id,
             "cognito:username": stored_username,
             "token_use": "id",
-            "auth_time": issued_at,
+            "auth_time": auth_time,
             "iat": issued_at,
             "exp": id_exp,
             "jti": new_uuid(),
@@ -751,6 +791,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     // sign-in it belongs to, so a refresh presenting its refresh token
                     // states that same authentication.
                     authentication: authentication.methods().to_vec(),
+                    // The instant the sign-in these tokens belong to authenticated the
+                    // user, which they state as `auth_time` above: a refresh of them
+                    // carries it forward unchanged.
+                    authenticated_at,
                     issued_at: now,
                     expires_at,
                     revoked: false,

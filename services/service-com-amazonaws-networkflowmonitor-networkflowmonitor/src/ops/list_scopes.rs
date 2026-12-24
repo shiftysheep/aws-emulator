@@ -159,26 +159,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // authenticator this store issued it under: a token of any other shape —
         // including one `ListMonitors` issued, and one a caller composed to look like
         // a cursor of this listing — was never issued by THIS listing, so it is
-        // refused rather than served as a page.
+        // refused rather than served as a page. That decision is the codec's own
+        // ([`crate::state::resume_at`]), one rule for every listing; this handler
+        // names its page tag and words the refusal in its own modelled variant.
         let token_key = state.page_token_key;
-        let after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => {
-                match crate::state::decode_page_token(
-                    &token_key,
-                    crate::state::SCOPES_PAGE_TAG,
-                    token,
-                ) {
-                    Some(cursor) => Some(cursor),
-                    None => {
-                        return Err(ListScopesErrorModeled::ValidationException(
-                            crate::state::invalid_next_token(),
-                        )
-                        .into())
-                    }
-                }
-            }
-        };
+        let after = crate::state::resume_at(
+            &token_key,
+            crate::state::SCOPES_PAGE_TAG,
+            input.next_token.as_deref(),
+        )
+        .map_err(ListScopesErrorModeled::ValidationException)?;
 
         let (page, next_token) = crate::state::page(
             state.scopes.iter(),

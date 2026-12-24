@@ -2,8 +2,9 @@
 
 //! @op DeleteDeliveryStream
 //!
-//! Marks the stream for deletion: it goes to `DELETING` and the clock owes its removal
-//! from [`crate::state`], after which the name is free again.
+//! Marks the stream for deletion: it goes to `DELETING`, the data it had taken but not yet
+//! delivered is discarded ("Deletes a Firehose stream and its data"), and the clock owes its
+//! removal from [`crate::state`], after which the name is free again.
 //!
 //! ## Shape of an operation
 //!
@@ -202,6 +203,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stream.last_update_timestamp = now;
             }
         }
+
+        // "Deletes a Firehose stream AND ITS DATA": the records the stream had taken but not
+        // yet delivered go with it. They were accepted for a destination they are no longer
+        // going to reach — from here on "the service ... doesn't make any guarantees with
+        // respect to delivering the data" — so a buffer whose window the delete lands inside
+        // is discarded rather than written out by a later flush, and the destination of a
+        // stream deleted inside that window holds nothing this delete did not take away.
+        store.discard_stream_buffer(&input.delivery_stream_name);
 
         Ok(DeleteDeliveryStreamOutput {})
     }

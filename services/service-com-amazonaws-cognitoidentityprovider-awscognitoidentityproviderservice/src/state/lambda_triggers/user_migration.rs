@@ -68,15 +68,6 @@ const FINAL_USER_STATUS: &str = "finalUserStatus";
 /// own id, which the pool mints when it creates the user.
 const SUB_ATTRIBUTE: &str = "sub";
 
-/// The status a migrated user is created in where the answering function named none.
-///
-/// `finalUserStatus` is what a function sets "to `CONFIRMED` to auto-confirm your users, so
-/// that they can sign in with their previous passwords" (Amazon Cognito's migrate-user
-/// event), so a migration that does not ask for that is one whose user has no password of
-/// its own in this pool yet and has to set one before it signs in — which is the status
-/// `RESET_REQUIRED` names: "user is confirmed, but the user must request a code and reset
-/// their password" (`UserStatusType` in this service's model).
-const MIGRATED_WITHOUT_A_STATUS: UserStatus = UserStatus::ResetRequired;
 
 /// Which stage asked a pool to migrate a username it does not hold, which is what the
 /// event's `triggerSource` reports: the trigger's name and that stage.
@@ -101,6 +92,32 @@ impl MigrationSource {
         match self {
             Self::Authentication => "UserMigration_Authentication",
             Self::ForgotPassword => "UserMigration_ForgotPassword",
+        }
+    }
+
+    /// The status a user migrated at this stage is created in where the answering function
+    /// named none, which is decided by whether the migrated account still owes a password
+    /// this pool can check a sign-in against.
+    ///
+    /// `finalUserStatus` is what a function sets "to `CONFIRMED` to auto-confirm your users,
+    /// so that they can sign in with their previous passwords" (Amazon Cognito's
+    /// migrate-user event), so the password it auto-confirms is the one the stage PRESENTED:
+    /// a sign-in migration that does not ask for that leaves a user whose presented password
+    /// this pool does not take, and that user has to set one before it signs in — the status
+    /// `RESET_REQUIRED` names, "user is confirmed, but the user must request a code and reset
+    /// their password" (`UserStatusType` in this service's model).
+    ///
+    /// A password RESET presents no password at all — Amazon Cognito "doesn't send this
+    /// value in a request for the `UserMigration_ForgotPassword` trigger source" (the
+    /// migrate-user event's `password`) — so there is no credential for the function to
+    /// auto-confirm and nothing the status could withhold: the reset the operation goes on
+    /// to serve is itself what establishes this user's password, which leaves the migrated
+    /// account simply registered — `CONFIRMED`, "user is confirmed" (`UserStatusType`).
+    #[must_use]
+    fn migrated_without_a_status(self) -> UserStatus {
+        match self {
+            Self::Authentication => UserStatus::ResetRequired,
+            Self::ForgotPassword => UserStatus::Confirmed,
         }
     }
 }
@@ -231,7 +248,7 @@ pub async fn fire_user_migration(
     };
 
     let answered = super::invoke_gating(ctx, &dispatch).await?;
-    let Some(profile) = migrated_profile(&answered) else {
+    let Some(profile) = migrated_profile(&answered, source) else {
         ::tracing::debug!(
             function_arn = %dispatch.function_arn(),
             trigger = USER_MIGRATION_TRIGGER,
@@ -255,7 +272,11 @@ pub async fn fire_user_migration(
 /// migrated user's attributes, bar `sub`, which is the pool's to mint. A value that is not
 /// text is read as the text it states, since every user attribute of this service is stored
 /// as text.
-fn migrated_profile(answered: &Value) -> Option<MigratedProfile> {
+///
+/// `source` decides the status of a profile the function named none for: the stage that
+/// asked for the migration is what says whether the migrated account still owes a password
+/// ([`MigrationSource::migrated_without_a_status`]).
+fn migrated_profile(answered: &Value, source: MigrationSource) -> Option<MigratedProfile> {
     let response = answered.get("response")?;
     let returned = response.get(USER_ATTRIBUTES)?.as_object()?;
     let attributes: BTreeMap<String, String> = returned
@@ -271,7 +292,7 @@ fn migrated_profile(answered: &Value) -> Option<MigratedProfile> {
         .get(FINAL_USER_STATUS)
         .and_then(Value::as_str)
         .and_then(UserStatus::named)
-        .unwrap_or(MIGRATED_WITHOUT_A_STATUS);
+        .unwrap_or_else(|| source.migrated_without_a_status());
     Some(MigratedProfile { attributes, status })
 }
 
@@ -426,11 +447,15 @@ mod tests {
     }
 
     /// One expected profile of the table below: the attributes the user is created with,
-    /// and the status it is created in.
-    type Expected = Option<(Vec<(&'static str, &'static str)>, UserStatus)>;
+    /// and the status it is created in — `None` where the function named none, so that the
+    /// stage that asked for the migration decides it
+    /// ([`MigrationSource::migrated_without_a_status`]).
+    type Expected = Option<(Vec<(&'static str, &'static str)>, Option<UserStatus>)>;
 
     /// The profile read out of an answered event: the attributes the function returned, the
-    /// status it asked for, and nothing where it returned no profile at all.
+    /// status it asked for, and nothing where it returned no profile at all. Every row is
+    /// read for BOTH stages, since what the function states is the same profile whichever
+    /// stage asked for it.
     #[test]
     fn the_profile_is_what_the_function_answered() {
         // (case, the response half the function answered with, expected profile)
@@ -443,16 +468,13 @@ mod tests {
                 }),
                 Some((
                     vec![("email", "legacy@example.test"), ("email_verified", "true")],
-                    UserStatus::Confirmed,
+                    Some(UserStatus::Confirmed),
                 )),
             ),
             (
                 "a profile naming no status at all",
                 ::serde_json::json!({ "userAttributes": {"email": "legacy@example.test"} }),
-                Some((
-                    vec![("email", "legacy@example.test")],
-                    MIGRATED_WITHOUT_A_STATUS,
-                )),
+                Some((vec![("email", "legacy@example.test")], None)),
             ),
             (
                 "a profile whose status is no modelled one",
@@ -460,10 +482,7 @@ mod tests {
                     "userAttributes": {"email": "legacy@example.test"},
                     "finalUserStatus": "MIGRATED",
                 }),
-                Some((
-                    vec![("email", "legacy@example.test")],
-                    MIGRATED_WITHOUT_A_STATUS,
-                )),
+                Some((vec![("email", "legacy@example.test")], None)),
             ),
             (
                 "a profile asking for a reset",
@@ -471,7 +490,10 @@ mod tests {
                     "userAttributes": {"phone_number": "+15550100"},
                     "finalUserStatus": "RESET_REQUIRED",
                 }),
-                Some((vec![("phone_number", "+15550100")], UserStatus::ResetRequired)),
+                Some((
+                    vec![("phone_number", "+15550100")],
+                    Some(UserStatus::ResetRequired),
+                )),
             ),
             (
                 "a profile stating a flag as a JSON boolean",
@@ -481,7 +503,7 @@ mod tests {
                 }),
                 Some((
                     vec![("email", "legacy@example.test"), ("email_verified", "true")],
-                    UserStatus::Confirmed,
+                    Some(UserStatus::Confirmed),
                 )),
             ),
             (
@@ -492,7 +514,7 @@ mod tests {
                 }),
                 Some((
                     vec![("email", "legacy@example.test")],
-                    UserStatus::Confirmed,
+                    Some(UserStatus::Confirmed),
                 )),
             ),
             (
@@ -505,17 +527,38 @@ mod tests {
 
         for (case, response, expected) in rows {
             let answered = ::serde_json::json!({ "response": response });
-            let read = migrated_profile(&answered);
-            let expected = expected.map(|(attributes, status)| MigratedProfile {
-                attributes: attributes
-                    .into_iter()
-                    .map(|(name, value)| (name.to_string(), value.to_string()))
-                    .collect(),
-                status,
-            });
+            for source in [MigrationSource::Authentication, MigrationSource::ForgotPassword] {
+                let read = migrated_profile(&answered, source);
+                let expected = expected.clone().map(|(attributes, status)| MigratedProfile {
+                    attributes: attributes
+                        .into_iter()
+                        .map(|(name, value)| (name.to_string(), value.to_string()))
+                        .collect(),
+                    status: status.unwrap_or_else(|| source.migrated_without_a_status()),
+                });
+                assert_eq!(
+                    read, expected,
+                    "case {case:?} at {source:?}: expected {expected:?}, got {read:?}"
+                );
+            }
+        }
+    }
+
+    /// The status a migration whose function named none creates the user in follows the
+    /// STAGE that asked for it: a sign-in migration leaves a user owing the password this
+    /// pool has none of, and a password-reset migration leaves one simply registered,
+    /// because the reset it continues is what sets that password.
+    #[test]
+    fn the_stage_decides_the_status_of_a_profile_that_names_none() {
+        let rows = [
+            (MigrationSource::Authentication, UserStatus::ResetRequired),
+            (MigrationSource::ForgotPassword, UserStatus::Confirmed),
+        ];
+        for (source, expected) in rows {
+            let created = source.migrated_without_a_status();
             assert_eq!(
-                read, expected,
-                "case {case:?}: expected {expected:?}, got {read:?}"
+                created, expected,
+                "case {source:?}: expected {expected:?}, got {created:?}"
             );
         }
     }

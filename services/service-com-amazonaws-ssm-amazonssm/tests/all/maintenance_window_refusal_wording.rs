@@ -72,6 +72,11 @@ const A_WINDOW_ID: &str = "mw-0123456789abcdef0";
 /// An id of the published 8-4-4-4-12 form that nothing has minted.
 const A_WINDOW_UUID: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 
+/// A `WindowId` one character past the length a window id carries, and so outside its
+/// expression as well: the shortest value that breaks BOTH constraints of the shape, which is
+/// how a refusal comes to state two clauses about one member.
+const LONG_WINDOW_ID: &str = "mw-0123456789abcdef01";
+
 /// The greatest length `MaintenanceWindowFilterValue` admits
 /// (`smithy_query(query="shape",shape="MaintenanceWindowFilterValues")`: the member targets
 /// `MaintenanceWindowFilterValue`, `length 1..256`).
@@ -346,6 +351,27 @@ async fn the_refusals_of_this_plane_state_no_value() {
             )],
         ),
         (
+            // The two window reads of the recorded bundle, over the window id they reach their
+            // subject through: a value past the id's length and outside its expression is
+            // stated against both constraints, neither clause quoting it.
+            "an expression and a ceiling, on the read of a window's runs",
+            "DescribeMaintenanceWindowExecutions",
+            json!({ "WindowId": LONG_WINDOW_ID }),
+            vec![
+                valueless("windowId", &pattern(WINDOW_ID_EXPRESSION)),
+                valueless("windowId", &at_most(20)),
+            ],
+        ),
+        (
+            "an expression and a ceiling, on the read of a window's tasks",
+            "DescribeMaintenanceWindowTasks",
+            json!({ "WindowId": LONG_WINDOW_ID }),
+            vec![
+                valueless("windowId", &pattern(WINDOW_ID_EXPRESSION)),
+                valueless("windowId", &at_most(20)),
+            ],
+        ),
+        (
             // The REGISTER of a window's target is outside that set and quotes the value it
             // refused, over the window id shape every row above is about: the published
             // expression and the clause order belong to the shape, and the value half to the
@@ -431,15 +457,17 @@ async fn a_filter_values_band_is_stated_at_the_values_member() {
                 .replace("filters.1", "filters.2"),
         ),
         (
-            // The describe of a WINDOW's tasks carries the same filter shape and quotes the
-            // collection, so the grouping holds for every operation carrying it.
-            "the same filter on an operation that quotes the collection",
+            // The describe of a WINDOW's tasks carries the same filter shape and states no
+            // value of its own (`crate::service::refusal`'s rule 3, which the wire recording of
+            // that read pins at its `windowId`), so the grouping holds for every operation
+            // carrying the filter whether or not its clauses quote anything.
+            "the same filter on the describe of a window's tasks",
             "DescribeMaintenanceWindowTasks",
             json!({
                 "WindowId": A_WINDOW_ID,
                 "Filters": [filter("WindowTaskId", "")],
             }),
-            quoting("[]", "filters.1.member.values", &filter_value_band()),
+            valueless("filters.1.member.values", &filter_value_band()),
         ),
     ];
 

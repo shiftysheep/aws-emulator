@@ -148,10 +148,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let set_name = input.configuration_set_name;
-        if !crate::state::configuration_set_name_is_valid(&set_name) {
-            return Err(bad_request(crate::state::configuration_set_name_invalid(
-                &set_name,
-            )));
+        if let Some(refusal) = crate::state::configuration_set_name_refusal(&set_name) {
+            return Err(bad_request(refusal));
         }
         let destination_name = input.event_destination_name;
 

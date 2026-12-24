@@ -270,6 +270,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same read at a `secretsmanager://` source, which is Secrets Manager's own retrieval
+        // of the secret's value made under that role: a role AppConfig cannot take on, a role
+        // whose permissions do not carry the read, and a location naming no secret this Region
+        // holds readable are each refused by that read rather than stored as a profile that is
+        // wired up to nothing (`crate::state::source_retrieval::secret`). WHICH class this call
+        // answers is the class of the answer AppConfig relayed: a store that said it holds no such
+        // secret is reported as the resource that was not found, while a refused READ says nothing
+        // about whether the secret is there.
+        if let Some(refusal) = crate::state::source_retrieval::secret::profile_secret_refusal(
+            ctx,
+            &*self.engine,
+            &region,
+            &input.location_uri,
+            input.retrieval_role_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(match refusal {
+                crate::state::source_retrieval::secret::SecretSourceRefusal::NotFound(message) => {
+                    CreateConfigurationProfileErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(message),
+                            // The member names a resource of THIS service that was not found, and
+                            // the secret is not one of them, so nothing is reported for it.
+                            resource_name: None,
+                        },
+                    )
+                }
+                crate::state::source_retrieval::secret::SecretSourceRefusal::ReadRefused(
+                    message,
+                ) => CreateConfigurationProfileErrorModeled::BadRequestException(
+                    BadRequestException {
+                        message: Some(message),
+                        reason: None,
+                        details: None,
+                    },
+                ),
+            }
+            .into());
+        }
+
         let mut store = state.lock();
 
         // The model's `Type` documentation names the values this member accepts: "When

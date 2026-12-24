@@ -126,6 +126,11 @@ pub use batching::*;
 mod added_tags;
 pub use added_tags::*;
 
+/// WHO named the tag keys a request carries, which is what the prefix AWS reserves is a rule
+/// about: a caller may name no key under it, and the in-process provisioning path may.
+mod tag_key_origin;
+pub use tag_key_origin::*;
+
 /// The ALPHABET a tag VALUE may be drawn from, judged wherever a call submits one, and the
 /// sentence a value outside it is refused with.
 mod tag_value;
@@ -3381,9 +3386,17 @@ pub fn is_reserved_tag_key(candidate: &str) -> bool {
 /// count are), so the service enforces the key's own rule — the same split
 /// [`is_environment_variable_key`] is there for.
 pub fn is_tag_key(candidate: &str) -> bool {
+    !is_reserved_tag_key(candidate) && is_tag_key_grammar(candidate)
+}
+
+/// Whether `candidate` satisfies everything a `TagKey` has to be BESIDE the reserved prefix:
+/// its declared length and the alphabet the service states a key's grammar as.
+///
+/// The half of [`is_tag_key`] that holds whoever is asking — the prefix is a rule about WHO
+/// states the key ([`TagKeyOrigin`]), and these two are rules about the key itself.
+pub fn is_tag_key_grammar(candidate: &str) -> bool {
     let length = candidate.chars().count();
     (TAG_KEY_MIN_LEN..=TAG_KEY_MAX_LEN).contains(&length)
-        && !is_reserved_tag_key(candidate)
         && candidate.chars().all(|character| {
             matches!(
                 character,
@@ -3410,8 +3423,8 @@ pub fn is_tag_key(candidate: &str) -> bool {
 pub const RESERVED_TAG_KEY_MESSAGE: &str =
     "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
 
-/// Why `key` is not a tag key a caller may set, as the text a `BadRequestException`
-/// (HTTP 400) states it with, or `None` when it is one.
+/// Why `key` is not a tag key a request from `origin` may set, as the text a
+/// `BadRequestException` (HTTP 400) states it with, or `None` when it is one.
 ///
 /// The three grounds are worded separately, because the service states them separately: a
 /// key under the reserved prefix takes [`RESERVED_TAG_KEY_MESSAGE`], a key outside
@@ -3422,15 +3435,19 @@ pub const RESERVED_TAG_KEY_MESSAGE: &str =
 /// one rule about one alphabet, so the service states it once however the offending text
 /// reached it, and it names no key.
 ///
+/// The reserved prefix is the one ground that depends on WHO is asking
+/// ([`reserved_key_admitted`]): the keys under it are AWS's own, which this service's own
+/// resources carry and no client may write. The other two hold on every path.
+///
 /// Shared by every operation that carries tag keys, so one key is refused one way.
-pub fn tag_key_refusal(key: &str) -> Option<String> {
-    if is_reserved_tag_key(key) {
+pub fn tag_key_refusal(key: &str, origin: TagKeyOrigin) -> Option<String> {
+    if !reserved_key_admitted(key, origin) {
         return Some(RESERVED_TAG_KEY_MESSAGE.to_string());
     }
     if !(TAG_KEY_MIN_LEN..=TAG_KEY_MAX_LEN).contains(&key.chars().count()) {
         return Some(invalid_tag_key_message(key));
     }
-    if !is_tag_key(key) {
+    if !is_tag_key_grammar(key) {
         return Some(INVALID_TAG_VALUE_MESSAGE.to_string());
     }
     None

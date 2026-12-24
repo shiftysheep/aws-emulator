@@ -232,6 +232,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // The same read at a `secretsmanager://` source, which is Secrets Manager's own
+            // retrieval of the secret's value made under the role this update would leave behind
+            // (`crate::state::source_retrieval::secret`), reported in the class of the answer
+            // AppConfig relayed.
+            if let Some(refusal) = crate::state::source_retrieval::secret::profile_secret_refusal(
+                ctx,
+                &*self.engine,
+                &region,
+                &location_uri,
+                retrieval_role_arn.as_deref(),
+            )
+            .await
+            {
+                return Err(match refusal {
+                    crate::state::source_retrieval::secret::SecretSourceRefusal::NotFound(
+                        message,
+                    ) => UpdateConfigurationProfileErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(message),
+                            // See `CreateConfigurationProfile`: the member names a resource of
+                            // THIS service, and the secret is not one of them.
+                            resource_name: None,
+                        },
+                    ),
+                    crate::state::source_retrieval::secret::SecretSourceRefusal::ReadRefused(
+                        message,
+                    ) => UpdateConfigurationProfileErrorModeled::BadRequestException(
+                        BadRequestException {
+                            message: Some(message),
+                            reason: None,
+                            details: None,
+                        },
+                    ),
+                }
+                .into());
+            }
         }
 
         let mut store = state.lock();

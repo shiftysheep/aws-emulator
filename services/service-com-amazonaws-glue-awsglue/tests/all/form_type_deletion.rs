@@ -122,12 +122,12 @@ async fn assert_read_misses(router: &MultiServiceRouter, case: &str, identifier:
         error_code(&body).contains("EntityNotFoundException"),
         "case {case}: expected EntityNotFoundException for {identifier:?}, got {body}"
     );
-    // The refusal's `Message` member, pinned exactly: the metadata form type surface's
-    // refusal text is a JSON document carrying the sentence under a `Message` key, with the
-    // identifier from the request as its one variable part.
+    // The refusal's `Message` member, pinned exactly: the metadata form type surface carries
+    // the sentence itself in that member, with the identifier from the request as its one
+    // variable part.
     assert_eq!(
         error_message(&body),
-        format!(r#"{{"Message":"Metadata form type {identifier} not found."}}"#),
+        format!("Metadata form type {identifier} not found."),
         "case {case}: unexpected refusal wording for {identifier:?}, got {body}"
     );
 }
@@ -593,8 +593,8 @@ async fn deleting_a_form_type_an_asset_type_declares_is_refused() {
             assert_eq!(
                 error_message(&body),
                 format!(
-                    "{{\"Message\":\"Metadata form type {addressed} cannot be deleted because \
-                     it is referenced by asset type {holder}.\"}}"
+                    "Metadata form type {addressed} cannot be deleted because it is \
+                     referenced by asset type {holder}."
                 ),
                 "case {case}: unexpected refusal wording for {addressed:?}, got {body}"
             );
@@ -713,7 +713,7 @@ async fn putting_an_asset_that_references_a_deleted_form_type_is_refused() {
         );
         assert_eq!(
             error_message(&body),
-            format!(r#"{{"Message":"Metadata form type {missing} not found."}}"#),
+            format!("Metadata form type {missing} not found."),
             "case {case}: the refusal must be worded as the form type surface words its \
              miss, got {body}"
         );

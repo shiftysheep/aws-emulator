@@ -540,6 +540,17 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   modelled ceiling (`ssm-document-display-name-length-bound` step `task#4`) alike — so the
 ///   document WRITE pair withholds the value over the expression and the length both, the
 ///   create being in this list already.
+/// * The two maintenance-window reads below, recorded in corpus `simparity-wire-aws-v1` over
+///   the window id each reaches its subject through: a
+///   `DescribeMaintenanceWindowExecutions` whose `WindowId` is past the length the window id
+///   carries and outside the expression the service publishes for it
+///   (`ssm-describe-maintenance-window-executions-id-length-and-filter-count` step `task#2`)
+///   and a `DescribeMaintenanceWindowTasks` whose `WindowId` is the same
+///   (`ssm-maintenance-window-tasks-describe-window-id-and-filter-count-limits` step
+///   `task#2`) are each stated `Value at 'windowId' failed to satisfy constraint: …` for the
+///   expression and the length alike — so the window plane's execution and task reads
+///   withhold the value the task READ above, the window listing and the schedule read
+///   withhold too.
 ///
 /// So the decision belongs to the OPERATION rather than to one member, one list position
 /// or one constraint class — and every OTHER operation quotes the value the framework
@@ -593,6 +604,8 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "DescribeDocument",
     "ListDocumentVersions",
     "GetMaintenanceWindowTask",
+    "DescribeMaintenanceWindowExecutions",
+    "DescribeMaintenanceWindowTasks",
 ];
 
 /// Whether the clauses of a refusal of `operation` state no value: it is one of

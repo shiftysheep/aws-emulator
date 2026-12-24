@@ -43,7 +43,14 @@ use super::*;
 /// sentence that words that plane as a per-group count of this account in the current
 /// Region) and under `L-34D55C89` (`Graphics.g6f.4xlarge WorkSpaces`, a RESOURCE plane of a
 /// hardware family rather than a request rate, so it is published over the window those
-/// counts are published over), every one of them
+/// counts are published over). It states two further bindings: the GeneralPurpose 8XLARGE
+/// streaming instances of the account's WorkSpaces are the quota published under
+/// `L-C266A5F4` (zero, the figure a plane an account has no allowance for until it asks for
+/// one is published at, metered by that plane's own resource count under the series the
+/// listing names for it) and the `Graphics.g6.xlarge` bundle plane the quota published under
+/// `L-3AC69A9E` (a counted plane of the account like the other bundle rows, published over
+/// the window those counts are published over and under the series that spelling gives),
+/// every one of them
 /// metered by that
 /// plane's resource count and described by that plane's own sentence — except the
 /// per-directory plane, which is counted on one directory rather than on the account and
@@ -91,7 +98,9 @@ use super::*;
 /// codes therefore keeps the row it carries until a source binds it, since minting a pairing
 /// here would publish one quota's metadata under another quota's code, which is the fault
 /// this rule exists to prevent. The account's WorkSpaces IMAGES and the TAGS of one resource,
-/// which this catalog used to key on `L-07C6D3A5` and `L-5782CB4D`, are left with no code of
+/// which this catalog used to key on `L-07C6D3A5` and `L-5782CB4D`, the `DescribeTags` rate,
+/// which it used to key on `L-C266A5F4`, and the account's CONNECTION ALIASES, which it used
+/// to key on `L-3AC69A9E`, are left with no code of
 /// their own — the bindings above take those codes to the quotas AWS publishes under them,
 /// and vacate one, which the displaced RATE takes — and are therefore published under no row.
 pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
@@ -228,12 +237,13 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "Graphics.g6f.4xlarge",
             "GraphicsG6f4xlargeWorkSpace",
         ),
-        quota("Connection aliases per account", 20.0)
-            .code("L-3AC69A9E")
-            .describe(
-                "The maximum number of connection aliases in this account in the current \
-                 Region.",
-            ),
+        // The `Graphics.g6.xlarge` bundle plane, which the recorded listing publishes under
+        // this code like the other bundle rows: a counted plane of the account, metered by
+        // that plane's own resource count over the window those counts are published over,
+        // never as a per-second call count of an API. The account's CONNECTION ALIASES this
+        // code had carried are left with no code of their own and are therefore published
+        // under no row (see the header).
+        graphics_bundle("L-3AC69A9E", "Graphics.g6.xlarge", "GraphicsG6xlargeWorkSpace"),
         graphics_bundle("L-40A36AF9", "Graphics.g6.4xlarge", "GraphicsG64xlargeWorkSpace"),
         // The GeneralPurpose 4xlarge streaming instances of the account's WorkSpaces, which
         // the recorded listing publishes under this code: a counted plane of the account, so
@@ -330,7 +340,21 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "GraphicsG616xlargeWorkSpace",
         ),
         rate("L-BE9A8466", "DescribeIpGroups", 10.0),
-        rate("L-C266A5F4", "DescribeTags", 10.0),
+        // The GeneralPurpose 8xlarge streaming instances of the account's WorkSpaces, which
+        // the recorded listing publishes under this code at zero: a counted plane of the
+        // account, so it is metered by that plane's own `AWS/Usage` RESOURCE count over the
+        // window those counts are published over, under the series the listing names for it
+        // — the sibling of the 4xlarge plane published under `L-465DA8AF`, never a per-second
+        // call count of an API. The `DescribeTags` rate this code had carried is left with no
+        // code of its own and is therefore published under no row (see the header).
+        resource_count_plane(
+            "L-C266A5F4",
+            "GeneralPurpose 8xlarge streaming instances for WorkSpaces",
+            SOURCED_GENERAL_PURPOSE_8XLARGE_LIMIT,
+            WORKSPACES_USAGE_SERVICE,
+            "GeneralPurpose8xlargeStreamingInstancesForWorkSpace",
+            "GeneralPurpose 8xlarge streaming instances that can be used for WorkSpaces",
+        ),
         rate("L-C76331EA", "DescribeWorkspaceBundles", 10.0),
         rate("L-D34D6523", "DescribeWorkspaceDirectories", 10.0),
         rate("L-D6CFBE96", "DescribeWorkspaces", 10.0),
@@ -387,6 +411,15 @@ const WORKSPACES_USAGE_SERVICE: &str = "WorkSpaces";
 /// (see [`workspaces_quotas`]). It is a fact of that one CODE, not the class figure
 /// [`HARDWARE_FAMILY_LIMIT`] states, which is why the two are stated separately.
 const SOURCED_L158CE743_LIMIT: f64 = 0.0;
+
+/// The `Value` the recorded listing publishes under `L-C266A5F4`.
+///
+/// SOURCE: the recorded default-quota listing of `workspaces`, which publishes the
+/// GeneralPurpose 8xlarge streaming instances of the account's WorkSpaces at this figure: an
+/// account has no allowance for them until it asks for one. It is a fact of that one plane,
+/// not the class figure [`HARDWARE_FAMILY_LIMIT`] states, which is why the two are stated
+/// separately.
+const SOURCED_GENERAL_PURPOSE_8XLARGE_LIMIT: f64 = 0.0;
 
 /// The limit AWS publishes for the capacity plane of ONE hardware family.
 ///

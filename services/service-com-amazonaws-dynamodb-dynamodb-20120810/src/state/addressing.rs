@@ -449,11 +449,11 @@ pub(super) const MIN_TABLE_ARN_LENGTH: usize = 1;
 /// request refused before one does states that rule beside the clauses of the other members it
 /// broke rather than one violation fewer.
 ///
-/// A name BELOW the form's floor that has characters in it is reported by that floor alone:
-/// the refusal states how long the name must be and says nothing of the characters it is
-/// spelled with, because the one thing wrong with a name that short is its length. The name
-/// of NO characters is the exception the expression itself makes — it admits one or more, so
-/// no empty value satisfies it — and that one value earns the floor and the expression both.
+/// A name below the form's floor is held to its characters TOO: a value is held to every rule
+/// of the form rather than refused by the first, so a name both shorter than the floor and
+/// spelled with a character the expression excludes earns the floor's clause and the
+/// expression's, the floor's first. The name of NO characters is one such value — the
+/// expression admits one or more characters, so no empty value satisfies it.
 pub fn submitted_table_name_rules(submitted: &str) -> Vec<TableNameRule> {
     if submitted.starts_with(ARN_PREFIX) {
         return Vec::new();
@@ -463,16 +463,9 @@ pub fn submitted_table_name_rules(submitted: &str) -> Vec<TableNameRule> {
     // narrower ceiling states nothing beside it: one value, one ceiling, and it is the one
     // the value is first outside of.
     let past_the_members_ceiling = submitted.chars().count() > MAX_TABLE_ARN_LENGTH;
-    // A name too short to be a name, with characters in it, is reported by its length and
-    // not by those characters.
-    let too_short_to_be_spelt_wrong =
-        !submitted.is_empty() && submitted.chars().count() < MIN_TABLE_NAME_LENGTH;
     table_name_rules(submitted)
         .into_iter()
         .filter(|rule| !(past_the_members_ceiling && matches!(rule, TableNameRule::TooLong(_))))
-        .filter(|rule| {
-            !(too_short_to_be_spelt_wrong && matches!(rule, TableNameRule::OutsidePattern(_)))
-        })
         .collect()
 }
 

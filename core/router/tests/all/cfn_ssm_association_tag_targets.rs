@@ -36,7 +36,9 @@
 //! key no node carries at all — the selection, not the association, is what differs.
 //!
 //! The sibling suites hold the other halves of this estate: which instances register at all
-//! (`ssm_managed_nodes_of_launched_instances.rs`) and what a stack's patch baseline then
+//! (the owning crate's own
+//! `services/service-com-amazonaws-ssm-amazonssm/tests/all/ec2_managed_node_registration.rs`,
+//! which spans that rule's whole table) and what a stack's patch baseline then
 //! patches (`cfn_ssm_patch_baseline_estate.rs`). What this one adds is the join between them —
 //! the node a STACK's instance becomes, and the targeting decision a stack's associations
 //! record about it.

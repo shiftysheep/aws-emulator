@@ -13,12 +13,16 @@
 //! error. The `Template format error: Unrecognized resource types: [<types>]` refusal is
 //! reserved for a type CloudFormation does NOT know, which the misspelling table below pins.
 //!
-//! RULE on what a failed resource REPORTS: a type CloudFormation deploys through calls of its
-//! own, rather than through a registry extension of the owning service, has no provider answer
-//! to quote — so the `ResourceStatusReason` is the refused call's exception exactly as that
-//! service's SDK raises it (the sentence that service worded, then that SDK's diagnostic of the
-//! call) and nothing else: no quoted provider message, no resource-request token and no
-//! `HandlerErrorCode` class.
+//! RULE on what a failed resource REPORTS: a refusal this type's provider MAPS NONE of is the
+//! owning service's own exception raised through it rather than the provider's answer — so the
+//! `ResourceStatusReason` is the refused call's exception exactly as that service's SDK raises
+//! it (the sentence that service worded, then that SDK's diagnostic of the call) and nothing
+//! else: no quoted provider message, no resource-request token and no `HandlerErrorCode` class.
+//! A declared `Type` that service refuses on its merits is one of those, and that is what every
+//! row here declares. (The one refusal these providers DO map — the identity the declaration
+//! asks for being one the account already holds an analyzer under — is answered as the plugin's
+//! own already-exists failure and reported in that envelope, which
+//! `access_analyzer_named_analyzer_replacement.rs` pins.)
 //!
 //! The deploy rows differ along what the rule generalises over: which KIND of analyzer the
 //! template declares (four of the six values `Type` publishes, each with its own published
@@ -126,7 +130,11 @@ const STACK_TAG_KEY: &str = "sim2real";
 /// One IAM Access Analyzer call over the `restJson1` wire its model declares, on the method and
 /// URI that operation's own `@http` binding names, signed for `access-analyzer` — that model's
 /// own `sigv4Name` — in the Region the stack's resources live in.
-async fn access_analyzer(
+///
+/// `pub(crate)` because the suite that drives a REPLACEMENT of one of these resources reads them
+/// back through the same wire ([`crate::access_analyzer_named_analyzer_replacement`]): the
+/// calling convention for this service is spelled ONCE.
+pub(crate) async fn access_analyzer(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -161,7 +169,7 @@ async fn access_analyzer(
 }
 
 /// That service's own read of one analyzer, by the name the stack created it under.
-async fn get_analyzer(router: &MultiServiceRouter, analyzer_name: &str) -> (u16, Value) {
+pub(crate) async fn get_analyzer(router: &MultiServiceRouter, analyzer_name: &str) -> (u16, Value) {
     access_analyzer(
         router,
         "GET",

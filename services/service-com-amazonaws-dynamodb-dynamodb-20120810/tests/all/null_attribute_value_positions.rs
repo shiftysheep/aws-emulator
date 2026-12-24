@@ -215,13 +215,11 @@ fn member_positions(value: &Value) -> Vec<(String, &'static str, Value, String)>
             "DeleteItem",
             json!({"TableName": TABLE, "Key": {"pk": {"S": "k1"}},
                    "Expected": {"guard": {"Value": value}}}),
-            // Every refusal about one entry of the legacy `Expected` map is counted in the
-            // validation envelope on every write that carries the map, the single-item DELETE
-            // included ([`crate::legacy_expected_shape_envelope`] owns that rule).
-            format!(
-                "{ENVELOPE}{INVALID}: Value must be provided when Exists is null for Attribute: \
-                 guard"
-            ),
+            // A refusal about the EXPECTATION an entry of the legacy `Expected` map states is
+            // stated in the form the write that carried the map words it in, and this
+            // single-item DELETE states it as the bare sentence
+            // ([`crate::legacy_expected_shape_envelope`] owns that rule).
+            format!("{INVALID}: Value must be provided when Exists is null for Attribute: guard"),
         ),
         (
             "the value a legacy expectation of existence needs".to_string(),

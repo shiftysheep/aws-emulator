@@ -21,13 +21,15 @@
 //!   optionally in a specific time zone" (`WallClockWindow`), so its range begins at the
 //!   boundary the alarm's own period repeats at.
 //!
-//! What the two windows share is which periods of their grid an evaluation GRADES: only the ones
-//! that have CLOSED. An alarm "re-evaluates once per period" over the periods the metric is
-//! aggregated into — "CloudWatch aggregates all data points with time stamps that fall within
-//! each one-hour period" — so the period the clock is in is still being published into and
-//! decides nothing until its own end has passed, whichever window selected the range it belongs
-//! to ([`EvaluationGrid::newest_graded_period`]). Where the two differ is where that end falls,
-//! and so which span the periods counted back from it cover.
+//! What the two windows share is which periods of their grid an evaluation GRADES: the ones that
+//! have CLOSED. An alarm "re-evaluates once per period" over the periods the metric is aggregated
+//! into — "CloudWatch aggregates all data points with time stamps that fall within each one-hour
+//! period" — so the period the clock is in is still being published into, and an evaluation cannot
+//! yet conclude of it that it held nothing. What it CAN read there is a value that period already
+//! holds and can hold no more of, which is what a rolling range grades it for
+//! ([`EvaluationGrid::grading_the_open_period`]); where the two windows differ is where the
+//! boundaries between the periods fall, and so which span the periods counted back from the end
+//! cover.
 //!
 //! The zone the boundaries are the clock's own in is the one the window names, and it shifts
 //! them "for all periods, including periods of one hour or shorter"
@@ -88,9 +90,10 @@ const CALENDAR_WEEK_SHIFT_SECS: f64 = 4.0 * 86_400.0;
 
 /// The grid of period windows ONE alarm's evaluation grades its series over.
 ///
-/// Two things decide which periods an evaluation covers, and both of them come from the alarm's
-/// `EvaluationWindow`: where the boundaries between the periods fall, and whether the period
-/// the clock is in may be graded before that period has closed. Everything else about the
+/// Two things decide which periods an evaluation covers: where the boundaries between the periods
+/// fall, which comes from the alarm's `EvaluationWindow`, and whether the period the clock is in
+/// may be graded before that period has closed, which that window and the granularity the series
+/// is stored at decide together ([`Self::grading_the_open_period`]). Everything else about the
 /// evaluation is the same for either window — the statistic over each period, the m-of-n
 /// predicate, the missing-data treatment and the explanation — so this is the whole of the
 /// difference between them.
@@ -104,6 +107,10 @@ pub struct EvaluationGrid {
     /// an aligned window's period repeats at — rather than counted back from the end the range
     /// has rolled to.
     aligned: bool,
+    /// Whether the period the clock is IN is one this evaluation grades
+    /// ([`Self::newest_graded_period`]), which it is only for a series whose value for that period
+    /// is already in and that can hold no other ([`Self::grading_the_open_period`]).
+    open_period_graded: bool,
 }
 
 impl EvaluationGrid {
@@ -119,6 +126,7 @@ impl EvaluationGrid {
             Some(EvaluationWindow::WallClockWindow(window)) => Self {
                 shift_secs: zone_shift_secs(window.timezone.as_deref(), now_secs),
                 aligned: true,
+                open_period_graded: false,
             },
             _ => Self::rolling(),
         }
@@ -131,6 +139,57 @@ impl EvaluationGrid {
         Self {
             shift_secs: UTC_SHIFT_SECS,
             aligned: false,
+            open_period_graded: false,
+        }
+    }
+
+    /// The same grid, told whether the period the clock is IN is one it may grade: it is, for a
+    /// ROLLING range over a series stored at a granularity of `storage_span` seconds whose periods
+    /// are `period` seconds wide, once that granularity is at least the period's own width AND the
+    /// series already holds its value for that period — `newest_instant` being the newest instant
+    /// the series has a value at, as of `now_secs`.
+    ///
+    /// A period the clock is in is still being published INTO — "CloudWatch aggregates all data
+    /// points with time stamps that fall within each one-hour period" — so what an evaluation
+    /// cannot conclude from it is that it held NOTHING: an empty one is left out of the range
+    /// altogether rather than counted as a period that held no datapoint, whatever the alarm's
+    /// missing-data treatment would make of one.
+    ///
+    /// What it CAN read there is a value the period already holds and can hold no more of. Where
+    /// the series is stored at a granularity at least as wide as the period, that period has
+    /// exactly one instant the series can hold a value at
+    /// ([`crate::state::StoredDatum::aggregated_instant`]) and no room for another: a
+    /// regular-resolution series "CloudWatch stores at 1-minute resolution" holds one value per
+    /// minute however often its client publishes. So the value such a period already holds is the
+    /// whole of what the alarm can ever read there, and an evaluation that left it out would be
+    /// withholding a verdict over the data it HAS — for up to one of the alarm's own periods of wall
+    /// clock, where this store owes that verdict within the span every transition of its clock owes
+    /// ([`super::WRITE_EVALUATION_DELAY_SECS`], the compression of the per-period cadence an alarm
+    /// is evaluated on). A series stored more finely than the period has instants inside it that it
+    /// has no value at yet, so such a period is read only once it has closed.
+    ///
+    /// An ALIGNED range is never told this: its periods are the CALENDAR's, "fixed clock boundaries
+    /// that match the alarm's period" (`WallClockWindow`), and a client that asked for its ranges
+    /// to be the calendar's asked for one verdict per calendar period rather than one over a period
+    /// whose boundary the clock has not reached.
+    #[must_use]
+    pub fn grading_the_open_period(
+        self,
+        storage_span: f64,
+        period: Option<f64>,
+        newest_instant: Option<f64>,
+        now_secs: f64,
+    ) -> Self {
+        let valued = period.is_some_and(|period| {
+            let open_period_start =
+                self.period_start(now_secs, self.period_index(now_secs, now_secs, period), period);
+            period > 0.0
+                && storage_span >= period
+                && newest_instant.is_some_and(|at| at >= open_period_start)
+        });
+        Self {
+            open_period_graded: !self.aligned && valued,
+            ..self
         }
     }
 
@@ -181,15 +240,18 @@ impl EvaluationGrid {
     /// The newest period of this grid an evaluation running at `now_secs` GRADES, as a count of
     /// whole periods.
     ///
-    /// The newest period that has CLOSED — the one before the period the clock is in — on either
-    /// grid: a period is aggregated into one datapoint out of every observation stamped inside
-    /// it, so the period the clock is in is still being published into and the verdict over it is
-    /// reported only once every datapoint of it could have been published. What the alarm's
-    /// window decides is where the boundaries between those periods fall
-    /// ([`Self::boundary_shift_secs`]), not whether a partial one is graded.
+    /// Which period that is, is the second thing an evaluation's window decides — the first being
+    /// where the boundaries between the periods fall ([`Self::boundary_shift_secs`]): it is the
+    /// newest period that has CLOSED, and for a rolling range over a series that can hold no
+    /// further value inside it, the period the clock is IN
+    /// ([`Self::grading_the_open_period`], which states why).
     #[must_use]
     pub fn newest_graded_period(self, now_secs: f64, period: f64) -> f64 {
-        self.period_index(now_secs, now_secs, period) - 1.0
+        let reached = self.period_index(now_secs, now_secs, period);
+        if self.open_period_graded {
+            return reached;
+        }
+        reached - 1.0
     }
 
     /// The instant the range an evaluation running at `now_secs` grades ENDS at, the range being
@@ -253,8 +315,10 @@ impl EvaluationGrid {
     /// instant, for periods `period` seconds wide — the span the evaluation range has to reach
     /// back over on top of the look-back ([`super::evaluation_range_periods`]).
     ///
-    /// However long the period the clock is in has been open, since nothing of that period is
-    /// graded yet: nothing at the boundary, and almost a whole period just before the next one.
+    /// Nothing at all for a range whose newest graded period is the one the clock is in; and
+    /// otherwise however long the period the clock is in has been open, since nothing of that
+    /// period is graded yet: nothing at the boundary, and almost a whole period just before the
+    /// next one.
     #[must_use]
     pub fn lag_secs(self, now_secs: f64, period: f64) -> f64 {
         (now_secs - self.range_end(now_secs, period)).max(0.0)

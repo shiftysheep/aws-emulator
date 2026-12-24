@@ -371,10 +371,11 @@ async fn the_propagation_clears_on_the_clock_alone() {
 /// view it would act on is not healthy.
 ///
 /// The three writers of a stored view are here; `ListBillingViewSegments`, the
-/// fourth operation that consults the same status, is not, because its own
-/// `arn` "must reference a primary billing view" and the account's `PRIMARY`
-/// view depends on nothing that can go unsound — it draws from no view and the
-/// account owns it whatever organization it belongs to.
+/// fourth operation that consults the same status, is not, because the views it
+/// can be asked about depend on nothing that can go unsound — the account's
+/// `PRIMARY` view and the managed views draw from no view and the account owns
+/// them whatever organization it belongs to, and a `CUSTOM` view is refused for
+/// its type before its health is ever consulted.
 struct Gated {
     case: &'static str,
     operation: &'static str,

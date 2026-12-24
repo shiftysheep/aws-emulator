@@ -44,7 +44,7 @@ use crate::response_bodies_and_refusals::{
     SUPPORTED_ALGORITHM,
 };
 use crate::snapshot_block_loop::{
-    block_bytes, checksum, complete_snapshot, member, put_block, router, send, start_snapshot,
+    block_bytes, checksum, member, put_block, router, send, start_snapshot,
     Reply, BLOCK_SIZE,
 };
 
@@ -261,7 +261,12 @@ async fn a_checksum_inside_the_modelled_form_is_refused_by_neither_operations_fo
 
     for (case, value) in &inside {
         let put = put_with_checksum(&router, &snapshot_id, value).await;
-        let completed = complete_with_checksum(&router, &snapshot_id, 0, value).await;
+        // Every completion whose members are inside their form is ACCEPTED, and what its
+        // aggregate says then decides the status the record finalises to
+        // (`aggregate_checksum_of_a_completion.rs` owns that rule), so each row completes a
+        // snapshot of its own rather than the one the writes above go to.
+        let completion_target = pending_snapshot(&router).await;
+        let completed = complete_with_checksum(&router, &completion_target, 0, value).await;
         for (operation, reply) in [("PutSnapshotBlock", &put), ("CompleteSnapshot", &completed)] {
             let message = member(reply, "Message");
             assert!(
@@ -297,14 +302,12 @@ async fn a_checksum_inside_the_modelled_form_is_refused_by_neither_operations_fo
         String::from_utf8_lossy(&accepted.body)
     );
 
-    // Read back through the operation itself: the seal that completion applied is what a
-    // later call reports.
-    let repeated = complete_snapshot(&router, &snapshot_id, 1).await;
-    assert_eq!(
-        member(&repeated, "Status"),
-        "completed",
-        "case \"the snapshot read back after it was sealed\": the stored snapshot must read back \
-         completed, got {}",
-        repeated.json()
-    );
+    // Read back through the calls that REPORT the record: the seal that completion applied
+    // is what they show.
+    crate::changed_blocks_count_decides_the_terminal_status::assert_finalised_completed(
+        &router,
+        "the snapshot read back after it was sealed",
+        &snapshot_id,
+    )
+    .await;
 }

@@ -138,6 +138,40 @@ pub async fn call(
     call_in(router, REGION, method, uri, body).await
 }
 
+/// The ids the extension catalog publishes, in the order `ListExtensions` walks them.
+///
+/// Here rather than in a suite because the catalog is service data every suite that is about
+/// the published extensions has to ask for, and a suite driven from the catalog covers every
+/// extension the service publishes rather than a list repeated per suite.
+pub async fn published_extension_ids(router: &MultiServiceRouter) -> Vec<String> {
+    let (status, listed) = call(router, "GET", "/extensions", None).await;
+    assert_eq!(status, 200, "list the catalog, got {status} {listed}");
+    listed["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// The releases `ListExtensionVersions` reports for `extension`, as the items it answered,
+/// in the order it reported them.
+pub async fn released_versions(router: &MultiServiceRouter, extension: &str) -> Vec<Value> {
+    let (status, listed) = call(
+        router,
+        "GET",
+        &format!("/extensions/{}/versions", uri_label(extension)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {extension:?}: the version history of a published extension, got {status} {listed}"
+    );
+    listed["items"].as_array().cloned().unwrap_or_default()
+}
+
 /// One value percent-escaped the way an AWS SDK escapes a single URI path segment or one
 /// query-parameter value: a resource ARN carries both `:` and `/`, and a non-greedy
 /// `@httpLabel` admits neither raw.

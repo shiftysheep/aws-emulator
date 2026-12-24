@@ -86,6 +86,10 @@ fn stored_pool_arn(source: &Value) -> Option<&str> {
 #[tokio::test]
 async fn a_user_pool_reference_resolves_against_the_pools_that_exist() {
     let router = router();
+    // A store each for the two writers: a policy store holds ONE identity source
+    // (the published quota), so a create row needs a store that is not the one
+    // holding the source the update rows aim at.
+    let create_store = store_with_validation_off(&router).await;
     let store_id = store_with_validation_off(&router).await;
 
     let live = user_pool(&router, "existence-live-pool").await;
@@ -138,9 +142,6 @@ async fn a_user_pool_reference_resolves_against_the_pools_that_exist() {
     // What the update rows' source reports as the walk goes on: an accepted update
     // replaces it, a refused one must leave it exactly as it was.
     let mut target_pool = live.clone();
-    // Every identity source an accepted create row minted, so a refused row can be
-    // shown to have minted none.
-    let mut created_sources = 1usize;
 
     for (case, pool, exists) in &rows {
         let arn = user_pool_arn(SIGNING_REGION, pool);
@@ -150,7 +151,7 @@ async fn a_user_pool_reference_resolves_against_the_pools_that_exist() {
         ] {
             let request = if operation == "CreateIdentitySource" {
                 json!({
-                    "policyStoreId": store_id,
+                    "policyStoreId": create_store,
                     "principalEntityType": PRINCIPAL_ENTITY_TYPE,
                     "configuration": cognito_provider(&arn),
                 })
@@ -170,21 +171,23 @@ async fn a_user_pool_reference_resolves_against_the_pools_that_exist() {
                     "case {case:?} on {operation}: expected HTTP 200 for {arn}, got {status} \
                      {response}"
                 );
-                let source_id = if operation == "CreateIdentitySource" {
-                    created_sources += 1;
-                    response["identitySourceId"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string()
+                let (source_store, source_id) = if operation == "CreateIdentitySource" {
+                    (
+                        create_store.clone(),
+                        response["identitySourceId"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                    )
                 } else {
                     target_pool = pool.clone();
-                    target.clone()
+                    (store_id.clone(), target.clone())
                 };
                 // The reference is only accepted if it was stored: read it back.
                 let got = ok(
                     &router,
                     "GetIdentitySource",
-                    &json!({ "policyStoreId": store_id, "identitySourceId": source_id }),
+                    &json!({ "policyStoreId": source_store, "identitySourceId": source_id }),
                 )
                 .await;
                 assert_eq!(
@@ -198,6 +201,18 @@ async fn a_user_pool_reference_resolves_against_the_pools_that_exist() {
                     json!(pool_issuer(pool)),
                     "case {case:?} on {operation}: expected the issuer of {pool}, got {got}"
                 );
+                if operation == "CreateIdentitySource" {
+                    // The create store has room for the next accepted row again.
+                    ok(
+                        &router,
+                        "DeleteIdentitySource",
+                        &json!({
+                            "policyStoreId": create_store,
+                            "identitySourceId": source_id,
+                        }),
+                    )
+                    .await;
+                }
             } else {
                 assert_eq!(
                     status, 400,
@@ -242,19 +257,19 @@ async fn a_user_pool_reference_resolves_against_the_pools_that_exist() {
                  {expected_arn}, got {aimed_at}"
             );
 
-            // A refused create minted nothing, so the store holds exactly the
-            // sources the accepted rows created.
+            // A refused create minted nothing, and an accepted one was deleted
+            // again above, so the create store is left holding none.
             let listed = ok(
                 &router,
                 "ListIdentitySources",
-                &json!({ "policyStoreId": store_id }),
+                &json!({ "policyStoreId": create_store }),
             )
             .await;
             assert_eq!(
                 listed["identitySources"].as_array().map(Vec::len),
-                Some(created_sources),
-                "case {case:?} on {operation}: expected the store to hold {created_sources} \
-                 identity sources, got {listed}"
+                Some(0),
+                "case {case:?} on {operation}: expected the create store to hold no identity \
+                 sources, got {listed}"
             );
         }
     }
@@ -321,6 +336,9 @@ async fn delete_app_client(router: &MultiServiceRouter, pool: &str, client: &str
 #[tokio::test]
 async fn a_client_id_resolves_against_the_app_clients_of_the_pool_it_names() {
     let router = router();
+    // A store each for the two writers, for the reason the suite above states: a
+    // policy store holds ONE identity source.
+    let create_store = store_with_validation_off(&router).await;
     let store_id = store_with_validation_off(&router).await;
 
     let pool = user_pool(&router, "clients-pool").await;
@@ -410,7 +428,6 @@ async fn a_client_id_resolves_against_the_app_clients_of_the_pool_it_names() {
     // sources the store holds: an accepted write changes these, a refused one
     // must not.
     let mut target_clients = vec![first.clone()];
-    let mut created_sources = 1usize;
 
     for row in &rows {
         let case = row.case;
@@ -419,7 +436,7 @@ async fn a_client_id_resolves_against_the_app_clients_of_the_pool_it_names() {
             (
                 "CreateIdentitySource",
                 json!({
-                    "policyStoreId": store_id,
+                    "policyStoreId": create_store,
                     "principalEntityType": PRINCIPAL_ENTITY_TYPE,
                     "configuration": configuration,
                 }),
@@ -443,21 +460,23 @@ async fn a_client_id_resolves_against_the_app_clients_of_the_pool_it_names() {
                         status, 200,
                         "case {case:?} on {operation}: expected HTTP 200, got {status} {response}"
                     );
-                    let source_id = if operation == "CreateIdentitySource" {
-                        created_sources += 1;
-                        response["identitySourceId"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string()
+                    let (source_store, source_id) = if operation == "CreateIdentitySource" {
+                        (
+                            create_store.clone(),
+                            response["identitySourceId"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                        )
                     } else {
                         target_clients = expected_stored.clone();
-                        target.clone()
+                        (store_id.clone(), target.clone())
                     };
                     // The ids are only accepted if they were stored: read them back.
                     let got = ok(
                         &router,
                         "GetIdentitySource",
-                        &json!({ "policyStoreId": store_id, "identitySourceId": source_id }),
+                        &json!({ "policyStoreId": source_store, "identitySourceId": source_id }),
                     )
                     .await;
                     assert_eq!(
@@ -466,6 +485,18 @@ async fn a_client_id_resolves_against_the_app_clients_of_the_pool_it_names() {
                         "case {case:?} on {operation}: expected the stored clientIds \
                          {expected_stored:?}, got {got}"
                     );
+                    if operation == "CreateIdentitySource" {
+                        // The create store has room for the next accepted row again.
+                        ok(
+                            &router,
+                            "DeleteIdentitySource",
+                            &json!({
+                                "policyStoreId": create_store,
+                                "identitySourceId": source_id,
+                            }),
+                        )
+                        .await;
+                    }
                 }
                 Some(unassociated) => {
                     assert_eq!(
@@ -510,19 +541,19 @@ async fn a_client_id_resolves_against_the_app_clients_of_the_pool_it_names() {
                  {target_clients:?}, got {aimed_at}"
             );
 
-            // A refused create minted nothing, so the store holds exactly the
-            // sources the accepted rows created.
+            // A refused create minted nothing, and an accepted one was deleted
+            // again above, so the create store is left holding none.
             let listed = ok(
                 &router,
                 "ListIdentitySources",
-                &json!({ "policyStoreId": store_id }),
+                &json!({ "policyStoreId": create_store }),
             )
             .await;
             assert_eq!(
                 listed["identitySources"].as_array().map(Vec::len),
-                Some(created_sources),
-                "case {case:?} on {operation}: expected the store to hold {created_sources} \
-                 identity sources, got {listed}"
+                Some(0),
+                "case {case:?} on {operation}: expected the create store to hold no identity \
+                 sources, got {listed}"
             );
         }
     }

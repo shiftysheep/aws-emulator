@@ -241,6 +241,18 @@ fn slashed_identifier_character(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '/' | '_')
 }
 
+/// That alphabet's `@pattern` as the MODEL writes it, for the one class of
+/// member whose refusal states the pattern rather than the fixed format summary
+/// ([`form_refusal`]).
+pub const SLASHED_IDENTIFIER_PATTERN: &str = "^[a-zA-Z0-9-/_]*$";
+
+/// Whether `value` is a form [`SLASHED_IDENTIFIER_PATTERN`] admits — this
+/// crate's one reading of that pattern, named beside the pattern itself so a
+/// clause cannot state a pattern the check does not apply.
+pub fn slashed_identifier_form(value: &str) -> bool {
+    value.chars().all(slashed_identifier_character)
+}
+
 /// `^[a-zA-Z0-9-]*$`: the alphabet an identity source's id is restricted to,
 /// which admits neither `/` nor `_`.
 fn dashed_identifier_character(c: char) -> bool {
@@ -288,6 +300,14 @@ impl Identifier {
     /// Whether `value` is a well-formed value of this type.
     fn admits_value(&self, value: &str) -> bool {
         self.bounds.admits(value.chars().count()) && value.chars().all(self.admits)
+    }
+
+    /// The `@length` this type declares, for the class of member whose refusal
+    /// states that range in its clause rather than the fixed format summary
+    /// ([`measured_refusal`]) — so such a member is still bounded by its own
+    /// modelled type and no second copy of the figures exists.
+    pub const fn bounds(&self) -> Length {
+        self.bounds
     }
 }
 

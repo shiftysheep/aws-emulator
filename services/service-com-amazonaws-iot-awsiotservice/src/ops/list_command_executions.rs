@@ -234,9 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `namespace` is a property of the COMMAND, which this service owns, so the
-        // filter is resolved to the set of command ARNs created in that namespace. A
-        // command created without a namespace is in the BASE one: `CreateCommand`'s
-        // own `roleArn` is "the IAM role that you must provide when using the
+        // filter is resolved to the set of command ARNs created in that namespace. The
+        // namespace compared against is the one the create PUT the command in: a
+        // request that named none created it in the BASE one
+        // (`crate::state::BASE_COMMAND_NAMESPACE`), since `CreateCommand`'s own
+        // `roleArn` is "the IAM role that you must provide when using the
         // AWS-IoT-FleetWise namespace [...] not supported when you use the AWS-IoT
         // namespace", so a command created with neither a namespace nor a role is one
         // the AWS-IoT namespace's rules admit and the other's do not.
@@ -250,10 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .lock()
                     .commands
                     .values()
-                    .filter(|command| {
-                        command.namespace.as_deref().unwrap_or(crate::state::BASE_COMMAND_NAMESPACE)
-                            == namespace
-                    })
+                    .filter(|command| command.namespace == namespace)
                     .map(|command| command.command_arn.clone())
                     .collect()
             });

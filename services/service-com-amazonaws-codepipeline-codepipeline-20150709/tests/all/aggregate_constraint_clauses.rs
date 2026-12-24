@@ -10,7 +10,8 @@
 //! member path and the requirement, with no value half at all, not even for a member the
 //! request carried no value for. Within one member the `@pattern` clause comes first,
 //! because the expression is the shape of the value and a `@length` bound is a measure of
-//! it; so an empty value for a member whose target declares both is reported TWICE.
+//! it; and a value carrying NO characters breaks the expression (which admits no empty
+//! value) as well as the floor, so both are stated and counted.
 //!
 //! The rows differ along what the rule generalises over: the operation, the member and its
 //! depth in the input (a top-level member, a member of a nested structure), which
@@ -80,10 +81,19 @@ fn envelope(clauses: &[String]) -> String {
     }
 }
 
-/// Both clauses an EMPTY value for `member` breaks, in the order a refusal states them.
-fn empty_value_clauses(member: &str, pattern: &str) -> Vec<String> {
+/// The two clauses an EMPTY value for `member` earns: the expression no empty value
+/// satisfies, then the floor it is under.
+fn empty_value_clauses(member: &str) -> Vec<String> {
     vec![
-        clause(member, &pattern_requirement(pattern)),
+        clause(member, &pattern_requirement(NAME_PATTERN)),
+        clause(member, &min_length_requirement(1)),
+    ]
+}
+
+/// The same two clauses for a member whose target declares the `Version` expression.
+fn empty_version_clauses(member: &str) -> Vec<String> {
+    vec![
+        clause(member, &pattern_requirement(VERSION_PATTERN)),
         clause(member, &min_length_requirement(1)),
     ]
 }
@@ -120,19 +130,19 @@ async fn one_refusal_states_every_constraint_each_member_broke() {
             "an empty name, whose target declares both an expression and a floor",
             "DeletePipeline",
             json!({"name": ""}),
-            empty_value_clauses("name", NAME_PATTERN),
+            empty_value_clauses("name"),
         ),
         (
             "an empty version on another operation",
             "GetActionType",
             json!({"category": "Source", "owner": "AWS", "provider": "S3", "version": ""}),
-            empty_value_clauses("version", VERSION_PATTERN),
+            empty_version_clauses("version"),
         ),
         (
             "an empty provider, another member of that same operation",
             "GetActionType",
             json!({"category": "Source", "owner": "AWS", "provider": "", "version": "1"}),
-            empty_value_clauses("provider", VERSION_PATTERN),
+            empty_version_clauses("provider"),
         ),
         (
             "an empty stage name reached through a nested structure",
@@ -141,7 +151,7 @@ async fn one_refusal_states_every_constraint_each_member_broke() {
                 "pipelineName": FIXTURE,
                 "filter": {"succeededInStage": {"stageName": ""}},
             }),
-            empty_value_clauses("filter.succeededInStage.stageName", NAME_PATTERN),
+            empty_value_clauses("filter.succeededInStage.stageName"),
         ),
         (
             "an empty action name",
@@ -152,7 +162,13 @@ async fn one_refusal_states_every_constraint_each_member_broke() {
                 "actionName": "",
                 "actionRevision": action_revision(),
             }),
-            empty_value_clauses("actionName", NAME_PATTERN),
+            empty_value_clauses("actionName"),
+        ),
+        (
+            "a version only the expression refuses",
+            "GetActionType",
+            json!({"category": "Source", "owner": "AWS", "provider": "S3", "version": "1 2"}),
+            vec![clause("version", &pattern_requirement(VERSION_PATTERN))],
         ),
         (
             "a value only the expression refuses",
@@ -201,8 +217,8 @@ async fn one_refusal_states_every_constraint_each_member_broke() {
                 "retryMode": "FAILED_ACTIONS",
             }),
             [
-                empty_value_clauses("pipelineName", NAME_PATTERN),
-                empty_value_clauses("stageName", NAME_PATTERN),
+                empty_value_clauses("pipelineName"),
+                empty_value_clauses("stageName"),
             ]
             .concat(),
         ),

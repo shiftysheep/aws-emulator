@@ -334,10 +334,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The credential MATERIAL is deliberately left in the emulator's credential store:
         // what the delete takes away is the principal, not the authenticity of the key pair
         // the mint vended, so a request one of them signs stays a genuinely signed request
-        // and is never answered as a signature failure — and `sts:GetCallerIdentity`, which
-        // reports what the credential itself carries and for which "no permissions are
-        // required", still answers for it. Each credential stops being accepted anywhere at
-        // its own expiry, which is when the mint promised it would.
+        // and is never answered as a signature failure — it is refused one stage later, where
+        // the key id is resolved to the principal it speaks for, which is the stage every
+        // service of this emulator refuses it at, `sts:GetCallerIdentity` included: "no
+        // permissions are required" to report a caller, and the account holds no caller left
+        // to report. Each credential also stops being accepted at its own expiry, which is
+        // when the mint promised it would.
         // Recreating a role under the same name does not restore the sessions either way.
         let withdrawn = store.withdraw_role_credentials(&resource);
         drop(store);

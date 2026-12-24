@@ -313,7 +313,12 @@ async fn the_clock_moves_an_execution_to_the_state_its_next_step_decides() {
             steps: || vec![routing_control_step("Flip")],
             state: "failed",
             step_statuses: &["failed"],
-            events: &["executionPending", "executionStarted", "executionFailed"],
+            events: &[
+                "executionPending",
+                "executionStarted",
+                "stepFailed",
+                "executionFailed",
+            ],
         },
         Progression {
             case: "a parallel block, whose nested approval the execution reaches",
@@ -332,7 +337,12 @@ async fn the_clock_moves_an_execution_to_the_state_its_next_step_decides() {
             steps: || vec![routing_control_step("Flip"), approval_step("Approve", 60)],
             state: "failed",
             step_statuses: &["failed", "notStarted"],
-            events: &["executionPending", "executionStarted", "executionFailed"],
+            events: &[
+                "executionPending",
+                "executionStarted",
+                "stepFailed",
+                "executionFailed",
+            ],
         },
         Progression {
             case: "a workflow that configures no execution block at all",

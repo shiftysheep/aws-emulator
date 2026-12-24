@@ -163,8 +163,8 @@ const ROLE_ARN_DESCRIPTION: &str = "Specify an IAM role from your account that w
 const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. AWS secrets \
                                       eliminate hardcoding sensitive information.";
 
-/// The label it publishes for that secret: the ARN of a secret of this cloud's own secret
-/// manager, which is what the caller picks rather than the words of the key's own name.
+/// The label it publishes for that secret: the secret of this cloud's own secret manager,
+/// which is what the caller picks rather than the words of the key's own name.
 const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
 
 /// The prose it publishes for the base URL of a REST-reached type, which is the key a create
@@ -357,6 +357,10 @@ struct Credential {
     display_name: &'static str,
     /// The primary kind of value it is (`PropertyType`).
     property_type: &'static str,
+    /// Whether a create has to state the credential at all, which a store reached by a driver
+    /// of this service's own leaves to the connection: such a connection may name the secret
+    /// holding the credential instead of carrying it.
+    required: bool,
     /// The key the connector sends it under, or `None` where the type's source is reached by
     /// no request of the connector's own.
     key_override: Option<&'static str>,
@@ -376,6 +380,7 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
             key: "USERNAME",
             display_name: "Username",
             property_type: "SECRET",
+            required: true,
             key_override: Some("username"),
             property_location: Some("HEADER"),
         },
@@ -383,6 +388,7 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
             key: "PASSWORD",
             display_name: "Password",
             property_type: "SECRET",
+            required: true,
             key_override: Some("password"),
             property_location: Some("HEADER"),
         },
@@ -394,6 +400,7 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
             key: "ACCOUNT_USER",
             display_name: "Account User",
             property_type: "USER_INPUT",
+            required: true,
             key_override: Some("account-user"),
             property_location: Some("QUERY_PARAM"),
         },
@@ -401,6 +408,7 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
             key: "ACCOUNT_TOKEN",
             display_name: "Account Token",
             property_type: "SECRET",
+            required: true,
             key_override: Some("account-token"),
             property_location: Some("HEADER"),
         },
@@ -412,6 +420,10 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
             key: "USERNAME",
             display_name: "Username",
             property_type: "SECRET",
+            // A store this service reaches with a driver of its own may name the secret that
+            // holds the credential instead of carrying it, so neither half is due of every
+            // create of such a connection.
+            required: false,
             key_override: None,
             property_location: None,
         },
@@ -419,6 +431,7 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
             key: "PASSWORD",
             display_name: "Password",
             property_type: "SECRET",
+            required: false,
             key_override: None,
             property_location: None,
         },
@@ -488,8 +501,9 @@ async fn the_basic_credentials_are_keyed_as_a_create_states_them() {
             );
             assert_eq!(
                 descriptor.get("Required").and_then(Value::as_bool),
-                Some(true),
-                "case {case}: credential {key} must be required, got {descriptor}"
+                Some(credential.required),
+                "case {case}: credential {key} must report whether a create has to state it, \
+                 got {descriptor}"
             );
             assert_eq!(
                 descriptor.get("Phase").and_then(Value::as_str),
@@ -501,9 +515,12 @@ async fn the_basic_credentials_are_keyed_as_a_create_states_them() {
     }
 }
 
-/// What the catalog states a value whose form is an ARN must be: one requirement for every
-/// ARN-valued property of the document.
+/// What the catalog states the ROLE a connection is reached as must be: an IAM ARN.
 const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
+
+/// What it states the stored SECRET must be: the ARN of a Secrets Manager secret — each
+/// ARN-valued property states the form of the resource IT names.
+const SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in SecretsManager ARN format";
 
 /// One value of a validated property, and whether the published pattern must admit it.
 struct FormRow {
@@ -539,9 +556,9 @@ const SECRET_FORMS: &[FormRow] = &[
         admitted: true,
     },
     FormRow {
-        case: "an isolated partition",
+        case: "an isolated partition, which the published form does not name",
         value: "arn:aws-iso-e:secretsmanager:eu-isoe-west-1:000000000000:secret:warehouse",
-        admitted: true,
+        admitted: false,
     },
     FormRow {
         case: "an ARN naming no account",
@@ -693,7 +710,7 @@ async fn a_validated_propertys_pattern_admits_the_values_written_in_that_form() 
         (
             "the secret the credentials may be held in",
             &read["AuthenticationConfiguration"]["SecretArn"],
-            Some(ARN_VALIDATION_DESCRIPTION),
+            Some(SECRET_ARN_VALIDATION_DESCRIPTION),
             SECRET_FORMS,
         ),
         (

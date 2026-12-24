@@ -39,9 +39,16 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! What this file wires in beside those seams is the FRONT DOOR this API is published
+//! behind — the stages the layer ahead of every operation takes, and the answers it states
+//! for a caller it cannot verify and for a call it has no resource to authorize. The
+//! generated entry is wrapped in that door's definition wrapper, which is the one seam
+//! handed the authentication layer's verdict; see [`front_door`] for the rules and for where
+//! each is stated.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service, Violation,
 };
 use std::sync::Arc;
 
@@ -50,7 +57,12 @@ use std::sync::Arc;
 /// docs.
 mod page_size_bounds;
 
+/// The stages the layer AHEAD of every operation takes — who is calling, and which resource
+/// the call is authorized against. See that module's own docs.
+mod front_door;
+
 use ::service_common::validation_message::aws_validation_refusal_withholding_violations_with;
+use front_door::FrontDoorDefinition;
 
 /// The `com-amazonaws-networkmanager-networkmanager` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -58,11 +70,18 @@ use ::service_common::validation_message::aws_validation_refusal_withholding_vio
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with the one framework-level refusal this endpoint words itself
+    /// wrapped: the authentication layer's verdict about the CALLER, which the front door
+    /// ahead of this API states as its own HTTP 401 `UnauthorizedException` ([`front_door`]).
+    entry: FrontDoorDefinition<crate::ServiceDefinition<Eng>>,
     /// The front that answers a page size outside the bound its listing enforces in the
     /// modelled `ValidationException`, one per listing whose page-size refusal this service
     /// words itself — see [`page_size_bounds`].
     page_size_front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
+    /// The answer the same door gives a request that addresses a network scope by a value
+    /// that is not an id of one, served INSTEAD of the operation the request named: it has no
+    /// scope to authorize the caller against ([`front_door`]).
+    unauthorized_target: ::service_common::front_door::UnauthorizedTarget,
 }
 
 /// One [`page_size_bounds::PageSizeBounds`] per operation named, keyed by the operation's own
@@ -91,21 +110,21 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: FrontDoorDefinition::new(crate::ServiceDefinition::new(engine)),
             // The listings whose page size this service reads other than as the model's own
-            // bound on the member: the SSE-connect surface, which reads it off the request
+            // bound on the member: the listing of SSE connects, which reads it off the request
             // line and pages by a cap below the modelled maximum, and the network-scope
-            // surface, whose refusal carries the field list a caller reads it through
+            // listings, whose refusal carries the field list a caller reads it through
             // (`crate::state::caps_page_size` / `crate::state::states_page_size_range`).
-            // Every other listing keeps the constraint walk's own clause, which
-            // `override_refusal` below already words as AWS words it.
+            // Every other listing — the rest of the SSE-connect slice included — keeps the
+            // constraint walk's own clause over the modelled range, which `override_refusal`
+            // below already words as AWS words it.
             page_size_front: page_size_front![
                 crate::ops::list_sse_connects::ListSseConnects<Eng>,
-                crate::ops::list_sse_connect_transit_gateway_attachments::ListSseConnectTransitGatewayAttachments<Eng>,
-                crate::ops::list_sse_regions::ListSSERegions<Eng>,
                 crate::ops::list_network_scopes::ListNetworkScopes<Eng>,
                 crate::ops::list_network_scope_principals::ListNetworkScopePrincipals<Eng>,
             ],
+            unauthorized_target: ::service_common::front_door::UnauthorizedTarget,
         }
     }
 }
@@ -132,6 +151,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // The stage ahead of the operation: the door resolves the network scope a request
+        // addresses before it dispatches anything, and a value that is not an id of a scope
+        // leaves it nothing to authorize the call against, so it is refused there rather than
+        // answered about the resource ([`front_door`]). It is read first, because authorizing
+        // the call comes before reading what the call says.
+        if front_door::names_no_network_scope(req.uri()) {
+            return Some(&self.unauthorized_target);
+        }
+
         // A listing whose page size this service reads other than as the model's own bound on
         // the member is served through its `PageSizeBounds` front, so the surface serving it
         // either refuses the page size in the modelled `ValidationException` — with the
@@ -162,8 +190,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // is quoted as the MODEL writes the expression, anchors included, which is how
         // this service's refusals spell it.
         //
-        // An authentication refusal keeps the framework's wording: it is not an
-        // input-constraint failure.
+        // An authentication refusal is not an input-constraint failure and is not worded
+        // here at all: the front door states it itself, at the one seam handed that verdict
+        // ([`front_door`]).
         //
         // The SSE CONNECT surface is the one exception, and is asked FIRST: its recorded
         // refusals are a sentence of its own rather than this envelope

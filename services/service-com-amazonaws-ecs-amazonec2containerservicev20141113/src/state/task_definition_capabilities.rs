@@ -526,30 +526,16 @@ impl TaskDefinitionRecord {
     /// `host` and `awsvpc` modes. A revision that declares none of them requires no version of
     /// that call.
     ///
-    /// And no revision pinned to the capacity Amazon ECS runs itself requires one at all
-    /// ([`TaskDefinitionRecord::is_pinned_to_fargate`]): there is no container instance behind
-    /// such a task and so no agent of the caller's making that call, which is why recorded
-    /// revisions pinned that way carry the stack's own attributes and the authorisations their
-    /// containers need, and this version for nothing.
+    /// The LAUNCH TYPE a registration pins the revision to does not enter it: a revision pinned
+    /// to the capacity Amazon ECS runs itself is validated against the same container-create
+    /// call, and recorded revisions pinned that way carry this version wherever they declare a
+    /// feature that call configures — the task networking of the `awsvpc` stack included.
     fn needs_the_container_create_api_version(&self) -> bool {
-        if self.is_pinned_to_fargate() {
-            return false;
-        }
         self.container_definitions
             .iter()
             .any(configures_the_container_create_call)
             || self.enable_fault_injection == Some(true)
             || self.runs_on_ec2_network_stack()
-    }
-
-    /// Whether the registration PINNED this revision to the capacity Amazon ECS runs itself
-    /// — `requiresCompatibilities` naming `FARGATE`, which is what asks for the revision to
-    /// be validated against capacity that has no container instance and so no agent of the
-    /// caller's making the container-create call.
-    fn is_pinned_to_fargate(&self) -> bool {
-        self.requires_compatibilities
-            .iter()
-            .any(|launch_type| launch_type == LAUNCH_TYPE_FARGATE)
     }
 
     /// Whether an image this revision's containers run is one a registry serves only to an

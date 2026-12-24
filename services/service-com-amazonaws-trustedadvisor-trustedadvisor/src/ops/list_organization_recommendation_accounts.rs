@@ -101,6 +101,11 @@ use super::types::*;
 // operation — rather than spelled out again here.
 use crate::service::validation;
 
+/// The crate's one home for the refusal this handler answers when the
+/// identifier names nothing in the store, worded from the stored entry's own
+/// noun.
+use crate::state::{missing_resource, OrganizationRecommendationEntry};
+
 /// One member account's lifecycle of an organization recommendation, as the
 /// modelled `AccountRecommendationLifecycleSummary`.
 ///
@@ -286,11 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !state.organization_recommendations.contains_key(identifier) {
             return Err(
                 ListOrganizationRecommendationAccountsErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: format!(
-                            "no organization recommendation with the identifier {identifier}"
-                        ),
-                    },
+                    missing_resource::<OrganizationRecommendationEntry>(identifier),
                 )
                 .into(),
             );

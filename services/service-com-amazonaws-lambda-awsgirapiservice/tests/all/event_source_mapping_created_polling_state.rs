@@ -3,21 +3,29 @@
 //! End-to-end tests for the `State` a mapping is CREATED in, over every operation that
 //! answers an `EventSourceMappingConfiguration`.
 //!
-//! THE RULE: `CreateEventSourceMapping` only ACCEPTS the mapping — it answers 202 — so what
-//! it stored is still being stood up when the answer is written, whatever polling the request
-//! asked for ("when true, the event source
+//! THE RULE: `CreateEventSourceMapping` only ACCEPTS the mapping — it answers 202 — so it
+//! reports the transitional `Creating` for as long as it left something to be stood up: the
+//! POLLER the request asked for ("when true, the event source
 //! mapping is active. When false, Lambda pauses polling and invocation. Default: True",
-//! `smithy_query(query="doc", shape="CreateEventSourceMappingRequest", member="Enabled")`).
-//! So every create reports the transitional `Creating` and the CLOCK then settles the mapping
+//! `smithy_query(query="doc", shape="CreateEventSourceMappingRequest", member="Enabled")`), or
+//! the mapping's own place in a source read from a position in a stream
+//! (`smithy_query(query="doc", shape="CreateEventSourceMappingRequest",
+//! member="StartingPosition")`), which is fixed at creation whatever the polling setting.
+//! The CLOCK then settles such a mapping
 //! into the state its setting asks for — `Enabled` for the mapping that polls, `Disabled` for
-//! the one that rests. Every later read
+//! the one that rests — while a mapping asked for with polling OFF on a source that holds no
+//! position, a queue, has nothing being stood up and is created in the terminal `Disabled` it
+//! already rests in. Every later read
 //! of the record reports the same state. A client that polls a mapping it has just created
 //! therefore watches it leave `Creating` for the state it asked for, whichever that is.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
 //! `true`, `false`) and WHICH event source the mapping polls — a queue, each of the two
-//! shard sources, and an MSK cluster — including sources beyond the queue the wire fixture
-//! this suite was written for used.
+//! shard sources, an MSK cluster, an Amazon DocumentDB change stream and an Amazon MQ broker —
+//! so that both of the sets the rule turns on are spanned: the sources read from a POSITION
+//! (the shard sources, the Kafka cluster, the change stream) and the two whose messages are
+//! handed to their consumer instead (the queue and the broker), including sources beyond the
+//! queue the wire fixture this suite was written for used.
 //!
 //! Every row drives real HTTP requests through the router, over the ONE mapping harness this
 //! test binary has ([`crate::event_source_mappings`]), and reads each mapping back through
@@ -32,10 +40,21 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
-    await_mapping_state, create_function, create_mapping, create_request, get_mapping,
-    list_mappings, router_on, DYNAMODB_SOURCE, KINESIS_SOURCE, MSK_SOURCE, QUEUE_SOURCE,
-    STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
+    await_mapping_state, create_function, create_mapping, create_request, created_state,
+    get_mapping, given_broker, list_mappings, router_on, DYNAMODB_SOURCE, KINESIS_SOURCE,
+    MQ_BROKER_NAME, MSK_SOURCE, QUEUE_SOURCE, STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
 };
+
+/// An Amazon DocumentDB change stream, "Amazon DocumentDB – The ARN of the DocumentDB change
+/// stream", whose ARNs are in the `rds` namespace: a source read from a POSITION that is not one
+/// of the stream sources the model's error-handling options name, so it is the row that tells the
+/// two sets apart.
+const DOCDB_SOURCE: &str = "arn:aws:rds:us-east-1:000000000000:cluster:order-docdb";
+
+/// The Amazon MQ broker [`MQ_BROKER_NAME`] names ("Amazon MQ – The ARN of the broker"): the
+/// other source whose messages are handed to its consumer rather than read from a place in a
+/// stream.
+const MQ_SOURCE: &str = "arn:aws:mq:us-east-1:000000000000:broker:order-broker:b-1111";
 
 /// One row: the mapping to create, the `State` its create must answer, and the terminal
 /// `State` it must report once every transition the create owes is due.
@@ -75,7 +94,7 @@ fn rows() -> Vec<Row> {
             function: "created-state-queue-paused",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -101,6 +120,33 @@ fn rows() -> Vec<Row> {
             extras: json!({ "Enabled": false, "Topics": ["orders"] }),
             created_as: STATE_CREATING,
             settles_into: STATE_DISABLED,
+        },
+        Row {
+            case: "a documentdb mapping asked for with polling paused",
+            function: "created-state-docdb-paused",
+            event_source: DOCDB_SOURCE,
+            extras: json!({
+                "Enabled": false,
+                "DocumentDBEventSourceConfig": { "DatabaseName": "orders" },
+            }),
+            created_as: STATE_CREATING,
+            settles_into: STATE_DISABLED,
+        },
+        Row {
+            case: "an amazon mq mapping asked for with polling paused",
+            function: "created-state-mq-paused",
+            event_source: MQ_SOURCE,
+            extras: json!({ "Enabled": false, "Queues": ["orders"] }),
+            created_as: STATE_DISABLED,
+            settles_into: STATE_DISABLED,
+        },
+        Row {
+            case: "an amazon mq mapping asked to be active",
+            function: "created-state-mq-active",
+            event_source: MQ_SOURCE,
+            extras: json!({ "Enabled": true, "Queues": ["orders"] }),
+            created_as: STATE_CREATING,
+            settles_into: STATE_ENABLED,
         },
     ]
 }
@@ -132,6 +178,9 @@ async fn listed_state(
 async fn a_mapping_is_created_transitional_and_settles_where_its_polling_asks() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
+    // The broker the Amazon MQ rows map, created through the service that OWNS brokers: a
+    // mapping onto a broker is accepted only against one that service holds.
+    given_broker(&router, MQ_BROKER_NAME).await;
 
     let mut created_rows = Vec::new();
     for row in rows() {
@@ -155,6 +204,13 @@ async fn a_mapping_is_created_transitional_and_settles_where_its_polling_asks() 
             "case {case:?}: the create must answer State {}, got {}",
             row.created_as,
             created.text()
+        );
+        // The row's expectation is the one statement of this rule these suites share, read off
+        // the request rather than off the answer being checked.
+        assert_eq!(
+            created_state(Some(row.event_source), &row.extras),
+            row.created_as,
+            "case {case:?}: the row's created state is the one the rule reads off the request"
         );
         let uuid = created.string("UUID").unwrap_or_else(|| {
             panic!(

@@ -830,8 +830,10 @@ async fn the_ids_narrow_the_report_to_the_associations_named() {
     }
 
     // An id that names nothing of this endpoint — one never minted, and one belonging to the
-    // other endpoint — contributes no row rather than refusing the call.
-    let unknown = "cvpn-assoc-00000000000000099";
+    // other endpoint — contributes no row rather than refusing the call. The unminted id is far
+    // beyond any identifier a run of this suite mints, so it stays unminted however much the
+    // seeded catalog grows.
+    let unknown = "cvpn-assoc-0000000000000ffff";
     let cases: Vec<(&str, Vec<String>, Vec<usize>)> = vec![
         ("an unminted id", vec![unknown.to_string()], Vec::new()),
         (

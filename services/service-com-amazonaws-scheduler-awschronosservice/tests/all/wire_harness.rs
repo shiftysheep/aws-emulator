@@ -250,6 +250,96 @@ pub fn xml_text(body: &str, tag: &str) -> Option<String> {
     Some(body[start..end].to_string())
 }
 
+/// One restJson1 call against EventBridge Scheduler presenting `access_key_id`, which is what
+/// selects the PRINCIPAL the request speaks for — and therefore the identity-based documents
+/// every authorization decision about it is taken against, this service's own and the ones
+/// another service takes for a cryptographic operation made on the caller's behalf.
+///
+/// The shared spelling of that request. `caller_action_authorization`,
+/// `pass_role_authorization` and `sagemaker_target_invocation` each still carry their own copy,
+/// inlined before this one existed and pinned by those suites' own cases; they are to be
+/// migrated onto this rather than copied again.
+pub async fn scheduler_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (u16, serde_json::Value) {
+    let payload = body.map_or_else(bytes::Bytes::new, |json| {
+        bytes::Bytes::from(json.to_string())
+    });
+    let request = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", format!("scheduler.{REGION}.amazonaws.com"))
+        .header("content-type", "application/json")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/scheduler/\
+                 aws4_request, SignedHeaders=host, Signature=0"
+            ),
+        )
+        .body(payload)
+        .expect("a well-formed restJson1 request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let bytes = response.into_body();
+    let parsed = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    };
+    (status, parsed)
+}
+
+/// An IAM user holding `policy` and a long-term access key, answered as
+/// `(access key id, principal ARN)` — the principal a suite then speaks for through
+/// [`scheduler_as`].
+///
+/// Written through IAM's own operations, over this crate's one `awsQuery` call against it
+/// (`crate::schedule_invocation::iam`), so the documents a decision reads are the ones IAM's
+/// handlers wrote.
+pub async fn given_user(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    policy: &serde_json::Value,
+) -> (String, String) {
+    let iam = crate::schedule_invocation::iam;
+    let (status, body) = iam(router, "CreateUser", &[("UserName", name)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateUser {name} answered {status} {body}"
+    );
+    let principal = xml_text(&body, "Arn")
+        .unwrap_or_else(|| panic!("case {case:?}: CreateUser {name} answered no Arn: {body}"));
+    let (status, body) = iam(
+        router,
+        "PutUserPolicy",
+        &[
+            ("UserName", name),
+            ("PolicyName", "caller-policy"),
+            ("PolicyDocument", &policy.to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: PutUserPolicy for {name} answered {status} {body}"
+    );
+    let (status, body) = iam(router, "CreateAccessKey", &[("UserName", name)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateAccessKey for {name} answered {status} {body}"
+    );
+    let key = xml_text(&body, "AccessKeyId").unwrap_or_else(|| {
+        panic!("case {case:?}: CreateAccessKey for {name} answered no AccessKeyId: {body}")
+    });
+    (key, principal)
+}
+
 /// The test clock as seconds since the epoch — the unit restJson1 renders a
 /// `timestamp` member in, so a suite can bracket a server-set date with its own
 /// readings taken around the call that set it.

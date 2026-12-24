@@ -176,7 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            lineage_node, neighbor_references, now_ms, ResourceKind, LINEAGE_NODE_TYPE_REVISION,
+            lineage_node, lineage_node_type_revision, neighbor_references, now_ms, ResourceKind,
         };
         let _ = ctx;
 
@@ -246,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::lineage_node_forms`).
             forms_output: Some(crate::state::lineage_node_forms(node, version)),
             type_name: node.type_name.clone(),
-            type_revision: Some(LINEAGE_NODE_TYPE_REVISION.to_string()),
+            type_revision: Some(lineage_node_type_revision(&node.type_name).to_string()),
             source_identifier: Some(node.source_identifier.clone()),
             event_timestamp: Some(crate::state::date_time(version.event_timestamp_ms)),
             created_at: Some(crate::state::date_time(node.created_at_ms)),

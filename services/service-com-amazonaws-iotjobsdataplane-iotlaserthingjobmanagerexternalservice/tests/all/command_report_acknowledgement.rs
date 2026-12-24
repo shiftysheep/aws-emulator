@@ -236,6 +236,66 @@ async fn a_report_the_service_cannot_place_is_answered_on_the_rejected_topic() {
     );
 }
 
+/// RULE, the shape the recorded exchange takes: a device's FIRST and ONLY report — a
+/// terminal status, with no progress report before it — is applied and acknowledged once on
+/// that execution's own `accepted` topic, for a device subscribed to that topic ALONE.
+///
+/// The axes it adds to the table above are the ones that exchange turns on: the device asked
+/// for no request topic, so the acknowledgement is the only message the broker ever hands it;
+/// the terminal report is the first one the execution ever sees; and the start armed an
+/// `executionTimeoutSeconds` window the report answers inside. The reason the device gave
+/// travels onto the record the control plane then reads.
+#[tokio::test]
+async fn a_terminal_first_report_is_acknowledged_to_a_device_subscribed_to_that_topic_alone() {
+    // (case, the device, the terminal status it reports first, the window the start armed)
+    let rows: [(&str, &str, &str, Option<i64>); 3] = [
+        ("a rejection inside the start's own window", "report-ack-only-1", "REJECTED", Some(300)),
+        ("a rejection with no window armed", "report-ack-only-2", "REJECTED", None),
+        ("a failure inside the start's own window", "report-ack-only-3", "FAILED", Some(300)),
+    ];
+
+    for (case, thing, status, window) in rows {
+        let emulator = Emulator::new();
+        // The device listens for the ACKNOWLEDGEMENT of its own reports and for nothing
+        // else: no request topic, no rejected topic.
+        emulator.subscribe_to(thing, &[accepted_filter(thing, JSON_FORMAT)]);
+        let execution_id = emulator.start_command_on(thing, window).await;
+
+        let answers = report(
+            &emulator,
+            &response_topic(thing, &execution_id, JSON_FORMAT),
+            format!(
+                r#"{{"status":"{status}","statusReason":{{"reasonCode":"DEVICE_BUSY","reasonDescription":"another command is running"}}}}"#
+            )
+            .as_bytes(),
+            thing,
+        );
+        assert_eq!(
+            answers.len(),
+            1,
+            "case {case:?}: the terminal report must be acknowledged exactly once, got \
+             {answers:?}"
+        );
+        let (topic, body) = &answers[0];
+        assert_eq!(
+            (topic.as_str(), body["executionId"].as_str(), body["status"].as_str()),
+            (
+                accepted_topic(thing, &execution_id, JSON_FORMAT).as_str(),
+                Some(execution_id.as_str()),
+                Some(status)
+            ),
+            "case {case:?}: expected the acknowledgement on the execution's accepted topic, \
+             got {topic} with {body}"
+        );
+        let (stored, _) = emulator.stored(thing, &execution_id);
+        assert_eq!(
+            stored, status,
+            "case {case:?}: the acknowledged status must be the one the execution now holds, \
+             got {stored:?}"
+        );
+    }
+}
+
 /// The two answers carry the members AWS publishes on them, which is what a device agent
 /// reads: `executionId` and `status` on the accepted one, `executionId`, `error` and
 /// `errorMessage` on the rejected one.

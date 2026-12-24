@@ -132,10 +132,13 @@ const MAX_DEPTH: usize = 2;
 /// path the walk reports that list at and already rendered
 /// (`service_common::validation::submitted_lists`). It is a closure because it is only read
 /// for rule 4 — a violation found on a list ELEMENT, whose clause states the whole list —
-/// so a refusal that has none never walks the request again.
+/// so a refusal that has none never walks the request again. Taken as a REFERENCE to a trait
+/// object rather than as a generic parameter: an emulator links every operation of every
+/// service at once, so a generic here would be one copy of this body, and of everything it
+/// calls, per operation of this service.
 pub(crate) fn refusal(
     violations: &[Violation],
-    lists: impl FnOnce() -> HashMap<String, String>,
+    lists: &dyn Fn() -> HashMap<String, String>,
 ) -> Option<Refused> {
     if violations.is_empty() {
         return None;
@@ -162,7 +165,7 @@ pub(crate) fn refusal(
 /// word.
 pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
     match refusal {
-        Refusal::Invalid(violations) => self::refusal(violations, HashMap::new),
+        Refusal::Invalid(violations) => self::refusal(violations, &HashMap::new),
         _ => None,
     }
 }
@@ -479,7 +482,7 @@ mod tests {
         ];
 
         for (case, violation, expected) in rows {
-            let stated = refusal(std::slice::from_ref(&violation), HashMap::new)
+            let stated = refusal(std::slice::from_ref(&violation), &HashMap::new)
                 .unwrap_or_else(|| panic!("case {case:?}: a constraint refusal is stated"));
             assert_eq!(
                 stated.code, VALIDATION_EXCEPTION,
@@ -511,7 +514,7 @@ mod tests {
             .into_iter()
             .collect()
         };
-        let with_lists = refusal(&violations, lists).expect("a constraint refusal is stated");
+        let with_lists = refusal(&violations, &lists).expect("a constraint refusal is stated");
         assert!(
             with_lists
                 .message
@@ -519,7 +522,7 @@ mod tests {
             "case the request's lists in hand: the clause states the whole list, got {:?}",
             with_lists.message
         );
-        let without = refusal(&violations, HashMap::new).expect("a constraint refusal is stated");
+        let without = refusal(&violations, &HashMap::new).expect("a constraint refusal is stated");
         assert!(
             without.message.contains("Value '[nope]'"),
             "case the violations alone: the clause states the refused elements, got {:?}",
@@ -573,7 +576,7 @@ mod tests {
                     ViolationKind::EnumValue(values),
                     Some("nope"),
                 )],
-                HashMap::new,
+                &HashMap::new,
             )
             .unwrap_or_else(|| panic!("case {case:?}: a constraint refusal is stated"));
             let expected = format!(
@@ -605,7 +608,7 @@ mod tests {
         );
         let stated = refusal(
             &[violation(&deep, ViolationKind::MinLength(1), Some(""))],
-            HashMap::new,
+            &HashMap::new,
         )
         .expect("a constraint refusal is stated");
         assert_eq!(
@@ -634,7 +637,7 @@ mod tests {
                     ViolationKind::Pattern(anchored.to_string()),
                     Some("bad"),
                 )],
-                HashMap::new,
+                &HashMap::new,
             )
             .expect("a constraint refusal is stated");
             assert!(

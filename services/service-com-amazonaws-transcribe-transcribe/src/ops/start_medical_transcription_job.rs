@@ -501,6 +501,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let sequence =
             store.next_sequence(crate::state::SequencedFamily::MedicalTranscriptionJobs);
+
+        // WHAT THIS JOB COULD RECOGNISE in the audio it was pointed at: the words of the
+        // language it transcribes, plus the terms of the custom MEDICAL vocabulary it
+        // applies — the same rule the non-medical family recognises by, over this
+        // family's own vocabulary resource (see
+        // [`crate::state::medical_job_recogniser`]). This family names its language in the
+        // request, so that code is the word set's language.
+        let recognised = crate::state::medical_job_recogniser(
+            &mut store,
+            &region,
+            now,
+            Some(input.language_code.as_str()),
+            input
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.vocabulary_name.as_deref()),
+        )
+        .heard(&media_resolution.speech);
+
         let record = crate::state::MedicalTranscriptionJobRecord {
             name: input.medical_transcription_job_name.clone(),
             sequence,
@@ -515,10 +534,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // above: what a finished job reports where the request declared no rate of
             // its own (see [`crate::state::determined_media_sample_rate`]).
             media_sample_rate: media_resolution.sample_rate,
-            // The speech that same read recovered from the stored audio's samples, which
-            // is what this job's transcript document serves once the clock completes it
-            // (see [`crate::state::speech_in_media`]).
-            speech: media_resolution.speech,
+            // The speech that same read recovered from the stored audio's samples, as this
+            // job RECOGNISED it: the words its language's base word set holds, plus the
+            // terms of the custom medical vocabulary it applies (see
+            // [`crate::state::speech_in_media`],
+            // [`crate::state::medical_job_recogniser`]). This is what the job's transcript
+            // document serves once the clock completes it.
+            speech: recognised,
             output_bucket_name: input.output_bucket_name,
             output_key: input.output_key,
             output_encryption_kms_key_id: input.output_encryption_kms_key_id,

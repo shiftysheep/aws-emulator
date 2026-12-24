@@ -59,13 +59,12 @@ const SERVED_ENGINES: &[&str] = &["mysql", "postgres"];
 /// One expected catalog entry.
 ///
 /// Source: the engines and major versions the Lightsail user guide's "Database
-/// engines in Amazon Lightsail" lists for a managed database — MySQL 8.4 and
-/// PostgreSQL 13 through 18 — each at the patch release the service serves that
+/// engines in Amazon Lightsail" lists for a managed database — MySQL 8.4 and 9.7
+/// and PostgreSQL 13 through 18 — each at the patch release the service serves that
 /// series at, with `mysql_8_4` the recorded first entry and MySQL's default
-/// version. A managed PostgreSQL release is published as a revision of its
-/// community version, so its version description ends with that revision label,
-/// which a MySQL release carries none of. `postgres_18` is an entry the issue
-/// cited nothing about.
+/// version, and `mysql_9_7` the recorded second. A managed PostgreSQL release is
+/// published as a revision of its community version, so its version description
+/// ends with that revision label, which a MySQL release carries none of.
 struct Expected {
     blueprint_id: &'static str,
     engine: &'static str,
@@ -80,56 +79,64 @@ const EXPECTED_CATALOG: &[Expected] = &[
         blueprint_id: "mysql_8_4",
         engine: "mysql",
         major_version: "8.4",
-        engine_version: "8.4.11",
-        engine_version_description: "MySQL 8.4.11",
+        engine_version: "8.4.13",
+        engine_version_description: "MySQL 8.4.13",
         is_engine_default: true,
+    },
+    Expected {
+        blueprint_id: "mysql_9_7",
+        engine: "mysql",
+        major_version: "9.7",
+        engine_version: "9.7.4",
+        engine_version_description: "MySQL 9.7.4",
+        is_engine_default: false,
     },
     Expected {
         blueprint_id: "postgres_13",
         engine: "postgres",
         major_version: "13",
-        engine_version: "13.23-rds.20260514",
-        engine_version_description: "PostgreSQL 13.23-rds.20260514-R1",
+        engine_version: "13.23-rds.20260819",
+        engine_version_description: "PostgreSQL 13.23-rds.20260819-R1",
         is_engine_default: false,
     },
     Expected {
         blueprint_id: "postgres_14",
         engine: "postgres",
         major_version: "14",
-        engine_version: "14.24",
-        engine_version_description: "PostgreSQL 14.24-R1",
+        engine_version: "14.25",
+        engine_version_description: "PostgreSQL 14.25-R1",
         is_engine_default: false,
     },
     Expected {
         blueprint_id: "postgres_15",
         engine: "postgres",
         major_version: "15",
-        engine_version: "15.19",
-        engine_version_description: "PostgreSQL 15.19-R1",
+        engine_version: "15.20",
+        engine_version_description: "PostgreSQL 15.20-R1",
         is_engine_default: false,
     },
     Expected {
         blueprint_id: "postgres_16",
         engine: "postgres",
         major_version: "16",
-        engine_version: "16.15",
-        engine_version_description: "PostgreSQL 16.15-R1",
+        engine_version: "16.16",
+        engine_version_description: "PostgreSQL 16.16-R1",
         is_engine_default: false,
     },
     Expected {
         blueprint_id: "postgres_17",
         engine: "postgres",
         major_version: "17",
-        engine_version: "17.11",
-        engine_version_description: "PostgreSQL 17.11-R1",
+        engine_version: "17.12",
+        engine_version_description: "PostgreSQL 17.12-R1",
         is_engine_default: false,
     },
     Expected {
         blueprint_id: "postgres_18",
         engine: "postgres",
         major_version: "18",
-        engine_version: "18.6",
-        engine_version_description: "PostgreSQL 18.6-R1",
+        engine_version: "18.7",
+        engine_version_description: "PostgreSQL 18.7-R1",
         is_engine_default: true,
     },
 ];
@@ -337,8 +344,8 @@ async fn the_catalog_reports_every_published_blueprint_once() {
     );
 
     // The catalog is exactly the published entries, in the order AWS reports
-    // them: the MySQL blueprint first, then PostgreSQL by ascending major
-    // version.
+    // them: the MySQL blueprints first by ascending major version, then
+    // PostgreSQL by ascending major version.
     let expected_ids: Vec<&str> = EXPECTED_CATALOG
         .iter()
         .map(|want| want.blueprint_id)

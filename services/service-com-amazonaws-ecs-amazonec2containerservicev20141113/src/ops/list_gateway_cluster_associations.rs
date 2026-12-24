@@ -4,9 +4,10 @@
 //! Implemented: the associations this service's state holds are reported, filtered as the
 //! request asks and paginated. A `gateway` filter naming a gateway this account resolves
 //! none of is refused, as it is everywhere else on this surface, rather than reported as a
-//! gateway holding no associations. A `status` filter is held to the statuses an association is
-//! ever in, as the sibling gateway listings hold theirs: a value outside
-//! `GatewayClusterAssociationStatus` names no status to report and is refused for it.
+//! gateway holding no associations. A `status` filter names the SET of statuses to report: an
+//! entry outside `GatewayClusterAssociationStatus` names no status to report and puts nothing
+//! in that set, so it is served beside entries that do name one and refused only when the
+//! filter names no reportable status at all.
 //!
 //! ## Shape of an operation
 //!
@@ -166,16 +167,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // "The association status to filter the results by": a FILTER names the statuses to
-        // report, so how MANY entries name them does not matter and neither does a status named
-        // twice — the dispatch boundary leaves the member to this reading
-        // ([`crate::ops::types::ListGatewayClusterAssociationsInput`]). What it names IS held to
-        // the statuses an association is ever in: a value that is no
-        // `GatewayClusterAssociationStatus` selects nothing, and the gateway surface answers it
-        // as the client action it is ([`crate::state::gateway_status_filter_violation`]).
+        // "The association status to filter the results by": a FILTER names the SET of statuses
+        // to report, so how MANY entries name them does not matter, neither does a status named
+        // twice, and neither does an entry naming no status an association is ever in — such an
+        // entry puts nothing in the set, and the listing reports what the rest of the set names
+        // ([`crate::ops::types::ListGatewayClusterAssociationsInput`] leaves the member to this
+        // reading). What this listing REFUSES is a filter that names no reportable status at
+        // all, which selects nothing it could report and is the client action this surface
+        // answers with its own sentence
+        // ([`crate::state::association_status_filter_violation`]).
         let filtered_statuses = input.status.as_deref();
         if let Some(value) = filtered_statuses.and_then(|statuses| {
-            crate::state::gateway_status_filter_violation(
+            crate::state::association_status_filter_violation(
                 statuses,
                 GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES,
             )

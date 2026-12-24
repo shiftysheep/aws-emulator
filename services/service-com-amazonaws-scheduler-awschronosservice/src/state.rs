@@ -68,7 +68,8 @@
 //! service, so it is resolved against that service as the write takes it: [`kms_key`].
 //! Whether that key may be USED to encrypt the schedule the write names — the cryptographic
 //! operation the write has the key service perform, under the encryption context naming that
-//! schedule — is [`kms_key_authorization`].
+//! schedule, and the one a READ of the schedule's data has it perform again on the caller's
+//! behalf — is [`kms_key_authorization`].
 //!
 //! Whether the CALLER may hand this service the execution role its request names at
 //! all — the `iam:PassRole` every operation that carries a `Target.RoleArn` charges
@@ -122,7 +123,8 @@ pub use kms_key::{
     asymmetric_kms_key_refusal, kms_key_refusal, kms_key_violation, unusable_kms_key_refusal,
 };
 pub use kms_key_authorization::{
-    encryption_context, kms_key_use_violation, SCHEDULE_ARN_CONTEXT_KEY,
+    encryption_context, schedule_unsealing_denial, seal_schedule_data, SealedDataKey,
+    SCHEDULE_ARN_CONTEXT_KEY,
 };
 pub use occurrence::Occurrences;
 pub(crate) use queue_target::queue_target_parameters_violation;
@@ -406,6 +408,17 @@ pub struct ScheduleRecord {
     /// `ScheduleState`: `ENABLED` | `DISABLED`.
     pub state: String,
     pub kms_key_arn: Option<String>,
+    /// The data key the write that stated this schedule's key DREW from it, in the WRAPPED form
+    /// the key service handed back ([`kms_key_authorization`]) — `None` for a schedule written
+    /// under no customer managed key, and for one whose key the key service could say nothing
+    /// about.
+    ///
+    /// The schedule's own members are held here as the write stated them, this one beside them:
+    /// what it is for is the OPERATION, not the storage. Keeping the wrapped copy is what makes
+    /// reporting the schedule's data a cryptographic operation on that key all over again — the
+    /// key service has to open it, for the caller asking — so the caller's own authority over
+    /// the key decides a read exactly as it decided the write.
+    pub sealed_data_key: Option<SealedDataKey>,
     /// `ActionAfterCompletion`: `DELETE` | `NONE`.
     pub action_after_completion: Option<String>,
     pub target: Target,

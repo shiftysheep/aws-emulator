@@ -53,7 +53,14 @@
 //! a name no name of the zone stands at is still answered by a WILDCARD record set of the zone
 //! that encloses it, which is what such a record set is for ([`set_for`]).
 //!
-//! A name under NO zone of the VPC is one the Resolver recurses for — which leaves this process,
+//! A name no zone of the VPC holds, but which an interface VPC ENDPOINT of that VPC PUBLISHES, is
+//! answered next: such an endpoint IS the endpoint network interfaces it is served through, so the
+//! names it publishes stand for the addresses of the interfaces that answer them — read off Amazon
+//! EC2's own records ([`VpcDnsView::vpc_endpoint_answer`]) and not authoritative, the authority for
+//! those names not being this VPC's Resolver.
+//!
+//! A name under NO zone of the VPC and published by no endpoint of it is one the Resolver recurses
+//! for — which leaves this process,
 //! and nothing here does that — so what it is answered with is the only part of the public
 //! namespace this emulator can read: a name a DNS STANDARD reserves for documentation is answered
 //! out of the one reading of those names this tree holds
@@ -80,7 +87,7 @@
 //! stores that own those facts, which is what one command's run is.
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Instant;
 
 use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
@@ -412,7 +419,9 @@ impl VpcDnsView {
     /// The answer itself: what the DNS Firewall decides about the name, and otherwise the zone
     /// the name falls in and what that zone holds for it.
     ///
-    /// A name NO zone of this VPC holds is one the resolver recurses for, and what a recursion
+    /// A name NO zone of this VPC holds is one an interface VPC endpoint of it may still PUBLISH
+    /// ([`Self::vpc_endpoint_answer`]), and otherwise one the resolver recurses for, and what a
+    /// recursion
     /// comes to here is the only part of the public namespace this emulator can read: a name a
     /// PUBLIC hosted zone of this account is delegated is answered out of that zone's own name
     /// server ([`Self::recursed`]), a name that namespace establishes does not exist
@@ -447,6 +456,7 @@ impl VpcDnsView {
             return diverted.answer();
         }
         self.zone_answer(&asked, &record_type)
+            .or_else(|| self.vpc_endpoint_answer(&asked, &record_type))
             .or_else(|| standard_public_answer(&asked, &record_type))
             .or_else(|| self.recursed(&asked, &record_type))
             .unwrap_or_else(|| Answer {
@@ -534,6 +544,59 @@ impl VpcDnsView {
             },
             authoritative: false,
             records,
+        })
+    }
+
+    /// What a name an interface VPC ENDPOINT of this VPC answers on stands for: the addresses of
+    /// the endpoint network interfaces that answer it, read off Amazon EC2's own store
+    /// ([`ec2::vpc_endpoint_name_addresses`], the one reading of which interfaces answer which of
+    /// an endpoint's names) rather than out of a zone of this service.
+    ///
+    /// An interface endpoint publishes the names it answers on (`VpcEndpoint$DnsEntries`) and IS
+    /// its endpoint network interfaces, so inside the VPC that holds it each of those names
+    /// resolves to the addresses of the interfaces that answer it — which is what lets a client
+    /// that read the entries off the endpoint reach it by name, and what a zonal name pins to one
+    /// Availability Zone. The answer is NOT authoritative: the authority for the names an endpoint
+    /// publishes is not this VPC's Resolver.
+    ///
+    /// `None` for a name no endpoint of this VPC answers on, which leaves the query to the steps
+    /// after it, and for a view built with no stores at all. A name an endpoint DOES answer on is
+    /// answered with the addresses of the asked-for family alone, so a question about a family the
+    /// endpoint has no address of is a successful answer carrying no record rather than a name
+    /// that does not exist.
+    ///
+    /// Asked of Amazon EC2's own reading rather than of the register this tree holds for the names
+    /// of a service's resources inside a VPC (`service_common::vpc_resource_names`, which Amazon
+    /// EC2 also records this reading in for the components that carry a query from a guest): that
+    /// register's answer carries IPv4 addresses alone, and an interface endpoint reached over IPv6
+    /// answers on its interfaces' IPv6 addresses too, which this step reports.
+    fn vpc_endpoint_answer(&self, asked: &str, record_type: &str) -> Option<Answer> {
+        if record_type != TYPE_A && record_type != TYPE_AAAA {
+            return None;
+        }
+        let state = self.stores.as_ref()?.ec2.as_ref()?;
+        let addresses = {
+            let store = state.lock();
+            ec2::vpc_endpoint_name_addresses(&store, &self.vpc_id, asked)?
+        };
+        Some(Answer {
+            code: ResponseCode::NoError,
+            authoritative: false,
+            records: addresses
+                .into_iter()
+                .filter_map(|address| {
+                    let kind = match address.parse::<IpAddr>().ok()? {
+                        IpAddr::V4(_) => TYPE_A,
+                        IpAddr::V6(_) => TYPE_AAAA,
+                    };
+                    (kind == record_type).then(|| AnsweredRecord {
+                        name: asked.to_string(),
+                        ttl: DEFAULT_TTL,
+                        record_type: kind.to_string(),
+                        value: address,
+                    })
+                })
+                .collect(),
         })
     }
 

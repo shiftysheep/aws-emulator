@@ -35,11 +35,18 @@ pub const BUILD_WORKFLOW_TYPE_GENERATE_POLICY_SCENARIOS: &str = "GENERATE_POLICY
 /// policy's pair of identifiers: the absent policy and the absent build workflow are both
 /// reported by the wording of the RESOURCE rather than of the request
 /// ([`super::AUTOMATED_REASONING_POLICY_NOT_FOUND`],
-/// [`super::build_workflow_not_found_message`]), so the sentence that states which resource is
-/// missing is the whole of it — the scenario set, named as the operation's own output member
-/// names it (`GetAutomatedReasoningPolicyNextScenario$scenario`). Stated once here because the
-/// message belongs to the RESOURCE rather than to one operation.
-pub const AUTOMATED_REASONING_POLICY_NO_SCENARIOS: &str = "No scenarios found";
+/// [`super::build_workflow_not_found_message`]), so the sentence is the whole of it. It states
+/// which resource is missing — the scenario ASSETS a build publishes the set as
+/// ([`super::BUILD_RESULT_ASSET_POLICY_SCENARIOS`]) — and then how to obtain them: only a build
+/// of the one scenario-generating type produces them
+/// ([`BUILD_WORKFLOW_TYPE_GENERATE_POLICY_SCENARIOS`]), so a caller that read them off a build
+/// of any other type is told to start that build instead of polling this one. Stated once here
+/// because the message belongs to the RESOURCE rather than to one operation.
+pub const AUTOMATED_REASONING_POLICY_NO_SCENARIOS: &str = concat!(
+    "No scenario assets found. Scenarios are no longer generated as part of INGEST_CONTENT, ",
+    "REFINE_POLICY, and IMPORT_POLICY build workflows. Please start a separate build workflow ",
+    "with buildWorkflowType GENERATE_POLICY_SCENARIOS to generate scenarios.",
+);
 
 /// The longest `AutomatedReasoningPolicyScenarioExpression` — and
 /// `AutomatedReasoningPolicyScenarioAlternateExpression` — this service may publish:

@@ -33,11 +33,13 @@
 //!   (`imageIds.1.member.imageTag` is the `imageTag` of an identifier the request listed).
 //!
 //! One member carries a rule the model does not: an image TAG is admitted from the
-//! character set an ECR tag is composed of, and a tag outside it is refused as that
-//! expression rather than as the `@length` the model declares
-//! ([`an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression`]), with the whole
-//! admitted set still stored and read back
-//! ([`every_form_the_tag_grammar_admits_is_stored_and_read_back`]).
+//! character set an ECR tag is composed of, and a tag built from any other character — or from
+//! no character at all — is refused as that expression, at the tag parameter
+//! ([`an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression`] and
+//! [`an_empty_image_tag_is_stated_as_the_tag_expression`]), with the whole admitted set still
+//! stored and read back ([`every_form_the_tag_grammar_admits_is_stored_and_read_back`]). The
+//! tag's modelled CEILING is not that rule's to state: a long tag of admitted characters keeps
+//! the modelled clause, at the whole path the validating walk built to the member.
 //!
 //! The `@pattern` half of that template carries a rule of its own, pinned over every
 //! pattern-constrained value class this model declares
@@ -104,6 +106,11 @@ const IMAGE_TAG_EXPRESSION: &str = "[a-zA-Z0-9-_.]+";
 /// The modelled ceiling on an image tag (`smithy_query(query="shape", shape="ImageTag")`),
 /// which is the rule a tag the grammar ADMITS can still break.
 const IMAGE_TAG_MAX: usize = 300;
+
+/// The modelled FLOOR on an image tag, from the same `@length(1..300)`: the bound an empty tag
+/// is under, which the service's own tag expression — whose `+` matches no empty value — is
+/// what it is STATED by.
+const IMAGE_TAG_MIN: usize = 1;
 
 /// A well-formed upload id, which `CompleteLayerUpload` needs before its `layerDigests` are
 /// read (`smithy_query(query="shape", shape="UploadId")`).
@@ -235,8 +242,8 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
             ),
         ),
         (
-            // `ImageIdentifierList` is `@length(1..100)` — a constraint of the LIST SHAPE, so
-            // the clause names that shape and states the rule bare.
+            // `ImageIdentifierList` is `@length(1..100)` — a constraint the list MEMBER
+            // carries, so the clause names that member and states it as a member rule.
             "more image identifiers than the list admits",
             "BatchDeleteImage",
             json!({
@@ -244,8 +251,8 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
                 "imageIds": (0..101).map(|i| json!({"imageTag": format!("v{i}")})).collect::<Vec<Value>>(),
             }),
             clause(
-                "ImageIdentifierList",
-                "Must have length less than or equal to 100",
+                "imageIds",
+                "Member must have length less than or equal to 100",
             ),
         ),
         (
@@ -253,14 +260,16 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
             "BatchDeleteImage",
             json!({"repositoryName": "probe", "imageIds": []}),
             clause(
-                "ImageIdentifierList",
-                "Must have length greater than or equal to 1",
+                "imageIds",
+                "Member must have length greater than or equal to 1",
             ),
         ),
         (
             // `ImageIdentifier$imageTag` is a member of a STRUCTURE inside a list. An empty
-            // tag is outside the character set the service admits a tag from, so the
-            // service's own validation refuses it — at the tag parameter, in its words.
+            // tag is outside the service's own tag EXPRESSION (its `+` matches no empty
+            // value), so that expression states it — at the tag parameter, whatever position
+            // the request carried it at (`an_empty_image_tag_is_stated_as_the_tag_expression`
+            // drives every carrier).
             "an empty image tag inside a list element",
             "BatchDeleteImage",
             json!({"repositoryName": "probe", "imageIds": [{"imageTag": ""}]}),
@@ -743,19 +752,19 @@ async fn a_parameter_the_service_validates_itself_is_stated_in_that_validation_s
 
 #[tokio::test]
 async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
-    // The ways a tag falls outside the character set an ECR tag is composed of: a character
-    // no run admits (punctuation, a path separator, a reference separator), whitespace, a
-    // non-ASCII letter, and the empty tag the expression's `+` cannot match — each one
-    // carried by every operation of this API that is handed a tag, since the rule is the
-    // tag's and not the operation's.
+    // The ways a tag falls outside the character set an ECR tag is composed of: a character no
+    // run admits (punctuation, a path separator, a reference separator), whitespace, a
+    // non-ASCII letter, and the EMPTY tag the expression's `+` cannot match either — each one
+    // carried by every operation of this API that is handed a tag, since the rule is the tag's
+    // and not the operation's.
     let outside = [
-        ("the empty tag", String::new()),
         ("a space between words", "two words".to_string()),
         ("a reference separator", "repo:tag".to_string()),
         ("a path separator", "team/app".to_string()),
         ("a plus", "1.0+build".to_string()),
         ("a non-ASCII letter", "versión".to_string()),
         ("a tag of one character outside the set", "!".to_string()),
+        ("a tag of no characters at all", String::new()),
     ];
     let expected = clause(
         "imageTag",
@@ -812,6 +821,73 @@ async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
                 "case {label:?}: expected {expected:?}, got {actual:?}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn an_empty_image_tag_is_stated_as_the_tag_expression() {
+    // A tag with no characters at all satisfies no expression, and the expression this service
+    // holds every tag to is the rule it is stated by: the clause names the TAG PARAMETER and
+    // quotes that expression, wherever the request carried the value — which is what the rows
+    // differ along: a member of a single identifier, the same member inside the first and a
+    // later element of an identifier LIST, and the top-level member a push applies. The
+    // modelled floor is the same bound by another name, so no clause states it instead.
+    let expected = clause(
+        "imageTag",
+        &format!("must satisfy regular expression '{IMAGE_TAG_EXPRESSION}'"),
+    );
+    assert_eq!(
+        IMAGE_TAG_MIN, 1,
+        "the modelled floor and the expression bound the same empty value, got {IMAGE_TAG_MIN}"
+    );
+    // (case, the operation, the request)
+    let carriers: Vec<(&str, &str, Value)> = vec![
+        (
+            "the identifier of a single-image write",
+            "SetImageStatus",
+            json!({
+                "repositoryName": "team/app",
+                "repositoryType": "PREMIUM",
+                "imageId": {"imageTag": ""},
+                "status": "ACTIVE",
+            }),
+        ),
+        (
+            "an identifier list entry",
+            "DescribeImages",
+            json!({"repositoryName": "team/app", "imageIds": [{"imageTag": ""}]}),
+        ),
+        (
+            "the second identifier of a list",
+            "BatchDeleteImage",
+            json!({
+                "repositoryName": "team/app",
+                "imageIds": [{"imageTag": "well-formed"}, {"imageTag": ""}],
+            }),
+        ),
+        (
+            "the tag a push applies",
+            "PutImage",
+            json!({
+                "repositoryName": "team/app",
+                "imageManifest": image_manifest("empty-tag", 1, &[]),
+                "imageTag": "",
+            }),
+        ),
+    ];
+
+    for (case, operation, body) in carriers {
+        let actual = refusal_message(operation, body, case).await;
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+        // The clause is the service's own, so it never states the walk's whole path to the
+        // position the value arrived at.
+        assert!(
+            !actual.contains(".member."),
+            "case {case:?}: expected the tag parameter alone, got {actual:?}"
+        );
     }
 }
 
@@ -1110,4 +1186,190 @@ async fn how_the_expression_is_stated_does_not_change_which_names_are_admitted()
             "case {case:?}: expected {name:?} to stay refused as {expected:?}, got {actual:?}"
         );
     }
+}
+
+/// The `@length` bounds this model declares on the collection MEMBERS the next test drives.
+/// Written out rather than read from the service, so a later edit to a bound fails this suite
+/// instead of passing it. Source: `smithy_query(query="shape", shape="ImageIdentifierList,\
+/// TagList,MarketplaceProductIdList,RepositoryNameList")`.
+const IMAGE_IDS_MAX: usize = 100;
+const IMAGE_IDS_MIN: usize = 1;
+const TAGS_MAX: usize = 200;
+const MARKETPLACE_PRODUCTS_MIN: usize = 1;
+const REPOSITORY_NAMES_MAX: usize = 100;
+const REPOSITORY_NAMES_MIN: usize = 1;
+
+/// The requirement a clause states for how many entries a collection may carry: a MEMBER rule,
+/// the way every other modelled bound of a member is stated.
+fn entry_count_rule(bound: &str, limit: usize) -> String {
+    format!("Member must have length {bound} than or equal to {limit}")
+}
+
+/// RULE: the bound on how many entries a collection may carry is a requirement of the MEMBER
+/// the request carried the collection at, so the clause names that member by the WIRE name the
+/// request used and states the requirement as a member rule — except for the collections whose
+/// entry-count CEILING this service polices in its own code, which it publishes under the name
+/// of the list they carry and states as a bare `Must have length …` sentence (`src/service.rs`,
+/// `CEILINGS_PUBLISHED_AS`; [`the_repository_name_lists_ceiling_is_stated_at_the_published_list_name`]
+/// drives that one over its own class).
+///
+/// The rows span what the rule generalises over: which member carried the list, which of the
+/// two bounds the request broke, which operation took it, and whether the member is a list of
+/// structures, of tags, or of strings.
+#[tokio::test]
+async fn a_collections_entry_count_is_stated_at_the_member_that_carried_it() {
+    let image_ids = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|at| json!({"imageTag": format!("v{at}")}))
+            .collect()
+    };
+    let tag_list = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|at| json!({"Key": format!("k{at}"), "Value": "v"}))
+            .collect()
+    };
+
+    // (case, operation, request, the member the clause names, the requirement it states).
+    let cases: Vec<(&str, &str, Value, &str, String)> = vec![
+        (
+            "a list of structures past its ceiling",
+            "BatchDeleteImage",
+            json!({"repositoryName": "probe", "imageIds": image_ids(IMAGE_IDS_MAX + 1)}),
+            "imageIds",
+            entry_count_rule("less", IMAGE_IDS_MAX),
+        ),
+        (
+            "the same list, empty, under its floor",
+            "BatchDeleteImage",
+            json!({"repositoryName": "probe", "imageIds": []}),
+            "imageIds",
+            entry_count_rule("greater", IMAGE_IDS_MIN),
+        ),
+        (
+            "the same member on another operation",
+            "DescribeImages",
+            json!({"repositoryName": "probe", "imageIds": image_ids(IMAGE_IDS_MAX + 1)}),
+            "imageIds",
+            entry_count_rule("less", IMAGE_IDS_MAX),
+        ),
+        (
+            "a list of tags past its ceiling on a create",
+            "CreateRepository",
+            json!({"repositoryName": "probe-tags", "tags": tag_list(TAGS_MAX + 1)}),
+            "tags",
+            entry_count_rule("less", TAGS_MAX),
+        ),
+        (
+            "the same list of tags on the tagging write",
+            "TagResource",
+            json!({
+                "resourceArn": "arn:aws:ecr-public::000000000000:repository/probe",
+                "tags": tag_list(TAGS_MAX + 1),
+            }),
+            "tags",
+            entry_count_rule("less", TAGS_MAX),
+        ),
+        (
+            "a list of strings under its floor",
+            "CreatePremiumRepository",
+            json!({"repositoryName": "probe-premium", "marketplaceProducts": []}),
+            "marketplaceProducts",
+            entry_count_rule("greater", MARKETPLACE_PRODUCTS_MIN),
+        ),
+        (
+            // Its FLOOR is no such ceiling — a list that names nothing asks for nothing — so
+            // the empty list keeps this member's own clause.
+            "a list of names under its floor",
+            "DescribeRepositories",
+            json!({"repositoryNames": []}),
+            "repositoryNames",
+            entry_count_rule("greater", REPOSITORY_NAMES_MIN),
+        ),
+    ];
+
+    for (case, operation, request, member, requirement) in cases {
+        let actual = refusal_message(operation, request, case).await;
+        let expected = clause(member, &requirement);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+/// The name this service publishes the repository-name list's ceiling at: the list shape
+/// `DescribeRepositories$repositoryNames` targets (`smithy_query(query="operation",
+/// operation="DescribeRepositories,DescribePremiumRepositories")` — `RepositoryNameList`,
+/// `@length(1..100)`, on both readers that take the member).
+const PUBLISHED_NAME_LIST: &str = "RepositoryNameList";
+
+/// `count` well-formed, distinct repository names.
+fn repository_names(count: usize) -> Vec<Value> {
+    (0..count).map(|at| json!(format!("probe-{at}"))).collect()
+}
+
+/// RULE: the entry-count CEILING of the repository-name list is stated at the name the
+/// service publishes that list under, as a sentence of its own — `Must have length less than
+/// or equal to <max>`, with no leading `Member`, neither the names nor their count echoed
+/// back — wherever the member is carried; a list AT the ceiling is inside it and is read.
+///
+/// The rows differ along what the rule generalises over: by how much the list passes the
+/// ceiling, which operation carried it, and the boundary itself.
+#[tokio::test]
+async fn the_repository_name_lists_ceiling_is_stated_at_the_published_list_name() {
+    let ceiling = clause(
+        PUBLISHED_NAME_LIST,
+        &format!("Must have length less than or equal to {REPOSITORY_NAMES_MAX}"),
+    );
+
+    // (case, operation, the request)
+    let past_the_ceiling: Vec<(&str, &str, Value)> = vec![
+        (
+            "one name past the ceiling",
+            "DescribeRepositories",
+            json!({"repositoryNames": repository_names(REPOSITORY_NAMES_MAX + 1)}),
+        ),
+        (
+            "far past the ceiling",
+            "DescribeRepositories",
+            json!({"repositoryNames": repository_names(REPOSITORY_NAMES_MAX * 3)}),
+        ),
+        (
+            "the same member on the premium reader",
+            "DescribePremiumRepositories",
+            json!({"repositoryNames": repository_names(REPOSITORY_NAMES_MAX + 1)}),
+        ),
+    ];
+    for (case, operation, request) in past_the_ceiling {
+        let actual = refusal_message(operation, request, case).await;
+        assert_eq!(
+            actual, ceiling,
+            "case {case:?}: expected {ceiling:?}, got {actual:?}"
+        );
+    }
+
+    // The boundary: a list of exactly the ceiling is inside the bound, so it is READ — the
+    // names are resolved and the first one no repository answers to is reported, which is a
+    // refusal about the repository and not about the list's length.
+    let router = service();
+    let (status, parsed) = call(
+        &router,
+        "DescribeRepositories",
+        json!({"repositoryNames": repository_names(REPOSITORY_NAMES_MAX)}),
+    )
+    .await;
+    let message = parsed["message"].as_str().unwrap_or_default().to_string();
+    assert!(
+        !message.contains("length less than or equal to"),
+        "case \"a list of exactly the ceiling\": the list is inside the bound, so it must not \
+         be refused for its length, got {status} with {parsed}"
+    );
+    assert!(
+        parsed["__type"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("RepositoryNotFoundException"),
+        "case \"a list of exactly the ceiling\": the names must be resolved, got {status} with \
+         {parsed}"
+    );
 }

@@ -6,10 +6,11 @@
 //! references resources other services own — the private certificate authority Amazon Web
 //! Services Private CA holds, and the VPC endpoint Amazon EC2 holds when the request restricts
 //! the connector to one — so each reference is resolved against the service that OWNS it, and
-//! a reference that service reports it cannot serve makes the creation land in `FAILED`
-//! carrying the `ConnectorStatusReason` for that cause instead of in `ACTIVE`.
+//! a reference whose resolution is an outcome of PROVISIONING rather than a precondition of the
+//! call makes the creation land in `FAILED` carrying the `ConnectorStatusReason` for that cause
+//! instead of in `ACTIVE`.
 //!
-//! Why the outcome is reported on the connector rather than refused at the call:
+//! Why such an outcome is reported on the connector rather than refused at the call:
 //! `CreateConnector` is asynchronous (its modelled success is HTTP 202 and `ConnectorStatus`
 //! carries `CREATING`), and `StatusReason` is documented as "Information about why connector
 //! creation failed, if status is `FAILED`" (smithy_query shape=Connector member=StatusReason)
@@ -17,12 +18,15 @@
 //! shape=ConnectorStatusReason) — values only a connector that was created and then failed can
 //! report.
 //!
-//! The one question answered BEFORE a record exists is whether the `CertificateAuthorityArn`
-//! resolves to a CA AT ALL: an ARN Private CA holds nothing under is that call's modelled 404
-//! (covered by `missing_resource_status_class`), because a reference that resolves to nothing
-//! leaves no resource to report an outcome about. Every answer ABOUT a CA that service holds —
-//! the status it reports it in included — is an outcome of provisioning and is reported on the
-//! connector (the CA-status rows' own rule is `connector_ca_status_outcome`'s).
+//! What is answered BEFORE a record exists is what Private CA reports about the
+//! `CertificateAuthorityArn` when it is asked: an ARN it holds nothing under is that call's
+//! modelled 404 (covered by `missing_resource_status_class`), and a CA it holds in a status
+//! other than `ACTIVE` is that call's modelled 400 — both refuse the call outright, so no
+//! connector is created for either (the precondition's own rule is
+//! `connector_ca_active_precondition`'s, and the rows below check only that it comes before
+//! these outcomes). What remains an OUTCOME reported on the connector is every reference whose
+//! owner this endpoint and principal cannot put the question to at all, and the VPC endpoint
+//! the request restricts the connector to.
 //!
 //! So this suite mounts Private CA and EC2 beside this service on ONE engine — what the
 //! assembled emulator does — and builds every CA and every VPC endpoint through those
@@ -30,10 +34,9 @@
 //! anything this suite seeded.
 //!
 //! Rows differ along what the rule generalises over: which reference cannot be served (the CA
-//! or the endpoint), why it cannot (the status Private CA reports, where the ARN places the CA,
-//! an id EC2 holds nothing under, an endpoint with no DNS entry), which status of the private
-//! CA's own catalogue it is in, the FORM of a `VpcEndpointId` naming nothing (both lengths the
-//! member's pattern allows), and which reference is at fault when two are.
+//! or the endpoint), why it cannot (where the ARN places the CA, an id EC2 holds nothing under,
+//! an endpoint with no DNS entry), the FORM of a `VpcEndpointId` naming nothing (both lengths
+//! the member's pattern allows), and which reference is at fault when two are.
 
 use std::sync::Arc;
 
@@ -490,28 +493,10 @@ async fn a_connector_settles_by_what_the_services_that_own_its_references_report
 
     let rows = vec![
         Row {
-            name: "a CA on its way into service, reachable over the public internet",
-            certificate_authority_arn: pending.clone(),
-            vpc_endpoint_id: None,
-            expected: Some(scep::state::REASON_PRIVATECA_INVALID_STATE),
-        },
-        Row {
             name: "a CA in service, reachable over the public internet",
             certificate_authority_arn: active.clone(),
             vpc_endpoint_id: None,
             expected: None,
-        },
-        Row {
-            name: "a CA its account disabled",
-            certificate_authority_arn: disabled.clone(),
-            vpc_endpoint_id: None,
-            expected: Some(scep::state::REASON_PRIVATECA_INVALID_STATE),
-        },
-        Row {
-            name: "a CA inside the restoration period of its delete",
-            certificate_authority_arn: deleted.clone(),
-            vpc_endpoint_id: None,
-            expected: Some(scep::state::REASON_PRIVATECA_INVALID_STATE),
         },
         Row {
             name: "a CA in service, restricted to a VPC endpoint EC2 holds",
@@ -551,18 +536,49 @@ async fn a_connector_settles_by_what_the_services_that_own_its_references_report
             vpc_endpoint_id: Some(interface.clone()),
             expected: Some(scep::state::REASON_PRIVATECA_RESOURCE_NOT_FOUND),
         },
-        Row {
-            // Two references, neither servable: the private CA is the resource a connector
-            // exists to link, so the reason the connector reports is the one about it.
-            name: "a disabled CA beside a VPC endpoint id EC2 holds nothing under",
-            certificate_authority_arn: disabled.clone(),
-            vpc_endpoint_id: Some("vpce-aaaaaaaa".to_string()),
-            expected: Some(scep::state::REASON_PRIVATECA_INVALID_STATE),
-        },
     ];
 
     for row in &rows {
         assert_row(&emulator, row).await;
+    }
+
+    // The precondition on the CA's own status is checked BEFORE any of these outcomes: a create
+    // naming a CA Private CA holds in a status other than `ACTIVE` is refused outright, whatever
+    // the rest of the request references, so no connector of this suite's own is left behind
+    // for one.
+    for (case, ca_arn, vpc_endpoint_id) in [
+        ("a CA on its way into service", &pending, None),
+        ("a CA its account disabled", &disabled, None),
+        (
+            "a CA inside the restoration period of its delete",
+            &deleted,
+            None,
+        ),
+        (
+            "a disabled CA beside a VPC endpoint id EC2 holds nothing under",
+            &disabled,
+            Some("vpce-aaaaaaaa"),
+        ),
+    ] {
+        let mut request = json!({ "CertificateAuthorityArn": ca_arn });
+        if let Some(vpc_endpoint_id) = vpc_endpoint_id {
+            request["VpcEndpointId"] = json!(vpc_endpoint_id);
+        }
+        let refused = emulator.create_connector(request).await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: a create naming a CA that is not in service is refused, got {} / {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            scep::state::resources_not_active_message(ca_arn),
+            "case {case:?}: expected the not-active sentence over the ARN the request named, got \
+             {:?}",
+            refused.message()
+        );
     }
 }
 

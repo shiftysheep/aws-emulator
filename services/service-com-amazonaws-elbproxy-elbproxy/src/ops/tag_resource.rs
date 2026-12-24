@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: see the handler at the bottom of this file.
+//! The tags the request carries are written onto the tag set the resource `resourceArn`
+//! names HOLDS: a key the resource does not carry is added and a key it already carries has
+//! its value replaced, and every other tag is left alone, so `ListTagsForResource` reports
+//! exactly what the create and the tag writes left. An ARN this account holds no resource
+//! under is a `ResourceNotFoundException`, and a write that would take the resource past
+//! the tags-per-resource ceiling is a `ServiceQuotaExceededException` rather than a partial
+//! write.
 //!
 //! ## Shape of an operation
 //!
@@ -84,10 +83,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-elbproxy-elbproxy.json"
 // here — hence the `TagResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.elbproxy#TagResource")]
+// `InternalServerException` is widened in through `extra_errors`: this SERVICE models it as
+// one of its service-wide errors and this operation's own error list does not name it, so
+// the one failure that is not about the request — a store that is not mounted — is answered
+// as the modelled server fault rather than as some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.elbproxy#TagResource",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum TagResourceErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
@@ -145,18 +152,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(TagResourceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the ELB Proxy emulator state store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // "Adds the specified tags to the specified resource": the resource is the one the
+        // ARN names, and this account either holds it or there is nothing to tag.
+        let Some(held) = store.resource_tags_mut(&input.resource_arn) else {
+            return Err(TagResourceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::proxy_not_found_message(&input.resource_arn),
+                },
+            )
+            .into());
+        };
+
+        // What one resource may hold is bounded ([`crate::state::MAX_TAGS_PER_RESOURCE`]),
+        // and the whole write is refused BEFORE any of it is applied, so a refused call
+        // leaves the resource's tags exactly as they were.
+        if crate::state::tag_count_after_write(held, input.tags.keys())
+            > crate::state::MAX_TAGS_PER_RESOURCE
+        {
+            return Err(TagResourceErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: crate::state::tags_per_resource_message(
+                        crate::state::MAX_TAGS_PER_RESOURCE,
+                    ),
+                    resource_id: Some(input.resource_arn.clone()),
+                    resource_type: Some("proxy".to_string()),
+                    service_code: Some(crate::state::ARN_NAMESPACE.to_string()),
+                    ..Default::default()
+                },
+            )
+            .into());
+        }
+
+        // A tag the resource does not carry is added; one it carries has its value replaced.
+        // Nothing else about the tag set is touched, so a tag the create or an earlier write
+        // left stays until it is written again or the resource goes.
+        for (key, value) in input.tags {
+            held.insert(key, value);
+        }
+        Ok(TagResourceOutput {})
     }
 }

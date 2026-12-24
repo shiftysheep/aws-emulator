@@ -251,9 +251,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             receipt_handle: handle,
                         });
                     }
-                    // The one sentence the whole record surface states this fault in
-                    // ([`crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE`]): it quotes nothing of
-                    // the entry, so the handle is simply moved into the entry below.
+                    // The ONE sentence the record surface states this fault in, whatever the
+                    // value the entry carried and whichever path the operation addressed
+                    // ([`crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE`]): the entry reports the
+                    // handle it carried beside it, and the sentence echoes nothing of it.
                     crate::state::VisibilityChange::HandleNotValid => {
                         failed.push(UpdateDeadLetterQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,

@@ -210,6 +210,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             target,
         } = input;
 
+        // The instance's STATE MACHINE, asked once the address has resolved and every value
+        // the request carries has been judged: an accepted deletion leaves the instance, and
+        // everything addressed by it, on its way out of the store, so a mutation addressed
+        // to an instance whose deletion was accepted is refused (`ValidationException`, HTTP
+        // 400) instead of being served and then thrown away by the clock.
+        if let Some(message) =
+            crate::service::instance_authorization::instance_mutation_refusal(&store, &instance_id)
+        {
+            return Err(UpdateDataIntegrationFlowErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // An update addresses a flow that already exists: a name this instance holds no
         // flow under — including one a delete has already taken — is a not-found, never a
         // create of that name.

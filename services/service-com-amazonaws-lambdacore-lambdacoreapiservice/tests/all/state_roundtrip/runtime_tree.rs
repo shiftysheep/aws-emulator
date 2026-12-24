@@ -110,6 +110,18 @@ pub(crate) const VERSION_ABSENT: &str = "Runtime version does not exist";
 /// The same for a runtime ALIAS.
 pub(crate) const ALIAS_ABSENT: &str = "Runtime alias does not exist";
 
+/// The `Message` a `ResourceConflictException` of this tree carries for a `Name` already
+/// held: one fixed sentence naming the kind of resource the create asked for, with no part
+/// of the request in it — not the colliding name, not an ARN and not the scope the name is
+/// unique in.
+pub(crate) const RUNTIME_TAKEN: &str = "Runtime already exists";
+
+/// The same for a runtime VERSION name its runtime already holds.
+pub(crate) const VERSION_TAKEN: &str = "Runtime version already exists";
+
+/// The same for a runtime ALIAS name its runtime already holds.
+pub(crate) const ALIAS_TAKEN: &str = "Runtime alias already exists";
+
 /// `value` as a client puts it in a non-greedy `@httpLabel`: the reserved characters an ARN
 /// carries percent-encoded, which is what an SDK sends for a label of this shape.
 fn label(value: &str) -> String {
@@ -1345,7 +1357,7 @@ async fn a_repeated_create_is_a_retry_and_a_dry_run_creates_nothing() {
         &conflict,
         409,
         "ResourceConflictException",
-        "A runtime with name 'idem' already exists in this account",
+        RUNTIME_TAKEN,
     );
 
     let first = create_version(&router, "idem", "v1", "registry/image:v1", json!({})).await;
@@ -1363,7 +1375,7 @@ async fn a_repeated_create_is_a_retry_and_a_dry_run_creates_nothing() {
         &conflict,
         409,
         "ResourceConflictException",
-        "A runtime version with name 'v1' already exists for runtime 'idem'",
+        VERSION_TAKEN,
     );
 
     active_version(&router, "idem", "v1").await;
@@ -1389,7 +1401,7 @@ async fn a_repeated_create_is_a_retry_and_a_dry_run_creates_nothing() {
         &conflict,
         409,
         "ResourceConflictException",
-        "A runtime alias with name 'current' already exists for runtime 'idem'",
+        ALIAS_TAKEN,
     );
 
     // A dry run validates and writes nothing: the version it describes is not there
@@ -1495,6 +1507,236 @@ async fn a_listing_pages_over_one_stable_order() {
             ],
             "case page size {page_size}: paging to exhaustion reports every runtime once, in \
              one order"
+        );
+    }
+}
+
+/// RULE: a create whose `Name` is already held in the scope that name is unique in is refused
+/// with the one FIXED sentence this tree states a name collision in — the kind of resource
+/// the create asked for followed by `already exists`, and nothing else. The sentence has no
+/// variable part, so it is the same whatever the colliding name is and whatever state the
+/// holder is in.
+///
+/// The rows vary what the rule generalises over for a RUNTIME, whose `Name` is unique within
+/// the account and Region: the name's length and character classes (the bounds of
+/// `RuntimeName`'s `@length`/`@pattern`, from `smithy_query query="shape"
+/// shape="RuntimeName"`), and the state of the holder the name collides with — an ACTIVE one
+/// and one already scheduled for deletion.
+#[tokio::test]
+async fn a_runtime_name_already_held_is_refused_by_the_kind_of_resource_alone() {
+    let router = emulator();
+
+    // `RuntimeName` is `@length(min: 2, max: 128)` with
+    // `@pattern ^[a-z0-9]([a-z0-9_.-]{0,126})?[a-z0-9]$`, so the rows span the shortest and
+    // the longest name it admits, every punctuation character it allows, and digits alone.
+    let longest = format!("a{}z", "b".repeat(126));
+    let names = [
+        ("the shortest name the length bound admits", "ab"),
+        ("the longest name the length bound admits", longest.as_str()),
+        ("every punctuation character the pattern allows", "py_3.14-rc"),
+        ("digits alone", "90"),
+    ];
+
+    for (row, name) in names {
+        let created = create_runtime(&router, name, json!({ "Description": "the holder" })).await;
+        assert_eq!(
+            created.status, 202,
+            "case {row:?}: setup: CreateRuntime({name:?}) must succeed, got {} with {:?}",
+            created.status, created.body
+        );
+
+        for holder in ["ACTIVE", "PENDING_DELETION"] {
+            if holder == "PENDING_DELETION" {
+                let scheduled = call_with(
+                    &router,
+                    "DELETE",
+                    &format!("{PREFIX}/{name}"),
+                    &[(
+                        "x-amzn-runtime-recovery-window-in-days",
+                        "7".to_string(),
+                    )],
+                )
+                .await;
+                assert_eq!(
+                    scheduled.status, 202,
+                    "case {row:?}: setup: the delete that schedules {name:?} must be accepted, \
+                     got {} with {:?}",
+                    scheduled.status, scheduled.body
+                );
+            }
+            let read = call(&router, "GET", &format!("{PREFIX}/{name}"), None).await;
+            assert_eq!(
+                text(&read.body, "/State"),
+                holder,
+                "case {row:?}: setup: the holder of {name:?} must be {holder}, got {:?}",
+                read.body
+            );
+
+            let case = format!("{row}, held by a {holder} runtime");
+            let conflict =
+                create_runtime(&router, name, json!({ "Description": "a different runtime" }))
+                    .await;
+            assert_refusal(
+                &case,
+                &conflict,
+                409,
+                "ResourceConflictException",
+                RUNTIME_TAKEN,
+            );
+            let message = refusal_message(&conflict);
+            assert!(
+                !message.contains(name),
+                "case {case:?}: the refusal states no part of the request, but it echoed the \
+                 requested name: {message:?}"
+            );
+        }
+    }
+}
+
+/// RULE, for the two CHILDREN of a runtime, whose `Name` is unique within that runtime: the
+/// same fixed collision sentence, naming the child's kind and nothing else — not the
+/// colliding name and not the runtime it would have been created under.
+///
+/// The rows span both kinds of child and, for each, a holder that is ACTIVE and one already
+/// scheduled for deletion.
+#[tokio::test]
+async fn a_child_name_already_held_is_refused_by_the_kind_of_resource_alone() {
+    let router = emulator();
+    runtime(&router, "taken.names").await;
+    for version in ["v1", "v2"] {
+        let created = create_version(
+            &router,
+            "taken.names",
+            version,
+            &format!("registry/image:{version}"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "setup: the version {version:?} must be created, got {} with {:?}",
+            created.status, created.body
+        );
+        active_version(&router, "taken.names", version).await;
+    }
+    let created = create_alias(&router, "taken.names", "live", "v1", json!({})).await;
+    assert_eq!(
+        created.status, 201,
+        "setup: the alias must be created, got {} with {:?}",
+        created.status, created.body
+    );
+    active_alias(&router, "taken.names", "live").await;
+
+    // `v1` keeps the alias pointing at it and stays ACTIVE; `v2` is the one scheduled for
+    // deletion, so each kind is tested against both holder states.
+    let scheduled = call_with(
+        &router,
+        "DELETE",
+        &format!("{PREFIX}/taken.names/versions/v2"),
+        &[("x-amzn-runtime-recovery-window-in-days", "7".to_string())],
+    )
+    .await;
+    assert_eq!(
+        scheduled.status, 202,
+        "setup: the delete that schedules v2 must be accepted, got {} with {:?}",
+        scheduled.status, scheduled.body
+    );
+
+    for (case, version, holder) in [
+        ("a version name an ACTIVE version holds", "v1", "ACTIVE"),
+        (
+            "a version name a scheduled version holds",
+            "v2",
+            "PENDING_DELETION",
+        ),
+    ] {
+        let read = call(
+            &router,
+            "GET",
+            &format!("{PREFIX}/taken.names/versions/{version}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            text(&read.body, "/State"),
+            holder,
+            "case {case:?}: setup: the holder must be {holder}, got {:?}",
+            read.body
+        );
+
+        let conflict = create_version(
+            &router,
+            "taken.names",
+            version,
+            "registry/image:something-else",
+            json!({}),
+        )
+        .await;
+        assert_refusal(
+            case,
+            &conflict,
+            409,
+            "ResourceConflictException",
+            VERSION_TAKEN,
+        );
+        let message = refusal_message(&conflict);
+        assert!(
+            !message.contains(version) && !message.contains("taken.names"),
+            "case {case:?}: the refusal states neither the colliding name nor its runtime, but \
+             it answered {message:?}"
+        );
+    }
+
+    for holder in ["ACTIVE", "PENDING_DELETION"] {
+        if holder == "PENDING_DELETION" {
+            let scheduled = call_with(
+                &router,
+                "DELETE",
+                &format!("{PREFIX}/taken.names/aliases/live"),
+                &[("x-amzn-runtime-recovery-window-in-days", "7".to_string())],
+            )
+            .await;
+            assert_eq!(
+                scheduled.status, 202,
+                "setup: the delete that schedules the alias must be accepted, got {} with {:?}",
+                scheduled.status, scheduled.body
+            );
+        }
+        let read = call(
+            &router,
+            "GET",
+            &format!("{PREFIX}/taken.names/aliases/live"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            text(&read.body, "/State"),
+            holder,
+            "setup: the alias holder must be {holder}, got {:?}",
+            read.body
+        );
+
+        let case = format!("an alias name a {holder} alias holds");
+        let conflict = create_alias(
+            &router,
+            "taken.names",
+            "live",
+            "v1",
+            json!({ "Description": "a different alias" }),
+        )
+        .await;
+        assert_refusal(
+            &case,
+            &conflict,
+            409,
+            "ResourceConflictException",
+            ALIAS_TAKEN,
+        );
+        let message = refusal_message(&conflict);
+        assert!(
+            !message.contains("live") && !message.contains("taken.names"),
+            "case {case:?}: the refusal states neither the colliding name nor its runtime, but \
+             it answered {message:?}"
         );
     }
 }

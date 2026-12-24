@@ -304,6 +304,63 @@ pub(crate) fn ec2_client(callback: &EmbeddedEmulator) -> ::aws_sdk_ec2::Client {
     ::aws_sdk_ec2::Client::from_conf(config)
 }
 
+/// A network a case LENDS a directory: a VPC of its own with one subnet per `(block, zone)`
+/// pair, minted through EC2's own API — the service that owns both — and reported as that owner
+/// reports them, so a case can take the whole network away again the way a client does.
+///
+/// `pub(crate)` because the sibling suite `directory_network_release` reclaims a network it
+/// lent, rather than minting one a third way: `network()` above builds the account network this
+/// crate's placement suites share, and this builds a disposable one beside it.
+pub(crate) struct LentNetwork {
+    pub(crate) vpc: String,
+    pub(crate) subnets: Vec<AccountSubnet>,
+}
+
+/// Mint the network of [`LentNetwork`] through `ec2`.
+pub(crate) async fn lend_network(
+    ec2: &::aws_sdk_ec2::Client,
+    vpc_block: &str,
+    subnets: &[(&str, &str)],
+    case: &str,
+) -> LentNetwork {
+    let vpc = ec2
+        .create_vpc()
+        .cidr_block(vpc_block)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: EC2 must create the VPC: {error:?}"))
+        .vpc()
+        .and_then(::aws_sdk_ec2::types::Vpc::vpc_id)
+        .unwrap_or_else(|| panic!("case {case:?}: CreateVpc must report the VPC it minted"))
+        .to_string();
+    let mut lent = Vec::with_capacity(subnets.len());
+    for (block, zone) in subnets {
+        let subnet_id = ec2
+            .create_subnet()
+            .vpc_id(&vpc)
+            .cidr_block(*block)
+            .availability_zone(*zone)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {case:?}: EC2 must create the subnet for {block}: {error:?}")
+            })
+            .subnet()
+            .and_then(::aws_sdk_ec2::types::Subnet::subnet_id)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: CreateSubnet must report the subnet it minted for {block}")
+            })
+            .to_string();
+        // ASKED, never assumed: the block and the zone come back off the OWNER, the same way
+        // every other subnet of these suites is read.
+        lent.push(reported(ec2, &subnet_id).await);
+    }
+    LentNetwork {
+        vpc,
+        subnets: lent,
+    }
+}
+
 /// The subnet `subnet_id` as EC2 reports it: the block and zone a directory placed in it
 /// must agree with.
 async fn reported(ec2: &::aws_sdk_ec2::Client, subnet_id: &str) -> AccountSubnet {

@@ -6,10 +6,12 @@
 //!
 //! ONE rule, asserted over a table: **the newest window a rolling (sliding) evaluation grades is
 //! the latest span of exactly `Period` seconds, anchored on the granularity the series it grades
-//! has values at, whose END is at or before the instant of that evaluation — so the granule the
-//! clock is in, which is still being published into, is never aggregated into the datapoint the
-//! alarm acted on, and the span a record names closed before the time stamp of the history item
-//! carrying it.**
+//! has values at, that the series can hold no further value inside — so a window WIDER than that
+//! granularity is graded only once it has ended, the granule the clock is in being still published
+//! into, while a window exactly that wide is graded as soon as the granule's own value is in, the
+//! series holding one value per granule however often its client publishes. Either way the span a
+//! record names is the latest one the alarm could read, and its aggregate is of exactly the
+//! granules inside it.**
 //!
 //! A period is one datapoint out of every observation stamped inside it — "CloudWatch aggregates
 //! all data points with time stamps that fall within each one-hour period"
@@ -363,8 +365,9 @@ async fn until_records(
 }
 
 /// Assert THE RULE over one history item: the window its record names is the latest span of
-/// `period` seconds that is anchored on the minute and had ENDED when the item was stamped, and
-/// the span the record opens at reaches the whole look-back back from that end.
+/// `period` seconds, anchored on the minute, that the series can hold no further value inside, and
+/// the span the record opens at reaches the whole look-back back from that window's end — which is
+/// answered, for the assertions that follow.
 fn assert_window_had_closed(
     case: &str,
     stamp: f64,
@@ -373,6 +376,15 @@ fn assert_window_had_closed(
     look_back: f64,
 ) -> f64 {
     let open_minute = minute_start(stamp);
+    // Whether the minute the clock is in can hold a value this alarm's newest window has not read:
+    // it cannot where the window is exactly as wide as the granule the series has values at, so
+    // such a window is graded with that granule's value in it rather than once the minute has
+    // passed.
+    let newest_end = if period <= MINUTE_SECS {
+        open_minute + period
+    } else {
+        open_minute
+    };
     let query_date = instant_of(case, record, "queryDate");
     assert!(
         (query_date - stamp).abs() < DOCUMENT_INSTANT_TOLERANCE_SECS,
@@ -386,12 +398,12 @@ fn assert_window_had_closed(
          {record}"
     );
     let start_date = instant_of(case, record, "startDate");
-    // The relation a client reconciling the alarm's decision against the metric store checks:
-    // the span the record names had CLOSED when the evaluation that recorded it ran.
+    // The relation a client reconciling the alarm's decision against the metric store checks: the
+    // span the record names reaches no further than the newest window the alarm could read.
     assert!(
-        start_date + period <= stamp + DOCUMENT_INSTANT_TOLERANCE_SECS,
+        start_date + period <= newest_end + DOCUMENT_INSTANT_TOLERANCE_SECS,
         "case {case:?}: the evaluation recorded at {stamp} read a window opening at {start_date} \
-         and ending {} , which had not closed yet, in {record}",
+         and ending {} , past the newest window it could read (ending {newest_end}), in {record}",
         start_date + period
     );
     assert_eq!(
@@ -401,16 +413,15 @@ fn assert_window_had_closed(
          in {record}"
     );
     // And it opens the whole look-back behind the end of the newest window the evaluation could
-    // grade, which is the start of the minute that evaluation ran in: the minute still being
-    // published into is left out of the range altogether.
-    let expected_start = open_minute - look_back;
+    // grade.
+    let expected_start = newest_end - look_back;
     assert!(
         (start_date - expected_start).abs() < DOCUMENT_INSTANT_TOLERANCE_SECS,
-        "case {case:?}: a look-back of {look_back} seconds behind the last closed minute \
-         ({open_minute}) of the evaluation recorded at {stamp} opens at {expected_start}, got \
-         {start_date} in {record}"
+        "case {case:?}: a look-back of {look_back} seconds behind the newest window the \
+         evaluation recorded at {stamp} could read (ending {newest_end}) opens at \
+         {expected_start}, got {start_date} in {record}"
     );
-    open_minute
+    newest_end
 }
 
 #[tokio::test]
@@ -437,7 +448,7 @@ async fn every_graded_window_had_closed_when_its_history_item_was_recorded() {
         // state update once its evaluation is due.
         let records = until_records(&router, name, 1).await;
         for (stamp, record) in &records {
-            let open_minute = assert_window_had_closed(case, *stamp, record, period, look_back);
+            let newest_end = assert_window_had_closed(case, *stamp, record, period, look_back);
             let cited = cited_datapoints(record);
             assert!(
                 !cited.is_empty(),
@@ -452,13 +463,13 @@ async fn every_graded_window_had_closed_when_its_history_item_was_recorded() {
                      at, got {} in {record}",
                     point.at
                 );
-                // THE RULE: the window ends no later than the start of the minute the evaluation
-                // ran in, so the minute still being published into was never aggregated into it.
+                // THE RULE: the window ends no later than the newest one the alarm could read, so
+                // a minute the series may still be published into for THIS window was never
+                // aggregated into it.
                 assert!(
-                    point.at + period <= open_minute + DOCUMENT_INSTANT_TOLERANCE_SECS,
+                    point.at + period <= newest_end + DOCUMENT_INSTANT_TOLERANCE_SECS,
                     "case {case:?}: the window [{}, {}) the evaluation at {stamp} graded reaches \
-                     into the minute opening at {open_minute}, which had not closed yet, in \
-                     {record}",
+                     past the newest window it could read (ending {newest_end}), in {record}",
                     point.at,
                     point.at + period
                 );
@@ -494,13 +505,13 @@ async fn every_graded_window_had_closed_when_its_history_item_was_recorded() {
                     point.value
                 );
             }
-            // The newest window graded is the LATEST one that had closed: the grading is held to
-            // the periods that are complete, and it is not held back any further than that.
+            // The newest window graded is the LATEST one the alarm could read: the grading is held
+            // to the windows whose granules are all in, and it is not held back any further.
             let newest = cited.last().copied().expect("a cited datapoint");
             assert!(
-                (newest.at + period - open_minute).abs() < DOCUMENT_INSTANT_TOLERANCE_SECS,
-                "case {case:?}: the newest window graded ends at the last closed minute \
-                 ({open_minute}) of the evaluation recorded at {stamp}, got [{}, {}) in {record}",
+                (newest.at + period - newest_end).abs() < DOCUMENT_INSTANT_TOLERANCE_SECS,
+                "case {case:?}: the newest window graded ends where the newest one the evaluation \
+                 recorded at {stamp} could read ends ({newest_end}), got [{}, {}) in {record}",
                 newest.at,
                 newest.at + period
             );

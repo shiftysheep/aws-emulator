@@ -5,10 +5,11 @@
 //!
 //! The rule under test: scaling a Lambda Managed Instances function is the SERVICE's job
 //! from the moment the function exists, so every qualifier of a function whose
-//! configuration names a capacity provider reports an APPLIED scaling configuration
-//! straight away — the service-managed floor of execution environments, with no maximum,
-//! because nothing caps the function until a caller asks for a cap — and no REQUESTED one,
-//! there being no outstanding request to report. A `PutFunctionScalingConfig` call on a
+//! configuration names a capacity provider reports a scaling configuration straight away —
+//! the service-managed floor of execution environments, with no maximum, because nothing
+//! caps the function until a caller asks for a cap — as BOTH the configuration in effect and
+//! the one requested for it, the service having asked for its own. A
+//! `PutFunctionScalingConfig` call on a
 //! qualifier REPLACES what the service manages for that qualifier alone, and reading
 //! changes nothing a later caller sees. (A function that runs on no capacity provider is
 //! outside the surface these operations serve at all; its refusal is covered by
@@ -394,8 +395,9 @@ async fn unconfigured_qualifier_reports_the_service_managed_configuration() {
         );
         assert_eq!(
             answer.at("/RequestedFunctionScalingConfig"),
-            Value::Null,
-            "case {:?}: nothing is outstanding before a call asks for anything, got {}",
+            expected_default(),
+            "case {:?}: the service-managed configuration is the one asked for before a call \
+             asks for anything, got {}",
             case.name,
             answer.text()
         );
@@ -464,8 +466,9 @@ async fn an_explicit_configuration_replaces_the_service_managed_one() {
         );
         assert_eq!(
             requested.at("/AppliedFunctionScalingConfig"),
-            Value::Null,
-            "case {:?}: bounds are not in effect before the clock applies them, got {}",
+            expected_default(),
+            "case {:?}: bounds are not in effect before the clock applies them, so the \
+             service-managed ones still are, got {}",
             case.name,
             requested.text()
         );

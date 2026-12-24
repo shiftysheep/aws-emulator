@@ -42,7 +42,7 @@ use std::time::{Duration, SystemTime};
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::bucket_lifecycle::{create_bucket, router, send, Answer};
+use super::bucket_lifecycle::{create_bucket, router, send, send_in_region, Answer};
 use super::list_buckets::list_buckets;
 use super::object_and_tagging_roundtrip::{bucket, get_object, put_object, text};
 use super::object_conditional_reads::{head_object, http_date};
@@ -353,10 +353,13 @@ async fn a_region_filter_that_names_no_region_is_refused_by_echoing_it() {
         );
     }
 
-    // Region CODES are served, whether or not this account holds a bucket in them. The codes
-    // are the ones the model publishes for a bucket's location
-    // (`smithy_query(query="shape",shape="BucketLocationConstraint")`), plus the Region that
-    // enum expresses as the ABSENT constraint rather than as a value of its own.
+    // Region CODES are served by the endpoint of the Region they name, whether or not this
+    // account holds a bucket in them — a filter stated to any OTHER endpoint is refused for the
+    // parameter ("requests with bucket-region specified must be made to the corresponding
+    // regional endpoint", recorded behaviour, pinned over every pairing by
+    // [`super::refused_writes_and_listings`]). The codes are the ones the model publishes for a
+    // bucket's location (`smithy_query(query="shape",shape="BucketLocationConstraint")`), plus
+    // the Region that enum expresses as the ABSENT constraint rather than as a value of its own.
     for (why, value) in [
         ("the Region an absent location constraint names", "us-east-1"),
         ("a Region this account holds no bucket in", "us-west-2"),
@@ -365,7 +368,15 @@ async fn a_region_filter_that_names_no_region_is_refused_by_echoing_it() {
         ("a Region the published set gained late", "ap-southeast-7"),
     ] {
         let case = format!("ListBuckets/bucket-region {why}");
-        let answer = list_buckets(&router, &format!("&bucket-region={value}")).await;
+        let answer = send_in_region(
+            &router,
+            value,
+            "GET",
+            &format!("/?x-id=ListBuckets&bucket-region={value}"),
+            &[],
+            "",
+        )
+        .await;
         assert_eq!(
             answer.status,
             200,

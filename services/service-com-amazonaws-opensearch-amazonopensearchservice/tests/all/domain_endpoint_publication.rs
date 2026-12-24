@@ -15,7 +15,7 @@
 //! reader of a `DomainStatus` is checked on each row: the create's own answer, the
 //! single-domain read and the batch read. The members each mode publishes come from
 //! `smithy_query(query="shape",shape="DomainStatus")`:
-//! `Endpoint` is the public host, `EndpointV2` the dual-stack public host provisioned when
+//! `Endpoint` is the public endpoint, `EndpointV2` the version 2 endpoint provisioned when
 //! `IPAddressType` is `dualstack`, and `Endpoints` "the key-value pair that exists if the
 //! OpenSearch Service domain uses VPC endpoints".
 //!

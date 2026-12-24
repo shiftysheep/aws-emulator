@@ -156,13 +156,14 @@ async fn a_boolean_header_an_operation_acts_on_is_refused_for_a_value_naming_nei
         text(&stored)
     );
 
-    // The two forms the state a delete ACTS ON may be stated in ("indicates whether S3 Object
+    // The forms the state a delete ACTS ON may be stated in ("indicates whether S3 Object
     // Lock should bypass Governance-mode restrictions",
-    // `DeleteObjectRequest$BypassGovernanceRetention`): each names a state, so each is READ —
-    // against a bucket that has S3 Object Lock, since the bypass asks for a governance-mode
-    // retention to be lifted and only such a bucket holds one (a bucket without Object Lock
-    // refuses the field for what it asks, whatever boolean it carries, which is pinned in
-    // [`super::batch_delete_request_refusals`]).
+    // `DeleteObjectRequest$BypassGovernanceRetention`): each names a state, in whichever case
+    // it is spelled, so each is READ — against a bucket that has S3 Object Lock, since the
+    // bypass asks for a governance-mode retention to be lifted and only such a bucket holds one
+    // (a bucket without Object Lock refuses the field for what it asks, whatever boolean it
+    // carries, which is pinned in [`super::batch_delete_request_refusals`] and in
+    // [`super::request_value_parse_refusals`]).
     let locked = "boolean-header-values-locked";
     send(
         &router,
@@ -172,7 +173,7 @@ async fn a_boolean_header_an_operation_acts_on_is_refused_for_a_value_naming_nei
         "",
     )
     .await;
-    for spelling in ["true", "false"] {
+    for spelling in ["true", "false", "TRUE", "False"] {
         let key = format!("objects/{spelling}.txt");
         put_object(&router, locked, &key, b"payload", &[]).await;
         let deleted = send_bytes(
@@ -192,8 +193,9 @@ async fn a_boolean_header_an_operation_acts_on_is_refused_for_a_value_naming_nei
     }
 
     // And a value naming NEITHER state is refused for the header, with the fixed sentence and
-    // the `<ArgumentName>` the caller has to re-spell.
-    for stated in ["TRUE", "yes", "1", "enabled"] {
+    // the `<ArgumentName>` the caller has to re-spell. A differently CASED spelling of a state
+    // is not here: it names the state it spells, which the rows above read.
+    for stated in ["yes", "1", "enabled"] {
         let refused: Answer = send_bytes(
             &router,
             "DELETE",

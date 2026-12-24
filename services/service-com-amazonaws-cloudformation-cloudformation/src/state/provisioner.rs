@@ -482,6 +482,7 @@ pub(super) use super::{
 
 use super::provisioning::{
     call_json_rpc, call_json_rpc_named, call_query, call_query_as, call_query_compatible_json_rpc,
+    call_query_compatible_json_rpc_named,
     call_rest_json,
     call_rest_json_named, call_rest_xml_named,
     invalid_request_exception,
@@ -529,6 +530,7 @@ use super::template::{
     CODEPIPELINE_ACTION_TYPE_IDENTITY, CODEPIPELINE_CUSTOM_ACTION_TYPE, CODEPIPELINE_PIPELINE,
     CODEPIPELINE_WEBHOOK,
     DETECTIVE_GRAPH,
+    CODEGURUPROFILER_PROFILING_GROUP,
     CHATBOT_CUSTOM_ACTION,
     DIRECT_CONNECT_GATEWAY, DIRECT_CONNECT_RESILIENCY_GROUP,
     AUTOSCALING_GROUP, CUSTOMER_PROFILES_DOMAIN,
@@ -2325,6 +2327,15 @@ pub(super) enum Provisioner {
     /// its one published `Fn::GetAtt` attribute and the handle every call on a graph takes —
     /// so the ARN it answered is the resource's physical id ([`detective_graphs`]).
     DetectiveGraph,
+    /// `AWS::CodeGuruProfiler::ProfilingGroup`: the profiling group Amazon CodeGuru Profiler's
+    /// own `CreateProfilingGroup` makes under the name the declaration states and
+    /// `DeleteProfilingGroup` removes. "Ref returns the profiling group name" — the
+    /// `profilingGroupName` every later call of that service on a group binds as its URI label
+    /// — so the name is the physical id the naming rules already compute for the type, and the
+    /// ARN that service identifies the group by, which is the type's one published attribute,
+    /// is read off the create's own answer
+    /// ([`codeguruprofiler_profiling_groups`]).
+    CodeGuruProfilerProfilingGroup,
     /// The three `AWS::SecurityHub::*V2` types: the subscription the V2 service is enabled
     /// through, the account's cross-Region aggregator and one automation rule of that
     /// subscription. Each is created in Security Hub itself and identified by the ARN that
@@ -2587,6 +2598,14 @@ pub(super) enum Provisioner {
     /// the type, and the one value the type publishes — the ARN that service minted for the
     /// flow — is read off its own answer ([`appflow_flows`]).
     AppFlowFlow,
+    /// `AWS::AppFlow::Connector`: the custom connector Amazon AppFlow's own `RegisterConnector`
+    /// registers under the label the template states, `UpdateConnectorRegistration` re-points at
+    /// another Lambda and `UnregisterConnector` takes away. That label IS the handle every call
+    /// of that service on a registration takes, so it is the physical id the naming rules compute
+    /// for the type from the property it states the label in, and the one value the type
+    /// publishes — the ARN that service minted for the registration — is read off its own answer
+    /// ([`appflow_connectors`]).
+    AppFlowConnector,
     /// `AWS::BackupGateway::Hypervisor`: the on-premises hypervisor Backup Gateway's own
     /// `ImportHypervisorConfiguration` connects to, `UpdateHypervisor` reconfigures and
     /// `DeleteHypervisor` removes. That service MINTS the `HypervisorArn` — the import takes no
@@ -2935,6 +2954,13 @@ mod cleanrooms_ml_training_datasets;
 /// created in the service that owns it so a client's own `ListGraphs`, `ListTagsForResource`
 /// and every member call resolve the ARN the stack publishes.
 mod detective_graphs;
+/// The AMAZON CODEGURU PROFILER arms: the profiling group an
+/// `AWS::CodeGuruProfiler::ProfilingGroup` declares, created in the service that owns it so a
+/// client's own `DescribeProfilingGroup`, `ListProfilingGroups` and `ListTagsForResource`
+/// resolve the name and the ARN the stack publishes. Visible to the rest of this service's
+/// state because the model-validation stage and the replacement catalogue each key an entry for
+/// a property of the type this arm provisions.
+pub(in crate::state) mod codeguruprofiler_profiling_groups;
 /// The SECURITY HUB V2 arms: the subscription an `AWS::SecurityHub::HubV2` declares, the
 /// aggregator an `AWS::SecurityHub::AggregatorV2` declares and the automation rule an
 /// `AWS::SecurityHub::AutomationRuleV2` declares, each created in the service that owns it so
@@ -3049,6 +3075,14 @@ use appflow_connector_profiles::*;
 /// type's own NAME and the attribute it publishes live here, beside the arms that provision it.
 pub(in crate::state) mod appflow_flows;
 use appflow_flows::*;
+/// The Amazon AppFlow CONNECTOR REGISTRY arms: the custom connector an `AWS::AppFlow::Connector`
+/// declares, registered in the service that owns it so a client's own `DescribeConnector`
+/// resolves the label the stack publishes and a connector profile can be made an instance of it.
+/// Visible to the rest of this service's state because the type's own NAME, the property it
+/// states its label in and the attribute it publishes live here, beside the arms that provision
+/// it.
+pub(in crate::state) mod appflow_connectors;
+use appflow_connectors::*;
 /// The Amazon AppIntegrations DATA INTEGRATION arms: the integration an
 /// `AWS::AppIntegrations::DataIntegration` declares, created in the service that owns it so a
 /// client's own `GetDataIntegration` and `ListDataIntegrations` resolve the identity the stack
@@ -3572,6 +3606,7 @@ use bcm_dashboards::*;
 use application_signals::*;
 use cleanrooms_ml_training_datasets::*;
 use detective_graphs::*;
+use codeguruprofiler_profiling_groups::*;
 use securityhub_v2::{
     create_securityhub_v2_resource, delete_securityhub_v2_resource,
     describe_securityhub_v2_resource,

@@ -28,6 +28,9 @@ use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 mod access_analysis;
 /// The rule a request member supplied with NO CONTENT is held to, and the refusal it draws.
 mod blank_members;
+/// The COLUMNS the Data Catalog records for a table, and the rule a data cells filter's
+/// column lists are held to against them.
+mod catalog_columns;
 /// The SIZE a Data Catalog identifier is held to, and the refusal a value past it draws.
 mod catalog_id_size;
 /// What a Data Catalog TABLE is created carrying — the grants its creation makes, beside
@@ -62,6 +65,7 @@ mod reported_grants;
 mod revoke_requests;
 pub use access_analysis::*;
 pub use blank_members::*;
+pub use catalog_columns::*;
 pub use catalog_id_size::*;
 pub use creator_table_grants::*;
 pub use function_access::*;
@@ -591,10 +595,17 @@ pub fn reported_row_filter(row_filter: Option<RowFilter>) -> Option<RowFilter> {
 /// filter the service reports for them ([`reported_row_filter`]) and the version the
 /// service assigned — which is what `GetDataCellsFilter` then serves.
 ///
+/// `ColumnNames` is reported as the EMPTY list for a filter that names its columns by the
+/// wildcard instead: the member is a non-sparse list and not `@required`
+/// (`smithy_query(query="shape",shape="DataCellsFilter")`), and a list member the service
+/// always reports is answered empty rather than elided, so a client that reads the member
+/// finds a list whichever way the filter named its columns.
+///
 /// The one place a stored filter is built, so `CreateDataCellsFilter` and
 /// `UpdateDataCellsFilter` cannot store two different shapes of the same filter.
 pub fn stored_data_cells_filter(filter: &DataCellsFilter, version: String) -> DataCellsFilter {
     DataCellsFilter {
+        column_names: Some(filter.column_names.clone().unwrap_or_default()),
         row_filter: reported_row_filter(filter.row_filter.clone()),
         version_id: Some(version),
         ..filter.clone()

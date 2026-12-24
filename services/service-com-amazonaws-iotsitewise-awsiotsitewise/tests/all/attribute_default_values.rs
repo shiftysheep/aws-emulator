@@ -12,6 +12,11 @@
 //! definition that declares no such value leaves the property with no value at
 //! all, and a later write at a newer timestamp takes over as the current value.
 //!
+//! A declared default that is no value of the property's own `PropertyDataType`
+//! never reaches a stored definition at all — that write is refused, which the
+//! sibling `attribute_default_type` suite pins — so every definition here
+//! declares a value of the type it declares.
+//!
 //! The wire harness (`router`, `call`, `create_model`, …) lives in the
 //! `asset_lifecycle` suite; this file reuses it rather than keeping a second copy.
 
@@ -122,17 +127,6 @@ fn rows() -> Vec<Row> {
             name: "Site",
             data_type: "STRING",
             kind: json!({"attribute": {}}),
-            expected: None,
-        },
-        // A declared default that is no value of the property's data type: nothing
-        // is invented for it, so the property is materialised with no value rather
-        // than with a fabricated one. (`CreateAssetModel` does not judge a default
-        // against the data type — that refusal is its own gap.)
-        Row {
-            case: "INTEGER attribute whose default is no integer",
-            name: "Capacity",
-            data_type: "INTEGER",
-            kind: json!({"attribute": {"defaultValue": "not-a-number"}}),
             expected: None,
         },
         Row {

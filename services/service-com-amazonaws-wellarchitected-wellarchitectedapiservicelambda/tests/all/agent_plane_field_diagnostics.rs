@@ -7,10 +7,13 @@
 //! to one of those operations that breaks a modelled input constraint is refused `400
 //! ValidationException` whose `@required` `Message` is the class sentence `One or more
 //! fields failed validation`, whose `Reason` is the modelled `FIELD_VALIDATION_FAILED`, and
-//! whose `Fields` carries one entry per offending member — its `Name` the member as the
-//! model declares it and its `Message` the diagnostic of the constraint class that member
-//! broke (an unsatisfied `@pattern`, either `@length` bound, a value outside an enumerated
-//! type's set, and a `@required` member the request does not carry).
+//! whose `Fields` carries one entry per offending member — its `Name` the PATH from the
+//! input member the value arrived in down to the member that broke the rule (the input
+//! member as the model declares it, then each step into the value: a list element's position
+//! and the collection step, then the element's own member) and its `Message` the diagnostic
+//! of the constraint class that member broke (an unsatisfied `@pattern`, either `@length`
+//! bound, a value outside an enumerated type's set, and a `@required` member the request does
+//! not carry).
 //!
 //! Every request goes through the real `MultiServiceRouter`, so the boundary walk
 //! (deserialize, then constraint validation) is exercised exactly as it is in production —
@@ -388,13 +391,15 @@ async fn a_value_outside_an_enum_is_refused_with_the_not_permitted_diagnostic() 
             "format",
         ),
         (
-            // Inside a body LIST's element: the finding names the member of the INPUT the
-            // value arrived in, which is the one a caller addresses.
+            // Inside a body LIST's element: the finding names the PATH to the member that
+            // broke the rule — the list member, the element's position, the collection step,
+            // then the element's member — so a caller is told which of the updates to fix and
+            // which half of it.
             "key/not-a-preference-key",
             "PUT",
             "/api/v1/agent-preferences".to_string(),
             Some(json!({ "preferences": [{ "key": "NOT_A_KEY", "state": "ENABLED" }] })),
-            "preferences",
+            "preferences.1.member.key",
         ),
         (
             // `FAILED` is a `PreferenceStatus` a read reports and NOT a `PreferenceState` a
@@ -403,7 +408,21 @@ async fn a_value_outside_an_enum_is_refused_with_the_not_permitted_diagnostic() 
             "PUT",
             "/api/v1/agent-preferences".to_string(),
             Some(json!({ "preferences": [{ "key": "ORG_INTEGRATION", "state": "FAILED" }] })),
-            "preferences",
+            "preferences.1.member.state",
+        ),
+        (
+            // The SECOND element of the list: the position is what tells two offending
+            // elements apart, so a well-formed first element does not move the finding.
+            "key/not-a-preference-key-in-the-second-element",
+            "PUT",
+            "/api/v1/agent-preferences".to_string(),
+            Some(json!({
+                "preferences": [
+                    { "key": "ORG_INTEGRATION", "state": "ENABLED" },
+                    { "key": "NOT_A_KEY", "state": "ENABLED" },
+                ],
+            })),
+            "preferences.2.member.key",
         ),
         (
             "state/not-a-state",
@@ -523,17 +542,19 @@ async fn an_absent_required_member_is_refused_with_the_required_diagnostic() {
     );
 }
 
-/// `Fields` carries ONE entry per offending MEMBER, however many of that member's elements
-/// broke the rule and however many rules the request broke: an entry tells the caller which
-/// input to fix, not how many times the walk found it wanting.
+/// `Fields` carries ONE entry per offending POSITION: a rule broken by two elements of one
+/// list is two findings, because a `Fields` entry tells the caller which input to fix and
+/// two elements are two inputs.
 ///
 /// Rows differ along how the repetition arises — the same rule broken by several elements of
-/// one list, and two different members of one request each broken once.
+/// one list, two members of one element each broken once, and two different members of one
+/// request each broken once.
 #[tokio::test]
-async fn fields_carries_one_entry_per_offending_member() {
+async fn fields_carries_one_entry_per_offending_position() {
     let client = Client::new();
 
-    // Several elements of ONE list break the same rule: one entry, naming that list.
+    // Several elements of ONE list break the same rule: one entry per element, naming the
+    // position it was sent at, in the order the walk found them.
     for (case, count) in [("two-bad-elements", 2usize), ("five-bad-elements", 5)] {
         let bad = Value::Array(vec![
             json!({ "key": "NOT_A_KEY", "state": "ENABLED" });
@@ -542,8 +563,38 @@ async fn fields_carries_one_entry_per_offending_member() {
         let answer = client
             .send("PUT", "/api/v1/agent-preferences", Some(json!({ "preferences": bad })))
             .await;
-        assert_field_diagnostics(case, &answer, &one_field("preferences", NOT_PERMITTED));
+        let expected = Value::Array(
+            (1..=count)
+                .map(|position| {
+                    json!({
+                        "Name": format!("preferences.{position}.member.key"),
+                        "Message": NOT_PERMITTED,
+                    })
+                })
+                .collect(),
+        );
+        assert_field_diagnostics(case, &answer, &expected);
     }
+
+    // Two members of ONE element each break a rule: one entry each, naming the member inside
+    // that element, so a caller is told which half of the update to fix.
+    let answer = client
+        .send(
+            "PUT",
+            "/api/v1/agent-preferences",
+            Some(json!({
+                "preferences": [{ "key": "NOT_A_KEY", "state": "NOT_A_STATE" }],
+            })),
+        )
+        .await;
+    assert_field_diagnostics(
+        "both-members-of-one-element",
+        &answer,
+        &json!([
+            { "Name": "preferences.1.member.key", "Message": NOT_PERMITTED },
+            { "Name": "preferences.1.member.state", "Message": NOT_PERMITTED },
+        ]),
+    );
 
     // Two DIFFERENT members of one request each break a rule: one entry each, in the order
     // the walk found them.

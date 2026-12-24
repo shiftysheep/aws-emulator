@@ -323,8 +323,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::parse_statement`]): one choke point for every surface that
         // runs a statement.
         let parameters = input.parameters.clone().unwrap_or_default();
-        let statement =
-            crate::state::parse_statement(&input.statement, &parameters).map_err(lift)?;
+        // The one sentence that follows the SURFACE and the STATEMENT rather than the rule is
+        // worded here, where the statement the call carries is in scope: the documented
+        // nesting quota is stated as its lead-in alone for a call that runs ONE `INSERT`,
+        // and whole for every other statement
+        // ([`crate::state::stated_for_a_single_statement`]). Every other refusal is lifted
+        // exactly as the store worded it.
+        let statement = crate::state::parse_statement(&input.statement, &parameters).map_err(
+            |error| lift(crate::state::stated_for_a_single_statement(error, &input.statement)),
+        )?;
         // A check guards a write it is applied WITH, so there is nothing for one to guard
         // here ([`crate::state::EXISTS_ONLY_IN_TRANSACTION_MESSAGE`]).
         if matches!(&statement, crate::state::PartiqlStatement::Exists(_)) {
@@ -1352,16 +1359,14 @@ fn admit_write(
         })
 }
 
-/// Lift a store refusal into this operation's error channel.
+/// Lift a store refusal into this operation's error channel, exactly as the store worded it.
 ///
-/// Every refusal this operation answers passes here, which is where the one sentence that
-/// follows the SURFACE rather than the rule is worded for a call that runs ONE statement:
-/// the documented nesting quota is stated as its lead-in alone
-/// ([`crate::state::stated_for_a_single_statement`]), where the surfaces that refuse that
-/// quota about an item's attributes name the over-nested input after it. Every other
-/// refusal is lifted exactly as the store worded it.
+/// The one sentence that follows the SURFACE rather than the rule — the documented nesting
+/// quota, stated as its lead-in alone by a call that runs ONE `INSERT` — is worded where the
+/// statement is in scope ([`crate::state::stated_for_a_single_statement`]), which is the
+/// parse of the statement every value the call carries passes through.
 fn lift(error: crate::state::RequestError) -> ExecuteStatementError {
-    match crate::state::stated_for_a_single_statement(error) {
+    match error {
         crate::state::RequestError::NotFound(message) => {
             ExecuteStatementErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                 message: Some(message),

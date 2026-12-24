@@ -10,13 +10,14 @@
 //! * DEREGISTRATION. A registration a load balancer is sending traffic to enters
 //!   `draining` (reason `Target.DeregistrationInProgress`) when it is deregistered,
 //!   receives no new request, and leaves the target group once the drain it is owed has
-//!   passed — that group's own `deregistration_delay.timeout_seconds` where a caller
-//!   WROTE one, so a client that drains connections before tearing a target down can
-//!   observe exactly the drain it asked for, and otherwise the span this emulator settles
-//!   its own transitions in (which
-//!   `tests/all/registration_restatement_and_drain_spans.rs` polls for). A registration
-//!   nothing is sending traffic to (a target group no load balancer forwards to, or a
-//!   delay of zero) has no connections to drain and leaves the group at once.
+//!   passed — that group's own `deregistration_delay.timeout_seconds`, the value a caller
+//!   WROTE and otherwise the documented default a read of the group reports, so a client
+//!   that drains connections before tearing a target down observes exactly the drain the
+//!   group carries (which `tests/all/registration_restatement_and_drain_spans.rs` tables).
+//!   Connection draining is the LOAD BALANCER letting in-flight traffic finish, so a drain
+//!   is waited out only where a load balancer forwards to the group: a deregistration from
+//!   a group none forwards to, like one of a group whose drain is of no length at all,
+//!   releases the registration at once.
 //! * THE SETTLING SPAN. Health checking on a registration BEGINS when the registration is
 //!   made or when the target group first becomes one a load balancer forwards to,
 //!   whichever is later — so the first state reported after the attach is `initial`
@@ -404,12 +405,215 @@ async fn a_drain_ends_by_the_clock_and_a_second_deregistration_does_not_restart_
     }
 }
 
-/// A target group no load balancer forwards to has no connections to drain, so a
-/// deregistration releases the registration at once however long the configured delay is
-/// — and a registration that was draining and is REGISTERED AGAIN is back in service: it
-/// is checked from the new registration rather than removed when the old drain runs out.
+/// What forwards to the target group under test, which is what decides whether a load
+/// balancer holds connections to its registrations at all.
+#[derive(Clone, Copy)]
+enum ForwardedTo {
+    /// Nothing: no load balancer is associated with the group.
+    Nothing,
+    /// A listener's own default action.
+    AListenersDefaultAction,
+    /// A rule of a listener whose default action forwards somewhere else.
+    ARuleOfAListener,
+}
+
+/// One row of the reach table: what forwards to the group, the drain the group carries, and
+/// whether a deregistration from it leaves the registration draining.
+struct DrainReachRow {
+    case: &'static str,
+    forwarded_to: ForwardedTo,
+    /// The value written to `deregistration_delay.timeout_seconds`, or `None` for a group
+    /// no caller configures a drain on at all.
+    configured: Option<&'static str>,
+    drains: bool,
+}
+
+/// Associate `group` with a load balancer the way `forwarded_to` says, if at all.
+async fn forward_to_the_group(
+    router: &MultiServiceRouter,
+    case: &str,
+    index: usize,
+    group: &str,
+    forwarded_to: ForwardedTo,
+) {
+    match forwarded_to {
+        ForwardedTo::Nothing => {}
+        ForwardedTo::AListenersDefaultAction => {
+            forwarding_load_balancer(router, &format!("drain-reach-alb-{index}"), group).await;
+        }
+        ForwardedTo::ARuleOfAListener => {
+            let lb = create_load_balancer(router, &format!("drain-reach-alb-{index}")).await;
+            // The listener defaults to another target group, so only the RULE forwards to
+            // the group under test.
+            let other =
+                create_http_target_group(router, &format!("drain-reach-default-tg-{index}")).await;
+            let listener = create_listener(router, &lb, &other, 80).await;
+            add_rule(
+                router,
+                case,
+                &listener,
+                10,
+                &[
+                    host_header("drain-reach.example.com"),
+                    forward_to(group),
+                ]
+                .concat(),
+            )
+            .await;
+        }
+    }
+}
+
+/// RULE: connection draining is the LOAD BALANCER letting in-flight traffic finish on the
+/// connections it holds to a target — "the load balancer stops sending requests to targets
+/// that are deregistering, but uses connection draining to ensure that in-flight traffic
+/// completes on the existing connections" — so a deregistration waits out its target group's
+/// `deregistration_delay.timeout_seconds` only where a load balancer forwards to that group.
+/// A group none forwards to holds no such connection, so a deregistration from it takes the
+/// registration out of the group at once and no read of it ever reports `draining`.
+///
+/// The rows span what the rule generalises over: what forwards to the group (nothing, a
+/// listener's default action, a rule of a listener), crossed with the drain the group carries
+/// (none configured, the published maximum, the documented default written by hand, the
+/// shortest drain there is, and none at all) — so a detached group is asserted on at every
+/// drain an attached one is asserted on, and the delay is shown not to be what decides it.
+/// Each state is read SEVERAL times over, the way a client polling for a drain to finish
+/// reads it, because the recorded divergence was a `draining` seen on every poll.
 #[tokio::test]
-async fn nothing_to_drain_releases_at_once_and_re_registering_returns_a_target_to_service() {
+async fn a_deregistration_drains_only_where_a_load_balancer_forwards_to_the_group() {
+    let rows = [
+        DrainReachRow {
+            case: "nothing forwards to the group, with no drain configured on it",
+            forwarded_to: ForwardedTo::Nothing,
+            configured: None,
+            drains: false,
+        },
+        DrainReachRow {
+            case: "nothing forwards to the group, carrying the published maximum drain",
+            forwarded_to: ForwardedTo::Nothing,
+            configured: Some("3600"),
+            drains: false,
+        },
+        DrainReachRow {
+            case: "nothing forwards to the group, carrying the documented default drain",
+            forwarded_to: ForwardedTo::Nothing,
+            configured: Some("300"),
+            drains: false,
+        },
+        DrainReachRow {
+            case: "nothing forwards to the group, carrying the shortest drain there is",
+            forwarded_to: ForwardedTo::Nothing,
+            configured: Some("1"),
+            drains: false,
+        },
+        DrainReachRow {
+            case: "nothing forwards to the group, carrying no drain at all",
+            forwarded_to: ForwardedTo::Nothing,
+            configured: Some("0"),
+            drains: false,
+        },
+        DrainReachRow {
+            case: "a listener's default action forwards to the group, with no drain configured",
+            forwarded_to: ForwardedTo::AListenersDefaultAction,
+            configured: None,
+            drains: true,
+        },
+        DrainReachRow {
+            case: "a listener's default action forwards to the group, carrying the maximum drain",
+            forwarded_to: ForwardedTo::AListenersDefaultAction,
+            configured: Some("3600"),
+            drains: true,
+        },
+        DrainReachRow {
+            case: "a listener's default action forwards to the group, carrying no drain at all",
+            forwarded_to: ForwardedTo::AListenersDefaultAction,
+            configured: Some("0"),
+            drains: false,
+        },
+        DrainReachRow {
+            case: "a rule of a listener forwards to the group, carrying the maximum drain",
+            forwarded_to: ForwardedTo::ARuleOfAListener,
+            configured: Some("3600"),
+            drains: true,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        // A fresh emulator per row: each row starts from the same two registrations.
+        let (router, _engine) = emulator();
+        let group = create_http_target_group(&router, &format!("drain-reach-tg-{index}")).await;
+        forward_to_the_group(&router, row.case, index, &group, row.forwarded_to).await;
+        if let Some(configured) = row.configured {
+            set_attribute(
+                &router,
+                row.case,
+                &group,
+                DEREGISTRATION_DELAY_ATTRIBUTE,
+                configured,
+            )
+            .await;
+        }
+        register(&router, row.case, &group, &[DRAINED, KEPT]).await;
+
+        deregister(&router, row.case, &group, DRAINED).await;
+
+        // Read the deregistered registration repeatedly: whatever the rule decides holds on
+        // every look, and the drain the attached rows carry is long enough that no row's
+        // outcome turns on how fast these reads run.
+        for look in 1..=4 {
+            let reported = health_of(&router, row.case, &group, DRAINED).await;
+            if row.drains {
+                assert_eq!(
+                    reported,
+                    (
+                        "draining".to_string(),
+                        "Target.DeregistrationInProgress".to_string()
+                    ),
+                    "case {:?}: look {look}: a load balancer forwards to the group, so the \
+                     deregistration drains, got {reported:?}",
+                    row.case
+                );
+            } else {
+                assert_eq!(
+                    reported,
+                    (
+                        "unused".to_string(),
+                        "Target.NotRegistered".to_string()
+                    ),
+                    "case {:?}: look {look}: with no connections to drain the registration is \
+                     gone at once, got {reported:?}",
+                    row.case
+                );
+            }
+        }
+
+        // And what the GROUP still holds, which is what the removal the rule decides is
+        // observable in beside the state.
+        let registered: Vec<String> = health(&router, row.case, &group)
+            .await
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        let expected: Vec<String> = if row.drains {
+            vec![DRAINED.to_string(), KEPT.to_string()]
+        } else {
+            vec![KEPT.to_string()]
+        };
+        assert_eq!(
+            registered, expected,
+            "case {:?}: expected the group to hold {expected:?}, got {registered:?}",
+            row.case
+        );
+    }
+}
+
+/// A deregistration from a group no load balancer forwards to drains for no time at all,
+/// however long a drain the group carries: nothing has sent a request through it, so there
+/// is no in-flight traffic to let finish and the registration leaves at once — and a
+/// registration that was draining and is REGISTERED AGAIN is back in service: it is checked
+/// from the new registration rather than removed when the old drain runs out.
+#[tokio::test]
+async fn a_detached_group_drains_for_no_time_and_re_registering_returns_a_target_to_service() {
     let (router, engine) = emulator();
 
     // No load balancer forwards to this group, and its delay is the published maximum.
@@ -449,11 +653,28 @@ async fn nothing_to_drain_releases_at_once_and_re_registering_returns_a_target_t
         DRAINED,
     )
     .await;
-    let registered = health(&router, "a group no load balancer forwards to", &detached).await;
+    let detached_state = health_of(
+        &router,
+        "a group no load balancer forwards to",
+        &detached,
+        DRAINED,
+    )
+    .await;
+    assert_eq!(
+        detached_state,
+        ("unused".to_string(), "Target.NotRegistered".to_string()),
+        "case a group no load balancer forwards to: with no connections to drain the \
+         registration is gone at once, got {detached_state:?}"
+    );
+    let registered: Vec<String> = health(&router, "a group no load balancer forwards to", &detached)
+        .await
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
     assert!(
         registered.is_empty(),
-        "case a group no load balancer forwards to: the registration is gone at once, got \
-         {registered:?}"
+        "case a group no load balancer forwards to: the deregistered registration left the \
+         group, got {registered:?}"
     );
 
     // And a group a load balancer forwards to, whose draining target is registered again.

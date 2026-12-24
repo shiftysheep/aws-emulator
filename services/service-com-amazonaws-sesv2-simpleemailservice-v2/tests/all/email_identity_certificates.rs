@@ -585,6 +585,20 @@ impl Ses {
             .expect("the due instant is at or after the call that started the transition")
     }
 
+    /// The ARN of the identity RESOURCE `identity` is, as this service PERSISTED it: the
+    /// opaque id minted with the record, read back off the record rather than rebuilt here.
+    fn identity_resource_arn(&self, identity: &str) -> String {
+        let state = self
+            .engine
+            .state::<ComAmazonawsSesv2SimpleemailserviceV2State>();
+        let store = state.lock();
+        store
+            .identities
+            .get(&identity_key(identity))
+            .unwrap_or_else(|| panic!("case {identity:?}: the identity must exist in the store"))
+            .resource_arn(HOME)
+    }
+
     /// Create `identity`, associate `arn` with `from_address` on it, and hold the
     /// association's `PROVISIONING` -> `ACTIVE` transition off.
     async fn with_held_association(&self, identity: &str, from_address: &str, arn: &str) {
@@ -2454,15 +2468,22 @@ async fn a_certificate_an_identity_signs_with_cannot_be_deleted_by_its_holder() 
         );
 
         // The holder now reports the identity as a user of the certificate, by the ARN
-        // that names the identity, and refuses to delete it.
+        // that names the identity RESOURCE, and refuses to delete it.
         let attached = ses
             .acm(case, "DescribeCertificate", json!({ "CertificateArn": arn }))
             .await;
         assert_eq!(
             attached["Certificate"]["InUseBy"].clone(),
-            json!([identity_arn(HOME, identity)]),
-            "case {case:?}: expected the identity among the certificate's users, got \
+            json!([ses.identity_resource_arn(identity)]),
+            "case {case:?}: expected the identity resource among the certificate's users, got \
              {attached:?}"
+        );
+        // And that ARN names the identity RESOURCE rather than the address the request
+        // spelled, which is the form the holder's report carries.
+        assert!(
+            names_an_identity_resource(&ses.identity_resource_arn(identity)),
+            "case {case:?}: expected an identity resource of this account and Region, got {:?}",
+            ses.identity_resource_arn(identity)
         );
         let refused = ses
             .acm_call("DeleteCertificate", json!({ "CertificateArn": arn }))
@@ -2675,4 +2696,227 @@ async fn an_association_states_a_validity_only_where_a_certificate_was_prepared(
              {statuses:?}"
         );
     }
+}
+
+/// How many lowercase hexadecimal characters the first part of an email identity RESOURCE
+/// id carries, which is the width SES hands that id back in
+/// (`arn:<partition>:ses:<region>:<account>:identity/<hex>/<sequence>`).
+const IDENTITY_RESOURCE_ID_HEX_DIGITS: usize = 16;
+
+/// Whether `arn` names an email identity RESOURCE of this account in [`HOME`]: the SES
+/// `identity/` resource type with the resource's own opaque id behind it —
+/// [`IDENTITY_RESOURCE_ID_HEX_DIGITS`] lowercase hexadecimal characters, a `/`, and a
+/// decimal sequence.
+fn names_an_identity_resource(arn: &str) -> bool {
+    let prefix = format!(
+        "arn:aws:ses:{HOME}:{}:identity/",
+        emulator_server::emulator_account_id()
+    );
+    let Some(resource) = arn.strip_prefix(&prefix) else {
+        return false;
+    };
+    let Some((id, sequence)) = resource.split_once('/') else {
+        return false;
+    };
+    id.len() == IDENTITY_RESOURCE_ID_HEX_DIGITS
+        && id
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        && !sequence.is_empty()
+        && sequence.chars().all(|c| c.is_ascii_digit())
+}
+
+/// One row of the holder-side naming table: the identity that takes the certificate and
+/// the `FromAddress` its association applies to.
+struct HolderNaming {
+    /// What the row is about, named in every assertion of it.
+    case: &'static str,
+    /// The `EmailIdentity` the association is held by.
+    identity: &'static str,
+    /// The address the association applies to, which an address identity's own is.
+    from_address: &'static str,
+}
+
+/// The rows span what the naming rule generalises over — WHICH identity holds the
+/// association and how its address is spelled — so each row's holder is a different
+/// identity: an address identity, one whose local part carries the dots and the `+` tag an
+/// addr-spec admits, a domain identity whose association names an address in it, and one
+/// whose association names an address in a subdomain of it.
+fn holder_naming_cases() -> Vec<HolderNaming> {
+    vec![
+        HolderNaming {
+            case: "an address identity",
+            identity: "signer@named.example.com",
+            from_address: "signer@named.example.com",
+        },
+        HolderNaming {
+            case: "an address identity with a dotted, plus-tagged local part",
+            identity: "s.mime+acm@named.example.com",
+            from_address: "s.mime+acm@named.example.com",
+        },
+        HolderNaming {
+            case: "a domain identity",
+            identity: "named.example.net",
+            from_address: "sender@named.example.net",
+        },
+        HolderNaming {
+            case: "a domain identity signing from a subdomain",
+            identity: "named.example.org",
+            from_address: "sender@mail.named.example.org",
+        },
+    ]
+}
+
+/// RULE: a cross-service report that names a resource of this service names the RESOURCE
+/// as this service minted it — an email identity by the ARN of its identity resource,
+/// `identity/<hex>/<sequence>`, minted once with the record and read back off it — and not
+/// by an ARN assembled from the address or domain the request spelled, so the holder of a
+/// certificate reports an opaque resource id and discloses no mailbox.
+#[tokio::test]
+async fn the_certificates_holder_names_the_holding_identity_by_its_resource_arn() {
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    for HolderNaming {
+        case,
+        identity,
+        from_address,
+    } in holder_naming_cases()
+    {
+        let ses = Ses::new();
+        let created = ses.create_identity(identity).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected the identity to be created, got {} {:?}",
+            created.status, created.body
+        );
+        let arn = ses.signing_certificate(case).await;
+        let associated = ses
+            .associate(json!({
+                "EmailIdentity": identity,
+                "FromAddress": from_address,
+                "CertificateArn": arn,
+            }))
+            .await;
+        assert_eq!(
+            associated.status, 200,
+            "case {case:?}: expected the association to be accepted, got {} {:?}",
+            associated.status, associated.body
+        );
+
+        let described = ses
+            .acm(case, "DescribeCertificate", json!({ "CertificateArn": &arn }))
+            .await;
+        let in_use: Vec<String> = described["Certificate"]["InUseBy"]
+            .as_array()
+            .map(|users| {
+                users
+                    .iter()
+                    .map(|user| user.as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            in_use.len(),
+            1,
+            "case {case:?}: expected exactly one resource using the certificate, got {in_use:?}"
+        );
+        let holder = in_use.first().cloned().unwrap_or_default();
+        assert!(
+            names_an_identity_resource(&holder),
+            "case {case:?}: expected an identity resource of this account and Region, got \
+             {holder:?}"
+        );
+        // The resource part is the identity resource's own id, so nothing of the mailbox
+        // the request spelled is in it — and it is not the address-spelled ARN a policy
+        // names the identity by.
+        assert!(
+            !holder.contains(identity)
+                && !holder.contains(from_address)
+                && holder != identity_arn(HOME, identity),
+            "case {case:?}: expected an opaque resource id rather than the spelled identity, \
+             got {holder:?}"
+        );
+        // It is the value this service PERSISTED for the resource, and reporting it
+        // changes nothing: a second read, and a read after the refused delete, answer the
+        // same ARN.
+        assert_eq!(
+            holder,
+            ses.identity_resource_arn(identity),
+            "case {case:?}: expected the ARN the record carries, got {holder:?}"
+        );
+        let refused = ses
+            .acm_call("DeleteCertificate", json!({ "CertificateArn": &arn }))
+            .await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected the delete to be refused while the identity signs, got {} \
+             {:?}",
+            refused.status, refused.body
+        );
+        let again = ses
+            .acm(case, "DescribeCertificate", json!({ "CertificateArn": &arn }))
+            .await;
+        assert_eq!(
+            again["Certificate"]["InUseBy"].clone(),
+            json!([holder]),
+            "case {case:?}: expected the same holder on every read, got {again:?}"
+        );
+        assert!(
+            named.insert(holder.clone()),
+            "case {case:?}: expected a resource id of its own, got {holder:?} again"
+        );
+    }
+}
+
+/// RULE (the same one, from the other side): the identity resource id names ONE identity,
+/// so two identities of one account holding certificates are reported as two different
+/// resources — the id identifies the resource rather than restating what the request spelled.
+#[tokio::test]
+async fn two_identities_holding_certificates_are_two_resources_to_the_holder() {
+    let ses = Ses::new();
+    let identities = ["first@two.example.com", "second@two.example.com"];
+    let mut holders: Vec<String> = Vec::new();
+    for identity in identities {
+        let created = ses.create_identity(identity).await;
+        assert_eq!(
+            created.status, 200,
+            "case {identity:?}: expected the identity to be created, got {} {:?}",
+            created.status, created.body
+        );
+        let arn = ses.signing_certificate(identity).await;
+        let associated = ses
+            .associate(json!({
+                "EmailIdentity": identity,
+                "FromAddress": identity,
+                "CertificateArn": arn,
+            }))
+            .await;
+        assert_eq!(
+            associated.status, 200,
+            "case {identity:?}: expected the association to be accepted, got {} {:?}",
+            associated.status, associated.body
+        );
+        let described = ses
+            .acm(
+                identity,
+                "DescribeCertificate",
+                json!({ "CertificateArn": arn }),
+            )
+            .await;
+        assert_eq!(
+            described["Certificate"]["InUseBy"].clone(),
+            json!([ses.identity_resource_arn(identity)]),
+            "case {identity:?}: expected the identity resource among the users, got {described:?}"
+        );
+        holders.push(ses.identity_resource_arn(identity));
+    }
+    assert!(
+        holders.iter().all(|holder| names_an_identity_resource(holder)),
+        "case two identities: expected identity resources of this account and Region, got \
+         {holders:?}"
+    );
+    assert_ne!(
+        holders.first(),
+        holders.last(),
+        "case two identities: expected two different resource ids, got {holders:?}"
+    );
 }

@@ -5,19 +5,22 @@
 //! Everything the campaign slice reports is read back off a record stored here, so a
 //! create is visible to every later read and a delete is visible as an absence. The
 //! module is split by concern: the campaign records and their projections live in
-//! [`campaigns`], the AWS-authored template catalog and its search in [`templates`],
-//! the asset export tasks and the archive each one packages in [`export_tasks`], and
-//! the pieces they reach — identity, the clock, the error shapes — here.
+//! [`campaigns`], the assets a campaign holds in [`assets`], the AWS-authored template
+//! catalog and its search in [`templates`], the asset export tasks and the archive each
+//! one packages in [`export_tasks`], and the pieces they reach — identity, the clock, the
+//! error shapes — here.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use service_common::page_tokens::PageTokenKey;
 
+mod assets;
 mod campaigns;
 mod export_tasks;
 mod templates;
 
+pub use assets::*;
 pub use campaigns::*;
 pub use export_tasks::*;
 pub use templates::*;

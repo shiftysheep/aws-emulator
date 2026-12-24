@@ -15,11 +15,12 @@
 //!   takes tag keys, so naming one for removal is HTTP 400 `ValidationException` in the
 //!   service's one text for the class — the sentence the paths that supply keys to apply
 //!   state — and removes nothing;
-//! * both address the rule by ARN, so a value outside the modelled notification-rule ARN
-//!   form is refused at the boundary with HTTP 400 `ValidationException` and a well-formed
-//!   ARN this account and region holds no rule for is HTTP 404 `ResourceNotFoundException`
-//!   over the whole submitted ARN — the answers every other ARN-addressed operation of
-//!   this service gives.
+//! * both address the rule by ARN, so a value naming a resource type no policy for these
+//!   actions can grant is refused HTTP 403 `AccessDeniedException` before anything is looked
+//!   up, a value outside the modelled notification-rule ARN form in any other way is HTTP
+//!   400 `ValidationException`, and a well-formed ARN this account and region holds no rule
+//!   for is HTTP 404 `ResourceNotFoundException` over the whole submitted ARN — the answers
+//!   every other ARN-addressed operation of this service gives.
 //!
 //! Each suite asserts a rule over a TABLE whose rows differ in what it generalises over
 //! (how many tags the rule holds, the shape of the key and the value, how many keys are
@@ -36,6 +37,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
 
 use crate::notification_rule_lifecycle::{error_code, message, string, tags_of, Emulator};
+use crate::rule_arn_authorization::permissions_refusal;
 use crate::tag_resource::{over_tag_limit_message, reserved_message};
 
 /// A well-formed `CreateNotificationRule` body, tagged with `tags`.
@@ -653,17 +655,21 @@ async fn an_absent_rule_is_a_404_over_the_submitted_arn() {
     }
 }
 
-/// RULE: a value outside the modelled notification-rule ARN form is refused by the
-/// framework's boundary constraint walk before either handler runs: HTTP 400
-/// `ValidationException` naming the member, quoting the value exactly as submitted and
-/// advertising the expression — the same answer every other ARN-addressed operation of this
-/// service gives, and distinct from the 404 above.
+/// RULE: a value that cannot name a notification rule is refused before either handler
+/// looks anything up, and WHICH refusal it earns is decided by the resource the value NAMES:
+/// an ARN naming a resource type no policy for these actions can grant is an authorization
+/// failure (HTTP 403 `AccessDeniedException`, stating the submitted ARN), while a value
+/// naming no resource at all — or naming a notification rule in a form the modelled
+/// expression excludes — is the malformed parameter the boundary walk calls it (HTTP 400
+/// `ValidationException`, naming the member, quoting the value exactly as submitted and
+/// advertising the expression). Both are distinct from the 404 above, and both hold for
+/// every ARN-addressed operation of this service.
 ///
 /// The rows differ in WHICH field of the form the value breaks (the resource type, the
 /// service namespace, the partition, the region, the account, the resource prefix, no ARN
 /// at all).
 #[tokio::test]
-async fn an_arn_outside_the_rule_form_is_refused_at_the_boundary() {
+async fn an_arn_that_cannot_name_a_rule_is_refused_before_anything_is_looked_up() {
     let emulator = Emulator::new();
 
     // A rule that really exists, so a refusal cannot be mistaken for absence.
@@ -680,35 +686,53 @@ async fn an_arn_outside_the_rule_form_is_refused_at_the_boundary() {
         .map(|(_, id)| id.to_string())
         .expect("a rule ARN carries its id");
 
+    // (case, the submitted value, the status and code it earns, the whole text it states)
     let malformed = [
         (
             "the resource-type segment is not notificationrule",
             format!("arn:aws:codestar-notifications:us-east-1:000000000000:wrongsegment/{id}"),
+            403,
+            "AccessDeniedException",
         ),
         (
             "another service's namespace",
             format!("arn:aws:codepipeline:us-east-1:000000000000:notificationrule/{id}"),
-        ),
-        (
-            "a partition that is not an aws one",
-            format!("arn:notaws:codestar-notifications:us-east-1:000000000000:notificationrule/{id}"),
-        ),
-        (
-            "an empty region",
-            format!("arn:aws:codestar-notifications::000000000000:notificationrule/{id}"),
-        ),
-        (
-            "an account that is not twelve digits",
-            format!("arn:aws:codestar-notifications:us-east-1:12345:notificationrule/{id}"),
+            403,
+            "AccessDeniedException",
         ),
         (
             "no resource prefix at all",
             format!("arn:aws:codestar-notifications:us-east-1:000000000000:{id}"),
+            403,
+            "AccessDeniedException",
         ),
-        ("not an ARN at all", "not-an-arn".to_string()),
+        (
+            "a partition that is not an aws one",
+            format!("arn:notaws:codestar-notifications:us-east-1:000000000000:notificationrule/{id}"),
+            400,
+            "ValidationException",
+        ),
+        (
+            "an empty region",
+            format!("arn:aws:codestar-notifications::000000000000:notificationrule/{id}"),
+            400,
+            "ValidationException",
+        ),
+        (
+            "an account that is not twelve digits",
+            format!("arn:aws:codestar-notifications:us-east-1:12345:notificationrule/{id}"),
+            400,
+            "ValidationException",
+        ),
+        (
+            "not an ARN at all",
+            "not-an-arn".to_string(),
+            400,
+            "ValidationException",
+        ),
     ];
 
-    for (form, value) in &malformed {
+    for (form, value, expected_status, expected_code) in &malformed {
         for (operation, path, body) in [
             (
                 "ListTagsForResource",
@@ -720,16 +744,20 @@ async fn an_arn_outside_the_rule_form_is_refused_at_the_boundary() {
             let case = format!("{operation} with {form}");
             let (status, refused) = emulator.post(&path, &body).await;
             assert_eq!(
-                status, 400,
-                "case {case:?}: expected 400, got {status} with {refused}"
+                status, *expected_status,
+                "case {case:?}: expected {expected_status}, got {status} with {refused}"
             );
             assert_eq!(
                 error_code(&refused),
-                "ValidationException",
+                *expected_code,
                 "case {case:?}: got {refused}"
             );
             let stated = message(&refused);
-            let expected = pattern_refusal(value);
+            let expected = if *expected_status == 403 {
+                permissions_refusal(value)
+            } else {
+                pattern_refusal(value)
+            };
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"

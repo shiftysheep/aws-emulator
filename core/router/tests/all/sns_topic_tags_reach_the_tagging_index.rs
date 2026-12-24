@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! An Amazon SNS topic tagged through SNS's OWN tag plane is a row of the Resource Groups
-//! Tagging index, and `GetResources`' mutually-exclusive-parameter refusal names the member
-//! the request combined with `ResourceARNList`.
+//! Tagging index, and `GetResources`' mutually-exclusive-parameter refusal states what the
+//! request combined with `ResourceARNList`.
 //!
 //! Two rules are under test.
 //!
@@ -23,9 +23,10 @@
 //! pagination members ("You can't specify both this parameter and the ResourceTypeFilters
 //! parameter … the TagFilters parameter … any of the pagination parameters (ResourcesPerPage,
 //! TagsPerPage, PaginationToken)", `GetResourcesInput$ResourceARNList`), and each
-//! combination is refused with HTTP 400 `InvalidParameterException` whose sentence names the
-//! member that is not allowed beside a resource list — `TagFilters` being the one AWS speaks
-//! of generically, as "Filters … a resource list".
+//! combination is refused with HTTP 400 `InvalidParameterException` whose sentence states
+//! what is not allowed beside a resource list: the member, or the concept AWS words that
+//! prohibition by — "Filters … a resource list" for the filter members, and a "Page size"
+//! for either member that sets one.
 //!
 //! Two crates have to agree for the first rule to hold — Amazon SNS owns and stores the
 //! topic's tag set, the tagging API projects it — so the suite lives here, on the assembled
@@ -1255,14 +1256,16 @@ fn cbor_head(body: &mut Vec<u8>, major: u8, value: u64) {
 }
 
 /// THE REFUSAL RULE: each member `ResourceARNList` is mutually exclusive with earns HTTP 400
-/// `InvalidParameterException` whose sentence names THAT member.
+/// `InvalidParameterException` whose sentence states what the request sent — the member, or
+/// the concept AWS words that prohibition by (filters, a page size).
 #[tokio::test]
-async fn each_prohibited_combination_names_the_member_it_refuses() {
+async fn each_prohibited_combination_is_refused_by_what_it_sent() {
     let estate = Estate::create().await;
     let arn = estate.arn("a topic tagged by its own create");
 
     // Columns: the case, the member combined with `ResourceARNList`, and the sentence AWS
-    // serves for that combination.
+    // serves for that combination — which names the member, or, where AWS words the
+    // prohibition by the CONCEPT the member carries (filters, a page size), that concept.
     let rows: &[(&str, Value, &str)] = &[
         (
             "ResourceTypeFilters",
@@ -1290,12 +1293,12 @@ async fn each_prohibited_combination_names_the_member_it_refuses() {
         (
             "ResourcesPerPage",
             json!({ "ResourceARNList": [&arn], "ResourcesPerPage": 50 }),
-            "ResourcesPerPage is not allowed when providing a ResourceARNList.",
+            "Page size is not supported with ResourceARNList.",
         ),
         (
             "TagsPerPage",
             json!({ "ResourceARNList": [&arn], "TagsPerPage": 100 }),
-            "TagsPerPage is not allowed when providing a ResourceARNList.",
+            "Page size is not supported with ResourceARNList.",
         ),
         (
             "PaginationToken",

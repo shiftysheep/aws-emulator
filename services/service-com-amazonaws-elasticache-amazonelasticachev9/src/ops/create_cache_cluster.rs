@@ -503,16 +503,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The name of a Valkey or Redis OSS snapshot from which to restore data
         // into the new node group (shard) … This parameter is only valid if the
         // Engine parameter is redis": a Memcached cluster has no snapshot to be
-        // seeded from, so naming one is a combination this engine cannot take.
+        // seeded from, so naming one is refused with the engine's capability
+        // sentence, the same one every snapshotting parameter of this operation
+        // earns on such an engine
+        // ([`crate::state::snapshotting_parameter_unsupported_message`]).
         // WHICH snapshot the name resolves to is read out of the store below,
         // under the one lock this create takes.
         if input.snapshot_name.is_some() && engine == "memcached" {
             return Err(
                 CreateCacheClusterErrorModeled::InvalidParameterCombinationException(
                     InvalidParameterCombinationException {
-                        message: Some(format!(
-                            "SnapshotName is only valid for a cluster running valkey or redis, \
-                             not for {engine}."
+                        message: Some(crate::state::snapshotting_parameter_unsupported_message(
+                            "SnapshotName",
                         )),
                     },
                 )
@@ -927,10 +929,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(
                         CreateCacheClusterErrorModeled::InvalidParameterCombinationException(
                             InvalidParameterCombinationException {
-                                message: Some(format!(
-                                    "{member} is only valid for a cluster running valkey or \
-                                     redis, not for {engine}."
-                                )),
+                                message: Some(
+                                    crate::state::snapshotting_parameter_unsupported_message(member),
+                                ),
                             },
                         )
                         .into(),

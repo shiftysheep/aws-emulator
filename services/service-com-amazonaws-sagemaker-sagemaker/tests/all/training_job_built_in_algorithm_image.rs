@@ -213,7 +213,7 @@ const LOGGED_TOKENS: &[(&str, &str)] = &[
     ("binary_f_beta", "binary_f_\\S+"),
     ("macro_f_beta", "macro_f_\\S+"),
     ("binary_log_loss", "binary_logloss"),
-    ("multiclass_log_loss", "multiclass_logloss"),
+    ("multiclass_log_loss", "multi_logloss"),
     ("binary_balanced_accuracy", "balanced_accuracy"),
     ("multiclass_balanced_accuracy", "balanced_accuracy"),
     ("multiclass_top_k_accuracy", "multiclass_top_k_accuracy_\\S+"),

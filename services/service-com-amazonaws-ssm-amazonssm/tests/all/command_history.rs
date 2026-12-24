@@ -745,7 +745,7 @@ async fn each_filter_selects_the_commands_whose_property_it_names() {
 }
 
 /// A `CommandId` lists only the command it names, and an id the Region holds no command
-/// under is refused.
+/// under selects none.
 #[tokio::test]
 async fn a_command_id_lists_only_the_command_it_names() {
     let history = history().await;
@@ -763,21 +763,24 @@ async fn a_command_id_lists_only_the_command_it_names() {
         );
     }
 
-    // A `CommandId` NAMES a command, so an id the Region holds none under — one nothing
-    // minted, and one minted by the other Region's endpoint — names none to list.
+    // A `CommandId` NARROWS this listing: "(Optional) If provided, lists only the specified
+    // command", so an id the Region holds no command under — one nothing minted, and one
+    // minted by the other Region's endpoint — selects no command and the page is empty. The
+    // operations that ADDRESS one command by that id are where such an id is refused
+    // (`all/command_cancellation.rs`).
     for (case, id) in [
         ("an id nothing minted", "00000000-0000-4000-8000-000000000000"),
         ("an id of another Region", history.other.id.as_str()),
     ] {
         let (status, parsed) = history.list(&json!({"CommandId": id})).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} with {parsed:?}"
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {parsed:?}"
         );
         assert_eq!(
-            error_code(&parsed),
-            "InvalidCommandId",
-            "case {case:?}: expected InvalidCommandId, got {parsed:?}"
+            parsed["Commands"].as_array().map(Vec::len),
+            Some(0),
+            "case {case:?}: expected an empty page, got {parsed:?}"
         );
     }
 
@@ -1133,19 +1136,19 @@ async fn a_command_past_its_retention_window_is_not_reported() {
             .is_none(),
         "case {case:?}: expected the store to have dropped the command the clock owed"
     );
-    // The command's id now names no command of the Region, which is the refusal a
-    // `CommandId` naming none carries.
+    // The command's id now names no command of the Region, so it narrows the listing to an
+    // empty page — the criterion selects nothing rather than refusing the read.
     let (status, parsed) = history
         .list(&json!({"CommandId": history.shell.id}))
         .await;
     assert_eq!(
-        status, 400,
-        "case {case:?}: expected HTTP 400, got {status} with {parsed:?}"
+        status, 200,
+        "case {case:?}: expected HTTP 200, got {status} with {parsed:?}"
     );
     assert_eq!(
-        error_code(&parsed),
-        "InvalidCommandId",
-        "case {case:?}: expected InvalidCommandId, got {parsed:?}"
+        parsed["Commands"].as_array().map(Vec::len),
+        Some(0),
+        "case {case:?}: expected an empty page, got {parsed:?}"
     );
 }
 

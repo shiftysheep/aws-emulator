@@ -222,11 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // version that cannot be made, and conflicts.
             if held.image_uri != input.image_uri || held.release_notes != input.release_notes {
                 return Err(CreateRuntimeVersionErrorModeled::ResourceConflictException(
-                    runtimes::duplicate_name(
-                        runtimes::RuntimeResource::Version,
-                        &input.name,
-                        Some(&runtime.name),
-                    ),
+                    runtimes::duplicate_name(runtimes::RuntimeResource::Version),
                 )
                 .into());
             }

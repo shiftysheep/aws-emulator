@@ -518,8 +518,9 @@ const UNANSWERABLE: [(&str, ChallengeCase); 3] = [
 
 /// Every challenge that names no answerable registration is refused with the
 /// same sentence, so the refusal tells an expired challenge from an unknown one, from one
-/// held for somebody else and from one a response has already ANSWERED in neither its code
-/// nor its message — the last of which the final step of this test presents again.
+/// held for somebody else and from one a response has already SPENT in neither its code
+/// nor its message — the last of which the final step of this test presents again, beside
+/// the one response a spent challenge still serves.
 #[tokio::test]
 async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
     let Emulator { engine, router } = emulator();
@@ -553,10 +554,10 @@ async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
         );
     }
 
-    // The OTHER side of the rule, read where it is strongest: a challenge the emulator DID
-    // hand out to this very user is still answerable once a response has answered it — the
-    // ceremony is answerable for its WINDOW — so a second response presenting it is served
-    // and registers the credential it presents.
+    // The challenge a response has ALREADY SPENT is unanswerable in exactly the same words:
+    // the ceremony it named is over, so another credential presented over it is refused and
+    // registers nothing — while re-presenting the response that spent it is the retry of
+    // that call and is served.
     let case = "a challenge an answered registration was minted for";
     let challenge = register(&router, &mine, CREDENTIAL_ID, case).await;
     let second_credential_id = "YS1zZWNvbmQtY3JlZGVudGlhbC1pZA";
@@ -567,15 +568,35 @@ async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: a live challenge still answers its ceremony, got {status} with \
+        (status, error_code(&payload), error_message(&payload)),
+        (
+            400,
+            "WebAuthnChallengeNotFoundException",
+            CHALLENGE_NOT_FOUND_MESSAGE
+        ),
+        "case {case:?}: a spent challenge answers no further credential, got {status} with \
          {payload}"
     );
     let stored = stored_ids(&engine, &fixture.user_pool_id, "ana");
     assert_eq!(
         stored,
-        vec![CREDENTIAL_ID.to_string(), second_credential_id.to_string()],
-        "case {case:?}: the user holds the credential each served response registered, \
+        vec![CREDENTIAL_ID.to_string()],
+        "case {case:?}: the user holds only the credential the answered response \
+         registered, got {stored:?}"
+    );
+
+    let case = "the response that spent the challenge, presented again";
+    let (status, payload) = complete(&router, &mine, &credential_document(CREDENTIAL_ID, &challenge))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the retry of the answering call is served, got {status} with {payload}"
+    );
+    let stored = stored_ids(&engine, &fixture.user_pool_id, "ana");
+    assert_eq!(
+        stored,
+        vec![CREDENTIAL_ID.to_string()],
+        "case {case:?}: the retry re-registers the same credential rather than adding one, \
          got {stored:?}"
     );
 }

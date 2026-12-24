@@ -202,7 +202,7 @@ fn stated_refusal<O: Operation>(
 ) -> Option<(Vec<Violation>, Refused)> {
     let (violations, lists) =
         service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
-    let stated = validation::refusal(&violations, || lists)?;
+    let stated = validation::refusal(&violations, &|| lists.clone())?;
     Some((violations, stated))
 }
 
@@ -290,7 +290,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the framework's wording.
         match refusal {
             Refusal::Invalid(violations) => {
-                validation::refusal(violations, std::collections::HashMap::new)
+                validation::refusal(violations, &std::collections::HashMap::new)
             }
             _ => None,
         }

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutAgentPreferences
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutAgentPreferences`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutAgentPreferences::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Creates or replaces the caller's Well-Architected Agent preferences. Each supplied
+//! update sets the desired state of one preference. Preferences not named in the request
+//! are left unchanged": every update the request carries is applied to the one preference
+//! map in `crate::state` ([`crate::state::set_agent_preference`][set]), and
+//! `GetAgentPreferences` reads the result back. "Enabling or disabling is performed
+//! synchronously", so the write IS the new status and no read has to wait for it.
+//!
+//! [set]: crate::state::ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::set_agent_preference
 //!
 //! ## Shape of an operation
 //!
@@ -25,7 +25,7 @@
 //! [`crate::state::service_state`] and read and write it through the guard it hands back:
 //!
 //! ```ignore
-//!     let state = crate::state::service_state(&*self.engine)
+//!     let state = crate::state::service_state(&*self.engine, ctx.parts())
 //!         .ok_or(/* a modelled server error */)?;
 //!     state.lock().your_field = /* ... */;
 //! ```
@@ -148,18 +148,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutAgentPreferences` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutAgentPreferencesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutAgentPreferences"))
+        let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(|| {
+            PutAgentPreferencesErrorModeled::InternalServerException(InternalServerException {
+                message: "the Well-Architected Tool agent preference store is unavailable"
+                    .to_string(),
+            })
+        })?;
+
+        // Defence in depth for a caller that builds the input directly: `key` is a
+        // `PreferenceKey` and `state` a `PreferenceState`, so the boundary walk in
+        // `crate::service` already refuses a value outside either published set — as one
+        // `Fields` diagnostic naming the element and the member it was carried in — before
+        // this handler runs. It is kept so no preference is ever STORED under a key the enum
+        // does not publish or in a state no read could report.
+        if let Some(exception) = unpublished_update_exception(&input.preferences) {
+            return Err(PutAgentPreferencesErrorModeled::ValidationException(exception).into());
+        }
+
+        let mut store = state.lock();
+
+        // "Each supplied update sets the desired state of one preference. Preferences not
+        // named in the request are left unchanged": the updates are applied in the order they
+        // were sent, and a preference the request does not name keeps the status it had — so
+        // a caller that writes one preference does not reset the others.
+        for update in &input.preferences {
+            store.set_agent_preference(&update.key, &update.state);
+        }
+
+        // "On success the operation returns an empty response. Call GetAgentPreferences to
+        // read the resulting state."
+        Ok(PutAgentPreferencesOutput {})
     }
 }
+
+/// The refusal for updates naming a value their enum does not publish, or `None` when every
+/// one of them is published — one `Fields` diagnostic per offending member, named by the
+/// path that reaches it (the input member, the element's position and the collection step,
+/// then the member of the element) in the envelope the surfaces of this plane state a
+/// per-field refusal in, which is also the envelope the boundary walk states it in before
+/// this handler runs (`crate::service`).
+fn unpublished_update_exception(preferences: &[PreferenceUpdate]) -> Option<ValidationException> {
+    let findings: Vec<(String, String)> = preferences
+        .iter()
+        .enumerate()
+        .flat_map(|(position, update)| {
+            [
+                (KEY_MEMBER, update.key.as_str(), PREFERENCE_KEY_VALUES),
+                (
+                    STATE_MEMBER,
+                    update.state.as_str(),
+                    PREFERENCE_STATE_VALUES,
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, value, published)| !published.contains(value))
+            .map(move |(member, _, _)| {
+                (
+                    service_common::validation::element_member_path(
+                        PREFERENCES_MEMBER,
+                        position,
+                        member,
+                    ),
+                    crate::service::NOT_PERMITTED_FIELD_DIAGNOSTIC.to_string(),
+                )
+            })
+            .collect::<Vec<_>>()
+        })
+        .collect();
+    (!findings.is_empty()).then(|| crate::state::field_diagnostics_exception(&findings))
+}
+
+/// The modelled input member an update finding is reported beneath
+/// (`PutAgentPreferencesRequest$preferences`), as `ValidationExceptionField$Name` names the
+/// path to a member inside one of its elements.
+const PREFERENCES_MEMBER: &str = "preferences";
+
+/// The member of one update that names WHICH preference it sets (`PreferenceUpdate$key`).
+const KEY_MEMBER: &str = "key";
+
+/// The member of one update that names the state it sets that preference to
+/// (`PreferenceUpdate$state`).
+const STATE_MEMBER: &str = "state";

@@ -53,6 +53,13 @@ const WORK_GROUP: &str = "spark-status-projection";
 /// transition this emulator owes, and one this far ahead is past none of them.
 const WELL_PAST_ANY_RUN: Duration = Duration::from_secs(3_600);
 
+/// How long ago a calculation whose run has reported NOTHING is seeded as submitted: past the
+/// span a calculation is CREATED for ([`state::CALCULATION_CREATED`]) and far inside the span a
+/// run of it could still report ([`state::CALCULATION_RUN_REPORT_CEILING`]), so the record is
+/// work in flight for as long as any test run takes.
+const SUBMITTED_WHILE_IN_FLIGHT: Duration = state::CALCULATION_CREATED
+    .saturating_add(Duration::from_millis(500));
+
 /// How long a wait for the transition the clock owes may take.
 ///
 /// Generous: what is asserted is the state the transition reaches, never how fast the host
@@ -95,13 +102,25 @@ fn given_seeded_calculation(engine: &engine::InMemoryEngine, row: &Row) -> Strin
     let far_ahead = now
         .checked_add(WELL_PAST_ANY_RUN)
         .expect("an instant this far ahead exists");
+    // A calculation whose run has reported NOTHING is work in flight only while a run of it
+    // could still report ([`state::CALCULATION_RUN_REPORT_CEILING`]), so such a row is seeded
+    // as submitted recently enough to be inside that span and long enough ago to be past the
+    // span it is CREATED for. Every other row is terminal or cancelled whatever its age.
+    let in_flight = now
+        .checked_sub(SUBMITTED_WHILE_IN_FLIGHT)
+        .expect("an instant this far back exists");
+    let submitted_at = if row.run.is_none() && !row.cancelled {
+        in_flight
+    } else {
+        long_ago
+    };
 
     let mut record = CalculationRecord::submitted(
         state::new_calculation_execution_id(),
         state::new_session_id(None),
         WORK_GROUP.to_string(),
         "print('seeded')".to_string(),
-        long_ago,
+        submitted_at,
     );
     let id = record.id.clone();
     record.completion_due_at = if row.completed { long_ago } else { far_ahead };

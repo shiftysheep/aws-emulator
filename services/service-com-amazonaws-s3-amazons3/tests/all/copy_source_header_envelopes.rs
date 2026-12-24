@@ -702,6 +702,24 @@ async fn a_canned_acl_outside_the_published_set_names_the_header_and_the_value()
     let router = router();
     let origin = "acl-header-origin";
     bucket(&router, origin).await;
+    // The rule under test is the VALUE a canned ACL carries, so the bucket is put in the
+    // posture where an ACL affects permissions at all: a bucket whose Object Ownership setting
+    // DISABLES ACLs refuses an ACL-setting call for that posture before the value it names is
+    // judged (recorded behaviour, which `crate::service::object_write::is_acl_statement_refusal`
+    // orders), and that refusal is its own rule.
+    let ownership = super::bucket_ownership_controls::put_ownership_controls(
+        &router,
+        origin,
+        &["ObjectWriter"],
+    )
+    .await;
+    assert_eq!(
+        ownership.status, 200,
+        "the bucket must take ACLs for the value rule to be what refuses one, got {} with body \
+         {:?}",
+        ownership.status,
+        text(&ownership)
+    );
     let written = put_object(&router, origin, "held.txt", BODY, &[]).await;
     assert_eq!(
         written.status, 200,
@@ -883,16 +901,13 @@ async fn a_canned_acl_outside_the_published_set_names_the_header_and_the_value()
     assert_ne!(
         served.error_code(),
         INVALID_ARGUMENT,
-        "a published BUCKET canned ACL must get past the value check and be judged by the \
-         bucket's own ownership rule instead, got {:?} with body {:?}",
+        "a published BUCKET canned ACL must get past the value check, got {:?} with body {:?}",
         served.error_code(),
         text(&served)
     );
     assert_eq!(
-        served.error_code(),
-        "AccessControlListNotSupported",
-        "a bucket this emulator creates allows no ACLs, so a published value must reach \
-         that refusal, got {} with body {:?}",
+        served.status, 200,
+        "on a bucket that takes ACLs a published value is served, got {} with body {:?}",
         served.status,
         text(&served)
     );

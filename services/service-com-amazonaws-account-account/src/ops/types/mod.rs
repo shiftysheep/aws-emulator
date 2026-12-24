@@ -16,12 +16,14 @@
 
 pub mod accept_primary_email_update_types;
 pub mod delete_alternate_contact_types;
+pub mod delete_mpa_configuration_types;
 pub mod disable_region_types;
 pub mod enable_region_types;
 pub mod get_account_information_types;
 pub mod get_alternate_contact_types;
 pub mod get_contact_information_types;
 pub mod get_gov_cloud_account_information_types;
+pub mod get_mpa_configuration_types;
 pub mod get_primary_email_types;
 pub mod get_primary_email_update_status_types;
 pub mod get_region_opt_status_types;
@@ -29,6 +31,7 @@ pub mod list_regions_types;
 pub mod put_account_name_types;
 pub mod put_alternate_contact_types;
 pub mod put_contact_information_types;
+pub mod put_mpa_configuration_types;
 pub mod send_phone_number_verification_types;
 pub mod shared_types;
 pub mod start_primary_email_update_types;
@@ -38,6 +41,8 @@ pub mod verify_phone_number_types;
 pub use accept_primary_email_update_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_alternate_contact_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_mpa_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disable_region_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -50,6 +55,8 @@ pub use get_alternate_contact_types::*;
 pub use get_contact_information_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_gov_cloud_account_information_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_mpa_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_primary_email_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -64,6 +71,8 @@ pub use put_account_name_types::*;
 pub use put_alternate_contact_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_contact_information_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_mpa_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use send_phone_number_verification_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

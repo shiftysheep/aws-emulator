@@ -256,17 +256,20 @@ async fn a_pagination_token_past_its_maximum_is_quoted_whole() {
 
 /// RULE: when ONE member's value breaks its `@pattern` and a `@length` bound at once, both
 /// clauses are stated — counted by the envelope's prefix — and WHICH comes first follows the
-/// operation the request named together with the member the clause names: the page token of
-/// the developer-identity lookup states the expression the value had to match first, while
-/// every other pair states the `@length` floor first and keeps the expression ahead of its
-/// other requirements (`crate::service::clause_order` in the crate owns that table).
+/// operation the request named together with the member the clause names: the pairs this
+/// endpoint's refusals are recorded expression-first state the expression the value had to
+/// match first, while every other pair states the `@length` floor first and keeps the
+/// expression ahead of its other requirements (`crate::service::clause_order` in the crate owns
+/// that table).
 ///
 /// The rows span what the rule generalises over: the same MEMBER on another operation, another
-/// member of the recorded operation, and a different member on a different operation — each
-/// value the empty string, which breaks the floor and the expression of all of them
-/// (`PaginationKey @length 1..65535, pattern ^[\S]+$`;
-/// `DeveloperProviderName @length 1..128, pattern ^[\w._-]+$`,
-/// `smithy_query(query="shape",shape="PaginationKey,DeveloperProviderName")`).
+/// member of the recorded operation, several different members on different operations, and the
+/// same SHAPE recorded both ways on two operations — each value the empty string, which breaks
+/// the floor and the expression of all of them (`PaginationKey @length 1..65535, pattern
+/// ^[\S]+$`; `DeveloperProviderName @length 1..128, pattern ^[\w._-]+$`; `AccountId @length
+/// 1..15, pattern ^\d+$`; `IdentityPoolId @length 1..55, pattern ^[\w-]+:[0-9a-f-]+$`;
+/// `IdentityPoolName @length 1..128, pattern ^[\w\s+=,.@-]+$`,
+/// `smithy_query(query="shape",shape="PaginationKey,DeveloperProviderName,AccountId,IdentityPoolId,IdentityPoolName")`).
 #[tokio::test]
 async fn the_clauses_of_one_member_are_ordered_by_the_operation_and_the_member() {
     let emulator = Emulator::new();
@@ -276,6 +279,65 @@ async fn the_clauses_of_one_member_are_ordered_by_the_operation_and_the_member()
     // value had to match, the length clause owed, whether the expression clause leads)
     type Row<'a> = (&'a str, &'a str, Value, &'a str, &'a str, &'a str, bool);
     let rows: Vec<Row<'_>> = vec![
+        (
+            "the empty account id of the identity resolution",
+            "GetId",
+            json!({"IdentityPoolId": &pool_id, "AccountId": ""}),
+            "accountId",
+            "\\d+",
+            "Member must have length greater than or equal to 1",
+            true,
+        ),
+        (
+            "the empty pool id of the identity resolution",
+            "GetId",
+            json!({"IdentityPoolId": ""}),
+            "identityPoolId",
+            "[\\w-]+:[0-9a-f-]+",
+            "Member must have length greater than or equal to 1",
+            true,
+        ),
+        (
+            "an empty developer provider on the merge of a developer identity",
+            "MergeDeveloperIdentities",
+            json!({
+                "IdentityPoolId": &pool_id,
+                "SourceUserIdentifier": "source-user",
+                "DestinationUserIdentifier": "destination-user",
+                "DeveloperProviderName": "",
+            }),
+            "developerProviderName",
+            "[\\w._-]+",
+            "Member must have length greater than or equal to 1",
+            true,
+        ),
+        (
+            "an empty developer provider on the unlink of a developer identity",
+            "UnlinkDeveloperIdentity",
+            json!({
+                "IdentityPoolId": &pool_id,
+                "IdentityId": "us-east-1:00000000-0000-0000-0000-000000000000",
+                "DeveloperProviderName": "",
+                "DeveloperUserIdentifier": "backend-user-1",
+            }),
+            "developerProviderName",
+            "[\\w._-]+",
+            "Member must have length greater than or equal to 1",
+            true,
+        ),
+        (
+            "an empty pool name on the update of a pool",
+            "UpdateIdentityPool",
+            json!({
+                "IdentityPoolId": &pool_id,
+                "IdentityPoolName": "",
+                "AllowUnauthenticatedIdentities": true,
+            }),
+            "identityPoolName",
+            "[\\w\\s+=,.@-]+",
+            "Member must have length greater than or equal to 1",
+            true,
+        ),
         (
             "the empty page token of the developer-identity lookup",
             "LookupDeveloperIdentity",

@@ -22,6 +22,12 @@
 //! the amendment's answer is checked against. A bound that moved in the model moves both
 //! sides of every row at once.
 //!
+//! The second table states the SAME rule for the two caller strings the amendment request
+//! itself carries — `ClientToken` and `AmendmentReason`, the two the operation PERSISTS —
+//! which the model constrains by `@length` as well: there too the centralized walk is the
+//! one enforcement point, so the amendment's answer is checked against the answer of the
+//! sibling write whose model states the same constraint.
+//!
 //! The rows span what the rule generalises over: which member the path names (`Name` and
 //! `Description` on the application itself, every string member of a `PartnerContacts`
 //! element, both members of a `FileDetails` element, including the one the model constrains
@@ -30,6 +36,9 @@
 //! value (ASCII and multi-byte, since a `@length` counts characters).
 
 use serde_json::{json, Map, Value};
+use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
+    MAX_AMENDMENT_REASON_LEN, MAX_CLIENT_TOKEN_LEN, MIN_CLIENT_TOKEN_LEN,
+};
 
 use crate::amend_benefit_application::{amend_body, amendment};
 use crate::benefit_application_lifecycle::{error_code, text, Harness, CATALOG};
@@ -374,6 +383,321 @@ async fn an_amendment_is_judged_by_the_same_modelled_constraints_the_update_is()
             &json!(row.value),
             "case {case:?}: a refused amendment must leave the record as it was, \
              got {reported:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The same rule for the two strings the amendment itself carries
+// ---------------------------------------------------------------------------
+
+/// A length far past either modelled maximum, so a row can sit well outside the bound
+/// rather than one character past it.
+const FAR_PAST_ANY_BOUND: usize = 5_000;
+
+/// The member path the walk reports for `AmendBenefitApplicationInput$ClientToken` and for
+/// `CancelBenefitApplicationInput$ClientToken` alike.
+const CLIENT_TOKEN_PATH: &str = "clientToken";
+
+/// The member path the walk reports for `AmendBenefitApplicationInput$AmendmentReason`.
+const AMENDMENT_REASON_PATH: &str = "amendmentReason";
+
+/// The member path the walk reports for `CreateBenefitApplicationInput$Description`.
+const DESCRIPTION_PATH: &str = "description";
+
+/// One `CancelBenefitApplication` body carrying the token under test, and no other member
+/// the model constrains by length (`Reason` is optional, so it is omitted).
+fn cancel_body(id: &str, token: &str) -> Value {
+    json!({ "Catalog": CATALOG, "ClientToken": token, "Identifier": id })
+}
+
+/// `count` repetitions of `unit`, so a row can name a length in CHARACTERS whatever the
+/// width of the character it is built from.
+fn repeat(unit: &str, count: usize) -> String {
+    unit.repeat(count)
+}
+
+/// The member path each clause of a refusal names, in the order the clauses were stated.
+fn stated_paths(message: &str) -> Vec<String> {
+    message
+        .split_once(": ")
+        .map(|(_, clauses)| clauses)
+        .unwrap_or_default()
+        .split("; ")
+        .filter_map(|clause| {
+            clause
+                .split_once("Value at '")
+                .or(clause.split_once("Value null at '"))
+        })
+        .filter_map(|(_, rest)| rest.split_once('\''))
+        .map(|(path, _)| path.to_string())
+        .collect()
+}
+
+/// Assert an answer is this service's modelled `ValidationException`, and return the
+/// message it carried.
+fn refusal_message(case: &str, status: u16, out: &Value) -> String {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the modelled ValidationException's 400, got {status} {out:?}"
+    );
+    assert_eq!(
+        error_code(out),
+        "ValidationException",
+        "case {case:?}: expected ValidationException, got {out:?}"
+    );
+    let message = message_of(out)
+        .unwrap_or_else(|| panic!("case {case:?}: the refusal carries no Message: {out:?}"));
+    assert_validation_invariants(case, &message);
+    message
+}
+
+/// One value sent through both write paths, and which side of the modelled bound it is on.
+struct LengthRow {
+    case: &'static str,
+    value: String,
+    /// Whether the modelled constraints admit the value, so both writes serve it.
+    admitted: bool,
+}
+
+/// The two caller strings `AmendBenefitApplication` PERSISTS are judged by the same single
+/// enforcement point as every other modelled constraint — the centralized walk over the
+/// generated input schema, which runs before any handler — so for one value the amendment
+/// and the sibling write whose model states the SAME constraint answer alike: the amendment
+/// neither admits a value the sibling refuses nor refuses one the sibling admits, and where
+/// both refuse they state the one requirement the model carries.
+///
+/// The pairs, from
+/// `smithy_query(query="operation",operation="AmendBenefitApplication,CancelBenefitApplication,CreateBenefitApplication")`:
+/// `ClientToken` carries `@length(min: 1, max: 64)` with `@pattern(^[a-zA-Z0-9-]{1,64}$)` on
+/// `AmendBenefitApplicationInput` and, identically, on `CancelBenefitApplicationInput`, and
+/// the walk spells that member the same way for both — so the two answers must be the same
+/// body. `AmendmentReason` carries `@length(max: 1000)`, the maximum
+/// `CreateBenefitApplicationInput$Description` carries on `BenefitApplicationDescription`,
+/// which like `AmendmentReason` carries no `@pattern` — a differently NAMED member, so there
+/// it is the requirement the two refusals state that must be the one text.
+///
+/// No requirement text and no bound is written out here: the sibling's own answer is what
+/// the amendment's answer is checked against, so a bound that moved in the model moves both
+/// sides of every row at once. The rows span where the value sits relative to the bound (at
+/// the maximum, one character past it, far past it, at the minimum, below it), the character
+/// width it is built from (ASCII and multi-byte, since a `@length` counts characters) and, for
+/// the token, a value that misses the modelled `@pattern` instead of the length.
+#[tokio::test]
+async fn the_strings_an_amendment_persists_are_judged_where_every_modelled_constraint_is() {
+    let harness = Harness::new();
+
+    // `ClientToken`: identical modelled constraints and identical member spelling on the two
+    // operations, so the two answers must be identical bodies.
+    let token_rows = [
+        LengthRow {
+            case: "a token at the modelled minimum",
+            value: repeat("t", MIN_CLIENT_TOKEN_LEN),
+            admitted: true,
+        },
+        LengthRow {
+            case: "a token of exactly the modelled maximum",
+            value: repeat("t", MAX_CLIENT_TOKEN_LEN),
+            admitted: true,
+        },
+        LengthRow {
+            case: "a token one character past the modelled maximum",
+            value: repeat("t", MAX_CLIENT_TOKEN_LEN + 1),
+            admitted: false,
+        },
+        LengthRow {
+            case: "a token far past the modelled maximum",
+            value: repeat("t", FAR_PAST_ANY_BOUND),
+            admitted: false,
+        },
+        LengthRow {
+            case: "a multi-byte token of the modelled maximum length",
+            value: repeat("é", MAX_CLIENT_TOKEN_LEN),
+            admitted: false,
+        },
+        LengthRow {
+            case: "a token below the modelled minimum",
+            value: String::new(),
+            admitted: false,
+        },
+        LengthRow {
+            case: "a token outside the modelled pattern",
+            value: "token with spaces".to_string(),
+            admitted: false,
+        },
+    ];
+
+    for (index, row) in token_rows.iter().enumerate() {
+        let case = row.case;
+
+        // The sibling the model gives the same constraint, and which never checked it for
+        // itself: its answer IS the model's answer for this value.
+        let cancel_id = seed(&harness, case, &format!("tok-one-point-cancel-seed-{index}")).await;
+        let (cancel_status, cancel_out) = harness
+            .call(
+                "CancelBenefitApplication",
+                &cancel_body(&cancel_id, &row.value),
+            )
+            .await;
+
+        // The same value, on the member the amendment persists it through.
+        let amend_id = seed(&harness, case, &format!("tok-one-point-amend-seed-{index}")).await;
+        let before = harness.get(case, &amend_id).await;
+        let revision = text(case, &before, "Revision");
+        let (amend_status, amend_out) = harness
+            .call(
+                "AmendBenefitApplication",
+                &amend_body(
+                    &amend_id,
+                    &revision,
+                    &row.value,
+                    json!([amendment("Name", "amended-under-one-rule")]),
+                ),
+            )
+            .await;
+
+        if row.admitted {
+            assert_eq!(
+                (cancel_status, amend_status),
+                (200, 200),
+                "case {case:?}: a token the model admits must be served by both writes, got \
+                 cancel {cancel_status} {cancel_out:?} and amend {amend_status} {amend_out:?}"
+            );
+            let stored = harness.get(case, &amend_id).await;
+            assert_eq!(
+                stored["Name"],
+                json!("amended-under-one-rule"),
+                "case {case:?}: expected the read to report the amended name, got {stored:?}"
+            );
+            continue;
+        }
+
+        let cancel_message = refusal_message(case, cancel_status, &cancel_out);
+        let amend_message = refusal_message(case, amend_status, &amend_out);
+        for (operation, message) in [("cancel", &cancel_message), ("amend", &amend_message)] {
+            let paths = stated_paths(message);
+            assert!(
+                !paths.is_empty() && paths.iter().all(|path| path == CLIENT_TOKEN_PATH),
+                "case {case:?}: every clause of the {operation} refusal must name \
+                 {CLIENT_TOKEN_PATH:?}, got {message:?}"
+            );
+        }
+        assert_eq!(
+            amend_out, cancel_out,
+            "case {case:?}: the model gives this member the same constraints on both writes, \
+             so one value gets one answer; got amend {amend_out:?} against cancel {cancel_out:?}"
+        );
+
+        let stored = harness.get(case, &amend_id).await;
+        assert_eq!(
+            stored, before,
+            "case {case:?}: a refused amendment must leave the record as it was, got {stored:?}"
+        );
+    }
+
+    // `AmendmentReason` against the create's `Description`: the same modelled maximum on two
+    // differently named members, so it is the REQUIREMENT that must be the one text.
+    let reason_rows = [
+        LengthRow {
+            case: "a reason well inside the modelled maximum",
+            value: "the partner corrected the application".to_string(),
+            admitted: true,
+        },
+        LengthRow {
+            case: "a reason of exactly the modelled maximum",
+            value: repeat("r", MAX_AMENDMENT_REASON_LEN),
+            admitted: true,
+        },
+        LengthRow {
+            case: "a reason one character past the modelled maximum",
+            value: repeat("r", MAX_AMENDMENT_REASON_LEN + 1),
+            admitted: false,
+        },
+        LengthRow {
+            case: "a multi-byte reason one character past the modelled maximum",
+            value: repeat("é", MAX_AMENDMENT_REASON_LEN + 1),
+            admitted: false,
+        },
+        LengthRow {
+            case: "a reason far past the modelled maximum",
+            value: repeat("r", FAR_PAST_ANY_BOUND),
+            admitted: false,
+        },
+    ];
+
+    for (index, row) in reason_rows.iter().enumerate() {
+        let case = row.case;
+
+        // The create carries the same value on the member the model gives the same maximum,
+        // and has never checked that maximum for itself.
+        let benefit_id = text(case, &harness.active_benefit().await, "Id");
+        let (create_status, create_out) = harness
+            .call(
+                "CreateBenefitApplication",
+                &json!({
+                    "Catalog": CATALOG,
+                    "ClientToken": format!("tok-one-point-create-{index}"),
+                    "BenefitIdentifier": benefit_id,
+                    "Name": "one-enforcement-point",
+                    "Description": row.value,
+                }),
+            )
+            .await;
+
+        let amend_id = seed(&harness, case, &format!("tok-one-point-reason-seed-{index}")).await;
+        let before = harness.get(case, &amend_id).await;
+        let revision = text(case, &before, "Revision");
+        let mut body = amend_body(
+            &amend_id,
+            &revision,
+            &format!("tok-one-point-reason-{index}"),
+            json!([amendment("Name", "amended-under-one-rule")]),
+        );
+        body["AmendmentReason"] = json!(row.value);
+        let (amend_status, amend_out) = harness.call("AmendBenefitApplication", &body).await;
+
+        if row.admitted {
+            assert_eq!(
+                (create_status, amend_status),
+                (200, 200),
+                "case {case:?}: a value the model admits must be served by both writes, got \
+                 create {create_status} {create_out:?} and amend {amend_status} {amend_out:?}"
+            );
+            let stored = harness.get(case, &amend_id).await;
+            assert_eq!(
+                stored["Name"],
+                json!("amended-under-one-rule"),
+                "case {case:?}: expected the read to report the amended name, got {stored:?}"
+            );
+            continue;
+        }
+
+        let create_message = refusal_message(case, create_status, &create_out);
+        assert!(
+            create_message.starts_with(ONE_VIOLATION),
+            "case {case:?}: expected the value to fail ONE constraint on the create, \
+             got {create_message:?}"
+        );
+        let requirement = requirement_of(case, &create_message);
+        assert_eq!(
+            create_message,
+            one(&clause(DESCRIPTION_PATH, &requirement)),
+            "case {case:?}: expected the create's refusal to name {DESCRIPTION_PATH:?}, \
+             got {create_message:?}"
+        );
+
+        let amend_message = refusal_message(case, amend_status, &amend_out);
+        assert_eq!(
+            amend_message,
+            one(&clause(AMENDMENT_REASON_PATH, &requirement)),
+            "case {case:?}: expected the amendment refused with the requirement the model \
+             states ({requirement:?}), got {amend_message:?}"
+        );
+
+        let stored = harness.get(case, &amend_id).await;
+        assert_eq!(
+            stored, before,
+            "case {case:?}: a refused amendment must leave the record as it was, got {stored:?}"
         );
     }
 }

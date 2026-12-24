@@ -26,6 +26,12 @@
 //! hold, a grant conditioned on the addressed target's tags that does and does not hold), the
 //! permissions boundary (none, one that allows the action, one that allows another service
 //! only), and the credential (the session, and the account's own).
+//!
+//! The ARN-ADDRESSED family — the tagging, the untagging and the tag read — names its scalable
+//! target by the ARN this service minted for it, and is judged against THAT ARN: each
+//! `ScalableDimension` of one resource is a scalable target with an ARN of its own, so the last
+//! tables span which dimension's ARN the grant names, which one the call addresses, and which
+//! operation of the family asks.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -319,6 +325,15 @@ fn allow(actions: Value) -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{"Effect": "Allow", "Action": actions, "Resource": "*"}]
+    })
+}
+
+/// A policy allowing `actions` on ONE resource, which is how a grant is scoped to a single
+/// scalable target.
+fn allow_on(actions: Value, resource: &str) -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{"Effect": "Allow", "Action": actions, "Resource": resource}]
     })
 }
 
@@ -754,6 +769,387 @@ async fn a_registration_carrying_tags_also_needs_the_tagging_permission() {
             targets.is_empty(),
             "case {case:?}: expected the refused registration to register nothing, got \
              {targets:?}"
+        );
+    }
+}
+
+/// The SECOND capacity dimension of the same table: each `ScalableDimension` of one resource is
+/// a scalable target of its own, with an ARN of its own.
+const SIBLING_DIMENSION: &str = "dynamodb:table:WriteCapacityUnits";
+
+/// The tag every target the ARN-scoped rows act on is registered with, so a refused call can be
+/// shown to leave the tags it found in place, and the value a served tagging call writes over
+/// it.
+const REGISTERED_OWNER: &str = "registered";
+const TAGGED_OWNER: &str = "granted-dimension";
+
+/// Register the target of `dimension` on the rows' table, as the account, carrying the tag
+/// above; answer the ARN this service minted for it.
+async fn given_target_of(router: &MultiServiceRouter, dimension: &str) -> String {
+    let (status, body) = call_as(
+        router,
+        ACCOUNT_KEY_ID,
+        "RegisterScalableTarget",
+        &json!({
+            "ServiceNamespace": NAMESPACE,
+            "ResourceId": RESOURCE_ID,
+            "ScalableDimension": dimension,
+            "MinCapacity": 1,
+            "MaxCapacity": 10,
+            "Tags": {"owner": REGISTERED_OWNER},
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {dimension:?}: expected RegisterScalableTarget to answer 200, got {status} {body:?}"
+    );
+    body["ScalableTargetARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {dimension:?}: expected a ScalableTargetARN, got {body:?}"))
+        .to_string()
+}
+
+/// The tags the scalable target `resource_arn` names carries, read as the account.
+async fn tags_of(router: &MultiServiceRouter, resource_arn: &str) -> Value {
+    let (status, body) = call_as(
+        router,
+        ACCOUNT_KEY_ID,
+        "ListTagsForResource",
+        &json!({"ResourceARN": resource_arn}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {resource_arn:?}: expected ListTagsForResource to answer 200, got {status} {body:?}"
+    );
+    body["Tags"].clone()
+}
+
+/// Both dimensions of the rows' table registered, each with the ARN this service minted for it,
+/// and the assurance that `DescribeScalableTargets` reports those same two ARNs.
+async fn given_both_dimensions(router: &MultiServiceRouter) -> (String, String) {
+    let read_arn = given_target_of(router, DIMENSION).await;
+    let write_arn = given_target_of(router, SIBLING_DIMENSION).await;
+    assert_ne!(
+        read_arn, write_arn,
+        "case \"two dimensions of one resource\": expected each dimension its own ARN, got \
+         {read_arn} twice"
+    );
+    let mut reported: Vec<String> = targets_of(router, RESOURCE_ID)
+        .await
+        .iter()
+        .map(|target| target["ScalableTargetARN"].as_str().unwrap_or_default().to_string())
+        .collect();
+    reported.sort();
+    let mut minted = vec![read_arn.clone(), write_arn.clone()];
+    minted.sort();
+    assert_eq!(
+        reported, minted,
+        "case \"two dimensions of one resource\": expected DescribeScalableTargets to report the \
+         ARNs the registrations handed back, got {reported:?}"
+    );
+    (read_arn, write_arn)
+}
+
+/// RULE: an operation that addresses its scalable target BY ARN is judged against the ARN the
+/// request names, so a grant scoped to one scalable target's ARN covers that target's calls and
+/// refuses the same call on a sibling dimension's ARN, which keeps the tags it holds.
+///
+/// The rows span which of the two dimensions the grant names and which of them the call
+/// addresses, so neither the grant nor the refusal can be a fact of a dimension's position.
+#[tokio::test]
+async fn a_grant_scoped_to_one_target_arn_covers_that_target_and_no_sibling() {
+    // (case, the dimension the grant names, the dimension the call addresses, served)
+    let rows: &[(&str, &str, &str, bool)] = &[
+        ("the read dimension the grant names", DIMENSION, DIMENSION, true),
+        (
+            "the write sibling of a read-dimension grant",
+            DIMENSION,
+            SIBLING_DIMENSION,
+            false,
+        ),
+        (
+            "the write dimension the grant names",
+            SIBLING_DIMENSION,
+            SIBLING_DIMENSION,
+            true,
+        ),
+        (
+            "the read sibling of a write-dimension grant",
+            SIBLING_DIMENSION,
+            DIMENSION,
+            false,
+        ),
+    ];
+
+    for (case, granted, called, served) in rows {
+        let (router, engine) = router_with_identity();
+        given_table(&router).await;
+        let (read_arn, write_arn) = given_both_dimensions(&router).await;
+        let arn_of = |dimension: &str| {
+            if dimension == DIMENSION {
+                read_arn.clone()
+            } else {
+                write_arn.clone()
+            }
+        };
+        given_session(&engine);
+        given_role_policy(
+            &engine,
+            Some(&allow_on(
+                json!([
+                    "application-autoscaling:TagResource",
+                    "application-autoscaling:ListTagsForResource",
+                ]),
+                &arn_of(granted),
+            )),
+        );
+
+        let addressed = arn_of(called);
+        let (status, body) = call_as(
+            &router,
+            SESSION_KEY_ID,
+            "TagResource",
+            &json!({"ResourceARN": addressed, "Tags": {"owner": TAGGED_OWNER}}),
+        )
+        .await;
+
+        if *served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the tagging to be served, got {status} {body:?}"
+            );
+            // Read back through the tag READ, as the same scoped principal: the grant covers
+            // that operation on this ARN too.
+            let (status, listed) = call_as(
+                &router,
+                SESSION_KEY_ID,
+                "ListTagsForResource",
+                &json!({"ResourceARN": addressed}),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the tag read to be served, got {status} {listed:?}"
+            );
+            assert_eq!(
+                listed["Tags"],
+                json!({"owner": TAGGED_OWNER}),
+                "case {case:?}: expected the tag the call wrote, got {listed:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "AccessDeniedException",
+            "case {case:?}: expected AccessDeniedException, got {body:?}"
+        );
+        let expected = format!(
+            "User: {} is not authorized to perform: application-autoscaling:TagResource on \
+             resource: {addressed} {NO_POLICY_ALLOWS} application-autoscaling:TagResource action",
+            session_arn(),
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        // The refused call tagged nothing: the sibling keeps the tags it was registered with.
+        let tags = tags_of(&router, &addressed).await;
+        assert_eq!(
+            tags,
+            json!({"owner": REGISTERED_OWNER}),
+            "case {case:?}: expected the refused call to leave the tags it found, got {tags:?}"
+        );
+    }
+}
+
+/// RULE: the same ARN scoping decides the whole ARN-addressed family — the tag read and the
+/// untagging as much as the tagging — so each is served on the granted target's ARN and refused
+/// on its sibling's.
+#[tokio::test]
+async fn every_arn_addressed_operation_is_scoped_by_the_arn_the_request_names() {
+    /// One operation of the ARN-addressed family: how it is named, the operation itself, and
+    /// the request body it names a target ARN by.
+    struct Member {
+        case: &'static str,
+        operation: &'static str,
+        body: fn(&str) -> Value,
+    }
+
+    let family = &[
+        Member {
+            case: "the tag read",
+            operation: "ListTagsForResource",
+            body: |arn| json!({"ResourceARN": arn}),
+        },
+        Member {
+            case: "the untagging",
+            operation: "UntagResource",
+            body: |arn| json!({"ResourceARN": arn, "TagKeys": ["owner"]}),
+        },
+    ];
+    // (case, whether the call addresses the ARN the grant names, served)
+    let addressing: &[(&str, bool, bool)] = &[
+        ("on the granted target", true, true),
+        ("on its sibling", false, false),
+    ];
+
+    for Member {
+        case: family_case,
+        operation,
+        body,
+    } in family
+    {
+        for (addressing_case, granted_target, served) in addressing {
+            let case = format!("{family_case} {addressing_case}");
+            let (router, engine) = router_with_identity();
+            given_table(&router).await;
+            let (read_arn, write_arn) = given_both_dimensions(&router).await;
+            given_session(&engine);
+            given_role_policy(
+                &engine,
+                Some(&allow_on(
+                    json!([
+                        "application-autoscaling:ListTagsForResource",
+                        "application-autoscaling:UntagResource",
+                    ]),
+                    &read_arn,
+                )),
+            );
+
+            let addressed = if *granted_target {
+                read_arn.clone()
+            } else {
+                write_arn.clone()
+            };
+            let (status, answer) =
+                call_as(&router, SESSION_KEY_ID, operation, &body(&addressed)).await;
+
+            if *served {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the call to be served, got {status} {answer:?}"
+                );
+                continue;
+            }
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} {answer:?}"
+            );
+            assert_eq!(
+                error_code(&answer),
+                "AccessDeniedException",
+                "case {case:?}: expected AccessDeniedException, got {answer:?}"
+            );
+            let expected = format!(
+                "User: {} is not authorized to perform: application-autoscaling:{operation} on \
+                 resource: {addressed} {NO_POLICY_ALLOWS} application-autoscaling:{operation} \
+                 action",
+                session_arn(),
+            );
+            let message = error_message(&answer);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            // The refused call removed nothing.
+            let tags = tags_of(&router, &addressed).await;
+            assert_eq!(
+                tags,
+                json!({"owner": REGISTERED_OWNER}),
+                "case {case:?}: expected the refused call to leave the tags it found, got \
+                 {tags:?}"
+            );
+        }
+    }
+}
+
+/// RULE: `aws:TagKeys` carries every tag key the request names, including the keys an untagging
+/// request names as a LIST, so a grant qualified over that key holds exactly for the keys the
+/// request removes.
+#[tokio::test]
+async fn an_untagging_grant_qualified_over_the_tag_keys_holds_for_the_keys_it_names() {
+    // (case, the keys the grant permits, the keys the request removes, served)
+    let rows: &[(&str, Value, Value, bool)] = &[
+        (
+            "exactly the key the request removes",
+            json!(["owner"]),
+            json!(["owner"]),
+            true,
+        ),
+        (
+            "a superset of the keys the request removes",
+            json!(["owner", "team"]),
+            json!(["owner"]),
+            true,
+        ),
+        (
+            "another key only",
+            json!(["team"]),
+            json!(["owner"]),
+            false,
+        ),
+        (
+            "only one of the keys the request removes",
+            json!(["owner"]),
+            json!(["owner", "team"]),
+            false,
+        ),
+    ];
+
+    for (case, permitted, removing, served) in rows {
+        let (router, engine) = router_with_identity();
+        given_table(&router).await;
+        let arn = given_target_of(&router, DIMENSION).await;
+        given_session(&engine);
+        given_role_policy(
+            &engine,
+            Some(&allow_under(json!({
+                "ForAllValues:StringEquals": {"aws:TagKeys": permitted}
+            }))),
+        );
+
+        let (status, body) = call_as(
+            &router,
+            SESSION_KEY_ID,
+            "UntagResource",
+            &json!({"ResourceARN": arn, "TagKeys": removing}),
+        )
+        .await;
+        if *served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the untagging to be served, got {status} {body:?}"
+            );
+            let tags = tags_of(&router, &arn).await;
+            assert_eq!(
+                tags,
+                json!({}),
+                "case {case:?}: expected the key to be removed, got {tags:?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "AccessDeniedException",
+            "case {case:?}: expected AccessDeniedException, got {body:?}"
+        );
+        let tags = tags_of(&router, &arn).await;
+        assert_eq!(
+            tags,
+            json!({"owner": REGISTERED_OWNER}),
+            "case {case:?}: expected the refused call to remove nothing, got {tags:?}"
         );
     }
 }

@@ -281,16 +281,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every refusal is behind us, so the profile is being written: it gets its POSIX
-        // identity in the domain's home EFS volume now, which is what
-        // `HomeEfsFileSystemUid` reports — "the ID of the user's profile in the Amazon
-        // Elastic File System volume". Allocated out of the domain's own volume
-        // ([`crate::state::Domain::allocate_home_efs_uid`]), so two profiles never share one
-        // identity, and `None` for a domain that has no volume at all — where the profile has
-        // no home directory for a uid to own. Taken only here, past the refusals, so a create
-        // that is turned away consumes no identity.
+        // identity now, which is what `HomeEfsFileSystemUid` reports — "the ID of the
+        // user's profile in the Amazon Elastic File System volume". Allocated out of the
+        // domain's own counter ([`crate::state::Domain::allocate_home_efs_uid`]), so two
+        // profiles of one domain never share an identity, and allocated whether or not that
+        // domain's volume has been provisioned: the identity is the PROFILE's and a domain
+        // created with EFS skipped can be given a volume later. Taken only here, past the
+        // refusals, so a create that is turned away consumes no identity. The `Option` is
+        // the DOMAIN lookup's — it resolved under this same guard above.
         let home_efs_file_system_uid = store
             .domain_mut(&input.domain_id, now)
-            .and_then(crate::state::Domain::allocate_home_efs_uid);
+            .map(crate::state::Domain::allocate_home_efs_uid);
 
         store.user_profiles.insert(
             key,
@@ -301,11 +302,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.user_profile_name,
                 single_sign_on_user_identifier: input.single_sign_on_user_identifier,
                 single_sign_on_user_value: input.single_sign_on_user_value,
-                // The settings the create carried, exactly as they were sent — and none at
-                // all for a create that named none, because every member a profile does
-                // not state is its domain's to answer
-                // (`crate::state::UserProfile::user_settings`).
-                user_settings: input.user_settings,
+                // The settings the create carried, as the service resolves them: every
+                // value exactly as it was sent, plus each member the service answers for a
+                // profile that stated none
+                // (`crate::state::resolved_user_profile_settings`).
+                user_settings: crate::state::resolved_user_profile_settings(input.user_settings),
                 home_efs_file_system_uid,
                 tags: input.tags.unwrap_or_default(),
                 // Nothing has signed in as this profile yet, so it holds no presigned-URL

@@ -209,11 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ::std::collections::btree_map::Entry::Occupied(taken) => {
                 let (name, version) = taken.key();
                 return Err(CreateFrameworkErrorModeled::ConflictException(ConflictException {
-                    message: crate::state::framework_conflict_message(
-                        &environment_id,
-                        name,
-                        version,
-                    ),
+                    message: crate::state::framework_conflict_message(name, version),
                 })
                 .into());
             }

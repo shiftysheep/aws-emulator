@@ -732,15 +732,15 @@ async fn an_apigateway_arn_the_owner_will_not_tag_fails_with_that_services_own_r
 
     // The `apigateway` namespace is SHARED: API Gateway V2's own resources carry it
     // (`/apis/{apiId}`), and that service is a different model with a different store, so
-    // an ARN of this namespace that is not this service's to resolve is NOT refused —
-    // it keeps the answer every namespace no linked owner serves gets, with this API's
-    // own store as its tag home.
+    // an ARN of this namespace that is not THIS service's to resolve is offered to that
+    // one — which holds no api of that id here, so the ARN earns that service's own
+    // not-found per-resource failure rather than a row in this API's store.
     let shared = format!("arn:aws:apigateway:{REGION}::/apis/v2apiid");
     let (status, body) = tagging(
         &router,
         "TagResources",
         serde_json::json!({
-            "ResourceARNList": [shared],
+            "ResourceARNList": [shared, live.arn],
             "Tags": { RUN_KEY: RUN_VALUE, KIND_KEY: "v2api" },
         }),
     )
@@ -749,10 +749,15 @@ async fn an_apigateway_arn_the_owner_will_not_tag_fails_with_that_services_own_r
         status, 200,
         "case \"a V2 API of the shared namespace\": expected HTTP 200, got {status} {body}"
     );
+    let failure = &body["FailedResourcesMap"][&shared];
     assert_eq!(
-        body["FailedResourcesMap"],
-        serde_json::json!({}),
-        "case \"a V2 API of the shared namespace\": expected no failure, got {}",
+        (failure["StatusCode"].clone(), failure["ErrorCode"].clone()),
+        (
+            serde_json::json!(404),
+            serde_json::json!("NotFoundException")
+        ),
+        "case \"a V2 API of the shared namespace\": expected the other plane's own \
+         not-found failure, got {}",
         body["FailedResourcesMap"]
     );
     let page = get_resources(
@@ -761,10 +766,10 @@ async fn an_apigateway_arn_the_owner_will_not_tag_fails_with_that_services_own_r
         serde_json::json!({ "ResourceARNList": [shared] }),
     )
     .await;
-    assert_eq!(
-        page_arns(&page),
-        vec![shared.clone()],
-        "case \"a V2 API of the shared namespace\": expected [{shared}], got {:?}",
+    assert!(
+        page_arns(&page).is_empty(),
+        "case \"a V2 API of the shared namespace\": a refused ARN must not enter the index, \
+         got {:?}",
         page_arns(&page)
     );
 }

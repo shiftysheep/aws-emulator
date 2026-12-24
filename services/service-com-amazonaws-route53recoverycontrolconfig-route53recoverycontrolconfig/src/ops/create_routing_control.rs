@@ -172,18 +172,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The same ARN gate the ARN-addressed operations run, for both parents this create
-        // would attach to: the value's FORM, then whose account it names — decided from the
-        // request alone, so both run before either ARN is looked up and before the
+        // The same ARN gate the other ARN-taking operations run, for both parents this
+        // create would attach to: the value's FORM, the KIND of resource each ARN names —
+        // a routing control lives in a cluster's control panel, so an ARN naming anything
+        // else is malformed input — then whose account it names. All of it is decided from
+        // the request alone, so it runs before either ARN is looked up and before the
         // request's idempotency token is honoured.
-        crate::state::read_resource_arn(Self::NAME, &input.cluster_arn).map_err(|refused| {
+        crate::state::read_resource_arn_naming(
+            Self::NAME,
+            &input.cluster_arn,
+            &[crate::state::ResourceKind::Cluster],
+        )
+        .map_err(|refused| {
             refused.lifted(
                 CreateRoutingControlErrorModeled::ValidationException,
                 CreateRoutingControlErrorModeled::AccessDeniedException,
             )
         })?;
         if let Some(control_panel_arn) = input.control_panel_arn.as_deref() {
-            crate::state::read_resource_arn(Self::NAME, control_panel_arn).map_err(|refused| {
+            crate::state::read_resource_arn_naming(
+                Self::NAME,
+                control_panel_arn,
+                &[crate::state::ResourceKind::ControlPanel],
+            )
+            .map_err(|refused| {
                 refused.lifted(
                     CreateRoutingControlErrorModeled::ValidationException,
                     CreateRoutingControlErrorModeled::AccessDeniedException,

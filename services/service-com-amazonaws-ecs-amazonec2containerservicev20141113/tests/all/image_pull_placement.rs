@@ -146,12 +146,16 @@ pub(crate) async fn push_ecr_image(router: &MultiServiceRouter, case: &str) {
 
 /// The subnets the rows place tasks in, each created through Amazon EC2's own API.
 pub(crate) struct Network {
+    /// The VPC the first five subnets below belong to, as Amazon EC2 minted it — what a
+    /// resource of ANOTHER service placed in this estate names its network by (a target group's
+    /// `VpcId`).
+    pub(crate) vpc: String,
     /// A subnet whose route table sends `0.0.0.0/0` to an attached internet gateway.
     pub(crate) routed_by_gateway: String,
     /// A subnet whose route table sends `0.0.0.0/0` to a PUBLIC NAT gateway.
-    routed_by_nat: String,
+    pub(crate) routed_by_nat: String,
     /// A subnet whose route table sends `0.0.0.0/0` to a PRIVATE NAT gateway.
-    routed_by_private_nat: String,
+    pub(crate) routed_by_private_nat: String,
     /// A subnet whose own route table has no route for traffic leaving the VPC.
     pub(crate) isolated: String,
     /// A SECOND subnet, in another zone, sharing that same route table — so a placement may
@@ -381,6 +385,7 @@ pub(crate) async fn network(router: &MultiServiceRouter) -> Network {
     }
 
     Network {
+        vpc,
         routed_by_gateway,
         routed_by_nat,
         routed_by_private_nat,

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAgentPreferences
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAgentPreferences`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAgentPreferences::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Returns the caller's complete set of Well-Architected Agent preferences with their
+//! current states": one entry per `PreferenceKey` the model publishes, each carrying the
+//! status the last successful `PutAgentPreferences` reached for it — read from the one
+//! preference map in `crate::state`
+//! ([`crate::state::agent_preference_entries`][entries]). A reporting operation: nothing
+//! here writes.
+//!
+//! [entries]: crate::state::ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::agent_preference_entries
 //!
 //! ## Shape of an operation
 //!
@@ -25,7 +25,7 @@
 //! [`crate::state::service_state`] and read and write it through the guard it hands back:
 //!
 //! ```ignore
-//!     let state = crate::state::service_state(&*self.engine)
+//!     let state = crate::state::service_state(&*self.engine, ctx.parts())
 //!         .ok_or(/* a modelled server error */)?;
 //!     state.lock().your_field = /* ... */;
 //! ```
@@ -140,18 +140,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAgentPreferences` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAgentPreferencesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAgentPreferences"))
+        let GetAgentPreferencesInput {} = input;
+        let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(|| {
+            GetAgentPreferencesErrorModeled::InternalServerException(InternalServerException {
+                message: "the Well-Architected Tool agent preference store is unavailable"
+                    .to_string(),
+            })
+        })?;
+
+        // The caller's COMPLETE set: every published preference, whether or not a write has
+        // ever named it, with the status that write reached — so a client reads the same
+        // answer however the preferences were reached.
+        let preferences = state.lock().agent_preference_entries();
+        Ok(GetAgentPreferencesOutput { preferences })
     }
 }

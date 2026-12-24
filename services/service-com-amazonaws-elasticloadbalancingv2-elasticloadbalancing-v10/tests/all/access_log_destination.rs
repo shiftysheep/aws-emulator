@@ -23,10 +23,13 @@
 //!
 //! The rows differ along what the rule generalises over: WHY the destination cannot receive a
 //! log (no such bucket, a bucket with no policy at all, a policy scoped to another prefix of
-//! the same bucket, no bucket named at all, a prefix opening with the reserved segment), the
-//! destination FAMILY the attributes belong to, whether the write leaves the destination
-//! switched on at all, and — on the accepted side — a destination with a prefix, one without,
-//! and one whose prefix merely contains the reserved segment later on.
+//! the same bucket, a policy granting the write to somebody who is not the delivery, no bucket
+//! named at all, a prefix opening with the reserved segment), WHICH identity the grant is made
+//! to (the log-delivery service principal, the log-delivery account published for the Region in
+//! either spelling, the bucket owner's own account, another account, an identity inside the
+//! delivery account), the destination FAMILY the attributes belong to, whether the write leaves
+//! the destination switched on at all, and — on the accepted side — a destination with a
+//! prefix, one without, and one whose prefix merely contains the reserved segment later on.
 //!
 //! The bucket and its policy are Amazon S3's, so both are set up through Amazon S3's own API,
 //! with that service mounted beside this one on one engine; and the file the delivery writes
@@ -60,6 +63,11 @@ const TEST_FILE_NAME: &str = "ELBAccessLogTestFile";
 
 /// The awsQuery code this API answers an input value it cannot accept with.
 const VALIDATION_ERROR: &str = "ValidationError";
+
+/// The Elastic Load Balancing log-delivery account published for [`REGION`]: the account the
+/// documented access-logging bucket policy of a Region of that vintage grants the delivery's
+/// own write to, rather than naming the log-delivery service principal.
+const LOG_DELIVERY_ACCOUNT: &str = "797873946194";
 
 /// This service and Amazon S3 over ONE shared engine, as `core/router/src/lib.rs` mounts
 /// them: the bucket a load balancer's attributes name is the bucket this suite creates, so
@@ -95,6 +103,10 @@ enum Setup {
     /// The bucket exists and its policy grants the log delivery `s3:PutObject` on the keys
     /// this pattern names (the `Resource` of the statement, after the bucket).
     Granting(String),
+    /// The bucket exists and its policy grants `s3:PutObject` over the whole bucket to the
+    /// `AWS` principal this names, which is what tells a grant to the DELIVERY from a grant to
+    /// somebody else.
+    GrantingAws(String),
 }
 
 /// Create the bucket `bucket` and put on it whatever policy `setup` asks for.
@@ -115,10 +127,37 @@ async fn stage(router: &MultiServiceRouter, case: &str, bucket: &str, setup: &Se
         .unwrap_or_else(|error| {
             panic!("case {case:?}: setup creating {bucket} must succeed, got {error:?}")
         });
-    let Setup::Granting(keys) = setup else {
-        return;
-    };
-    grant_log_delivery_on(router, bucket, keys).await;
+    match setup {
+        Setup::Granting(keys) => grant_log_delivery_on(router, bucket, keys).await,
+        Setup::GrantingAws(principal) => grant_to_aws_principal(router, bucket, principal).await,
+        _ => (),
+    }
+}
+
+/// Write onto `bucket` a policy granting the object write over the whole bucket to the `AWS`
+/// principal `principal` — an account, or an identity inside one — which is how the published
+/// log-delivery policy is spelled in a Region whose grant names Elastic Load Balancing's own
+/// delivery account rather than its service principal.
+async fn grant_to_aws_principal(router: &MultiServiceRouter, bucket: &str, principal: &str) {
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "AWS": principal },
+            "Action": "s3:PutObject",
+            "Resource": format!("arn:aws:s3:::{bucket}/*"),
+        }],
+    })
+    .to_string();
+    s3(router)
+        .put_bucket_policy()
+        .bucket(bucket)
+        .policy(policy)
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("setup: granting {principal} on {bucket} must succeed, got {error:?}")
+        });
 }
 
 /// Write onto `bucket` the grant AWS documents for a log-delivery bucket, covering every key of
@@ -305,6 +344,43 @@ async fn a_log_destination_the_delivery_cannot_write_into_is_refused_before_it_i
             bucket: "elbv2-logs-off",
             setup: Setup::Absent,
             writes: vec![(ENABLED, "false"), (BUCKET, "elbv2-logs-off")],
+            refused: None,
+        },
+        Row {
+            case: "a policy granting the write to the bucket owner's own account",
+            bucket: "elbv2-logs-owner-granted",
+            setup: Setup::GrantingAws(format!("arn:aws:iam::{}:root", account())),
+            writes: vec![(ENABLED, "true"), (BUCKET, "elbv2-logs-owner-granted")],
+            refused: Some(ungranted("elbv2-logs-owner-granted")),
+        },
+        Row {
+            case: "a policy granting the write to another account entirely",
+            bucket: "elbv2-logs-other-account",
+            setup: Setup::GrantingAws("210987654321".to_string()),
+            writes: vec![(ENABLED, "true"), (BUCKET, "elbv2-logs-other-account")],
+            refused: Some(ungranted("elbv2-logs-other-account")),
+        },
+        Row {
+            case: "a policy granting a role INSIDE the published delivery account",
+            bucket: "elbv2-logs-delivery-role",
+            setup: Setup::GrantingAws(format!(
+                "arn:aws:iam::{LOG_DELIVERY_ACCOUNT}:role/delivery"
+            )),
+            writes: vec![(ENABLED, "true"), (BUCKET, "elbv2-logs-delivery-role")],
+            refused: Some(ungranted("elbv2-logs-delivery-role")),
+        },
+        Row {
+            case: "a policy granting the published delivery account by its root ARN",
+            bucket: "elbv2-logs-delivery-root",
+            setup: Setup::GrantingAws(format!("arn:aws:iam::{LOG_DELIVERY_ACCOUNT}:root")),
+            writes: vec![(ENABLED, "true"), (BUCKET, "elbv2-logs-delivery-root")],
+            refused: None,
+        },
+        Row {
+            case: "a policy granting that same account by its bare id",
+            bucket: "elbv2-logs-delivery-id",
+            setup: Setup::GrantingAws(LOG_DELIVERY_ACCOUNT.to_string()),
+            writes: vec![(ENABLED, "true"), (BUCKET, "elbv2-logs-delivery-id")],
             refused: None,
         },
         Row {

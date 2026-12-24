@@ -193,8 +193,14 @@ async fn available_member(
 
 /// Assert that the published `host` RESOLVES, and only to the interface this emulator's
 /// listeners are bound on: a client resolves exactly what it was handed before it dials it.
+///
+/// `host` is read as a published member rather than as a bare name: one that carries the
+/// authority of the socket its plane is answered on is resolved at that socket, and one that
+/// leaves its port to the `port` published beside it is resolved there — the one reading of a
+/// published pair this test target shares ([`crate::db_clusters::dialable_endpoint`]).
 async fn assert_resolves_to_this_emulator(case: &str, which: &str, host: &str, port: u16) {
-    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+    let (host, port) = crate::db_clusters::dialable_endpoint(host, port);
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
         .await
         .unwrap_or_else(|error| {
             panic!("case {case:?}: the {which} address {host:?} must resolve, got {error}")
@@ -295,7 +301,8 @@ async fn every_published_surface_of_an_available_cluster_admits_its_published_cr
             );
         }
         // Both members name a host this emulator answers the cluster's data plane on, and
-        // neither is a name in a zone AWS serves or carries a port of its own.
+        // neither is a name in a zone AWS serves; each carries the port of the socket its own
+        // path is answered on, the cluster's `Port` being the port its engine is configured on.
         assert_served_address_pair(row.case, &writer, &reader);
         assert_resolves_to_this_emulator(row.case, "writer endpoint", &writer, port).await;
         // The read path is answered on a socket of its own, so its member carries that

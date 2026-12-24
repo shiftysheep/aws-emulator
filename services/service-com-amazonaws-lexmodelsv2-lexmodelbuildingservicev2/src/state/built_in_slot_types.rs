@@ -16,31 +16,112 @@
 //! The catalogue is also what `ListBuiltInSlotTypes` reads back, SCOPED to the language and
 //! locale the request names: a built-in slot type is published for a locale or it is not
 //! ([`built_in_slot_type_published_in_locale`]), and the listing of a locale holds exactly
-//! the signatures published for it.
+//! the signatures published for it. A published slot type is published WITH its description
+//! ([`BuiltInSlotType::description`]), so every entry of the listing carries both members the
+//! modelled `BuiltInSlotTypeSummary` holds, and the listing reports the catalogue in the
+//! order Amazon Lex publishes it in rather than in one this emulator sorted for itself.
 
-/// Every signature Amazon Lex V2 publishes a built-in slot type under.
+/// One built-in slot type as Amazon Lex V2 publishes it: the signature it is published under
+/// and the description published beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltInSlotType {
+    /// The signature a slot references the built-in slot type by, and the value
+    /// `ListBuiltInSlotTypes` reports as `slotTypeSignature`.
+    pub signature: &'static str,
+    /// The sentence Amazon Lex publishes with the slot type, which `ListBuiltInSlotTypes`
+    /// reports as the summary's `description`.
+    pub description: &'static str,
+}
+
+/// Every built-in slot type Amazon Lex V2 publishes, each with the description published
+/// with it, in the order Amazon Lex publishes the catalogue in.
 ///
 /// Source: the Amazon Lex V2 documentation of its built-in slot types — the same catalogue
-/// `ListBuiltInSlotTypes` reads back. Sorted by signature, which is the order that listing's
-/// own `SlotTypeSignature` sort attribute names.
-pub const BUILT_IN_SLOT_TYPE_SIGNATURES: &[&str] = &[
-    "AMAZON.AlphaNumeric",
-    "AMAZON.City",
-    "AMAZON.Confirmation",
-    "AMAZON.Country",
-    "AMAZON.Date",
-    "AMAZON.Duration",
-    "AMAZON.EmailAddress",
-    "AMAZON.FirstName",
-    "AMAZON.FreeFormInput",
-    "AMAZON.LastName",
-    "AMAZON.Number",
-    "AMAZON.Percentage",
-    "AMAZON.PhoneNumber",
-    "AMAZON.State",
-    "AMAZON.StreetName",
-    "AMAZON.Time",
-    "AMAZON.UKPostalCode",
+/// `ListBuiltInSlotTypes` reads back, which serves it in this published order, not in one
+/// derived by sorting the signatures.
+pub const BUILT_IN_SLOT_TYPES: &[BuiltInSlotType] = &[
+    BuiltInSlotType {
+        signature: "AMAZON.AlphaNumeric",
+        description: "Recognizes words made up of letters and numbers.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.City",
+        description: "Recognizes words that represent a city.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.Country",
+        description: "Recognizes words that represent a country.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.Currency",
+        description: "Recognizes words that represent a currency and converts them to a standard \
+                      format.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.Date",
+        description: "Recognizes words that represent a date and converts them to a standard \
+                      format.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.Duration",
+        description: "Recognizes words that represent a duration and converts them to a standard \
+                      format.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.EmailAddress",
+        description: "Recognizes words that represent an email address and converts them to a \
+                      standard format.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.FreeFormInput",
+        description: "Captures user inputs that are open ended and do not follow any specific \
+                      pattern.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.Confirmation",
+        description: "Recognizes words for Yes/No/Maybe/Don't know",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.FirstName",
+        description: "Recognizes words that represent a first name.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.LastName",
+        description: "Recognizes words that represent a last name.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.Number",
+        description: "Recognizes words that represent a number and converts them to a standard \
+                      format.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.Percentage",
+        description: "Recognizes words that represent a percentage and converts them to a \
+                      standard format.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.PhoneNumber",
+        description: "Recognizes words that represent a phone number and converts them to a \
+                      standard format.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.State",
+        description: "Recognizes words that represent a state.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.StreetName",
+        description: "Recognizes words that represent a street name.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.Time",
+        description: "Recognizes words that represent a time and converts them to a standard \
+                      format.",
+    },
+    BuiltInSlotType {
+        signature: "AMAZON.UKPostalCode",
+        description: "Recognizes words that represent a UK postal code and converts them to a \
+                      standard format.",
+    },
 ];
 
 /// The signatures Amazon Lex V2 publishes for ONE language and locale only, each beside
@@ -48,7 +129,7 @@ pub const BUILT_IN_SLOT_TYPE_SIGNATURES: &[&str] = &[
 ///
 /// A built-in slot type is published for a locale or it is not, and a listing of the
 /// built-ins of a locale holds exactly the ones published for it. Every entry of
-/// [`BUILT_IN_SLOT_TYPE_SIGNATURES`] is published for every supported locale
+/// [`BUILT_IN_SLOT_TYPES`] is published for every supported locale
 /// ([`super::SUPPORTED_LOCALES`]) except the ones named here: the documentation of
 /// `AMAZON.UKPostalCode` publishes it for English (GB) alone, which is also the locale its
 /// own signature names.
@@ -67,15 +148,15 @@ pub fn built_in_slot_type_published_in_locale(signature: &str, locale_id: &str) 
         .is_none_or(|(_, locale)| *locale == locale_id)
 }
 
-/// Every built-in slot type signature Amazon Lex publishes for `locale_id`, sorted by
-/// signature — the order [`BUILT_IN_SLOT_TYPE_SIGNATURES`] already holds, which is the one
-/// `ListBuiltInSlotTypes`'s own `SlotTypeSignature` sort attribute names.
+/// Every built-in slot type Amazon Lex publishes for `locale_id`, in the order
+/// [`BUILT_IN_SLOT_TYPES`] publishes the catalogue in — which is the order
+/// `ListBuiltInSlotTypes` serves it in.
 #[must_use]
-pub fn built_in_slot_types_in_locale(locale_id: &str) -> Vec<&'static str> {
-    BUILT_IN_SLOT_TYPE_SIGNATURES
+pub fn built_in_slot_types_in_locale(locale_id: &str) -> Vec<BuiltInSlotType> {
+    BUILT_IN_SLOT_TYPES
         .iter()
         .copied()
-        .filter(|signature| built_in_slot_type_published_in_locale(signature, locale_id))
+        .filter(|built_in| built_in_slot_type_published_in_locale(built_in.signature, locale_id))
         .collect()
 }
 
@@ -92,13 +173,15 @@ pub const BUILT_IN_SLOT_TYPE_SORT_ATTRIBUTES: [&str; 1] = ["SlotTypeSignature"];
 pub const BUILT_INS_PAGE_SIZE: usize = 20;
 
 /// Does `slot_type_id` name a built-in slot type this service publishes
-/// ([`BUILT_IN_SLOT_TYPE_SIGNATURES`])?
+/// ([`BUILT_IN_SLOT_TYPES`])?
 ///
 /// The comparison is exact: the signatures are published values, so a near miss — another
 /// case, another name, a signature Amazon Lex publishes no slot type under — names none.
 #[must_use]
 pub fn is_published_built_in_slot_type(slot_type_id: &str) -> bool {
-    BUILT_IN_SLOT_TYPE_SIGNATURES.contains(&slot_type_id)
+    BUILT_IN_SLOT_TYPES
+        .iter()
+        .any(|built_in| built_in.signature == slot_type_id)
 }
 
 #[cfg(test)]
@@ -111,11 +194,12 @@ mod tests {
     #[test]
     fn only_a_published_built_in_slot_type_signature_resolves() {
         // (case, the reference, whether Amazon Lex publishes a slot type under it)
-        let rows: [(&str, &str, bool); 8] = [
+        let rows: [(&str, &str, bool); 9] = [
             // Entries of the catalogue the issue's traces do not cite.
             ("a duration", "AMAZON.Duration", true),
             ("a postal code", "AMAZON.UKPostalCode", true),
             ("free-form input", "AMAZON.FreeFormInput", true),
+            ("a currency", "AMAZON.Currency", true),
             ("a name no built-in slot type carries", "AMAZON.NotASlotType", false),
             ("the Amazon namespace alone", "AMAZON.", false),
             // A built-in INTENT signature is not a slot type signature.
@@ -135,19 +219,28 @@ mod tests {
     }
 
     /// RULE: every published signature carries the prefix the modelled shape gives a built-in
-    /// reference, the catalogue lists each of them once, and the one signature a custom slot
-    /// type may extend is one of them.
+    /// reference, the catalogue lists each of them once with the description published beside
+    /// it, and the one signature a custom slot type may extend is one of them.
     #[test]
     fn the_catalogue_holds_each_published_signature_once() {
         let mut seen: Vec<&str> = Vec::new();
-        for signature in BUILT_IN_SLOT_TYPE_SIGNATURES {
+        for built_in in BUILT_IN_SLOT_TYPES {
+            let signature = built_in.signature;
             assert!(
                 is_built_in_slot_type(signature),
                 "case {signature:?}: expected the modelled built-in form, got {signature:?}"
             );
             assert!(
-                !seen.contains(signature),
+                !seen.contains(&signature),
                 "case {signature:?}: expected one entry per signature, got a second"
+            );
+            // The modelled `Description` holds 0..2000 characters, and a published slot type
+            // is published WITH one, so no entry may carry an empty description.
+            assert!(
+                !built_in.description.is_empty() && built_in.description.len() <= 2000,
+                "case {signature:?}: expected a published description within the modelled \
+                 length, got {:?}",
+                built_in.description
             );
             seen.push(signature);
         }
@@ -176,9 +269,9 @@ mod tests {
 
         for (case, locale_id, signature, published) in rows {
             let listed = built_in_slot_types_in_locale(locale_id);
+            let holds = listed.iter().any(|built_in| built_in.signature == signature);
             assert_eq!(
-                listed.contains(&signature),
-                published,
+                holds, published,
                 "case {case:?}: expected {signature} published={published} for {locale_id}, got \
                  {listed:?}"
             );
@@ -191,17 +284,22 @@ mod tests {
         }
     }
 
-    /// RULE: every supported locale's listing is the catalogue in signature order, minus
-    /// exactly the signatures published for some other locale alone.
+    /// RULE: every supported locale's listing is the catalogue in the order Amazon Lex
+    /// publishes it in, minus exactly the signatures published for some other locale alone.
     #[test]
-    fn every_locale_lists_the_catalogue_in_signature_order() {
+    fn every_locale_lists_the_published_catalogue_in_its_published_order() {
         for (locale_id, _) in super::super::SUPPORTED_LOCALES {
             let listed = built_in_slot_types_in_locale(locale_id);
-            let mut sorted = listed.clone();
-            sorted.sort_unstable();
+            let published: Vec<BuiltInSlotType> = BUILT_IN_SLOT_TYPES
+                .iter()
+                .copied()
+                .filter(|built_in| {
+                    built_in_slot_type_published_in_locale(built_in.signature, locale_id)
+                })
+                .collect();
             assert_eq!(
-                listed, sorted,
-                "case {locale_id:?}: expected the listing sorted by signature, got {listed:?}"
+                listed, published,
+                "case {locale_id:?}: expected the catalogue in its published order, got {listed:?}"
             );
 
             let bound_elsewhere = LOCALE_BOUND_BUILT_IN_SLOT_TYPES
@@ -210,16 +308,17 @@ mod tests {
                 .count();
             assert_eq!(
                 listed.len(),
-                BUILT_IN_SLOT_TYPE_SIGNATURES.len() - bound_elsewhere,
+                BUILT_IN_SLOT_TYPES.len() - bound_elsewhere,
                 "case {locale_id:?}: expected the catalogue minus {bound_elsewhere} entries \
                  published for another locale, got {} entries",
                 listed.len()
             );
-            for signature in &listed {
+            for built_in in &listed {
                 assert!(
-                    is_published_built_in_slot_type(signature),
+                    is_published_built_in_slot_type(built_in.signature),
                     "case {locale_id:?}: expected every listed signature in the catalogue, got \
-                     {signature:?}"
+                     {:?}",
+                    built_in.signature
                 );
             }
         }

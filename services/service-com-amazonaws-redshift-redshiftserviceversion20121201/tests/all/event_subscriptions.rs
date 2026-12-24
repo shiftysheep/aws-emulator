@@ -24,7 +24,7 @@
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Answer, Emulator};
 
 /// The cluster every row that scopes a subscription to a cluster names.
 const SOURCE_CLUSTER: &str = "events-cluster";
@@ -1033,9 +1033,8 @@ async fn the_read_pages_filters_and_refuses_what_it_cannot_serve() {
         }
     }
 
-    // A cursor this service did not produce names a position past the end of the
-    // sequence rather than a mid-page offset: the read is SERVED with that empty
-    // last page.
+    // A cursor this service did not produce names no position in the sequence at
+    // all: the read is REFUSED with the service's own invalid-marker sentence.
     let answer = call_with(
         &emulator,
         "DescribeEventSubscriptions",
@@ -1043,9 +1042,10 @@ async fn the_read_pages_filters_and_refuses_what_it_cannot_serve() {
     )
     .await;
     assert_eq!(
-        (answer.status, answer.text("Marker")),
-        (200, None),
-        "case a cursor nothing produced: expected an empty last page, got {} / {:?} with body {}",
+        (answer.status, answer.text("Message")),
+        (400, Some(invalid_marker_message("5.deadbeef"))),
+        "case a cursor nothing produced: expected the invalid-marker refusal, got {} / {:?} with \
+         body {}",
         answer.status,
         answer.error_code(),
         answer.body

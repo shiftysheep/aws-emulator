@@ -20,14 +20,20 @@
 //!
 //! Each table row is a distinct input along what the rule generalises over — which of the two
 //! ratios, the volume type, the figure that is too large, a pair exactly at the bound and one
-//! past it, and the operation the pair arrives through — so no row is the specification.
+//! past it, whether a figure is named or left to the type's own documented performance, and
+//! the operation the pair arrives through (the create, the copy, the modify and the launch,
+//! whose block device mapping provisions the same figures for the volumes it creates) — so no
+//! row is the specification.
 
 use service_com_amazonaws_ec2_amazonec2::state::{
     volume_iops_per_gib_maximum, PROVISIONED_IOPS_VOLUME_TYPES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, elements, error_code, error_message, indexed};
+use super::ec2_query::{call, element, elements, error_code, error_message, filters, indexed};
+use super::launch_root_block_device::{
+    held_counts, launch, mapping, root_device_of_a_launch, UNHELD_AMI,
+};
 use super::volume_lifecycle::{p, required_iops, zone_name, REGION};
 
 /// One request's form parameters, as the ec2Query harness takes them.
@@ -106,6 +112,16 @@ fn rows() -> Vec<Row> {
             iops: Some(3_000),
             throughput: Some(751),
             expected: Expected::Refused(throughput_ratio_message(751, 3_000)),
+        },
+        Row {
+            // The IOPS the relation is measured against are the ones the volume really gets,
+            // which for a request that names none is the type's own documented default.
+            case: "gp3 throughput past a quarter of the IOPS its type defaults to",
+            volume_type: "gp3",
+            size: 1,
+            iops: None,
+            throughput: Some(1_000),
+            expected: Expected::Refused(throughput_ratio_message(1_000, 3_000)),
         },
         Row {
             case: "gp3 at the top of its throughput range on the fewest IOPS",
@@ -453,6 +469,186 @@ async fn copy_volumes_holds_the_copys_configuration_to_the_same_ratios() {
                 status, 200,
                 "case {case:?}: expected HTTP 200, got {status} with body {body}"
             ),
+        }
+    }
+}
+
+/// The device a row maps BESIDE the AMI's own root one.
+const DATA_DEVICE: &str = "/dev/sdf";
+
+/// The `(iops, throughput)` the volume the instance `instance_id` holds at `device` reports.
+async fn attached_performance(
+    router: &MultiServiceRouter,
+    case: &str,
+    instance_id: &str,
+    device: &str,
+) -> (Option<String>, Option<String>) {
+    let (status, body) = call(
+        router,
+        REGION,
+        "DescribeVolumes",
+        &filters(&[
+            ("attachment.instance-id", &[instance_id]),
+            ("attachment.device", &[device]),
+        ]),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeVolumes, got {status} with body {body}"
+    );
+    assert_eq!(
+        elements(&body, "volumeArn").len(),
+        1,
+        "case {case:?}: the launch must hold exactly one volume at {device}, got {body}"
+    );
+    (element(&body, "iops"), element(&body, "throughput"))
+}
+
+/// One launch row: what it is a case of, whether its mapping names the AMI's own ROOT device
+/// (and otherwise [`DATA_DEVICE`]), the Amazon EBS members it names, and the sentence it must
+/// be refused with — `None` for a launch that is served.
+type LaunchRow = (
+    &'static str,
+    bool,
+    Vec<(&'static str, &'static str)>,
+    Option<String>,
+);
+
+/// The same two rules on a LAUNCH: every Amazon EBS device a launch's block device mapping
+/// would create is a volume of the account, so a configuration no create is served for cannot
+/// be reached by launching an instance into it either — and a refused launch stores no instance
+/// and no volume at all.
+///
+/// The launch itself, the mapping it carries, the AMI it runs from, the root device read off
+/// the instance and the counts a refused launch must leave untouched are the crate's shared
+/// launch helpers ([`super::launch_root_block_device`]), so the launch suites cannot drift on
+/// what a launch or "stores nothing" means.
+#[tokio::test]
+async fn run_instances_holds_every_device_it_would_create_to_the_same_ratios() {
+    let rows: Vec<LaunchRow> = vec![
+        (
+            "a root device at exactly a quarter of its IOPS",
+            true,
+            vec![
+                ("VolumeType", "gp3"),
+                ("VolumeSize", "8"),
+                ("Iops", "3000"),
+                ("Throughput", "750"),
+            ],
+            None,
+        ),
+        (
+            "a root device one MiB/s past a quarter of its IOPS",
+            true,
+            vec![
+                ("VolumeType", "gp3"),
+                ("VolumeSize", "8"),
+                ("Iops", "3000"),
+                ("Throughput", "751"),
+            ],
+            Some(throughput_ratio_message(751, 3_000)),
+        ),
+        (
+            "a data device whose throughput is past the IOPS its type defaults to",
+            false,
+            vec![
+                ("VolumeType", "gp3"),
+                ("VolumeSize", "4"),
+                ("Throughput", "2000"),
+            ],
+            Some(throughput_ratio_message(2_000, 3_000)),
+        ),
+        (
+            "a data device at the top of its throughput range on the IOPS it needs",
+            false,
+            vec![
+                ("VolumeType", "gp3"),
+                ("VolumeSize", "4"),
+                ("Iops", "8000"),
+                ("Throughput", "2000"),
+            ],
+            None,
+        ),
+        (
+            "a data device one IOPS past its type's published ratio per GiB",
+            false,
+            vec![("VolumeType", "io1"), ("VolumeSize", "4"), ("Iops", "201")],
+            Some(iops_ratio_message(201, 4, 50)),
+        ),
+        (
+            "a data device at its type's published ratio per GiB",
+            false,
+            vec![("VolumeType", "io1"), ("VolumeSize", "4"), ("Iops", "200")],
+            None,
+        ),
+        (
+            "a data device whose type provisions neither figure",
+            false,
+            vec![("VolumeType", "st1"), ("VolumeSize", "125")],
+            None,
+        ),
+    ];
+
+    for (case, on_root_device, members, expected) in rows {
+        let router = emulator();
+        let device = if on_root_device {
+            root_device_of_a_launch(&router, case, UNHELD_AMI).await
+        } else {
+            DATA_DEVICE.to_string()
+        };
+        let before = held_counts(&router, case).await;
+        let (status, body) = launch(&router, UNHELD_AMI, &mapping(&device, &members)).await;
+        match &expected {
+            Some(message) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400, got {status} with body {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "InvalidParameterValue",
+                    "case {case:?}: expected InvalidParameterValue, got body {body}"
+                );
+                assert_eq!(
+                    error_message(&body),
+                    *message,
+                    "case {case:?}: expected the refusal {message:?}, got body {body}"
+                );
+                let after = held_counts(&router, case).await;
+                assert_eq!(
+                    after, before,
+                    "case {case:?}: a refused launch must store no instance and no volume, \
+                     held {after:?} where it held {before:?}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected HTTP 200, got {status} with body {body}"
+                );
+                let instance_id = element(&body, "instanceId").unwrap_or_else(|| {
+                    panic!("case {case:?}: the launch must report its instance: {body}")
+                });
+                let (iops, throughput) =
+                    attached_performance(&router, case, &instance_id, &device).await;
+                // The volume the launch created reports the figures the mapping provisioned.
+                for (name, reported) in [("Iops", &iops), ("Throughput", &throughput)] {
+                    let Some(named) = members
+                        .iter()
+                        .find(|(member, _)| *member == name)
+                        .map(|(_, value)| value)
+                    else {
+                        continue;
+                    };
+                    assert_eq!(
+                        reported.as_deref(),
+                        Some(*named),
+                        "case {case:?}: expected the volume at {device} to report {name} \
+                         {named}, got {reported:?}"
+                    );
+                }
+            }
         }
     }
 }

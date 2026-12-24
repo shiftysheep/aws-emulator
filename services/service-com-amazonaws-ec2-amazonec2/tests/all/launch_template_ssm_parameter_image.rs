@@ -79,7 +79,7 @@ const LABEL: &str = "released";
 /// Amazon EC2 and Systems Manager over ONE engine, as `core/router/src/lib.rs` mounts them:
 /// the launch resolves its image reference by calling Parameter Store in process, so without
 /// both mounted there is no parameter for it to reach.
-fn build_router() -> MultiServiceRouter {
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Nothing here signs: the `Authorization` header carries only the credential scope, which
@@ -137,7 +137,7 @@ async fn ec2_answered(
 }
 
 /// The same action, which must answer 200.
-async fn ec2(
+pub(crate) async fn ec2(
     router: &MultiServiceRouter,
     case: &str,
     action: &str,
@@ -153,7 +153,12 @@ async fn ec2(
 }
 
 /// One Systems Manager call (`awsJson1_1`, `AmazonSSM.<Operation>`), which must answer 200.
-async fn ssm(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn ssm(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")

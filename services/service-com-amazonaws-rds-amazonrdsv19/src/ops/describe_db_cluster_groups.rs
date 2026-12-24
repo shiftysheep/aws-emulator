@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDBClusterGroups
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDBClusterGroups`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation reports the DB cluster groups `CreateDBClusterGroup`
+//! persisted in the Region the request was signed for. It is the ONLY file to touch for this
+//! operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDBClusterGroups::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! broken".
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +146,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDBClusterGroups` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDBClusterGroupsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDBClusterGroups"))
+        let region = crate::state::request_region(ctx)
+            .map_err(DescribeDBClusterGroupsError::validation)?;
+        let page_size = crate::state::check_max_records(input.max_records)
+            .map_err(DescribeDBClusterGroupsError::invalid_parameter_value)?;
+        let filters = input.filters.unwrap_or_default();
+        check_filter_names(&filters)
+            .map_err(DescribeDBClusterGroupsError::invalid_parameter_value)?;
+        // Reached only with no filter at all, since the check above refuses every name this
+        // report has no meaning for; it stays so the filter-term bound still holds the day a
+        // filter name becomes supported.
+        crate::state::check_filter_terms(&filters)
+            .map_err(DescribeDBClusterGroupsError::validation)?;
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a fabricated empty list.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        // A report materialises the transitions the clock already made due: the ones owed at
+        // this instant whether or not anybody called.
+        store.settle_due_transitions(&region);
+
+        // RDS is regional: a request sees only the DB cluster groups of the Region it was
+        // signed for.
+        let candidates: Vec<&crate::state::DbClusterGroupRecord> =
+            match &input.db_cluster_group_identifier {
+                // "The identifier of a DB cluster group. If you specify it, Amazon RDS
+                // returns only information about that DB cluster group" — and an identifier
+                // this Region holds no group for is the modelled not-found fault rather than
+                // an empty list.
+                Some(requested) => {
+                    let record = store
+                        .resolve_db_cluster_group(&region, requested)
+                        .ok_or_else(|| {
+                            DescribeDBClusterGroupsErrorModeled::DBClusterGroupNotFoundFault(
+                                DBClusterGroupNotFoundFault {
+                                    message: Some(
+                                        crate::state::db_cluster_group_not_found_message(requested),
+                                    ),
+                                },
+                            )
+                        })?;
+                    vec![record]
+                }
+                None => store.db_cluster_groups_in(&region),
+            };
+        let reported: Vec<(String, DBClusterGroup)> = candidates
+            .into_iter()
+            .map(|record| (record.identifier.clone(), record.to_wire()))
+            .collect();
+
+        // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
+        // token this codec could not have produced is refused: see `crate::state::paginate`.
+        let page = crate::state::paginate(reported, input.marker.as_deref(), page_size)
+            .map_err(DescribeDBClusterGroupsError::invalid_parameter_value)?;
+        Ok(DescribeDBClusterGroupsOutput {
+            db_cluster_groups: Some(page.items),
+            marker: page.next_marker,
+        })
+    }
+}
+
+/// Refuse a filter this operation does not support.
+///
+/// Its `Filters` member documents no filter name at all — "a filter that specifies one or
+/// more DB cluster groups to describe", with no supported-name list, unlike the describe
+/// operations of this service that publish one — so there is no name whose meaning this
+/// report could implement. A filter is refused rather than ignored, because ignoring it would
+/// report DB cluster groups the caller excluded.
+fn check_filter_names(filters: &[Filter]) -> Result<(), String> {
+    match filters.first() {
+        None => Ok(()),
+        Some(filter) => Err(crate::state::unrecognized_filter_name_message(
+            &filter.name,
+        )),
     }
 }

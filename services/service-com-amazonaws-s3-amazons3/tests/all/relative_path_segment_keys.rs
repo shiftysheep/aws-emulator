@@ -246,6 +246,73 @@ async fn a_key_holding_relative_path_segments_is_stored_read_listed_and_copied_a
     );
 }
 
+#[tokio::test]
+async fn a_delimiter_listing_counts_such_a_key_and_rolls_it_up_under_its_first_segment() {
+    let router = router();
+    let name = "relative-segment-listing";
+    bucket(&router, name).await;
+
+    // One key whose parent segments walk back INSIDE the key, and the copy of it a client takes
+    // under a flat name: the two entries a delimiter listing of this bucket reports, one rolled
+    // up and one not.
+    let stored = "videos/2014/../../video1.wmv";
+    let copy = "copied.wmv";
+    let body = body_of(stored);
+    let written = put_object(&router, name, stored, &body, &[]).await;
+    assert_eq!(
+        written.status, 200,
+        "the write of {stored:?} must be served, got {} with body {:?}",
+        written.status,
+        text(&written)
+    );
+    let copied = copy_object(&router, name, copy, &format!("{name}/{stored}")).await;
+    assert_eq!(
+        copied.status, 200,
+        "a copy whose source names {stored:?} must be served, got {} with body {:?}",
+        copied.status,
+        text(&copied)
+    );
+
+    // Under a delimiter the bucket reports two entries: the flat key as a key, and the
+    // segment-carrying one rolled up under the prefix its FIRST segment names — counted
+    // together in `KeyCount`, which is "the number of keys returned with this request".
+    let (keys, key_count, prefixes) = listing(&router, name, "&delimiter=%2F").await;
+    assert_eq!(
+        keys,
+        vec![copy.to_string()],
+        "the listing must report the flat key alone as a key, got {keys:?}"
+    );
+    assert_eq!(
+        prefixes,
+        vec!["videos/".to_string()],
+        "the listing must roll the segment-carrying key up under its first segment, got \
+         {prefixes:?}"
+    );
+    assert_eq!(
+        key_count.as_deref(),
+        Some("2"),
+        "the listing must count both entries, got {key_count:?} for {keys:?} and {prefixes:?}"
+    );
+
+    // And with no delimiter at all both keys are reported verbatim, so the roll-up above is the
+    // delimiter's doing and not a key the listing cannot see.
+    let (flat, flat_count, flat_prefixes) = listing(&router, name, "").await;
+    assert_eq!(
+        flat,
+        vec![copy.to_string(), stored.to_string()],
+        "a listing with no delimiter must report both keys verbatim, got {flat:?}"
+    );
+    assert_eq!(
+        flat_count.as_deref(),
+        Some("2"),
+        "a listing with no delimiter must count both keys, got {flat_count:?}"
+    );
+    assert!(
+        flat_prefixes.is_empty(),
+        "a listing with no delimiter rolls nothing up, got {flat_prefixes:?}"
+    );
+}
+
 /// The key `key` would name if its relative segments were resolved as path navigation —
 /// `None` for a key whose segments resolve to itself, which is no second key to look for.
 ///

@@ -1,0 +1,37 @@
+Issue-Severity: LOW
+Issue-Gap-Class: parameter-ignored
+Issue-Finder-Service: com.amazonaws.geoplaces#PlacesService
+Issue-Commit: 7a51f2b71ab423371d409c55406570b1e1680099
+
+# GetPlace silently drops the SecondaryAddresses AdditionalFeatures value, with no handler note saying why
+
+_Filed: 2026-12-24T03:57:59Z_
+_Operation: GetPlace | Class: parameter-ignored_
+
+> _Note: this issue was identified against the code base at commit `7a51f2b71ab423371d409c55406570b1e1680099`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Description
+
+`GetPlaceRequest$AdditionalFeatures` targets an enum of SIX values — TimeZone, Phonemes, Access, Contact, SecondaryAddresses, CrossReferences. The handler routes the member through the service-wide gate `crate::state::RequestedFeatures`, which knows only three feature names (Access, Contact, TimeZone) and exposes only three projections (`contacts`, `access_points`, `time_zone`). So `SecondaryAddresses` reaches the gate, answers `false`, and gates nothing: the two response members it asks for — `GetPlaceResponse$SecondaryAddresses` ("All secondary addresses that are associated with a main address") and `$MainAddress`, both declared on the crate's own output struct — are never assigned by the handler and fall to `..GetPlaceOutput::default()`, i.e. stay absent whether or not the request asks for the feature.
+
+That by itself can be the honest answer for data the seeded catalog does not hold (no `AddressRecord` field records a secondary address). What is wrong is that GetPlace drops such a value with neither an effect nor a stated reason, while the crate's standing convention is that EVERY `AdditionalFeatures` value whose answer the catalog cannot give is named in the handler's own module doc together with the reason — SearchText and Suggest both do exactly that for their own enums. GetPlace's module doc accounts for `AddressNamesMode` and `PostalCodeDetails` and says nothing about `AdditionalFeatures` at all, and neither of the crate's two feature suites crosses this value: the gating suite tables only Contacts/AccessPoints/TimeZone, and the unrecorded-dimension suite only Phonemes/CrossReferences. A reader cannot tell a deliberate no-op from an oversight. (This is the same convention breach already filed for Geocode's SecondaryAddresses/Intersections; GetPlace is a second handler with its own enum value and its own undocumented drop.)
+
+## Evidence
+
+The model's enum, quoted: smithy_query(query="shape",shape="GetPlaceAdditionalFeature") -> {"GetPlaceAdditionalFeature": {"type": "enum", "values": ["TimeZone", "Phonemes", "Access", "Contact", "SecondaryAddresses", "CrossReferences"]}}. The response members it asks for are modelled: GetPlaceResponse$SecondaryAddresses — "All secondary addresses that are associated with a main address. A secondary address is one that includes secondary designators, such as a Suite or Unit Number, Building, or Floor information" (quoted in the handler's own doc at services/service-com-amazonaws-geoplaces-placesservice/src/ops/get_place.rs:148-152), and $MainAddress — "The main address corresponding to a place of type Secondary Address" (get_place.rs:116-118).
+
+The gate the handler uses knows three features only — src/state.rs:227-231: "pub const FEATURE_ACCESS: &str = \"Access\"; /// See [`FEATURE_ACCESS`]. pub const FEATURE_CONTACT: &str = \"Contact\"; /// See [`FEATURE_ACCESS`]. pub const FEATURE_TIME_ZONE: &str = \"TimeZone\";" — and exposes three projections only (src/state.rs:269-283 `pub fn contacts` / `pub fn access_points` / `pub fn time_zone`), under the doc at src/state.rs:236-239 "which feature gates which member, and the rule that a gated member is reported only when the request asked for its feature, are decided once for the whole service rather than per handler." The handler constructs it at src/ops/get_place.rs:284: `let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());`
+
+The members are declared and never set: src/ops/types/get_place_types.rs:48-49 — "pub main_address: Option<RelatedPlace>, pub secondary_addresses: Option<Vec<RelatedPlace>>," — while the handler's output literal (src/ops/get_place.rs:309-333) names place_id, place_type, title, pricing_bucket, address, postal_code_details, position, map_view, categories, food_types, business_chains, opening_hours, contacts, access_points, time_zone, political_view and then "..GetPlaceOutput::default()" (get_place.rs:332). A crate-wide grep for `secondary_addresses`/`main_address` matches only the three type definitions (reverse_geocode_types.rs:60-61, get_place_types.rs:48-49, geocode_types.rs:78-80) — nothing ever assigns them.
+
+The sibling convention it breaks. src/ops/search_text.rs:24-28: "//! * `AdditionalFeatures` values `Phonemes` and `CrossReferences` ask for data no //!   record holds (no transcription, no other data source's id), so those members //!   stay absent whether or not they are asked for; `Contact`, `Access` and //!   `TimeZone` report what the records hold //!   ([`crate::state::RequestedFeatures`])." src/ops/suggest.rs:26-29: "//! * `AdditionalFeatures` values `Phonemes` and `CrossReferences` ask for data no //!   record holds ... `Core` is the core fields every //!   suggestion carries, and `TimeZone` and `Access` report what the records hold." Against src/ops/get_place.rs:3-15, whose entire such section is "//! `AddressNamesMode` picks which of the names the catalog holds for an address //!   component the reported `Address` carries ... //! The reported `PostalCodeDetails` are the details of the postal code this place's //! own address holds" — `AdditionalFeatures` is not mentioned.
+
+Test coverage: tests/all/additional_feature_gating.rs:36-40 declares `const GATED: [(&str, &str); 3] = [("Contacts", FEATURE_CONTACT), ("AccessPoints", FEATURE_ACCESS), ("TimeZone", FEATURE_TIME_ZONE)];` and its ASKED table (lines 97-104) crosses only those three values; tests/all/unrecorded_search_dimensions.rs:59-65 declares only `const PHONEMES: &str = "Phonemes";` / `const CROSS_REFERENCES: &str = "CrossReferences";` / `const UNRECORDED_MEMBERS: [&str; 2] = ["Phonemes", "CrossReferences"];`. A grep of tests/ for `SecondaryAddresses` finds only a comment (additional_feature_gating.rs:26) — no request ever sends it.
+
+## Steps to Reproduce
+
+1. GET /v2/place/{PlaceId}?additional-features=TimeZone&additional-features=Access for a seeded place and keep the response.
+2. GET /v2/place/{PlaceId}?additional-features=TimeZone&additional-features=Access&additional-features=SecondaryAddresses for the same place.
+3. The two responses are byte-identical: neither carries SecondaryAddresses or MainAddress, because src/ops/get_place.rs:309-333 never assigns them and crate::state::RequestedFeatures (src/state.rs:227-290) gates only Access, Contact and TimeZone.
+4. Read src/ops/get_place.rs:3-15: the module doc accounts for AddressNamesMode and PostalCodeDetails only and never mentions AdditionalFeatures, even though the handler's own doc at get_place.rs:148-152 quotes the SecondaryAddresses response member.
+5. Compare with src/ops/search_text.rs:24-28 and src/ops/suggest.rs:26-29, where every AdditionalFeatures value the catalog cannot answer is named with its reason, and grep tests/ for a request sending SecondaryAddresses: there is none.

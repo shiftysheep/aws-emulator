@@ -224,6 +224,11 @@ struct RegionCase {
     label: &'static str,
     /// The routing-policy element(s), with `{region}` where the Region goes.
     routing: &'static str,
+    /// The whole refusal message an unknown Region in THIS member is reported
+    /// with, with `{region}` where the Region goes: the message is the only place
+    /// the service says which element of the change batch was rejected, so each
+    /// member names its own.
+    refusal: &'static str,
 }
 
 /// The two members a record set directs traffic to a Region by.
@@ -231,10 +236,12 @@ const REGION_MEMBERS: &[RegionCase] = &[
     RegionCase {
         label: "a latency record set",
         routing: "<Region>{region}</Region>",
+        refusal: "[Cannot find region '{region}'. No changes made.]",
     },
     RegionCase {
         label: "a geoproximity record set",
         routing: "<GeoProximityLocation><AWSRegion>{region}</AWSRegion></GeoProximityLocation>",
+        refusal: "[Cannot find GeoProximityLocation with AWSRegion = {region}. No changes made.]",
     },
 ];
 
@@ -253,7 +260,8 @@ async fn a_region_a_record_set_directs_traffic_to_must_be_one_the_service_has() 
     // The rule: a Region a record set directs traffic to is one of the Regions
     // this service routes to, whichever member names it, and a value outside
     // that set is refused with `InvalidChangeBatch` naming the Region that was
-    // looked up, leaving the zone alone.
+    // looked up and the element of the change it was read from, leaving the zone
+    // alone.
     let router = router();
     let zone_id = create_zone_ok(&router, ZONE, "geo-region-membership").await;
 
@@ -304,7 +312,7 @@ async fn a_region_a_record_set_directs_traffic_to_must_be_one_the_service_has() 
                 reply.body
             );
             let got = message(&reply);
-            let expected = format!("[Cannot find region '{region}'. No changes made.]");
+            let expected = case.refusal.replace("{region}", region);
             assert_eq!(
                 got, expected,
                 "case {} {region}: expected the refusal {expected:?}, got {got:?}",

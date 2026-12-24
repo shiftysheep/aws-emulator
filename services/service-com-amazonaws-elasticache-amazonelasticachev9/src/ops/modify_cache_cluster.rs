@@ -579,7 +579,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `SnapshotRetentionLimit` / `SnapshotWindow` are "only valid if the
         // Engine parameter is redis", the same rule `CreateCacheCluster`
         // enforces, read against the engine the cluster will be running AFTER
-        // this call.
+        // this call — and worded by the same composer, so the two calls state
+        // one sentence for one rule
+        // ([`crate::state::snapshotting_parameter_unsupported_message`]).
         if engine == "memcached" {
             for (member, present) in [
                 (
@@ -592,10 +594,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(
                         ModifyCacheClusterErrorModeled::InvalidParameterCombinationException(
                             InvalidParameterCombinationException {
-                                message: Some(format!(
-                                    "{member} is only valid for a cluster running valkey or \
-                                     redis, not for memcached."
-                                )),
+                                message: Some(
+                                    crate::state::snapshotting_parameter_unsupported_message(member),
+                                ),
                             },
                         )
                         .into(),

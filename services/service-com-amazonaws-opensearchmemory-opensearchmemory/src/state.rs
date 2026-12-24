@@ -28,8 +28,14 @@ use crate::ops::types::{
     Tag, UnifiedConversationalSource, ValidationException, ValidationExceptionField,
 };
 
+/// What a space's memory strategies extract from the conversation events it ingests.
+pub mod extraction;
+
 /// The memories a space holds, and what `CreateMemory` and `GetMemory` do with them.
 pub mod memories;
+
+/// The constraints a metadata map's KEYS carry, which no walk ahead of a handler applies.
+pub mod metadata_constraints;
 
 /// The query language a search of this service runs, and the chunks it ranks.
 pub mod search;
@@ -37,6 +43,9 @@ pub mod search;
 /// A space's configuration, and how `UpdateSpace` resolves a change to it.
 pub mod space_update;
 
+pub use metadata_constraints::{
+    metadata_key_refusal, METADATA_FILTERS_MEMBER, METADATA_MEMBER,
+};
 pub use space_update::{SpaceConfiguration, SpaceConfigurationChange};
 
 /// This service's ARN namespace (`OPERATIONS.md`, "Wire protocol": `osm`).
@@ -293,6 +302,10 @@ pub struct Space {
     pub events: BTreeMap<String, StoredEvent>,
     /// Memories by `memoryId`.
     pub memories: BTreeMap<String, memories::StoredMemory>,
+    /// What each strategy has accumulated towards its next extraction pass, by the
+    /// strategy, actor and session whose conversation it holds
+    /// ([`extraction::BatchKey`]).
+    pub extraction_batches: BTreeMap<extraction::BatchKey, extraction::ExtractionBatch>,
     /// Every distinct metadata key this space has ever used, which is what
     /// [`MAX_METADATA_KEYS_PER_SPACE`] bounds.
     pub metadata_keys: BTreeSet<String>,

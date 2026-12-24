@@ -633,7 +633,11 @@ fn appconfig_configuration() -> ExtensionConfiguration {
     }
 }
 
-/// The configuration schema every released `aws:secretsmanager` version declares.
+/// The configuration schema every released `aws:secretsmanager` version declares: the secret
+/// it resolves, the cache it keeps, the `security` group holding the token a client presents
+/// to the interface it serves, and the capability a deployer approves to let it read secret
+/// values — declared at the path `secretsmanager`, the path the release publishes and the one
+/// an `approve` entry names.
 fn secretsmanager_configuration() -> ExtensionConfiguration {
     ExtensionConfiguration {
         settings: Some(vec![
@@ -677,9 +681,40 @@ fn secretsmanager_configuration() -> ExtensionConfiguration {
                     default: Some(true),
                 }),
             },
+            Setting {
+                id: "security".to_string(),
+                display_name: "Security".to_string(),
+                description: "Settings that control which callers the extension serves a \
+                              resolved secret to."
+                    .to_string(),
+                required: Some(false),
+                active_when: None,
+                definition: SettingDefinition::Group(GroupSetting {
+                    settings: vec![Setting {
+                        id: "ssrfToken".to_string(),
+                        display_name: "SSRF token".to_string(),
+                        description: "The token a caller presents with a read, so a request \
+                                      the host did not make is not served a secret value."
+                            .to_string(),
+                        required: Some(false),
+                        active_when: None,
+                        // No default: the token is the deployer's own secret, so a release
+                        // that shipped one would serve every profile the same token.
+                        definition: SettingDefinition::String(StringSetting {
+                            default: None,
+                            format: None,
+                            pattern: None,
+                            r#enum: None,
+                            min_length: Some(1),
+                            max_length: Some(256),
+                        }),
+                    }],
+                    capabilities: None,
+                }),
+            },
         ]),
         capabilities: Some(vec![Capability {
-            id: "awsAccess".to_string(),
+            id: "secretsmanager".to_string(),
             purpose: "Reads the secret values this extension serves.".to_string(),
             required: Some(true),
             definition: CapabilityDefinition::Aws(AwsServiceCapability {

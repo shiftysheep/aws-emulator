@@ -41,11 +41,12 @@ use super::domain_lifecycle::{
 /// span both engine lines and several majors and minors of each, including releases the
 /// report that asked for this suite did not cite — the oldest and the newest OpenSearch
 /// release the service publishes, and two Elasticsearch ones.
-const REPORTED_BUILDS: [(&str, &str); 6] = [
+const REPORTED_BUILDS: [(&str, &str); 7] = [
     ("OpenSearch_2.19", "OpenSearch_2_19_R20260929"),
     ("OpenSearch_2.17", "OpenSearch_2_17_R20260728"),
     ("OpenSearch_1.3", "OpenSearch_1_3_R20250325"),
     ("OpenSearch_3.7", "OpenSearch_3_7_R20270525"),
+    ("OpenSearch_3.9", "OpenSearch_3_9_R20270727"),
     ("Elasticsearch_7.10", "R20240723"),
     ("Elasticsearch_6.8", "R20230725"),
 ];

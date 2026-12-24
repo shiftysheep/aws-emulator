@@ -91,7 +91,7 @@ pub mod pagination_token_bound;
 /// and how a refusal states the submitted list back.
 pub mod submitted_change_list;
 
-/// The rule both of this service's composite-ADDRESS seams implement: the address is
+/// The rule every one of this service's composite-ADDRESS seams implements: the address is
 /// resolved before the request's own shape is enforced on its parts.
 pub mod resource_address;
 
@@ -112,6 +112,10 @@ pub mod validation_field;
 /// The answer a key-signing key's ADDRESS gives, for a name the constraint walk would
 /// refuse before the lookup ever ran.
 pub mod key_signing_key_address;
+
+/// The answer a change batch's ADDRESS gives, for a change id the constraint walk would
+/// refuse before the zone it is read from was ever resolved.
+pub mod change_batch_address;
 
 /// The value half a constraint clause quotes: the whole value the request carried, where
 /// the framework's walk elided it.

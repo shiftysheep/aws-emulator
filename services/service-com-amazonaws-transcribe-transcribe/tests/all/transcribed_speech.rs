@@ -43,7 +43,11 @@ use crate::media_object_resolution::{call, emulator, given_bucket, given_object,
 /// The rate the media of every row is sampled at: one of the rates
 /// `MediaSampleRateHertz` models (`@range(min: 8000, max: 48000)`), and the one a clinical
 /// dictation is usually recorded at.
-const SAMPLE_RATE: u32 = 16_000;
+///
+/// `pub(crate)`: the suite over what a custom vocabulary makes a job RECOGNISE
+/// (`crate::custom_vocabulary_recognition`) writes its media through this suite's own
+/// writer ([`media_bytes`]) rather than a second one.
+pub(crate) const SAMPLE_RATE: u32 = 16_000;
 
 /// How many samples one utterance of a row's media lasts: 1.5 s at [`SAMPLE_RATE`], which
 /// is room for a frame of words several times over.
@@ -155,7 +159,9 @@ fn utterance_pcm(case: &str, words: &[&str]) -> Vec<u8> {
 
 /// The media object a row is pointed at: its utterances spliced one after another into a
 /// single-channel 16-bit RIFF/WAVE file, which is what a caller uploads.
-fn media_bytes(case: &str, utterances: &[&[&str]]) -> Vec<u8> {
+///
+/// `pub(crate)` for the reason [`SAMPLE_RATE`] gives.
+pub(crate) fn media_bytes(case: &str, utterances: &[&[&str]]) -> Vec<u8> {
     let spliced: Vec<u8> = utterances
         .iter()
         .flat_map(|words| utterance_pcm(case, words))

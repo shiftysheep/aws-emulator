@@ -112,6 +112,7 @@
 //! detected up front, a pre-dispatch authentication refusal).
 
 pub mod authorization;
+mod clause_order;
 pub mod data_automation_tagging;
 pub mod validation;
 

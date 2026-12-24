@@ -33,12 +33,10 @@ pub fn workflow_update_names_a_change(input: &UpdateWorkflowInput) -> bool {
 /// The message the catalog's metadata form type surface refuses an identifier it holds no
 /// form type under with: the value of that refusal's `EntityNotFoundException$Message`.
 ///
-/// This surface's refusal text is itself a JSON document carrying the sentence under a
-/// `Message` key, so that text — braces and all — is what the modelled member carries, and
-/// a client reading `Message` reads the document rather than a bare sentence. It is NOT an
-/// envelope this emulator adds around the member: the member's own value is this text, as
-/// the surface words it. `serde_json` renders it, so an identifier carrying a quote or a
-/// backslash still yields a well-formed document.
+/// The member's value is the SENTENCE itself: the modelled `Message` targets a string, and
+/// the flat `{"Message": …}` object a client reads is the error BODY the protocol serializer
+/// writes around it — so nothing here renders that object a second time and stores it in the
+/// member.
 ///
 /// `identifier` is the text's one variable part and is taken from the request.
 ///
@@ -46,29 +44,15 @@ pub fn workflow_update_names_a_change(input: &UpdateWorkflowInput) -> bool {
 /// ([`ComAmazonawsGlueAwsglueState::form_type_by_reference`]), so two of them cannot
 /// disagree about how the one miss is worded.
 pub fn form_type_not_found_message(identifier: &str) -> String {
-    catalog_refusal_document(&format!("Metadata form type {identifier} not found."))
-}
-
-/// `sentence` as the business-catalog surface puts a refusal on the wire: a JSON document
-/// carrying it under a `Message` key.
-///
-/// One copy, shared by every message builder of that surface below, so the DOCUMENT shape
-/// cannot drift between them while each keeps the sentence its own refusal words. Rendered
-/// by `serde_json`, so a sentence carrying a quote or a backslash still yields a
-/// well-formed document.
-pub(super) fn catalog_refusal_document(sentence: &str) -> String {
-    serde_json::json!({ "Message": sentence }).to_string()
+    format!("Metadata form type {identifier} not found.")
 }
 
 /// The message the catalog's business glossary surface refuses an identifier it holds no
 /// glossary under with: the value of that refusal's `EntityNotFoundException$Message`.
 ///
 /// Worded the way this surface words a miss, exactly as the form type one above does
-/// ([`form_type_not_found_message`]): the refusal text is itself a JSON document carrying
-/// the sentence under a `Message` key, so that text — braces and all — is what the modelled
-/// member carries, and the resource is named as the service names it, a business glossary.
-/// `serde_json` renders it, so an identifier carrying a quote or a backslash still yields a
-/// well-formed document.
+/// ([`form_type_not_found_message`]): the sentence is the whole value of the modelled
+/// `Message`, and the resource is named as the service names it, a business glossary.
 ///
 /// `identifier` is the text's one variable part and is taken from the request.
 ///
@@ -77,40 +61,34 @@ pub(super) fn catalog_refusal_document(sentence: &str) -> String {
 /// create that puts a term inside one — so two of them cannot disagree about how the one
 /// miss is worded.
 pub fn glossary_not_found_message(identifier: &str) -> String {
-    catalog_refusal_document(&format!("Business glossary {identifier} not found."))
+    format!("Business glossary {identifier} not found.")
 }
 
 /// The message every refusal of a glossary NAME this account already holds a glossary
 /// under carries: the value of that refusal's `AlreadyExistsException$Message`.
 ///
 /// Worded the way this surface words every refusal ([`glossary_not_found_message`],
-/// [`form_type_not_found_message`]): the refusal text is itself a JSON document carrying
-/// the sentence under a `Message` key, so that text — braces and all — is what the
-/// modelled member carries. The sentence names the glossary the write asked for, in
-/// single quotes, which is its one variable part; `serde_json` renders it, so a name
-/// carrying a quote or a backslash still yields a well-formed document.
+/// [`form_type_not_found_message`]): the sentence is the whole value of the modelled
+/// `Message`. It names the glossary the write asked for, in single quotes, which is its one
+/// variable part.
 ///
 /// One copy, shared by the create that would mint a second glossary under a stored name
 /// and the update that would rename one onto it, so the two cannot disagree about how the
 /// one collision is worded.
 pub fn glossary_already_exists_message(name: &str) -> String {
-    catalog_refusal_document(&format!("A glossary with name '{name}' already exists."))
+    format!("A glossary with name '{name}' already exists.")
 }
 
 /// The message every refusal of a glossary TERM name the addressed glossary already holds
 /// a term under carries: the value of that refusal's `AlreadyExistsException$Message`.
 ///
 /// Worded the way this surface words a name collision one level up
-/// ([`glossary_already_exists_message`]): the refusal text is itself a JSON document
-/// carrying the sentence under a `Message` key, and the sentence names the resource kind the
-/// collision is about — a glossary term — the name the write asked for, and the GLOSSARY it
-/// asked for it in, because a term's name identifies it within one glossary and is free in
-/// every other. Both variable parts come from the request; `serde_json` renders the
-/// document, so a name carrying a quote or a backslash still yields a well-formed one.
+/// ([`glossary_already_exists_message`]): the sentence names the resource kind the collision
+/// is about — a glossary term — the name the write asked for, and the GLOSSARY it asked for
+/// it in, because a term's name identifies it within one glossary and is free in every
+/// other. Both variable parts come from the request.
 pub fn glossary_term_already_exists_message(glossary: &str, name: &str) -> String {
-    catalog_refusal_document(&format!(
-        "A glossary term with name '{name}' already exists in glossary '{glossary}'."
-    ))
+    format!("A glossary term with name '{name}' already exists in glossary '{glossary}'.")
 }
 
 /// A stored form type: the schema for structured metadata `PutFormType` registers in the
@@ -224,18 +202,15 @@ fn form_type_name_violations(name: &str) -> Vec<::smithy_server_runtime::Violati
 /// with — the value of that refusal's `InvalidInputException$Message` — or `None` when the
 /// name is one it admits.
 ///
-/// RECORDED shape, and it is the two renderings of this surface put together: the text is
-/// itself a JSON document carrying the refusal under a `Message` key
-/// ([`catalog_refusal_document`]), and the refusal inside it is AWS's own constraint report
-/// over the requirements the name broke ([`stated_business_metadata_constraint`]) — the
-/// member path, the requirement, the value WITHHELD and a `@pattern` quoted exactly as the
-/// model declares it, anchors included.
+/// RECORDED shape: AWS's own constraint report over the requirements the name broke
+/// ([`stated_business_metadata_constraint`]) — the member path, the requirement, the value
+/// WITHHELD and a `@pattern` quoted exactly as the model declares it, anchors included.
 pub fn malformed_form_type_name_message(name: &str) -> Option<String> {
     stated_business_metadata_constraint(form_type_name_violations(name))
 }
 
 /// One constraint report as the business-metadata surface states it: the shared renderer's
-/// envelope and clauses, in THIS surface's dialect, wrapped in its JSON document.
+/// envelope and clauses, in THIS surface's dialect.
 ///
 /// The envelope, the clause and every requirement are the shared renderer's
 /// (`service_common::validation_message`), so a report this surface states reads like the
@@ -257,7 +232,7 @@ fn stated_business_metadata_constraint(
         |pattern| pattern.to_string(),
         |_| true,
     )?;
-    Some(catalog_refusal_document(&stated.message))
+    Some(stated.message)
 }
 
 /// The prefix a catalog-qualified identifier opens with: the catalog the entity lives in
@@ -375,11 +350,8 @@ impl AssetTypeEntry {
 /// type under with: the value of that refusal's `EntityNotFoundException$Message`.
 ///
 /// Worded the way this surface words a miss, exactly as the form type, asset and business
-/// glossary ones do ([`form_type_not_found_message`]): the refusal text is itself a JSON
-/// document carrying the sentence under a `Message` key, so that text — braces and all —
-/// is what the modelled member carries, and a client reading `Message` reads the document
-/// rather than a bare sentence. `serde_json` renders it, so an identifier carrying a quote
-/// or a backslash still yields a well-formed document.
+/// glossary ones do ([`form_type_not_found_message`]): the sentence is the whole value of
+/// the modelled `Message`.
 ///
 /// `identifier` is the text's one variable part and is taken from the request.
 ///
@@ -387,7 +359,7 @@ impl AssetTypeEntry {
 /// ([`ComAmazonawsGlueAwsglueState::asset_type_by_reference`]), so two of them cannot
 /// disagree about how the one miss is worded.
 pub fn asset_type_not_found_message(identifier: &str) -> String {
-    catalog_refusal_document(&format!("Asset type {identifier} not found."))
+    format!("Asset type {identifier} not found.")
 }
 
 /// The message the catalog refuses a `DeleteFormType` of a form type an ASSET TYPE still
@@ -397,27 +369,24 @@ pub fn asset_type_not_found_message(identifier: &str) -> String {
 /// operation's own documentation), so the refusal states exactly that about the form type
 /// the delete addressed and names the asset type whose form list holds the reference.
 /// Worded the way this surface words every refusal ([`form_type_not_found_message`]): the
-/// text is itself a JSON document carrying the sentence under a `Message` key, so that text
-/// — braces and all — is what the modelled member carries. No recording states the
-/// sentence, so its two variable parts are taken from the request and from this store: the
-/// identifier the delete addressed, and the name of the referencing asset type.
+/// sentence is the whole value of the modelled `Message`. No recording states the sentence,
+/// so its two variable parts are taken from the request and from this store: the identifier
+/// the delete addressed, and the name of the referencing asset type.
 pub fn form_type_referenced_by_asset_type_message(identifier: &str, asset_type: &str) -> String {
-    catalog_refusal_document(&format!(
+    format!(
         "Metadata form type {identifier} cannot be deleted because it is referenced by asset \
          type {asset_type}."
-    ))
+    )
 }
 
 /// The message the catalog's asset surface refuses an identifier it holds no asset under
 /// with: the value of that refusal's `EntityNotFoundException$Message`.
 ///
 /// Worded the way this surface words a miss, exactly as the form type and business
-/// glossary ones above do ([`form_type_not_found_message`]): the refusal text is itself a
-/// JSON document carrying the sentence under a `Message` key, so that text — braces and
-/// all — is what the modelled member carries. This surface words the sentence the other
-/// way round from those two, naming the resource kind and then the identifier that
-/// resolved to nothing. `serde_json` renders it, so an identifier carrying a quote or a
-/// backslash still yields a well-formed document.
+/// glossary ones above do ([`form_type_not_found_message`]): the sentence is the whole
+/// value of the modelled `Message`. This surface words the sentence the other way round
+/// from those two, naming the resource kind and then the identifier that resolved to
+/// nothing.
 ///
 /// `identifier` is the text's one variable part and is taken from the request.
 ///
@@ -426,7 +395,7 @@ pub fn form_type_referenced_by_asset_type_message(identifier: &str, asset_type: 
 /// term association that addresses one — so two of them cannot disagree about how the one
 /// miss is worded.
 pub fn asset_not_found_message(identifier: &str) -> String {
-    catalog_refusal_document(&format!("Asset not found: {identifier}"))
+    format!("Asset not found: {identifier}")
 }
 
 /// The message the catalog's business glossary surface refuses an identifier it holds no
@@ -434,8 +403,8 @@ pub fn asset_not_found_message(identifier: &str) -> String {
 /// `EntityNotFoundException$Message`.
 ///
 /// Worded the way the glossary itself words a miss ([`glossary_not_found_message`]) — the
-/// refusal text is a JSON document carrying the sentence under a `Message` key — with the
-/// resource named as the service names it, a business glossary term.
+/// sentence is the whole value of the modelled `Message` — with the resource named as the
+/// service names it, a business glossary term.
 ///
 /// `identifier` is the text's one variable part and is taken from the request.
 ///
@@ -443,7 +412,7 @@ pub fn asset_not_found_message(identifier: &str) -> String {
 /// ([`ComAmazonawsGlueAwsglueState::glossary_term`]), so two of them cannot disagree about
 /// how the one miss is worded.
 pub fn glossary_term_not_found_message(identifier: &str) -> String {
-    catalog_refusal_document(&format!("Business glossary term {identifier} not found."))
+    format!("Business glossary term {identifier} not found.")
 }
 
 /// The message the catalog refuses a request that asks to associate a glossary term this
@@ -451,14 +420,13 @@ pub fn glossary_term_not_found_message(identifier: &str) -> String {
 ///
 /// The refusal is the ASSET surface's reading of a reference it cannot resolve, so it is
 /// worded the way that surface words a miss ([`asset_not_found_message`]) rather than the
-/// way the term's own reader words one: the text is a JSON document carrying the sentence
-/// under a `Message` key, and the sentence names the kind of thing that was looked for and
-/// then the identifier that resolved to nothing.
+/// way the term's own reader words one: the sentence names the kind of thing that was
+/// looked for and then the identifier that resolved to nothing.
 ///
 /// `identifier` is the text's one variable part and is the entry of the request's
 /// identifier list that resolved to nothing, taken verbatim.
 pub fn unassociable_glossary_term_message(identifier: &str) -> String {
-    catalog_refusal_document(&format!("Glossary term not found: {identifier}"))
+    format!("Glossary term not found: {identifier}")
 }
 
 /// The message this surface refuses a request that names an `IterableFormName` without the
@@ -507,8 +475,7 @@ pub fn first_repeated_item_identifier(identifiers: &[String]) -> Option<&str> {
 /// with: the value of that refusal's `InvalidInputException$Message`.
 ///
 /// NOT recorded: no recording states the sentence, so it is worded like the other request-shape
-/// refusals of this surface ([`item_identifier_required_message`]) — a sentence rather than the
-/// JSON document a catalog MISS carries ([`catalog_refusal_document`]), because what it reports
+/// refusals of this surface ([`item_identifier_required_message`]), because what it reports
 /// is the request's own shape and not an entity that could not be found. Its one variable part
 /// is the repeated identifier ([`first_repeated_item_identifier`]), taken from the request.
 pub fn duplicate_item_identifier_message(identifier: &str) -> String {
@@ -532,10 +499,7 @@ pub const ITEM_NOT_FOUND_ERROR_CODE: &str = "EntityNotFoundException";
 /// then the identifier that resolved to nothing ([`asset_not_found_message`],
 /// [`glossary_term_not_found_message`]) — with the item identifier, taken from the request, as
 /// its one variable part. It is reported per ITEM rather than as a refusal of the call, because
-/// a batch read answers with what it could not retrieve instead of failing; a bare sentence
-/// rather than the JSON document this surface carries the message of a REFUSAL in
-/// ([`catalog_refusal_document`]), because that document is how an error ENVELOPE of this
-/// surface travels, while this is a member of a 200 answer.
+/// a batch read answers with what it could not retrieve instead of failing.
 pub fn item_not_found_message(item_identifier: &str) -> String {
     format!("Item not found: {item_identifier}")
 }
@@ -666,17 +630,6 @@ pub fn unknown_form_type_message(form_type_identifier: &str) -> String {
          registered",
         ::engine::emulator_account_id()
     )
-}
-
-/// The message the catalog refuses a `DeleteAttachment` of an attachment name the asset does not
-/// hold with: the value of that refusal's `EntityNotFoundException$Message`.
-///
-/// This surface carries its refusal text as a JSON DOCUMENT ([`catalog_refusal_document`]), and
-/// for this miss the document carries no sentence at all — so what a client reads under
-/// `Message` is the empty document and nothing about the request is restated in it. It has no
-/// variable part.
-pub fn attachment_not_found_message() -> String {
-    ::serde_json::json!({}).to_string()
 }
 
 /// The message this surface refuses a request that targets an item inside an iterable form
@@ -943,6 +896,12 @@ impl AssetEntry {
     ///
     /// [`Self::client_token`] keeps the PUT's token, which is what a retry of that put is
     /// recognised by and not something an update of the asset restates.
+    ///
+    /// An empty `Description` is STORED here rather than clearing the member, which is where
+    /// this update parts from the glossary's ([`cleared_description`]): both the member this
+    /// request takes a description in and the member every answer reports it in are
+    /// `AssetDescription` (`length 0..2048`), so the empty string is a description this
+    /// surface holds and reports.
     pub fn apply_update(&mut self, input: &UpdateAssetInput, now: SystemTime) {
         let mut changed = false;
         if let Some(name) = input.name.clone() {
@@ -1319,6 +1278,31 @@ fn mint_base36_id(minted: &AtomicU64, length: usize) -> String {
     id
 }
 
+/// What an update stores for a description it named as `requested`: the text itself, or
+/// NOTHING where the request named the empty string.
+///
+/// The business-glossary surface takes a description on an update under a member that admits
+/// the empty string and reports it under one that does not — `UpdateGlossaryDescription`
+/// (`length 0..2048`) against `MetadataDescription` (`length 1..2048`),
+/// `UpdateGlossaryTermShortDescription` (`length 0..1024`) against
+/// `GlossaryTermShortDescription` (`length 1..1024`), and
+/// `UpdateGlossaryTermLongDescription` (`length 0..4096`) against
+/// `GlossaryTermLongDescription` (`length 1..4096`)
+/// (`smithy_query(query="shape", shape="UpdateGlossaryDescription,MetadataDescription")` and
+/// its two siblings) — so the empty value is not a description the record can hold or an
+/// answer can report: it is the request to hold NONE. An update carrying it therefore CLEARS
+/// the member, and every later read omits it rather than reporting it empty.
+///
+/// ONE copy, shared by the glossary's update and the glossary term's
+/// ([`GlossaryEntry::apply_update`], [`GlossaryTermEntry::apply_update`]), so the three
+/// members cannot disagree about what an empty description asks for. It is NOT the rule for a
+/// description member whose answer admits the empty string — an asset's
+/// (`AssetDescription`, `length 0..2048` on both the write and the read) keeps a stored empty
+/// value, because there the empty string is a description the surface reports.
+fn cleared_description(requested: &str) -> Option<String> {
+    (!requested.is_empty()).then(|| requested.to_string())
+}
+
 /// A stored business glossary: the container for glossary terms `CreateGlossary`
 /// registers.
 ///
@@ -1392,6 +1376,13 @@ impl GlossaryEntry {
     /// NAMES replace what is stored and the ones it omits are left where the last write
     /// that named them put them: an update naming one member changes that one alone.
     ///
+    /// A description the request names as the EMPTY STRING clears it
+    /// ([`cleared_description`]): `UpdateGlossaryRequest$Description` admits that value
+    /// (`UpdateGlossaryDescription`, `length 0..2048`) while the member every answer reports
+    /// it in does not (`MetadataDescription`, `length 1..2048`), so the empty value is not a
+    /// description to store but the request to hold none — after which every read omits the
+    /// member instead of reporting it empty.
+    ///
     /// [`Self::updated_at`] moves to `now` when the request named a member and stays where
     /// it is for one that named none: it reports when this glossary last CHANGED.
     ///
@@ -1404,8 +1395,8 @@ impl GlossaryEntry {
             self.name = name;
             changed = true;
         }
-        if let Some(description) = input.description.clone() {
-            self.description = Some(description);
+        if let Some(description) = input.description.as_deref() {
+            self.description = cleared_description(description);
             changed = true;
         }
         if changed {
@@ -1524,6 +1515,14 @@ impl GlossaryTermEntry {
     /// write that named them put them — the one way this surface applies an update, exactly
     /// as a glossary's own does ([`GlossaryEntry::apply_update`]).
     ///
+    /// A description the request names as the EMPTY STRING clears it, exactly as a
+    /// glossary's own does ([`cleared_description`], [`GlossaryEntry::apply_update`]): both
+    /// `UpdateGlossaryTermRequest$ShortDescription` and `$LongDescription` admit that value
+    /// (`UpdateGlossaryTermShortDescription` `length 0..1024`,
+    /// `UpdateGlossaryTermLongDescription` `length 0..4096`) while the members every answer
+    /// reports them in do not (`GlossaryTermShortDescription` `length 1..1024`,
+    /// `GlossaryTermLongDescription` `length 1..4096`).
+    ///
     /// [`Self::updated_at`] moves to `now` when the request named a member and stays where it
     /// is for one that named none: it reports when this term last CHANGED.
     ///
@@ -1537,12 +1536,12 @@ impl GlossaryTermEntry {
             self.name = name;
             changed = true;
         }
-        if let Some(short_description) = input.short_description.clone() {
-            self.short_description = Some(short_description);
+        if let Some(short_description) = input.short_description.as_deref() {
+            self.short_description = cleared_description(short_description);
             changed = true;
         }
-        if let Some(long_description) = input.long_description.clone() {
-            self.long_description = Some(long_description);
+        if let Some(long_description) = input.long_description.as_deref() {
+            self.long_description = cleared_description(long_description);
             changed = true;
         }
         if changed {

@@ -12,11 +12,12 @@
 //! over:
 //!
 //! * a `DurableExecutionArn` is ONE composite identifier of this endpoint, so an ARN naming a
-//!   partition or a Region this endpoint does not serve is refused
+//!   PARTITION this endpoint does not serve is refused
 //!   `400 InvalidParameterValueException` / `Invalid Durable Execution ARN` before
-//!   any lookup, while one that does not READ as the identifier at all — its function NAME or
-//!   execution ID wider than the model declares the thing that part names to be, or its version
-//!   no version this endpoint could have minted — is refused with that same status and code and
+//!   any lookup, while one that does not READ as a handle of this endpoint — its function NAME
+//!   or execution ID wider than the model declares the thing that part names to be, its version
+//!   no version this endpoint could have minted, or its Region other than the one serving the
+//!   request — is refused with that same status and code and
 //!   the sentence that QUOTES the value back; a well-formed one whose
 //!   FUNCTION this account does not hold at the version it names reports the missing function
 //!   with the whole sentence this API date gives it ([`FUNCTION_NOT_FOUND`]); and only a
@@ -101,8 +102,8 @@ const INVALID_CHECKPOINT_TOKEN: &str = "Invalid checkpoint token";
 /// account does not hold: it names the resource that is missing and nothing of the request.
 const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
 
-/// The whole sentence a handle that READS as a durable-execution ARN but names a partition or
-/// a Region this endpoint does not serve is refused with: fixed text, which carries neither the
+/// The whole sentence a handle that READS as a durable-execution ARN but names a PARTITION
+/// this endpoint does not serve is refused with: fixed text, which carries neither the
 /// value nor the form a usable one has.
 const INVALID_DURABLE_EXECUTION_ARN: &str = "Invalid Durable Execution ARN";
 
@@ -190,9 +191,9 @@ async fn create_active(router: &MultiServiceRouter, engine: &Arc<engine::InMemor
 /// refusal the row owes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unresolvable {
-    /// The value does not READ as the identifier at all, so the refusal quotes it back.
+    /// The value does not READ as a handle of this endpoint, so the refusal quotes it back.
     Unreadable,
-    /// The value reads as the identifier and addresses another endpoint's partition or Region.
+    /// The value reads as the identifier and addresses another partition.
     Foreign,
     /// The FUNCTION the identifier names, at the version it names.
     Function,
@@ -335,21 +336,23 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         // The Region field: a durable execution is a resource of the Region its ARN names,
         // so every spelling other than the one this endpoint serves addresses nothing here —
         // another real Region, a token that is no Region at all, and this Region's own name
-        // in another case.
+        // in another case. The Region is read off the handle's own text, so each draws the
+        // refusal that quotes the handle back (recorded: corpus `simparity-wire-aws-v1`,
+        // fixture `lambda-get-durable-execution-well-formed-arn-refusals`, step `task#3`).
         IdentifierRow {
             case: "an ARN of another Region",
             arn: handle.replace(REGION, "us-west-2"),
-            unresolvable: Unresolvable::Foreign,
+            unresolvable: Unresolvable::Unreadable,
         },
         IdentifierRow {
             case: "an ARN whose Region token names no Region",
             arn: handle.replace(REGION, "xx-fake-9"),
-            unresolvable: Unresolvable::Foreign,
+            unresolvable: Unresolvable::Unreadable,
         },
         IdentifierRow {
             case: "an ARN whose Region is spelled in another case",
             arn: handle.replace(REGION, "US-EAST-1"),
-            unresolvable: Unresolvable::Foreign,
+            unresolvable: Unresolvable::Unreadable,
         },
         IdentifierRow {
             case: "a function this emulator does not hold",

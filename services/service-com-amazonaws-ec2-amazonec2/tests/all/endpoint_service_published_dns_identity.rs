@@ -14,9 +14,9 @@
 //! through reports the address that consumer RESOLVES AND DIALS, which is the host this emulator
 //! is reached at (`endpoint_service_base_endpoint_dns_names.rs` owns that rule and says why).
 //!
-//! The address an ENDPOINT is dialled at is the same reading: `DnsEntry$DnsName` of an endpoint a
-//! consumer created carries the host this emulator is reached at — the suite that rule belongs to
-//! is `vpc_endpoint_announced_dns_entries.rs`.
+//! The names an ENDPOINT answers on are a different reading: `DnsEntry$DnsName` of an endpoint a
+//! consumer created names THAT ENDPOINT under the service's endpoint domain — the suite that rule
+//! belongs to is `vpc_endpoint_announced_dns_entries.rs`.
 //!
 //! Every row is a distinct input along what the rule generalises over: which Region hosts the
 //! service, and which kind of load balancer is behind it — which decides the endpoint type it is
@@ -267,15 +267,26 @@ async fn an_endpoints_entries_are_not_the_services_published_base_name() {
     )
     .await;
 
+    let endpoint_id = member(case, &endpoint, "vpcEndpointId");
     let dns_names = super::ec2_query::elements(&endpoint, "dnsName");
     assert!(
         !dns_names.is_empty(),
         "case {case:?}: an interface endpoint answers on entries of its own, got {endpoint}"
     );
+    // The entries are names of the ENDPOINT — its id, a per-endpoint discriminator and the domain
+    // the service's endpoint names sit in — and so none of them is the base endpoint DNS name the
+    // catalogue reports for the service, which names the service rather than one endpoint to it
+    // (`vpc_endpoint_announced_dns_entries.rs` owns the name each entry carries).
     for dns_name in &dns_names {
-        assert_eq!(
+        assert!(
+            dns_name.starts_with(&format!("{endpoint_id}-"))
+                && dns_name.ends_with(&format!(".logs.{region}.vpce.amazonaws.com")),
+            "case {case:?}: expected a name of the endpoint {endpoint_id}, got {dns_name:?}"
+        );
+        assert_ne!(
             dns_name, &base_names[0],
-            "case {case:?}: expected the address this emulator answers at {:?}, got {dns_name:?}",
+            "case {case:?}: an entry names the endpoint, not the service's base endpoint DNS \
+             name {:?}",
             base_names[0]
         );
     }

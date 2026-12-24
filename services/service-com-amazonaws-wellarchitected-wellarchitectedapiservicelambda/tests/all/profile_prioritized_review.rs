@@ -11,10 +11,10 @@
 //! `QuestionPriority=PRIORITIZED` filter selects exactly them, and `PrioritizedRiskCounts`
 //! totals exactly that many questions.
 //!
-//! The rows differ along the SELECTION the profile records: each business priority the
-//! published template offers on its own, two selections that name the same pillar, and two
-//! that name different ones — so a mapping keyed to one recorded profile's answers, or one
-//! that prioritizes everything, cannot pass. The pillar each selection is expected to
+//! The rows differ along the SELECTION the profile records: each kind of business value the
+//! published template offers on its own, and one crossed with a selection of a question that
+//! prioritizes nothing of its own — so a mapping keyed to one recorded profile's answers, or
+//! one that prioritizes everything, cannot pass. The pillar each selection is expected to
 //! prioritize is stated in the row; the lens's questions per pillar are read off
 //! `state::FRAMEWORK_LENS_QUESTIONS`, the content that lens IS.
 //!
@@ -119,55 +119,48 @@ async fn a_profiles_selections_decide_which_questions_the_review_prioritizes() {
     // template's (`state::PROFILE_TEMPLATE_QUESTIONS`, served by `GetProfileTemplate`).
     const ROWS: &[PriorityCase] = &[
         PriorityCase {
-            case: "reduce-cost",
-            selections: &[("profile-business-priorities", &["cost-reduction"])],
+            case: "business-critical",
+            selections: &[("profile-business-priorities", &["value-business-critical"])],
+            pillars: &["reliability", "security"],
+        },
+        PriorityCase {
+            case: "strategic-external-facing",
+            selections: &[("profile-business-priorities", &["value-external-strategic"])],
+            pillars: &["performance", "security"],
+        },
+        PriorityCase {
+            case: "strategic-internal-facing",
+            selections: &[("profile-business-priorities", &["value-internal-strategic"])],
+            pillars: &["operationalExcellence"],
+        },
+        PriorityCase {
+            case: "internal-business",
+            selections: &[("profile-business-priorities", &["value-internal-business"])],
+            pillars: &["operationalExcellence", "costOptimization"],
+        },
+        PriorityCase {
+            case: "general-use",
+            selections: &[("profile-business-priorities", &["value-general-use"])],
             pillars: &["costOptimization"],
         },
         PriorityCase {
-            case: "improve-operational-resilience",
-            selections: &[("profile-business-priorities", &["operational-resilience"])],
-            pillars: &["reliability"],
+            case: "experiment-and-test",
+            selections: &[("profile-business-priorities", &["value-experiment-test"])],
+            pillars: &["costOptimization", "sustainability"],
         },
+        // A selection of a question that says WHO is reviewing rather than what the review is
+        // for prioritizes nothing of its own, so the pillars stay the ones the business value
+        // names.
         PriorityCase {
-            case: "strengthen-security-and-compliance",
-            selections: &[("profile-business-priorities", &["security-and-compliance"])],
-            pillars: &["security"],
-        },
-        PriorityCase {
-            case: "increase-speed-to-market",
-            selections: &[("profile-business-priorities", &["speed-to-market"])],
-            pillars: &["operationalExcellence"],
-        },
-        PriorityCase {
-            case: "sustain-performance-at-scale",
-            selections: &[("profile-business-priorities", &["performance-at-scale"])],
-            pillars: &["performance"],
-        },
-        PriorityCase {
-            case: "reduce-environmental-impact",
-            selections: &[("profile-business-priorities", &["environmental-impact"])],
-            pillars: &["sustainability"],
-        },
-        // Two selections naming the SAME pillar prioritize it once.
-        PriorityCase {
-            case: "speed-priority-and-observability-outcome",
+            case: "industries-prioritize-nothing-of-their-own",
             selections: &[
-                ("profile-business-priorities", &["speed-to-market"]),
+                ("profile-business-priorities", &["value-general-use"]),
                 (
-                    "profile-workload-lifecycle",
-                    &["priority-monitoring-observability"],
+                    "profile-industry",
+                    &["financial-services", "healthcare-and-life-sciences"],
                 ),
             ],
-            pillars: &["operationalExcellence"],
-        },
-        // …and two naming different pillars prioritize both.
-        PriorityCase {
-            case: "cost-priority-and-availability-outcome",
-            selections: &[
-                ("profile-business-priorities", &["cost-reduction"]),
-                ("profile-workload-lifecycle", &["priority-availability"]),
-            ],
-            pillars: &["costOptimization", "reliability"],
+            pillars: &["costOptimization"],
         },
     ];
 

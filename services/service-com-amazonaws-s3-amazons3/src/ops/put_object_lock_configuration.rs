@@ -397,9 +397,12 @@ fn requested_period(
     days: Option<i32>,
     years: Option<i32>,
 ) -> Result<Option<crate::state::DefaultRetentionPeriod>, PutObjectLockConfigurationError> {
-    let period = match (days, years) {
-        (Some(days), None) => crate::state::DefaultRetentionPeriod::Days(days),
-        (None, Some(years)) => crate::state::DefaultRetentionPeriod::Years(years),
+    let (element, period) = match (days, years) {
+        (Some(days), None) => (DAYS_ELEMENT, crate::state::DefaultRetentionPeriod::Days(days)),
+        (None, Some(years)) => (
+            YEARS_ELEMENT,
+            crate::state::DefaultRetentionPeriod::Years(years),
+        ),
         // Both units at once: "the DefaultRetention period can be either Days or Years but
         // you must select one. You cannot specify Days and Years at the same time" (this
         // operation's own documentation), so a container naming both counts is not a period
@@ -410,9 +413,14 @@ fn requested_period(
     };
     // A count of zero or fewer names no period at all. Here the document DOES validate — one
     // count, in one of the two units the schema declares — and the value in it is what cannot
-    // be used, so this is the argument's own refusal.
+    // be used, so this is the argument's own refusal, naming the ELEMENT the count arrived in
+    // and echoing the count itself. An element the caller opened and closed around nothing
+    // states a count of none, which is this same refusal (`crate::service::wire` re-spells such
+    // an element before the codec reads it).
     if !period.is_positive() {
         return Err(invalid_period(
+            element,
+            period.count(),
             crate::state::DEFAULT_RETENTION_PERIOD_NOT_POSITIVE_MESSAGE,
         ));
     }
@@ -424,20 +432,33 @@ fn requested_period(
     Ok(Some(period))
 }
 
+/// The elements a retention period is stated in, as restXml writes them
+/// (`smithy_query(query="shape",shape="DefaultRetention")` reports `Days` and `Years`, and
+/// `EventHoldDuration` states its own duration in the same pair) — the names S3's document
+/// reports as the argument it rejected.
+const DAYS_ELEMENT: &str = "Days";
+/// See [`DAYS_ELEMENT`].
+const YEARS_ELEMENT: &str = "Years";
+
 /// The refusal for a period inside a well-formed configuration whose VALUE the rule cannot
 /// use: HTTP [`crate::state::INVALID_ARGUMENT_STATUS`]
 /// [`crate::state::INVALID_ARGUMENT_CODE`] carrying `message`, that class's own published
-/// sentence.
+/// sentence, with the `<ArgumentName>` / `<ArgumentValue>` pair naming the ELEMENT the count
+/// arrived in and echoing the `count` it stated.
+///
+/// The sentence states the RULE a count broke and is the same for every count that breaks it,
+/// so the pair is the only part of the refusal that says WHICH element the caller has to
+/// change — the `Days` or the `Years` of the container the period arrived in.
 ///
 /// Not [`malformed_xml`]: the document validates against the published schema — every member
 /// it names is one the schema declares, in the shape it declares — and what cannot be used is
 /// the value inside it, which is the argument the caller has to change.
-fn invalid_period(message: &'static str) -> PutObjectLockConfigurationError {
-    crate::scaffolded::Scaffolded::unmodeled(
-        crate::state::INVALID_ARGUMENT_CODE,
-        crate::state::INVALID_ARGUMENT_STATUS,
-        message,
-    )
+fn invalid_period(
+    element: &str,
+    count: i32,
+    message: &'static str,
+) -> PutObjectLockConfigurationError {
+    crate::scaffolded::Scaffolded::invalid_argument(element, Some(&count.to_string()), message)
 }
 
 /// The refusal for a configuration document the API's published schema does not accept: HTTP

@@ -26,20 +26,21 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sfn_awsstepfunctions::state::observability::{
-    DELIVERY_RESOURCE_ID_PATTERN, DELIVERY_RESOURCE_MEMBER,
+    names_a_deliverable_resource, DELIVERY_RESOURCE_ID_PATTERN, DELIVERY_RESOURCE_MEMBER,
 };
 
 use crate::state_machine_lifecycle::{
     error_code, string, Emulator, ACCOUNT, HELLO_DEFINITION, REGION, ROLE_ARN,
 };
 
-/// The expression the refusal QUOTES: the one the whole identifier must match, which is
-/// the declaring model's text without the whole-value anchors it writes around it — the
-/// same quoting a `clientToken` clause is recorded with (`[!-~]+` for `^[!-~]+$`).
+/// The expression the refusal QUOTES: the identifier's own, exactly as the service that
+/// reads the identifier publishes it — a whole-value expression, so the `^`…`$` pair is
+/// part of the published text and is quoted with it, unlike a `@pattern` of THIS model
+/// (`[!-~]+` for a `clientToken`'s `^[!-~]+$`).
 ///
 /// Spelled out here rather than derived, so the sentence this suite asserts is the
 /// sentence a client reads and not a second rendering of the same code.
-const QUOTED_DELIVERY_RESOURCE_ID_PATTERN: &str = r"[\w\-:]*";
+const QUOTED_DELIVERY_RESOURCE_ID_PATTERN: &str = r"^[0-9A-Za-z.\\/\-_:]+$";
 
 /// One log destination naming a CloudWatch Logs log group, the form `logGroupArn`
 /// documents ("the ARN must end with `:*`").
@@ -78,19 +79,60 @@ fn expected_message(arn: &str) -> String {
     format!(
         "Invalid Logging Configuration: 1 validation error detected: Value '{arn}' at \
          '{DELIVERY_RESOURCE_MEMBER}' failed to satisfy constraint: Member must satisfy \
-         regular expression pattern: {QUOTED_DELIVERY_RESOURCE_ID_PATTERN}"
+         regular expression pattern: {QUOTED_DELIVERY_RESOURCE_ID_PATTERN}."
     )
 }
 
-/// The expression the refusal quotes is the declared one with its whole-value anchors
-/// dropped, so the two spellings this suite reads cannot drift apart.
+/// The expression the refusal quotes is the published one, whole: the pair belongs to the
+/// declaring service's text, so the two spellings this suite reads cannot drift apart.
 #[test]
-fn the_quoted_expression_is_the_declared_one_unanchored() {
+fn the_quoted_expression_is_the_published_one() {
     assert_eq!(
-        DELIVERY_RESOURCE_ID_PATTERN,
-        format!("^{QUOTED_DELIVERY_RESOURCE_ID_PATTERN}$"),
-        "expected the declared expression to anchor the quoted {QUOTED_DELIVERY_RESOURCE_ID_PATTERN:?}, \
-         got {DELIVERY_RESOURCE_ID_PATTERN:?}"
+        DELIVERY_RESOURCE_ID_PATTERN, QUOTED_DELIVERY_RESOURCE_ID_PATTERN,
+        "expected the refusal to quote the published expression \
+         {QUOTED_DELIVERY_RESOURCE_ID_PATTERN:?}, got {DELIVERY_RESOURCE_ID_PATTERN:?}"
+    );
+}
+
+/// The CHECK reads the published expression's own character class: every character that
+/// expression lists names a deliverable resource and every other character does not, and
+/// an empty identifier satisfies no `+` run.
+#[test]
+fn the_check_reads_the_published_class() {
+    // Rows walk the class the published expression writes — digits, both letter cases and
+    // each piece of punctuation it lists or escapes — and characters just outside it,
+    // including ASCII punctuation this service's own name rule admits and letters of
+    // another script.
+    let cases: Vec<(&str, char, bool)> = vec![
+        ("a digit", '7', true),
+        ("a lower case letter", 'z', true),
+        ("an upper case letter", 'Q', true),
+        ("the dot the expression lists", '.', true),
+        ("the backslash the expression escapes", '\\', true),
+        ("the slash the expression lists", '/', true),
+        ("the hyphen the expression escapes", '-', true),
+        ("the underscore the expression lists", '_', true),
+        ("the colon an ARN separates with", ':', true),
+        ("an at sign, outside the class", '@', false),
+        ("a plus sign, outside the class", '+', false),
+        ("an exclamation mark, outside the class", '!', false),
+        ("an equals sign, outside the class", '=', false),
+        ("a space, outside the class", ' ', false),
+        ("an accented Latin letter", '\u{e9}', false),
+        ("a letter of another script", '\u{30c6}', false),
+    ];
+    for (case, character, expected) in cases {
+        let value = format!("arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:probe{character}sfn");
+        let actual = names_a_deliverable_resource(&value);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected names_a_deliverable_resource({value:?}) to be {expected}, \
+             got {actual}"
+        );
+    }
+    assert!(
+        !names_a_deliverable_resource(""),
+        "case \"the empty identifier\": expected no deliverable resource, got one"
     );
 }
 
@@ -128,14 +170,19 @@ async fn log_delivery_needs_a_name_cloudwatch_logs_can_identify() {
             "ALL",
         ),
         (
-            "a name carrying a dot, which the name rule admits and the loggable set does not",
-            "probe.sfn",
-            "ERROR",
-        ),
-        (
             "a name carrying an at sign, admitted by the name rule alone",
             "probe@sfn",
             "FATAL",
+        ),
+        (
+            "a name carrying a plus sign, admitted by the name rule alone",
+            "probe+sfn",
+            "ERROR",
+        ),
+        (
+            "a name carrying a parenthesis, admitted by the name rule alone",
+            "probe(sfn)",
+            "ALL",
         ),
     ];
     for (case, name, level) in refused {
@@ -184,6 +231,7 @@ async fn log_delivery_needs_a_name_cloudwatch_logs_can_identify() {
     let served: Vec<(&str, &str, &str)> = vec![
         ("letters, digits, '-' and '_'", "probe_sfn-7", "ALL"),
         ("upper case letters and digits alone", "PROBE42", "ERROR"),
+        ("a dot, which the published class admits", "probe.sfn", "FATAL"),
     ];
     for (case, name, level) in served {
         let configuration = json!({ "level": level, "destinations": [log_destination()] });
@@ -242,7 +290,7 @@ async fn a_name_outside_the_delivery_class_is_created_without_delivery() {
         ),
         (
             "a name the loggable set excludes, created with no delivery at all",
-            "probe.sfn",
+            "probe@sfn",
             json!({}),
         ),
     ];

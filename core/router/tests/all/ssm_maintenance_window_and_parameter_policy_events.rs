@@ -38,7 +38,11 @@
 //! ([`LOOK_AGAIN_AFTER`]) — until the condition holds or a generous deadline passes. What a case
 //! waits for is carried by the CLOCK, so looking again at once rather than after a pause would
 //! only make the host serve more of this suite's own reads per second of the span waited for,
-//! which is what would decide the outcome on a loaded host.
+//! which is what would decide the outcome on a loaded host. A wait for an envelope one of a
+//! RUN's levels owes also REPORTS that run on every pass ([`delivered_until`]), because that is
+//! the request the publication is made by: waiting on the queue alone would turn the case on
+//! whether an earlier read happened to have published it, which is how fast the host served
+//! that read.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -83,6 +87,11 @@ const POLICY_ACTION: &str = "Parameter Store Policy Action";
 /// The status a run, a task execution and an invocation reach when they finish without a
 /// failure (`MaintenanceWindowExecutionStatus`).
 const SUCCESS: &str = "SUCCESS";
+
+/// The status a run, a task execution and an invocation stand at while they are running (the
+/// same modelled enum), spelled out here rather than imported from the service crate for the
+/// reason [`EVENT_SOURCE`] is.
+const IN_PROGRESS: &str = "IN_PROGRESS";
 
 /// How the state-change event of an `AUTOMATION` task's invocation words the completion of the
 /// Automation execution it started — recorded behaviour of that event, where a command
@@ -327,16 +336,38 @@ async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value>
 /// The case waits for the ENVELOPES rather than for a span: one not delivered yet is looked for
 /// again, and one that is never delivered fails the case at the deadline rather than hanging
 /// it. A drain takes what it reports off the queue, so what each attempt collects is kept.
+///
+/// `reporting` names the maintenance window whose RUN each pass reports, for a case waiting on
+/// an envelope one of that run's LEVELS owes. A status the clock carries a level to is recorded
+/// as owed and published by whichever request next reports that surface, so a wait that only
+/// drained the queue would be waiting for a publication nothing is going to make: whether the
+/// read that last reported the run happened to have made it already is decided by how fast the
+/// host served that read, which is exactly what a case must not turn on. Reporting the run on
+/// every pass makes the wait DRIVE what it waits for. A case waiting on an envelope a WRITE
+/// published — a window's own state, a target's registration, a parameter policy acting — passes
+/// `None`, because such a change is published by the call that made it.
 async fn delivered_until(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,
+    reporting: Option<&str>,
     what: &str,
     enough: impl Fn(&[Value]) -> bool,
 ) -> Vec<Value> {
     let deadline = Instant::now() + POLL_DEADLINE;
     let mut envelopes = Vec::new();
     loop {
+        if let Some(window_id) = reporting {
+            // Reporting the run is what publishes the statuses its levels reached, so the wait
+            // asks for it again rather than relying on an earlier read having asked.
+            ssm(
+                router,
+                case,
+                "DescribeMaintenanceWindowExecutions",
+                &json!({ "WindowId": window_id }),
+            )
+            .await;
+        }
         envelopes.extend(drain(router, case, url).await);
         if enough(&envelopes) {
             return envelopes;
@@ -689,6 +720,8 @@ async fn window_and_target_changes_publish_the_status_they_reached() {
         &router,
         case,
         &unfiltered,
+        // Every envelope this case waits on was published by the WRITE that made the change.
+        None,
         "both window states and all three registration statuses",
         |held| {
             statuses_of(held, WINDOW_STATE_CHANGE).len() >= 2
@@ -877,6 +910,7 @@ async fn a_window_run_performs_its_task(
         &router,
         case,
         &unfiltered,
+        Some(&window_id),
         "the run, its task execution and its invocation each reporting their completion",
         |held| {
             statuses_of(held, EXECUTION_STATE_CHANGE)
@@ -989,6 +1023,7 @@ async fn a_refused_task_publishes_the_failure_its_run_reports() {
         &router,
         case,
         &queue,
+        Some(&window_id),
         "the task execution reporting the failure its run reports",
         |held| {
             statuses_of(held, TASK_EXECUTION_STATE_CHANGE)
@@ -1049,6 +1084,129 @@ async fn an_automation_window_task_starts_the_execution_it_names() {
         AUTOMATION_COMPLETE,
     )
     .await;
+}
+
+/// The three `detail-type`s one RUN of a window publishes, one per level of it — what
+/// [`an_owed_run_change_is_published_by_the_next_report_of_the_run`] drives the rule over.
+const RUN_DETAIL_TYPES: [&str; 3] = [
+    EXECUTION_STATE_CHANGE,
+    TASK_EXECUTION_STATE_CHANGE,
+    INVOCATION_STATE_CHANGE,
+];
+
+/// RULE: a status the CLOCK carries a level of a window's run to is published by whichever
+/// request next REPORTS that run, so a case waiting on such an envelope has to keep reporting
+/// the run — a wait that only drained the queue would be waiting for a publication nothing is
+/// going to make, and whether some earlier read happened to have made it already is decided by
+/// how fast the host served that read.
+///
+/// Driven without waiting for any span at all: the clock is carried forward through the engine
+/// — exactly what this service's own in-process clocks do between two reads — so every level of
+/// the run has reached a status with NOTHING having reported it, which is the state a case
+/// waiting on the queue alone would be stuck in. The rows are what the rule generalises over:
+/// each of the three levels a run publishes a change of ([`RUN_DETAIL_TYPES`]).
+#[tokio::test]
+async fn an_owed_run_change_is_published_by_the_next_report_of_the_run() {
+    let case = "a run the clock carried forward with nothing having reported it";
+    let (router, engine) = build_router();
+    given_node(&engine);
+    let queue = given_rule_queue(
+        &router,
+        case,
+        "owed-run-changes",
+        &json!({ "source": [EVENT_SOURCE] }),
+    )
+    .await;
+    let window_id = given_window(&router, case, "owed-window-runs").await;
+    let window_target_id = given_target(&router, case, &window_id, "the-wave").await;
+    ssm(
+        &router,
+        case,
+        "RegisterTaskWithMaintenanceWindow",
+        &json!({
+            "WindowId": window_id,
+            "TaskArn": SHELL_DOCUMENT,
+            "TaskType": "RUN_COMMAND",
+            "MaxConcurrency": "1",
+            "MaxErrors": "1",
+            "Targets": [{ "Key": "WindowTargetIds", "Values": [window_target_id] }],
+            "TaskInvocationParameters": {
+                "RunCommand": { "Parameters": { "commands": ["echo owed"] } },
+            },
+        }),
+    )
+    .await;
+    aged(&engine, case, &window_id);
+    // What the writes above published is taken off the queue, so what is drained below is the
+    // run's own. Draining reaches Amazon SQS alone, so it reports no run and publishes nothing.
+    drain(&router, case, &queue).await;
+
+    // The clock carries the run forward with nothing reporting it.
+    engine
+        .state::<ComAmazonawsSsmAmazonssmState>()
+        .lock()
+        .materialize_due(SystemTime::now());
+
+    // ...and really carried it: the run is open and running, so each of its levels has reached
+    // a status, which is what makes the drain below a check that can fail.
+    let carried: Vec<String> = engine
+        .state::<ComAmazonawsSsmAmazonssmState>()
+        .lock()
+        .maintenance_window_executions_of(REGION, &window_id)
+        .iter()
+        .map(|run| run.status.clone())
+        .collect();
+    assert_eq!(
+        carried,
+        vec![IN_PROGRESS.to_string()],
+        "case {case:?}: expected the clock to have opened the one run its schedule owed and \
+         carried it to {IN_PROGRESS:?}, got {carried:?}"
+    );
+
+    let unreported = drain(&router, case, &queue).await;
+    for detail_type in RUN_DETAIL_TYPES {
+        let held = statuses_of(&unreported, detail_type);
+        assert!(
+            held.is_empty(),
+            "case {case:?}: expected {detail_type:?} to stand owed until the run is reported, \
+             got {held:?} in {unreported:?}"
+        );
+    }
+
+    // Reporting the run is what publishes them, which is why a wait for one reports it again.
+    let envelopes = delivered_until(
+        &router,
+        case,
+        &queue,
+        Some(&window_id),
+        "the status every level of the run has reached",
+        |held| {
+            RUN_DETAIL_TYPES
+                .iter()
+                .all(|detail_type| !statuses_of(held, detail_type).is_empty())
+        },
+    )
+    .await;
+    for detail_type in RUN_DETAIL_TYPES {
+        let held = statuses_of(&envelopes, detail_type);
+        assert!(
+            !held.is_empty(),
+            "case {case:?}: expected the report of the run to publish {detail_type:?}, got \
+             {envelopes:?}"
+        );
+    }
+    let announced = envelopes
+        .iter()
+        .find(|envelope| envelope["detail-type"] == json!(EXECUTION_STATE_CHANGE))
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the run's own change, got {envelopes:?}")
+        });
+    assert_eq!(
+        announced["detail"]["window-id"],
+        json!(window_id),
+        "case {case:?}: expected the published change to name the window it is a run of, got \
+         {announced}"
+    );
 }
 
 /// The instant `ahead` from now, as a parameter policy's `Timestamp` attribute states one.
@@ -1147,6 +1305,8 @@ async fn a_parameter_policy_acts_at_its_instant_and_announces_it() {
             &router,
             case,
             &queue,
+            // A policy action is published by the policy's own clock, not by a read of a run.
+            None,
             "the policy action each stored policy owes",
             |held| held.len() >= wanted,
         )
@@ -1378,6 +1538,7 @@ async fn a_notification_policy_announces_itself_while_the_parameter_stands() {
             &router,
             case,
             &queue,
+            None,
             "the policy action the stored notification owes",
             |held| {
                 held.iter()

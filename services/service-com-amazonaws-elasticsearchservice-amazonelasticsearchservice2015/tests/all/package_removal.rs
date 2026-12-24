@@ -362,14 +362,20 @@ async fn a_removed_package_is_reported_by_no_later_read() {
         }
         let read = history_in(&router, REGION, &id).await;
         assert_eq!(
-            read.status, 404,
+            read.status, 400,
             "case {case:?}: the history of a removed package must be refused, got {} {}",
             read.status, read.body
         );
         assert!(
-            read.error_type.contains("ResourceNotFoundException"),
-            "case {case:?}: the refusal must be ResourceNotFoundException, got {:?} / {}",
+            read.error_type.contains("ValidationException"),
+            "case {case:?}: the refusal must be ValidationException, got {:?} / {}",
             read.error_type,
+            read.body
+        );
+        assert_eq!(
+            read.text(case, "/message"),
+            PACKAGE_NOT_FOUND_MESSAGE,
+            "case {case:?}: unexpected message, got {}",
             read.body
         );
 

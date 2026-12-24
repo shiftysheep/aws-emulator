@@ -13,12 +13,12 @@
 //! delete, a resource-policy read, a scheduled-report listing and the 400 a read of a dashboard
 //! or of a scheduled report nothing is stored under is refused with all carry it.
 //!
-//! TWO answers of that door carry the protocol-implied value instead, and they are the two READS
-//! that report stored DASHBOARDS — a dashboard read and a dashboard listing — on SUCCESS:
-//! recorded reads of both carry `application/x-amz-json-1.0`, while the 400 a dashboard read is
-//! refused with carries the door's own `1.1`. So which value one of those two answers with is
-//! read off the response's own STATUS, and every other operation of the door announces `1.1` on
-//! success and error alike.
+//! ONE answer of that door carries the protocol-implied value instead, and it is the dashboard
+//! LISTING on SUCCESS: its recorded page carries `application/x-amz-json-1.0`, while the 400 a
+//! listing is refused with about stored state carries the door's own `1.1`. So which value that
+//! one answers with is read off the response's own STATUS, and every other operation of the door
+//! — the dashboard READ included, whose recorded 200 carries `1.1` — announces `1.1` on success
+//! and error alike.
 //!
 //! A refusal reporting the REQUEST as invalid is answered by the request validator in FRONT of
 //! that door and keeps the media type the protocol trait implies, as do the responses rendered
@@ -64,16 +64,16 @@ pub const ANNOUNCED_MEDIA_TYPE: &str = AWS_JSON_1_1;
 pub const RESPONSE_MEDIA_TYPE: ResponseMediaType =
     ResponseMediaType::new(PROTOCOL_MEDIA_TYPE, ANNOUNCED_MEDIA_TYPE);
 
-/// Which responses of the two DASHBOARD READS the front door's own media type reaches: the
-/// errors they raise about stored state, and nothing they answer successfully.
+/// Which responses of the DASHBOARD LISTING the front door's own media type reaches: the errors
+/// it raises about stored state, and nothing it answers successfully.
 ///
-/// The recorded wire of those two reads carries the protocol-implied value on a 200 and the
-/// door's own value on the 400 a read of a dashboard nothing is stored under is refused with, so
-/// the status is what tells the two announcers apart there. A refusal reporting the REQUEST as
-/// invalid is the validator's on every operation alike
-/// ([`not_an_input_validation_refusal`]), so it keeps the protocol-implied value here too.
+/// The recorded wire of that listing carries the protocol-implied value on a 200 and the door's
+/// own value on the 400 it is refused with about stored state, so the status is what tells the
+/// two announcers apart there. A refusal reporting the REQUEST as invalid is the validator's on
+/// every operation alike ([`not_an_input_validation_refusal`]), so it keeps the protocol-implied
+/// value here too.
 #[must_use]
-pub fn an_error_a_dashboard_read_raised(resp: &RtResponse) -> bool {
+pub fn an_error_a_dashboard_listing_raised(resp: &RtResponse) -> bool {
     !resp.status().is_success() && not_an_input_validation_refusal(resp)
 }
 

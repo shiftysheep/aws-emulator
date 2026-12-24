@@ -1,38 +1,43 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What Amazon S3 refuses a BUCKET CONFIGURATION for, and in which words.
+//! What Amazon S3 refuses a NOTIFICATION DESTINATION for, in which words, and what the probe it
+//! publishes to an accepted one states.
 //!
 //! An error code, an HTTP status and an error message are part of the API contract: a client
 //! branches on the code, SDK retry logic on the status, and an operator searches for the
-//! message. This suite pins four refusals of the configuration planes whose wording and
-//! classification a caller acts on, and the one envelope member a consumer parses:
+//! message. What this suite pins is the one refusal class of the configuration planes that needs
+//! the DESTINATION's own service mounted beside S3, and the one envelope member a consumer
+//! parses:
 //!
-//! * `CreateBucket` for a name whose START or END is in a namespace the published naming rules
-//!   RESERVE — AWS's own `sthree-` and `amzn-s3-demo-` prefixes, and the suffixes reserved to
-//!   other S3 resource kinds — is refused 403 `AccessDenied` with the sentence naming which end
-//!   is reserved: the name is spelled the way a bucket name is spelled and what the caller may
-//!   not do is HOLD it, which is a different branch from "the name is malformed, fix it"
-//!   (`InvalidBucketName`, 400) — the refusal the `xn--` punycode prefix, the spelling rules and
-//!   the directory bucket's own suffix earn, that last one because the published
-//!   directory-bucket naming rules require the zone the bucket is placed in to be stated before
-//!   that suffix, so a name carrying the suffix alone is one S3 can hold no bucket under;
-//! * `PutBucketReplication` validates the rule's DESTINATION before the configuration is
-//!   stored: a destination bucket that does not exist, or that exists without versioning
-//!   enabled, could never receive a replica, so the configuration is refused rather than
-//!   stored as valid;
 //! * `PutBucketNotificationConfiguration` naming a FIFO queue as a destination is refused for
 //!   that restriction by name, so the fix (use a standard queue) is readable from the error,
 //!   while a destination reference that fails the ARN pattern its member publishes is refused by
 //!   quoting that pattern;
-//! * `PutBucketLifecycleConfiguration` whose filter inverts the object-size range is refused
-//!   with AWS's own sentence naming the two members to reconcile;
 //! * and the `s3:TestEvent` a validated queue destination receives states its `Time` as an
-//!   ISO-8601 UTC instant with exactly three fractional-second digits, which is what a
-//!   consumer parsing the envelope with a strict millisecond format reads.
+//!   ISO-8601 UTC instant with exactly three fractional-second digits, which is what a consumer
+//!   parsing the envelope with a strict millisecond format reads.
 //!
 //! Every row is driven as a real HTTP request against the router, so what is pinned is the wire
-//! document. The notification rows need the destination's own service, so Amazon SQS is mounted
-//! beside S3: what they assert is the message that queue really received.
+//! document. The rows need the destination's own service, so Amazon SQS is mounted beside S3:
+//! what they assert is the message that queue really received.
+//!
+//! What this suite no longer holds, and where those rules are read now: the rows that needed S3
+//! ALONE, which mounting every service bought nothing. `CreateBucket` for a name whose start or
+//! end is in a RESERVED namespace is pinned over the same catalogs — and against the sentences
+//! of the published naming rules — by
+//! `services/service-com-amazonaws-s3-amazons3/tests/all/general_purpose_bucket_names.rs` and by
+//! the suite of `services/common` that owns those catalogs; a lifecycle filter whose
+//! object-size range is INVERTED is pinned, under AWS's own sentence naming the two members to
+//! reconcile, by that crate's `bucket_lifecycle_configuration.rs`; and the two
+//! `PutBucketReplication` DESTINATION rules — a destination that could never receive a replica,
+//! and a destination whose members do not pair — moved row for row into that crate's
+//! `replication_destination_readiness.rs`, beside the replication suites already there. So
+//! nothing this file asserted is unasserted now.
+//!
+//! Why they moved rather than stayed: the `core/router/tests/all` binary links every service
+//! crate and every router suite, and it had reached the size ceiling the x86-64 release links
+//! under. A test that needs ONE service costs that binary the most and buys the least there, so
+//! it belongs in the crate that owns the behaviour.
 
 use std::sync::Arc;
 
@@ -46,19 +51,14 @@ const REGION: &str = "us-east-1";
 /// The XML namespace a client puts on an Amazon S3 request payload.
 const XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 
-/// The ARN of the IAM role a replication configuration names.
-const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/s3-replication-role";
-
-/// The code S3 answers a value that is not valid for the parameter carrying it, the code it
-/// answers a request whose content it cannot carry out as given, and the HTTP status its
-/// published error list carries for both.
+/// The code S3 answers a value that is not valid for the parameter carrying it, and the HTTP
+/// status its published error list carries for it.
 const INVALID_ARGUMENT: &str = "InvalidArgument";
-const INVALID_REQUEST: &str = "InvalidRequest";
 const BAD_REQUEST: u16 = 400;
 
 /// The ARN pattern S3 publishes for a notification destination's `Topic` member, as the refusal
-/// of a value that does not satisfy it quotes it. Written out here, like the naming catalogs
-/// above, because this test target does not depend on the Amazon S3 crate that applies it.
+/// of a value that does not satisfy it quotes it. Written out here because this test target does
+/// not depend on the Amazon S3 crate that applies it.
 const TOPIC_ARN_PATTERN: &str = "^arn:aws[\\p{Alpha}\\-]*:sns:[\\p{Alnum}\\-]+:\
                                  [\\p{Digit}]{12}:[\\p{Alnum}\\-_]{1,256}$";
 
@@ -204,442 +204,6 @@ async fn bucket(router: &MultiServiceRouter, name: &str) {
         "the bucket {name:?} must be created, got {} with {:?}",
         created.status, created.body
     );
-}
-
-/// Enable versioning on the bucket `name` — the state both ends of a replication need.
-async fn enable_versioning(router: &MultiServiceRouter, name: &str) {
-    let payload = format!(
-        "<VersioningConfiguration xmlns=\"{XMLNS}\">\
-         <Status>Enabled</Status></VersioningConfiguration>"
-    );
-    let versioned = s3(router, "PUT", &format!("/{name}?versioning"), &payload).await;
-    assert_eq!(
-        versioned.status, 200,
-        "the bucket {name:?} must take versioning, got {} with {:?}",
-        versioned.status, versioned.body
-    );
-}
-
-/// One row of the naming table: the case, the name the create carries, and the status, code and
-/// message it earns — `None` for a name the published rules admit.
-type NameRow = (String, String, Option<(u16, &'static str, &'static str)>);
-
-/// The prefixes AWS keeps for ITS OWN buckets, and the other prefixes and suffixes a
-/// general-purpose bucket name may not carry: one entry per sentence of the Amazon S3 User
-/// Guide's *General purpose bucket naming rules* ("bucket names must not start with the prefix
-/// `xn--`. … must not start with the prefix `sthree-`. … must not start with the prefix
-/// `amzn-s3-demo-`"; "must not end with the suffix `-s3alias`. … must not end with the suffix
-/// `--ol-s3`. … must not end with the suffix `.mrap`. … must not end with the suffix `--x-s3`.
-/// … must not end with the suffix `--table-s3`"). The emulator reads the same catalogs from
-/// `service_common::s3_bucket_name`, whose own suite pins them against those sentences; they
-/// are written out here because this test target does not depend on that crate.
-///
-/// `sthree-` is Amazon S3's own internal namespace and `amzn-s3-demo-` the one AWS's
-/// documentation is written in, and every reserved SUFFIX belongs to another S3 resource kind
-/// or alias form: a name at either end of those is not the caller's to hold, which is the
-/// authorization refusal. `xn--` is the ASCII form of a punycode-encoded label, which is a
-/// statement about SPELLING and earns the malformed-name refusal.
-const AWS_RESERVED_PREFIXES: [&str; 2] = ["sthree-", "amzn-s3-demo-"];
-const SPELLING_RESERVED_PREFIXES: [&str; 1] = ["xn--"];
-const RESERVED_SUFFIXES: [&str; 5] = ["-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"];
-
-/// The refusal a name whose START or END is in a reserved namespace earns, and the sentence S3
-/// states for each end: `AccessDenied` says the name is not the caller's, and the message is the
-/// only thing that says the NAME and not the principal was refused.
-const RESERVED_PREFIX_REFUSAL: (u16, &str, &str) = (
-    403,
-    "AccessDenied",
-    "The requested bucket name starts with a reserved prefix",
-);
-
-/// See [`RESERVED_PREFIX_REFUSAL`].
-const RESERVED_SUFFIX_REFUSAL: (u16, &str, &str) = (
-    403,
-    "AccessDenied",
-    "The requested bucket name ends with a reserved suffix",
-);
-
-/// The refusal a name ending in the DIRECTORY bucket suffix earns: such a name is a directory
-/// bucket's, and the published directory-bucket naming rules require it to state the zone the
-/// bucket is placed in before that suffix (Amazon S3 User Guide, *Directory bucket naming
-/// rules*) — so a name carrying the suffix and no zone is one S3 can hold no bucket under at
-/// all, neither a directory bucket (those rules refuse it) nor a general purpose one (those
-/// rules reserve the suffix), which is the name refusal.
-const NOT_A_DIRECTORY_NAME: (u16, &str, &str) = MISSPELLED_NAME_REFUSAL;
-
-/// The refusal a name the rules refuse for its SPELLING earns, with the sentence S3's published
-/// error list states for that code.
-const MISSPELLED_NAME_REFUSAL: (u16, &str, &str) =
-    (400, "InvalidBucketName", "The specified bucket is not valid.");
-
-/// RULE: a `CreateBucket` whose name starts or ends in a namespace the published naming rules
-/// RESERVE is refused 403 `AccessDenied` with the sentence naming which end is reserved — the
-/// name is not the caller's to hold — while a name the rules refuse for its SPELLING is the 400
-/// `InvalidBucketName` a caller fixes by respelling it.
-///
-/// The rows span what the rule generalises over: both of AWS's own prefixes, every published
-/// reserved suffix, the one published prefix that is a spelling rule, names carrying that same
-/// text somewhere other than the end it is reserved at, and the spelling rules the second
-/// refusal belongs to.
-#[tokio::test]
-async fn a_reserved_bucket_namespace_is_denied_and_a_misspelled_name_is_invalid() {
-    let router = emulator();
-
-    // (case, the name the create carries, the status, code and message it earns — `None` for a
-    // name the rules admit)
-    let mut rows: Vec<NameRow> = vec![
-        (
-            "a name the rules admit".to_string(),
-            "reserved-namespace-neighbour".to_string(),
-            None,
-        ),
-        (
-            "a reserved prefix somewhere other than the start".to_string(),
-            "logs-xn--archive".to_string(),
-            None,
-        ),
-        (
-            "a reserved suffix somewhere other than the end".to_string(),
-            "bucket-s3alias-logs".to_string(),
-            None,
-        ),
-        (
-            "an upper-case letter".to_string(),
-            "Reserved-Namespace".to_string(),
-            Some(MISSPELLED_NAME_REFUSAL),
-        ),
-        (
-            "an underscore".to_string(),
-            "reserved_namespace".to_string(),
-            Some(MISSPELLED_NAME_REFUSAL),
-        ),
-        (
-            "two adjacent periods".to_string(),
-            "reserved..namespace".to_string(),
-            Some(MISSPELLED_NAME_REFUSAL),
-        ),
-    ];
-    for prefix in SPELLING_RESERVED_PREFIXES {
-        rows.push((
-            format!("the reserved prefix {prefix:?}"),
-            format!("{prefix}namespace-probe"),
-            Some(MISSPELLED_NAME_REFUSAL),
-        ));
-    }
-    for prefix in AWS_RESERVED_PREFIXES {
-        rows.push((
-            format!("AWS's own prefix {prefix:?}"),
-            format!("{prefix}namespace-probe"),
-            Some(RESERVED_PREFIX_REFUSAL),
-        ));
-    }
-    for suffix in RESERVED_SUFFIXES {
-        rows.push((
-            format!("the reserved suffix {suffix:?}"),
-            format!("namespace-probe{suffix}"),
-            match suffix {
-                // The directory bucket's own suffix: the name here states no zone before it, so
-                // no bucket of either kind can come into being under it — it is refused for the
-                // NAME.
-                "--x-s3" => Some(NOT_A_DIRECTORY_NAME),
-                _ => Some(RESERVED_SUFFIX_REFUSAL),
-            },
-        ));
-    }
-
-    for (case, name, refused) in rows {
-        let created = s3(&router, "PUT", &format!("/{name}"), "").await;
-        match refused {
-            None => assert_eq!(
-                created.status, 200,
-                "case {case:?}: S3 holds a bucket under {name:?}, got {} with {:?}",
-                created.status, created.body
-            ),
-            Some((status, code, message)) => {
-                assert_eq!(
-                    (created.status, created.code().as_str()),
-                    (status, code),
-                    "case {case:?}: expected {status} {code:?}, got {} {:?} with {:?}",
-                    created.status,
-                    created.code(),
-                    created.body
-                );
-                assert_eq!(
-                    created.message(),
-                    message,
-                    "case {case:?}: expected the message {message:?}, got {:?}",
-                    created.message()
-                );
-                // Refused BEFORE anything was written, so the account holds no bucket under a
-                // name it may not have: the listing never names it.
-                let listed = s3(&router, "GET", "/", "").await;
-                assert!(
-                    !listed.body.contains(&format!("<Name>{name}</Name>")),
-                    "case {case:?}: a refused create must record nothing, got {:?}",
-                    listed.body
-                );
-            }
-        }
-    }
-}
-
-/// The `ReplicationConfiguration` payload replicating the whole bucket into `destination`,
-/// whose `Destination` carries the `extra` elements the row names and whose rule carries
-/// `rule_extra`.
-fn replication_payload_with(destination: &str, extra: &str, rule_extra: &str) -> String {
-    // A rule carrying a `Filter` is written in the V2 schema, which requires a
-    // `DeleteMarkerReplication` element of it ("if you specify a `Filter` in your replication
-    // configuration, you must also include a `DeleteMarkerReplication` element", the model's
-    // own `DeleteMarkerReplication` documentation), so one stands here unless the row names
-    // its own.
-    let delete_markers = match rule_extra.contains("DeleteMarkerReplication") {
-        true => "",
-        false => "<DeleteMarkerReplication><Status>Disabled</Status></DeleteMarkerReplication>",
-    };
-    format!(
-        "<ReplicationConfiguration xmlns=\"{XMLNS}\"><Role>{ROLE_ARN}</Role>\
-         <Rule><Priority>1</Priority><Filter></Filter><Status>Enabled</Status>{rule_extra}\
-         {delete_markers}\
-         <Destination><Bucket>arn:aws:s3:::{destination}</Bucket>{extra}</Destination></Rule>\
-         </ReplicationConfiguration>"
-    )
-}
-
-/// The same payload with a destination carrying nothing beyond its bucket.
-fn replication_payload(destination: &str) -> String {
-    replication_payload_with(destination, "", "")
-}
-
-/// RULE: `PutBucketReplication` stores no rule whose DESTINATION could never receive a replica
-/// — the destination bucket has to exist and to have versioning enabled, the requirement both
-/// ends of a replication satisfy — so such a configuration is refused `InvalidRequest` (400)
-/// and the bucket keeps whatever configuration it had.
-///
-/// The rows span what the rule generalises over: a destination nothing holds, one that is there
-/// with versioning never configured, one whose versioning was SUSPENDED (which keeps no object
-/// versions either), and the destination that satisfies both — which is the row that shows the
-/// refusals are about the destination and not about the configuration.
-#[tokio::test]
-async fn a_replication_destination_that_can_take_no_replica_is_refused() {
-    let router = emulator();
-    let source = "replication-destination-source";
-    bucket(&router, source).await;
-    enable_versioning(&router, source).await;
-
-    // The destinations, each in the state its row is about.
-    bucket(&router, "replication-dest-unversioned").await;
-    bucket(&router, "replication-dest-suspended").await;
-    let suspended = format!(
-        "<VersioningConfiguration xmlns=\"{XMLNS}\">\
-         <Status>Suspended</Status></VersioningConfiguration>"
-    );
-    let answered = s3(
-        &router,
-        "PUT",
-        "/replication-dest-suspended?versioning",
-        &suspended,
-    )
-    .await;
-    assert_eq!(
-        answered.status, 200,
-        "the suspended destination must take its versioning status, got {} with {:?}",
-        answered.status, answered.body
-    );
-    bucket(&router, "replication-dest-ready").await;
-    enable_versioning(&router, "replication-dest-ready").await;
-
-    // (case, the destination the rule names, whether the configuration is stored)
-    let rows: [(&str, &str, bool); 5] = [
-        ("a destination nothing holds", "replication-dest-absent", false),
-        (
-            "a destination whose versioning was never configured",
-            "replication-dest-unversioned",
-            false,
-        ),
-        (
-            "a destination whose versioning is suspended",
-            "replication-dest-suspended",
-            false,
-        ),
-        ("a destination that is the source bucket", source, false),
-        (
-            "a destination that exists with versioning enabled",
-            "replication-dest-ready",
-            true,
-        ),
-    ];
-
-    for (case, destination, stored) in rows {
-        let answered = s3(
-            &router,
-            "PUT",
-            &format!("/{source}?replication"),
-            &replication_payload(destination),
-        )
-        .await;
-        if !stored {
-            assert_eq!(
-                (answered.status, answered.code().as_str()),
-                (BAD_REQUEST, INVALID_REQUEST),
-                "case {case:?}: a rule that could never replicate must be refused, expected \
-                 {BAD_REQUEST} {INVALID_REQUEST:?}, got {} {:?} with {:?}",
-                answered.status,
-                answered.code(),
-                answered.body
-            );
-            assert!(
-                answered.message().contains("Destination bucket must"),
-                "case {case:?}: the refusal must state the requirement the destination broke, \
-                 got {:?}",
-                answered.message()
-            );            // Nothing was stored, so the read still reports no configuration at all.
-            let read = s3(&router, "GET", &format!("/{source}?replication"), "").await;
-            assert_eq!(
-                read.status, 404,
-                "case {case:?}: a refused put records nothing, got {} with {:?}",
-                read.status, read.body
-            );
-            continue;
-        }
-        assert_eq!(
-            answered.status, 200,
-            "case {case:?}: a destination that can take a replica is accepted, got {} with {:?}",
-            answered.status, answered.body
-        );
-        // Round trip: the configuration the put named is the one the bucket holds.
-        let read = s3(&router, "GET", &format!("/{source}?replication"), "").await;
-        assert_eq!(
-            read.status, 200,
-            "case {case:?}: the stored configuration must read back, got {} with {:?}",
-            read.status, read.body
-        );
-        assert!(
-            read.body
-                .contains(&format!("arn:aws:s3:::{destination}")),
-            "case {case:?}: the read must report the destination the put named, got {:?}",
-            read.body
-        );
-    }
-}
-
-/// RULE, the other half of the destination's validation: a `Destination` whose MEMBERS do not
-/// describe a destination S3 can write is refused `InvalidRequest` (400) with the requirement
-/// the container broke, and nothing is stored.
-///
-/// The rows span what the rule generalises over: each documented pairing a container can state
-/// one half of (`ReplicationTime` without the `Metrics` that measure it, an
-/// `AccessControlTranslation` without the `Account` whose the replicas become, a rule that OPTS
-/// IN to the objects stored under SSE-KMS without the `EncryptionConfiguration` naming the key
-/// its replicas are sealed under), the one storage class no replica may be stored in, and — the
-/// rows that show the rule is the PAIRING and not the member — a destination naming `Metrics` on
-/// its own and one naming both halves, both of which are stored.
-#[tokio::test]
-async fn a_replication_destination_whose_members_do_not_pair_is_refused() {
-    let router = emulator();
-    let source = "replication-members-source";
-    let destination = "replication-members-destination";
-    for name in [source, destination] {
-        bucket(&router, name).await;
-        enable_versioning(&router, name).await;
-    }
-
-    /// The S3 Replication Time Control container and the metrics that measure it, each with
-    /// the 15-minute threshold S3 RTC publishes.
-    const REPLICATION_TIME: &str =
-        "<ReplicationTime><Status>Enabled</Status><Time><Minutes>15</Minutes></Time>\
-         </ReplicationTime>";
-    const METRICS: &str =
-        "<Metrics><Status>Enabled</Status><EventThreshold><Minutes>15</Minutes></EventThreshold>\
-         </Metrics>";
-
-    // (case, the elements the Destination carries beyond its bucket, the elements the rule
-    // carries, the sentence the refusal states — empty for a row that is stored)
-    let rows: [(&str, &str, &str, &str); 6] = [
-        (
-            "ReplicationTime with no Metrics beside it",
-            REPLICATION_TIME,
-            "",
-            "Replication destination must contain both ReplicationTime and Metrics or neither.",
-        ),
-        (
-            "AccessControlTranslation with no Account beside it",
-            "<AccessControlTranslation><Owner>Destination</Owner></AccessControlTranslation>",
-            "",
-            "Account must be specified if the Owner in AccessControlTranslation has a value",
-        ),
-        (
-            "an opt-in to the SSE-KMS objects with no replica key beside it",
-            "",
-            "<SourceSelectionCriteria><SseKmsEncryptedObjects><Status>Enabled</Status>\
-             </SseKmsEncryptedObjects></SourceSelectionCriteria>",
-            "ReplicaKmsKeyID or UseSourceMultiRegionKey must be specified in \
-             EncryptionConfiguration when SseKmsEncryptedObjects is enabled.",
-        ),
-        (
-            "the storage class no replica may be stored in",
-            "<StorageClass>FSX_OPENZFS</StorageClass>",
-            "",
-            "FSX_OPENZFS is not an accepted value when replicating objects.",
-        ),
-        ("Metrics on its own", METRICS, "", ""),
-        (
-            "both halves of the time control",
-            &const_str_concat(REPLICATION_TIME, METRICS),
-            "",
-            "",
-        ),
-    ];
-
-    for (case, extra, rule_extra, refusal) in rows {
-        let answered = s3(
-            &router,
-            "PUT",
-            &format!("/{source}?replication"),
-            &replication_payload_with(destination, extra, rule_extra),
-        )
-        .await;
-        if !refusal.is_empty() {
-            assert_eq!(
-                (answered.status, answered.code().as_str()),
-                (BAD_REQUEST, INVALID_REQUEST),
-                "case {case:?}: expected {BAD_REQUEST} {INVALID_REQUEST:?}, got {} {:?} with \
-                 {:?}",
-                answered.status,
-                answered.code(),
-                answered.body
-            );
-            assert_eq!(
-                answered.message(),
-                refusal,
-                "case {case:?}: expected the sentence {refusal:?}, got {:?}",
-                answered.message()
-            );
-            continue;
-        }
-        assert_eq!(
-            answered.status, 200,
-            "case {case:?}: a destination whose members pair is accepted, got {} with {:?}",
-            answered.status, answered.body
-        );
-        // Round trip: the configuration the put named is the one the bucket holds.
-        let read = s3(&router, "GET", &format!("/{source}?replication"), "").await;
-        assert_eq!(
-            read.status, 200,
-            "case {case:?}: the stored configuration must read back, got {} with {:?}",
-            read.status, read.body
-        );
-        assert!(
-            read.body.contains("<Metrics>"),
-            "case {case:?}: the read must report the members the put named, got {:?}",
-            read.body
-        );
-    }
-}
-
-/// The two element strings joined, so a row can state both halves of a pairing without
-/// spelling either twice.
-fn const_str_concat(one: &str, other: &str) -> String {
-    format!("{one}{other}")
 }
 
 /// The queue ARN Amazon SQS keys the queue `name` by: `arn:aws:sqs:<region>:<account>:<name>`.
@@ -852,107 +416,4 @@ fn states_milliseconds(stated: &str) -> bool {
         && bytes[16] == b':'
         && bytes[19] == b'.'
         && bytes[23] == b'Z'
-}
-
-/// RULE: a lifecycle rule whose filter states an object-size range no object size is inside —
-/// the minimum at or above the maximum — is refused `InvalidRequest` with AWS's own sentence
-/// naming the two members the caller has to reconcile, and nothing is stored.
-///
-/// The rows span what the rule generalises over: the range inverted and the two bounds EQUAL,
-/// stated directly on the filter and inside its `And` conjunction, and the range that is not
-/// empty — which is the row that shows the refusals are about the ordering of the bounds.
-#[tokio::test]
-async fn an_inverted_object_size_range_is_refused_in_aws_words() {
-    let router = emulator();
-    let name = "lifecycle-size-range-bucket";
-    bucket(&router, name).await;
-
-    /// The sentence AWS states for an object-size range whose minimum is not below its
-    /// maximum: fixed text naming the two members, with nothing of the request in it.
-    const INVERTED: &str =
-        "'ObjectSizeLessThan' has to be a value greater than 'ObjectSizeGreaterThan'.";
-
-    // (case, the Filter element the rule carries, whether the configuration is stored)
-    let rows: [(&str, &str, bool); 5] = [
-        (
-            "the bounds inverted on the filter itself",
-            "<Filter><And><Prefix>a/</Prefix>\
-             <ObjectSizeGreaterThan>1000</ObjectSizeGreaterThan>\
-             <ObjectSizeLessThan>100</ObjectSizeLessThan></And></Filter>",
-            false,
-        ),
-        (
-            "the bounds equal",
-            "<Filter><And><Prefix>a/</Prefix>\
-             <ObjectSizeGreaterThan>1024</ObjectSizeGreaterThan>\
-             <ObjectSizeLessThan>1024</ObjectSizeLessThan></And></Filter>",
-            false,
-        ),
-        (
-            "the bounds inverted by one byte",
-            "<Filter><And><Prefix>a/</Prefix>\
-             <ObjectSizeGreaterThan>1025</ObjectSizeGreaterThan>\
-             <ObjectSizeLessThan>1024</ObjectSizeLessThan></And></Filter>",
-            false,
-        ),
-        (
-            "the bounds inverted with no prefix beside them",
-            "<Filter><And>\
-             <ObjectSizeGreaterThan>2048</ObjectSizeGreaterThan>\
-             <ObjectSizeLessThan>1024</ObjectSizeLessThan></And></Filter>",
-            false,
-        ),
-        (
-            "a range an object size is inside",
-            "<Filter><And><Prefix>a/</Prefix>\
-             <ObjectSizeGreaterThan>1024</ObjectSizeGreaterThan>\
-             <ObjectSizeLessThan>1025</ObjectSizeLessThan></And></Filter>",
-            true,
-        ),
-    ];
-
-    for (case, filter, stored) in rows {
-        let payload = format!(
-            "<LifecycleConfiguration xmlns=\"{XMLNS}\"><Rule><ID>sized</ID>{filter}\
-             <Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule>\
-             </LifecycleConfiguration>"
-        );
-        let answered = s3(&router, "PUT", &format!("/{name}?lifecycle"), &payload).await;
-        if stored {
-            assert_eq!(
-                answered.status, 200,
-                "case {case:?}: a range an object size is inside is accepted, got {} with {:?}",
-                answered.status, answered.body
-            );
-            let read = s3(&router, "GET", &format!("/{name}?lifecycle"), "").await;
-            assert_eq!(
-                read.status, 200,
-                "case {case:?}: the stored configuration must read back, got {} with {:?}",
-                read.status, read.body
-            );
-            continue;
-        }
-        assert_eq!(
-            (answered.status, answered.code().as_str()),
-            (BAD_REQUEST, INVALID_REQUEST),
-            "case {case:?}: expected {BAD_REQUEST} {INVALID_REQUEST:?}, got {} \
-             {:?} with {:?}",
-            answered.status,
-            answered.code(),
-            answered.body
-        );
-        assert_eq!(
-            answered.message(),
-            INVERTED,
-            "case {case:?}: expected the message {INVERTED:?}, got {:?}",
-            answered.message()
-        );
-        // Nothing was stored: the bucket still carries no lifecycle configuration.
-        let read = s3(&router, "GET", &format!("/{name}?lifecycle"), "").await;
-        assert_eq!(
-            read.status, 404,
-            "case {case:?}: a refused put records nothing, got {} with {:?}",
-            read.status, read.body
-        );
-    }
 }

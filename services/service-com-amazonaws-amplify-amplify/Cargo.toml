@@ -77,6 +77,13 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # message library the answering service uses, so the test writes no wire format of its own.
 # TEST-ONLY — nothing in `src/` reaches it.
 simple-dns = "0.13"
+# The Amazon EC2 service, for the tree's ONE reading of whether an address is PUBLIC ADDRESS
+# SPACE (`state::cidr_block_is_public`, over the blocks the IANA Special-Purpose Address
+# Registries mark as not globally reachable): the suites that assert the class of a published
+# hosting address ask it there rather than carrying a second copy of the registry, exactly as
+# the ECS and EventBridge suites assert the class of a task's public address.
+# TEST-ONLY — nothing in `src/` reaches it.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true

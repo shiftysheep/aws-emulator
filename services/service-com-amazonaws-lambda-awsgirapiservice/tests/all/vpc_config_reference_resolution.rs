@@ -74,33 +74,44 @@ const GROUP_NOT_FOUND: &str = "InvalidGroup.NotFound";
 /// EC2's error code for a subnet id that names no subnet of the account.
 const SUBNET_NOT_FOUND: &str = "InvalidSubnetID.NotFound";
 
-/// The values a row names a security group by that EC2 mints no id in the form of, with the
+/// The values a row names a security group by that EC2 cannot READ as one of its ids, with the
 /// model's own `SecurityGroupId` pattern (`^sg-[0-9a-zA-Z]*$`,
 /// `smithy_query(query="shape",shape="SecurityGroupId")`) satisfied, so each reaches the
 /// handler rather than the request boundary.
 ///
-/// The form is EC2's: `sg-` followed by the 8 or 17 hexadecimal digits of its short and long
-/// id forms, and a long-form id is the obfuscated identifier EC2 minted, so one it never
-/// issued is no group id either. The rows differ in HOW each value falls outside that form.
+/// The alphabet is EC2's: the kind's prefix followed by lowercase hexadecimal digits. A value
+/// outside it is no group id in ANY account, and neither is a long-form id EC2 never issued,
+/// since that form is the obfuscated identifier EC2 minted and decodes before it resolves
+/// anything. The rows differ in HOW each value falls outside that reading.
 const UNREADABLE_GROUPS: &[(&str, &str)] = &[
     ("a prefix with a non-hexadecimal suffix", "sg-bogus"),
     ("a prefix with no suffix", "sg-"),
-    ("a suffix one digit short of the short form", "sg-1234567"),
-    ("a suffix between the two forms", "sg-0123456789abcdef"),
-    ("a suffix one digit past the long form", "sg-0123456789abcdef01"),
     (
         "a long-form id EC2 never issued",
         "sg-0123456789abcdef0",
     ),
 ];
 
-/// A group id EC2 does not read as one of the identifiers it MINTED — it prints those in
-/// lower case — so it is looked up in the account's groups and reported absent rather than
-/// unreadable, which is the other half of EC2's answer about a group id.
-const ABSENT_GROUP: (&str, &str) = (
-    "a long-form id in upper case, which is none EC2 minted",
-    "sg-0123456789ABCDEF0",
-);
+/// The values a row names a security group by that EC2 READS and therefore LOOKS UP, so it
+/// reports the group as absent rather than the value as unreadable — the other half of EC2's
+/// answer about a group id.
+///
+/// Two ways a value reaches that half: a long-form id in UPPER case, which is none EC2 minted
+/// (it prints those in lower case) and so carries no identifier it decodes; and the id alphabet
+/// at a WIDTH EC2 never prints, which carries no identifier either — shorter than, between and
+/// longer than the two widths EC2 mints ids at.
+const ABSENT_GROUPS: &[(&str, &str)] = &[
+    (
+        "a long-form id in upper case, which is none EC2 minted",
+        "sg-0123456789ABCDEF0",
+    ),
+    ("a suffix one digit short of the short form", "sg-1234567"),
+    ("a suffix between the two forms", "sg-0123456789abcdef"),
+    (
+        "a suffix one digit past the long form",
+        "sg-0123456789abcdef01",
+    ),
+];
 
 /// The subnet ids a row names that the account has no subnet under, one per id form EC2 has
 /// minted: the long form it mints today and the retired short form.
@@ -264,14 +275,17 @@ fn rows(network: &Network, released_group: &str) -> Vec<Row> {
         ),
     ));
     // A group id EC2 ISSUED and has since released: the account holds no group under it, and
-    // EC2 reports it absent rather than unreadable, because the id decodes.
-    for (case, value) in [
-        (
-            "a group id EC2 issued and has since released".to_string(),
-            released_group.to_string(),
-        ),
-        (ABSENT_GROUP.0.to_string(), ABSENT_GROUP.1.to_string()),
-    ] {
+    // EC2 reports it absent rather than unreadable, because the id decodes. Beside it, every
+    // value EC2 READS without decoding an identifier out of it ([`ABSENT_GROUPS`]), which it
+    // looks up the same way.
+    let mut absent: Vec<(String, String)> = vec![(
+        "a group id EC2 issued and has since released".to_string(),
+        released_group.to_string(),
+    )];
+    for (case, value) in ABSENT_GROUPS {
+        absent.push(((*case).to_string(), (*value).to_string()));
+    }
+    for (case, value) in absent {
         rows.push((
             format!("a security group named by {case}"),
             json!({

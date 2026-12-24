@@ -7,7 +7,7 @@
 //! addressed by an `instanceId`, so the instance store lives here and the per-operation
 //! handlers in `src/ops/` read and write it through [`service_state`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
@@ -135,6 +135,18 @@ pub use flow_s3_ingestion::*;
 /// loaded after the write.
 mod flow_dataset_load;
 pub use flow_dataset_load::*;
+
+/// What a run that SUCCEEDED owes the flow's TARGET: the object an S3 target receives, and the
+/// LOAD a data-lake dataset target takes — which is a change at that dataset's data, and so
+/// begins one run of each flow reading it, whichever loader made it.
+mod flow_target_write;
+pub use flow_target_write::*;
+
+/// WHAT DATA each flow has already READ, kept apart from the bounded run history it reports,
+/// so the question "has this flow read this already?" is never asked of state a run eviction
+/// can take away.
+mod flow_read_ledger;
+pub use flow_read_ledger::*;
 
 /// The number of instances this store holds.
 ///
@@ -299,6 +311,19 @@ impl InstanceRecord {
     /// its deletion, is not.
     pub fn is_active(&self) -> bool {
         self.state == INSTANCE_STATE_ACTIVE
+    }
+
+    /// Whether this instance's removal is already OWED: a deletion of it has been accepted
+    /// ([`Self::begin_deletion`]) and the clock will take the record, and everything
+    /// addressed by it, out of the store at [`Self::deletion_due`].
+    ///
+    /// From that instant the instance no longer holds what a write would add or change, so
+    /// this is the predicate every write addressed to an instance is gated on
+    /// ([`crate::service::instance_authorization::instance_mutation_refusal`]) — while a
+    /// READ of the instance, and of the resources addressed by it, is served throughout the
+    /// window, which is what makes `Deleting` an observable state.
+    pub fn is_settling_deletion(&self) -> bool {
+        self.deletion_due.is_some()
     }
 
     /// Accept a deletion of this instance at `now`: the record moves to `Deleting` and
@@ -1551,30 +1576,6 @@ pub fn flow_execution_key(
     )
 }
 
-/// WHICH source one run reports, as a value two runs can be compared by: its type, the
-/// dataset it names and the S3 object it names.
-///
-/// What makes two runs runs over the SAME data at a source — the question
-/// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::flow_has_run_over`] puts before it
-/// begins a run over data a source is ALREADY holding ([`FlowSourceChange::DataAlreadyHeld`]).
-/// A dataset source is named by its identifier alone, so a flow re-stated over one dataset
-/// has already read what that dataset held; an S3 source is named by the OBJECT a run read,
-/// bucket and key, so a second listing that reports an object already read reports no data
-/// the flow has not read.
-fn flow_run_source_identity(
-    info: &DataIntegrationFlowExecutionSourceInfo,
-) -> (String, Option<String>, Option<(String, String)>) {
-    (
-        info.source_type.clone(),
-        info.dataset_source
-            .as_ref()
-            .map(|source| source.dataset_identifier.clone()),
-        info.s3_source
-            .as_ref()
-            .map(|source| (source.bucket_name.clone(), source.key.clone())),
-    )
-}
-
 /// WHICH change at a flow's source is offering a run — the one thing
 /// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::begin_flow_run`] needs beside the
 /// source itself, because it decides whether a flow already running over that source is owed
@@ -1591,7 +1592,10 @@ pub enum FlowSourceChange {
     ///
     /// Every later look at the same definition offers it again — a re-stated definition, a
     /// further listing of an unchanged source — so it is owed ONE run per source: a flow that
-    /// has a run over that very data has already read it.
+    /// has READ that very data already holds it
+    /// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::flow_has_read`], answered from
+    /// the flow's read ledger rather than from the bounded run history, so the answer does not
+    /// depend on which runs the per-instance cap has since dropped).
     DataAlreadyHeld,
     /// Data WRITTEN into the source while the flow reads it: the records one load appended to
     /// (or merged into, or removed from) the data-lake dataset a DATASET source names.
@@ -1667,7 +1671,10 @@ impl DataIntegrationFlowExecutionRecord {
 
     /// Settle this run at `at`, the instant the clock owed it its terminal status: it
     /// SUCCEEDED, so it ends then and still carries no failure message, and nothing further
-    /// is owed — which is what keeps every later read of the run identical.
+    /// is owed OF THE RUN — which is what keeps every later read of the run identical. What the
+    /// run's flow owes its TARGET at this instant is written where the settlement is made
+    /// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::write_settled_run_target`]), the
+    /// record itself carrying no part of it.
     pub fn settle(&mut self, at: SystemTime) {
         self.status = Some(FLOW_EXECUTION_STATUS_SUCCEEDED.to_string());
         self.end_time = Some(at);
@@ -1898,6 +1905,16 @@ pub struct ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// two places that can move it — the site that begins a run, and the scan itself, which
     /// recomputes it from the runs that remain pending.
     pub next_flow_run_settlement: Option<SystemTime>,
+    /// The writes the S3 targets of this store's flows are OWED: one per run that has settled
+    /// and whose data has not reached its target yet, in the order those runs settled.
+    ///
+    /// Held beside the records rather than on one, for the same reason as
+    /// [`Self::flow_watchers`]: writing an object is a call into another service, which only a
+    /// task holding the in-process transport can await, so the settlement RECORDS what the
+    /// target is owed and the flow's own task takes it ([`Self::take_flow_target_object_writes`])
+    /// and makes it. Bounded at the one site that records one, and dropped with the flow
+    /// ([`Self::drop_flow_target_object_writes`]) and with its instance.
+    pub flow_target_object_writes: VecDeque<FlowTargetObjectWrite>,
     /// The task FOLLOWING the S3 sources of one flow, for each flow that has any, keyed by
     /// the flow it follows ([`FlowKey`]).
     ///
@@ -1907,6 +1924,17 @@ pub struct ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// ([`Self::abort_flow_watcher`]), so no ingestion goes on for a flow that is gone and a
     /// flow is followed by exactly one task however often it is written.
     pub flow_watchers: BTreeMap<FlowKey, ::tokio::task::JoinHandle<()>>,
+    /// WHAT DATA each flow has already read, keyed by the flow that read it ([`FlowKey`]).
+    ///
+    /// Held beside [`Self::flow_executions`] rather than read out of it, because the two
+    /// answer different questions and only one of them is evictable: the run table is the
+    /// bounded REPORT a client reads ([`MAX_FLOW_EXECUTIONS_PER_INSTANCE`], oldest dropped to
+    /// make room), while this is the evidence that a source change has already been read
+    /// ([`FlowSourceChange::DataAlreadyHeld`], asked through [`Self::flow_has_read`]). Asking
+    /// the run table would lose that evidence to its own eviction, and the data whose run was
+    /// dropped would be read again on the next round, for ever. Bounded on its own terms
+    /// ([`MAX_READ_SOURCES_PER_FLOW`]) and dropped with the flow it belongs to.
+    pub flow_reads: BTreeMap<FlowKey, FlowReadLedger>,
 }
 
 impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
@@ -1927,7 +1955,9 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     ///   ([`DataIntegrationFlowExecutionRecord::settle`]),
     ///   [`FLOW_EXECUTION_SETTLE_DELAY`] after it began — which is why a listing taken
     ///   straight after the flow write still reports the run `IN_PROGRESS`, and a client
-    ///   polling for it to finish converges;
+    ///   polling for it to finish converges; a run that settles has SUCCEEDED, so its data is
+    ///   at the flow's target from that instant ([`Self::write_settled_run_target`]), which is
+    ///   also where a dataset target's load begins the runs it owes the flows reading it;
     /// * the END of a send token's lifetime ([`EVENT_IDEMPOTENCY_TOKEN_LIFETIME`] after the
     ///   send that used it), which is why a token presented past it names no event any more
     ///   and its send is recorded as a fresh one.
@@ -1993,17 +2023,38 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// does not depend on when it was next read, and the pass leaves
     /// [`Self::next_flow_run_settlement`] naming the earliest instant still pending — `None`
     /// once every stored run has settled, which is what keeps later calls off this pass.
+    ///
+    /// A run that settles has SUCCEEDED, so its data is at the flow's target from that instant
+    /// ([`Self::write_settled_run_target`]): the dataset a DATASET target names is loaded here
+    /// — which begins the runs that load owes the flows reading it — and the object an S3
+    /// target is owed is recorded for the flow's own task to write. This is the one place a run
+    /// reaches its terminal status, so each run's target is written exactly once.
     fn settle_due_flow_runs(&mut self, now: SystemTime) {
         let mut next: Option<SystemTime> = None;
+        // The runs this pass settled, named before anything is written: the writes below reach
+        // the same maps, so nothing is borrowed from them while they are made.
+        let mut settled: Vec<(String, String, Option<DataIntegrationFlowExecutionSourceInfo>, SystemTime)> =
+            Vec::new();
         for record in self.flow_executions.values_mut() {
             if let Some(due) = record.settle_due.filter(|due| *due <= now) {
                 record.settle(due);
+                settled.push((
+                    record.instance_id.clone(),
+                    record.flow_name.clone(),
+                    record.source_info.clone(),
+                    due,
+                ));
             }
             if let Some(due) = record.settle_due {
                 next = Some(next.map_or(due, |held: SystemTime| held.min(due)));
             }
         }
+        // Recorded BEFORE the writes below, because a run one of them begins names its own
+        // settlement here too ([`Self::begin_flow_run`] keeps the earliest of the two).
         self.next_flow_run_settlement = next;
+        for (instance_id, flow_name, source_info, at) in settled {
+            self.write_settled_run_target(&instance_id, &flow_name, source_info.as_ref(), at);
+        }
     }
 
     /// Take `instance_id` out of this store, with everything addressed by it.
@@ -2606,7 +2657,9 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
                 .retain(|(instance, flow_name, _), _| {
                     instance != instance_id || flow_name != name
                 });
+            self.drop_flow_reads(instance_id, name);
             self.abort_flow_watcher(instance_id, name);
+            self.drop_flow_target_object_writes(instance_id, name);
         }
         removed
     }
@@ -2617,7 +2670,9 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// followed its S3 sources.
     pub fn drop_instance_flows(&mut self, instance_id: &str) {
         self.flows.retain(|(instance, _), _| instance != instance_id);
+        self.drop_instance_flow_reads(instance_id);
         self.abort_instance_flow_watchers(instance_id);
+        self.drop_instance_target_object_writes(instance_id);
     }
 
     /// The stored run `execution_id` of flow `flow_name` of instance `instance_id`, or
@@ -2666,24 +2721,6 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         let identifier = &source.dataset_source.as_ref()?.dataset_identifier;
         let dataset = self.instance_dataset(instance_id, identifier)?;
         Some(dataset_run_info(&dataset.arn))
-    }
-
-    /// Whether flow `flow_name` of `instance_id` already holds a run over the source
-    /// `source_info` describes — a run reporting the same source is a run over it.
-    fn flow_has_run_over(
-        &self,
-        instance_id: &str,
-        flow_name: &str,
-        source_info: &DataIntegrationFlowExecutionSourceInfo,
-    ) -> bool {
-        let source = flow_run_source_identity(source_info);
-        self.flow_executions_from(instance_id, flow_name, "")
-            .any(|record| {
-                record
-                    .source_info
-                    .as_ref()
-                    .is_some_and(|stored| flow_run_source_identity(stored) == source)
-            })
     }
 
     /// Begin the runs flow `flow_name` of `instance_id` is owed BY ITS DEFINITION at `now`,
@@ -2751,8 +2788,9 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     ///
     /// Nothing begins for a flow this store no longer holds. What `change` offers decides the
     /// rest: data the source was ALREADY holding ([`FlowSourceChange::DataAlreadyHeld`]) begins
-    /// nothing where the flow already has a run over that source
-    /// ([`Self::flow_has_run_over`]), so such a change offered twice adds one run, while data
+    /// nothing where the flow has already READ that data ([`Self::flow_has_read`], answered
+    /// from the flow's own read ledger rather than from the evictable run history), so such a
+    /// change offered twice adds one run, while data
     /// WRITTEN into the source ([`FlowSourceChange::DataWrittenIn`]) is data no earlier run
     /// read and begins a run of its own every time.
     ///
@@ -2776,7 +2814,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             return false;
         }
         if change == FlowSourceChange::DataAlreadyHeld
-            && self.flow_has_run_over(instance_id, flow_name, &source_info)
+            && self.flow_has_read(instance_id, flow_name, &source_info)
         {
             return false;
         }
@@ -2793,6 +2831,10 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         let Some(execution_id) = self.fresh_flow_execution_id(instance_id, flow_name) else {
             return false;
         };
+        // What the flow has read is remembered beside the run that read it, and outlives the
+        // eviction above: the run history is the bounded REPORT of the most recent runs, while
+        // this is the evidence that makes a second offering of the same data begin nothing.
+        self.record_flow_read(instance_id, flow_name, &source_info);
         let record = DataIntegrationFlowExecutionRecord::started(
             instance_id,
             flow_name,

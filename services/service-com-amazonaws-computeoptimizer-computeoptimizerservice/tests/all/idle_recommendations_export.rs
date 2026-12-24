@@ -32,7 +32,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     call, cell, create_bucket, csv_rows, emulator, export_destination, get_object, opt_in,
-    reported_millis,
+    states_the_instant,
 };
 
 /// The operation under test.
@@ -184,25 +184,6 @@ async fn downloaded(router: &MultiServiceRouter, case: &str, bucket: &str, key: 
 
 /// The timestamp column, whose cell states an instant rather than text.
 const TIMESTAMP_COLUMN: &str = "LastRefreshTimestamp";
-
-/// The instant one cell of the timestamp column states, as a count of whole milliseconds —
-/// `None` for a cell that states no instant at all.
-///
-/// The file states the instant in RFC 3339 while `IdleRecommendation$lastRefreshTimestamp`
-/// crosses the wire as a JSON NUMBER, and an `f64` of a present-day instant carries less than
-/// a microsecond, so the two renderings of one instant can land on neighbouring microseconds.
-/// Both sides are therefore compared at the millisecond resolution an AWS JSON timestamp
-/// states — close enough that any other instant, or no instant, still fails, and far enough
-/// that the comparison is about the instant rather than about a rounding step neither end
-/// chose.
-fn stated_millis(cell: &str) -> Option<i64> {
-    let at = ::aws_smithy_types::DateTime::from_str(
-        cell,
-        ::aws_smithy_types::date_time::Format::DateTime,
-    )
-    .ok()?;
-    Some(reported_millis(at.as_secs_f64()))
-}
 
 /// A figure as the export file states it: at the two decimal places every figure this service
 /// reports is rounded to.
@@ -519,13 +500,10 @@ async fn the_export_file_holds_the_recommendations_the_reader_reports() {
                 let held = cell(&header, row, column);
                 if column == TIMESTAMP_COLUMN {
                     // Compared as the instant each states, for the reason
-                    // [`stated_millis`] gives.
-                    let reported = recommendation["lastRefreshTimestamp"]
-                        .as_f64()
-                        .map(reported_millis);
-                    assert_eq!(
-                        stated_millis(held),
-                        reported,
+                    // [`states_the_instant`] gives.
+                    let reported = recommendation["lastRefreshTimestamp"].as_f64();
+                    assert!(
+                        states_the_instant(held, reported),
                         "case {case:?}: column {column} of {} must state the instant the reader \
                          reports ({:?}), got {held:?} in {row:?}",
                         text(recommendation, "resourceArn"),

@@ -152,6 +152,11 @@ pub mod target_selection;
 
 pub mod user_authentication;
 
+/// Completing a sign-in one of those actions started: the identity provider's answer at the
+/// load balancer's own callback, the session it seals, and what the target behind it is told
+/// about the authenticated user.
+pub mod authentication_session;
+
 pub mod web_acl;
 
 pub mod listener_socket;

@@ -61,7 +61,10 @@ fn reported_date(change: &Value) -> Option<&Value> {
 /// rather than by waiting for it, so no row costs wall-clock time or depends on how fast
 /// the host runs. What the service does with that instant is still the service's: the
 /// confirmation itself is materialised by the handler, not written here.
-fn place_change_instants(
+///
+/// Visible to the sibling suites of this test crate, so a change's instants are placed one
+/// way.
+pub(crate) fn place_change_instants(
     engine: &Arc<engine::InMemoryEngine>,
     arn: &str,
     case: &str,

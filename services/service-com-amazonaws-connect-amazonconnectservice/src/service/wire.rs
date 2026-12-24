@@ -19,7 +19,13 @@
 //!   The recorded refusals of the contact and metric operations beside them DO key it `Message`,
 //!   so the key is a fact of the plane rather than of the model. Keyed otherwise, a client
 //!   reading one of these operations' refusals finds no text at all — an SDK substitutes the
-//!   empty string for a key the document does not carry — so the sentence reaches nobody.
+//!   empty string for a key the document does not carry — so the sentence reaches nobody. The
+//!   same holds the OTHER way round on the plane whose validation refusals are stated under one
+//!   of this model's own error shapes ([`MODELLED_VALIDATION_ERROR_OPERATIONS`]) while its
+//!   failures travel under `Message`: the layer that renders such a refusal writes its text into
+//!   its own synthetic shape's lowercase member, so the document names a modelled shape and
+//!   carries no member that shape declares — and the text is moved back to the member the model
+//!   declares, the one those operations' recorded refusals key it in.
 //! * THE VALIDATION SHAPE'S FORM. A value that plane's own validation refuses is answered under
 //!   [`VALIDATION_SHAPE`], which this model declares for no operation, and named in that layer's
 //!   own form: the shape name, a `:`, and the locator of the namespace that declares it — on the
@@ -285,6 +291,23 @@ fn restate(req: &RtRequest, resp: RtResponse, noted: Option<String>) -> RtRespon
             MODELLED_ERROR_SHAPES,
             MODELLED_MESSAGE_MEMBER,
             WIRE_MESSAGE_KEY,
+        )
+    } else if modelled_validation_error().is_some() {
+        // An operation whose recorded failures carry the member its model declares, whose
+        // request-validation refusals are stated under one of the model's OWN error shapes
+        // ([`MODELLED_VALIDATION_ERROR_OPERATIONS`]): the layer that renders such a refusal writes
+        // the text into its own synthetic shape's lowercase member, so the document would name a
+        // modelled shape and carry no member that shape declares at all — and a client reading
+        // that error finds no sentence, because an SDK substitutes the empty string for a detail
+        // key the document does not carry. The text is moved back to the member the model declares
+        // it under, which is the one those operations' recorded refusals key it in. A refusal one
+        // of these HANDLERS answered already carries that member and no other, so this moves
+        // nothing on it.
+        with_renamed_detail_member(
+            resp,
+            MODELLED_ERROR_SHAPES,
+            WIRE_MESSAGE_KEY,
+            MODELLED_MESSAGE_MEMBER,
         )
     } else {
         // An operation whose recorded failures carry the member its model declares keeps it:

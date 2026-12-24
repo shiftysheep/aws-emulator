@@ -8,7 +8,9 @@
 //! to the cloned cluster, cuts the domain over to the cloned cluster or back to the primary
 //! one, or changes the retention period for the cluster the domain cut over from — "exactly
 //! one of `TrafficSplitOptions`, `CutoverOptions`, or `RetentionOptions` in each request", so
-//! a request naming none or several is refused.
+//! a request naming none or several is refused; the retention PERIOD is the exception, being
+//! a parameter of the cutover onto the cloned cluster, so it is set WITH that cutover and is
+//! valid in no other request.
 //!
 //! Each of those moves is a configuration change of the domain, so the call records one and
 //! answers with its `ChangeId`, which is what `DescribeDomainChangeProgress` reports the
@@ -178,18 +180,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state =
             crate::state::service_state(&*self.engine).ok_or_else(crate::state::state_unavailable)?;
 
-        // "Specify exactly one of `TrafficSplitOptions`, `CutoverOptions`, or
-        // `RetentionOptions` in each request" — a decision about the request alone, so it is
-        // taken before anything about the domain is read.
-        let asked = [
-            input.traffic_split_options.is_some(),
-            input.cutover_options.is_some(),
-            input.retention_options.is_some(),
-        ]
-        .into_iter()
-        .filter(|asked| *asked)
-        .count();
-        if asked != 1 {
+        // The rules about the REQUEST ITSELF, taken before anything about the domain is read.
+        //
+        // The retention PERIOD is a parameter of the cutover onto the cloned cluster: it
+        // counts the hours "for the cluster that you cut over from" and starts when that
+        // cutover completes, so the request carrying it is the one making that cutover.
+        let retention_in_hours = match input.retention_options.as_ref() {
+            Some(RetentionOptions::RetentionInHours(hours)) => Some(*hours),
+            Some(RetentionOptions::RetentionAction(_)) | None => None,
+        };
+        let cuts_over_to_clone = input
+            .cutover_options
+            .as_ref()
+            .is_some_and(|cutover| cutover.target == crate::state::CUTOVER_TARGET_CLONED_CLUSTER);
+        if retention_in_hours.is_some() && !cuts_over_to_clone {
+            return Err(UpdateCloneErrorModeled::ValidationException(
+                crate::state::retention_in_hours_needs_clone_cutover(),
+            )
+            .into());
+        }
+
+        // The three option blocks are validated as a SET, each rule with its own refusal: a
+        // request that names none of them has nothing for the call to manage, and a traffic
+        // shift cannot be asked for beside a cutover, which carries the whole of the read
+        // traffic onto the cluster it cuts over to by itself.
+        if input.traffic_split_options.is_none()
+            && input.cutover_options.is_none()
+            && input.retention_options.is_none()
+        {
+            return Err(UpdateCloneErrorModeled::ValidationException(
+                crate::state::one_clone_option_missing(),
+            )
+            .into());
+        }
+        if input.traffic_split_options.is_some() && input.cutover_options.is_some() {
+            return Err(UpdateCloneErrorModeled::ValidationException(
+                crate::state::traffic_split_and_cutover_together(),
+            )
+            .into());
+        }
+        // A retention ACTION "ends the retention period now" and with it the upgrade, so
+        // there is nothing left for another setting of the same request to move: it is the
+        // one thing such a request asks for ("specify exactly one of `TrafficSplitOptions`,
+        // `CutoverOptions`, or `RetentionOptions` in each request").
+        let ends_retention = matches!(
+            input.retention_options.as_ref(),
+            Some(RetentionOptions::RetentionAction(_))
+        );
+        if ends_retention
+            && (input.traffic_split_options.is_some() || input.cutover_options.is_some())
+        {
             return Err(UpdateCloneErrorModeled::ValidationException(
                 crate::state::one_clone_option_required(),
             )
@@ -220,27 +260,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // One of the three, as the check above established.
+        // Each setting the request named, moved on the one record — the cutover carrying the
+        // retention period a request set with it, since a shift and a cutover cannot be asked
+        // for together.
         if let Some(upgrade) = domain.cloned_blue_green.as_mut() {
             if let Some(split) = input.traffic_split_options.as_ref() {
                 // `TrafficStrategy` declares the one strategy, and what it shifts is the
                 // clone's share of READ traffic: the primary serves the rest.
                 upgrade.shift_read_traffic(split.clone_read_traffic_percent, now);
-            } else if let Some(cutover) = input.cutover_options.as_ref() {
+            }
+            if let Some(cutover) = input.cutover_options.as_ref() {
                 upgrade.begin_cutover(&cutover.target, now);
-            } else if let Some(retention) = input.retention_options.as_ref() {
-                match retention {
-                    // "Changes the retention period" — the cluster the domain cut over from
-                    // is kept for this long after cutover completes.
-                    RetentionOptions::RetentionInHours(hours) => {
-                        upgrade.set_retention_in_hours(*hours);
-                    }
-                    // "… or ends it after cutover completes": the action a caller takes
-                    // instead of waiting for the one the service scheduled.
-                    RetentionOptions::RetentionAction(action) => {
-                        upgrade.end_retention(action, now);
-                    }
+                // "Changes the retention period" — the cluster the domain cuts over from is
+                // kept for this long after the cutover completes, so the period the cutover
+                // was asked for with replaces the one the upgrade was started with.
+                if let Some(hours) = retention_in_hours {
+                    upgrade.set_retention_in_hours(hours);
                 }
+            }
+            if let Some(RetentionOptions::RetentionAction(action)) =
+                input.retention_options.as_ref()
+            {
+                // "… or ends it after cutover completes": the action a caller takes instead
+                // of waiting for the one the service scheduled.
+                upgrade.end_retention(action, now);
             }
         }
 

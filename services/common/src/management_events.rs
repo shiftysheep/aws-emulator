@@ -326,6 +326,26 @@ pub enum RecordedDocumentForm {
 /// projecting those elements onto JSON names them together here.
 pub const WIRE_LIST_ELEMENTS_MEMBER: &str = "items";
 
+/// What a recorded document carries for a BLOB member.
+///
+/// A blob is the one modelled type whose VALUE is bytes, and whether a record carries those
+/// bytes is the serving API's: an operation whose blob is a payload — the contents of an
+/// object, a part of an upload — has records that report the payload's size and never the
+/// payload, while one whose blob is a parameter of the call rides the API's own document as
+/// text and is recorded as that document carried it. So the choice is the recording service's,
+/// stated once beside the form its records name members in
+/// ([`crate::audited_operation::AuditedService::recorded_blob_form`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecordedBlobForm {
+    /// The blob's SIZE in bytes, and never its bytes: an event document is not where a
+    /// payload is stored.
+    #[default]
+    Size,
+    /// The blob as the API's own JSON document carries it: its base64 text, which is what a
+    /// reader of the record decodes to read the parameter the call was made with.
+    Base64,
+}
+
 /// One built shape — a request's input or a response's output — as the JSON document a
 /// record carries it in (`requestParameters` / `responseElements`), with the members named
 /// as [`RecordedDocumentForm::ModelledMembers`] names them.
@@ -358,12 +378,26 @@ pub fn recorded_shape_in(
     withheld: WithheldFromRecord<'_>,
     form: RecordedDocumentForm,
 ) -> serde_json::Value {
+    recorded_shape_as(value, schema, withheld, form, RecordedBlobForm::default())
+}
+
+/// [`recorded_shape_in`], carrying each blob member as `blobs` says this API's records
+/// carry one ([`RecordedBlobForm`]).
+#[must_use]
+pub fn recorded_shape_as(
+    value: &dyn ::aws_smithy_schema::serde::SerializableStruct,
+    schema: &::aws_smithy_schema::Schema,
+    withheld: WithheldFromRecord<'_>,
+    form: RecordedDocumentForm,
+    blobs: RecordedBlobForm,
+) -> serde_json::Value {
     let mut walk = RecordedShape {
         stack: Vec::new(),
         root: serde_json::Value::Null,
         withheld,
         written: 0,
         form,
+        blobs,
     };
     // The root of a request or a response is a structure; drive it the way a codec does.
     // A walk that cannot finish leaves the document built so far: a record reports a call
@@ -417,6 +451,8 @@ struct RecordedShape<'a> {
     written: usize,
     /// How the finished document names its members and holds its lists.
     form: RecordedDocumentForm,
+    /// What the finished document carries for a blob member.
+    blobs: RecordedBlobForm,
 }
 
 impl RecordedShape<'_> {
@@ -781,9 +817,16 @@ impl ::aws_smithy_schema::serde::ShapeSerializer for RecordedShape<'_> {
         schema: &::aws_smithy_schema::Schema,
         value: &[u8],
     ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
-        // A record reports a blob's SIZE, never its bytes: the bytes are the caller's
-        // payload, and an event document is not where a payload is stored.
-        self.leaf(schema, serde_json::json!(value.len()));
+        // What a record carries for a blob is the serving API's ([`RecordedBlobForm`]): the
+        // payload's SIZE where the bytes are a payload, and the base64 text the API's own
+        // document carries where the blob is a parameter of the call.
+        let recorded = match self.blobs {
+            RecordedBlobForm::Size => serde_json::json!(value.len()),
+            RecordedBlobForm::Base64 => {
+                serde_json::json!(::aws_smithy_types::base64::encode(value))
+            }
+        };
+        self.leaf(schema, recorded);
         Ok(())
     }
 
@@ -2816,6 +2859,7 @@ mod tests {
             withheld: WithheldFromRecord::default(),
             written: 0,
             form: RecordedDocumentForm::default(),
+            blobs: RecordedBlobForm::default(),
         };
         let recorded = walk.recorded_document(&document, 0);
 
@@ -2860,6 +2904,7 @@ mod tests {
             withheld: WithheldFromRecord::default(),
             written: 0,
             form: RecordedDocumentForm::default(),
+            blobs: RecordedBlobForm::default(),
         };
         let recorded = walk.recorded_document(&wide, 0);
         let elements = recorded

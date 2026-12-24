@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIntermediateTableAnalysisRule
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetIntermediateTableAnalysisRule`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetIntermediateTableAnalysisRule::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -150,20 +141,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetIntermediateTableAnalysisRule` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetIntermediateTableAnalysisRuleErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetIntermediateTableAnalysisRule"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                GetIntermediateTableAnalysisRuleErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let store = state.lock();
+
+        // The rule is addressed under the table, which is addressed under the membership that
+        // holds it, so an unknown membership reaches no table and no rule at all.
+        if !store.memberships.contains_key(&input.membership_identifier) {
+            return Err(
+                GetIntermediateTableAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(
+                            &input.membership_identifier,
+                            st::caller_account_id(),
+                        ),
+                        resource_id: input.membership_identifier,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Scoped to the membership in the path, exactly as the read of the table itself is: a
+        // table of another membership is not visible here, and one a delete removed is not found
+        // either.
+        let Some(table_id) = store
+            .intermediate_table_in(
+                &input.membership_identifier,
+                &input.intermediate_table_identifier,
+            )
+            .map(|table| table.id.clone())
+        else {
+            return Err(
+                GetIntermediateTableAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::intermediate_table_not_found_message(
+                            &input.intermediate_table_identifier,
+                            &input.membership_identifier,
+                        ),
+                        resource_id: input.intermediate_table_identifier,
+                        resource_type: st::RESOURCE_TYPE_INTERMEDIATE_TABLE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The `(intermediate table, analysis rule type)` pair is the rule's identity, so a pair
+        // the store holds no rule for — a table whose rule was never created, or one a delete
+        // removed — names nothing, and the refusal names that pair.
+        let Some(analysis_rule) = store
+            .intermediate_table_analysis_rule(&table_id, &input.analysis_rule_type)
+            .cloned()
+        else {
+            return Err(
+                GetIntermediateTableAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::no_such_intermediate_table_analysis_rule_message(
+                            &input.intermediate_table_identifier,
+                            &input.analysis_rule_type,
+                        ),
+                        resource_id: input.intermediate_table_identifier,
+                        resource_type: st::RESOURCE_TYPE_INTERMEDIATE_TABLE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(GetIntermediateTableAnalysisRuleOutput { analysis_rule })
     }
 }

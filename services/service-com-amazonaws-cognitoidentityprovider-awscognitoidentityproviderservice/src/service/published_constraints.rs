@@ -197,11 +197,14 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         expression: CLIENT_ID_CLASS_PUBLISHED,
         value_withheld: true,
     },
+    // The branding create, whose `ClientId` this model targets at the OPTIONAL app client id
+    // — the one a style created for no app client carries — which the model leaves unmarked,
+    // so the mark this row records is the one that member has: none.
     PublishedExpression {
         operation: "CreateManagedLoginBranding",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        value_withheld: true,
+        value_withheld: false,
     },
     PublishedExpression {
         operation: "DescribeManagedLoginBrandingByClient",
@@ -430,10 +433,18 @@ pub(super) fn refused_by_the_published_expression<O: Operation>(
     if !publishes_a_grammar(O::NAME) {
         return Vec::new();
     }
-    submitted_request_leaves::<O>(protocol, req)
+    refused_leaves(O::NAME, submitted_request_leaves::<O>(protocol, req))
+}
+
+/// [`refused_by_the_published_expression`] over the leaves the request carried, which the
+/// per-operation shim above reads: nothing here is about the input TYPE those leaves were
+/// carried in, so one copy of this body serves every operation of this service instead of one
+/// copy per operation.
+fn refused_leaves(operation: &str, submitted: Vec<(String, String)>) -> Vec<Violation> {
+    submitted
         .into_iter()
         .filter_map(|(path, submitted)| {
-            let (at, published) = published(O::NAME, &path)?;
+            let (at, published) = published(operation, &path)?;
             if ADMITTED[at].is_match(&submitted) {
                 return None;
             }
@@ -552,10 +563,12 @@ mod tests {
                 );
             }
 
-            // Whether a clause about that member states its value is the model's own mark, on
-            // the member or on the shape it targets, over EVERY member of this model spelled
-            // that way: a path names the member and not the shape it was reached through, so
-            // a name marked in one place and not in another is not withheld.
+            // Whether a clause about that member states its value is the model's own mark on
+            // it: the mark on the member THIS OPERATION's input declares, or on the shape
+            // that member targets. A member the input does not declare itself is reached
+            // through a nested structure, and a violation carries only the member's name, so
+            // for one of those the mark is read over EVERY member of this model spelled that
+            // way and a name marked in one place and not in another is not withheld.
             let marked: Vec<bool> = shapes
                 .values()
                 .filter(|shape| shape["type"] == "structure")
@@ -564,22 +577,26 @@ mod tests {
                 .filter(|(name, _)| {
                     ::aws_smithy_schema_server::constraints::path::member(name) == published.member
                 })
-                .map(|(_, declaration)| {
-                    let on_the_member = declaration["traits"].get("smithy.api#sensitive").is_some();
-                    let on_its_target = declaration["target"]
-                        .as_str()
-                        .and_then(|target| shapes.get(target))
-                        .is_some_and(|target| {
-                            target["traits"].get("smithy.api#sensitive").is_some()
-                        });
-                    on_the_member || on_its_target
-                })
+                .map(|(_, declaration)| marks_the_value(&shapes, declaration))
                 .collect();
+            let on_this_input: Option<bool> = shapes
+                .get(&operation)
+                .and_then(|shape| shape["input"]["target"].as_str())
+                .and_then(|target| shapes.get(target))
+                .and_then(|input| input["members"].as_object())
+                .and_then(|members| {
+                    members.iter().find(|(name, _)| {
+                        ::aws_smithy_schema_server::constraints::path::member(name)
+                            == published.member
+                    })
+                })
+                .map(|(_, declaration)| marks_the_value(&shapes, declaration));
             assert_eq!(
                 published.value_withheld,
-                marked.iter().all(|marked| *marked),
+                on_this_input.unwrap_or_else(|| marked.iter().all(|marked| *marked)),
                 "case {:?} at {:?}: whether a clause states the value is the model's mark on \
-                 that member, got {marked:?}",
+                 that member, got {on_this_input:?} on this input and {marked:?} across the \
+                 model",
                 published.operation,
                 published.member
             );
@@ -599,6 +616,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Whether the model marks one member's value `@sensitive`, on the member's own
+    /// declaration or on the shape it targets — the two places the generated member schema
+    /// reads it from.
+    fn marks_the_value(
+        shapes: &serde_json::Map<String, serde_json::Value>,
+        declaration: &serde_json::Value,
+    ) -> bool {
+        let on_the_member = declaration["traits"].get("smithy.api#sensitive").is_some();
+        let on_its_target = declaration["target"]
+            .as_str()
+            .and_then(|target| shapes.get(target))
+            .is_some_and(|target| target["traits"].get("smithy.api#sensitive").is_some());
+        on_the_member || on_its_target
     }
 
     /// The `@pattern` every member of this model spelled `member` targets.

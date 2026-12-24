@@ -16,13 +16,15 @@
 //! `AWS::Lambda::Function` is the type driven here, over the property whose value is itself a
 //! structure of one map (`Environment`, whose `Variables` is "environment variables that are
 //! accessible from function code during execution"). AWS Lambda reports
-//! `FunctionConfiguration$Environment` for a function that HOLDS at least one environment
-//! variable, carrying the variables it holds, and reports no such member for a function
-//! holding none — whether no call ever stated the member or a call stated it naming no
-//! variable. The fact is the OWNING service's — `GetFunction` is what answers the member — so
-//! each row asserts AWS Lambda's own read beside the Cloud Control model, and the rows are
-//! created through BOTH write paths (this service's `CreateResource` and AWS Lambda's own
-//! `CreateFunction`), because the model is the function's own however it was created.
+//! `FunctionConfiguration$Environment` for a function that HOLDS an environment, carrying the
+//! variables that environment holds — of which there may be none — and reports no such member
+//! for a function holding no environment at all: a create states the whole configuration of
+//! the function it makes, so an `Environment` it states is one the function holds whatever its
+//! map names, while an update that names no variable clears the environment it held. The fact
+//! is the OWNING service's — `GetFunction` is what answers the member — so each row asserts AWS
+//! Lambda's own read beside the Cloud Control model, and the rows are created through BOTH
+//! write paths (this service's `CreateResource` and AWS Lambda's own `CreateFunction`),
+//! because the model is the function's own however it was created.
 //!
 //! The rows differ along what the rule generalises over: how the create states the property
 //! (absent, present but carrying no member, present carrying an empty map, present carrying
@@ -149,16 +151,20 @@ async fn created_and_read(emulator: &Emulator, wrote: Wrote, model: &Value) -> V
 async fn a_property_the_owning_service_reports_is_in_the_model_and_one_it_omits_is_not() {
     // Each row: how the create states `Environment`, and what both reads must then report
     // for it — `None` meaning the property is part of no model and no API answer. The property
-    // reports the variables the function HOLDS, and the structure's only member is that map,
-    // so a create stating no member of it and one stating an empty map leave the same holding
-    // as a create stating no property at all: no variable, and so no property.
+    // reports the environment the function HOLDS, so a create stating the structure leaves one
+    // whatever its map names, carrying the variables it named and none where it named none,
+    // while a create stating no property at all leaves the function holding no environment.
     let rows: [(&str, Option<Value>, Option<Value>); 4] = [
         ("no Environment property at all", None, None),
-        ("an Environment carrying no member", Some(json!({})), None),
+        (
+            "an Environment carrying no member",
+            Some(json!({})),
+            Some(json!({ VARIABLES: {} })),
+        ),
         (
             "an Environment carrying an empty Variables map",
             Some(json!({ VARIABLES: {} })),
-            None,
+            Some(json!({ VARIABLES: {} })),
         ),
         (
             "an Environment carrying variables",
@@ -277,8 +283,9 @@ async fn a_property_the_resource_holds_and_one_it_does_not_are_different_models(
     // Three functions created the same way but for the property: one holding a variable, one
     // created with an `Environment` naming no variable, and one never given an `Environment`
     // at all. A client that reads a model back to decide what to change keys on which
-    // properties are THERE, so a property the resource holds has to be there and one it holds
-    // nothing of must be missing — which the last two, holding the same nothing, both are.
+    // properties are THERE, so a property the resource holds has to be there — including the
+    // one configured with no variable in it — and one the resource holds nothing of must be
+    // missing.
     let emulator = Emulator::with_lambda();
     let configured = created_and_read(
         &emulator,
@@ -307,9 +314,9 @@ async fn a_property_the_resource_holds_and_one_it_does_not_are_different_models(
     );
     assert_eq!(
         empty.get(ENVIRONMENT),
-        None,
-        "expected the function created with an {ENVIRONMENT} naming no variable to hold none \
-         and carry no {ENVIRONMENT}, got {:?} in {empty:?}",
+        Some(&json!({ VARIABLES: {} })),
+        "expected the function created with an {ENVIRONMENT} naming no variable to carry \
+         {ENVIRONMENT} over an empty {VARIABLES} map, got {:?} in {empty:?}",
         empty.get(ENVIRONMENT)
     );
     assert_eq!(
@@ -328,14 +335,14 @@ async fn a_property_the_resource_holds_and_one_it_does_not_are_different_models(
             .map(|properties| properties.keys().cloned().collect())
             .unwrap_or_default()
     };
-    // The explicitly empty environment leaves the function holding no variable, so its model
-    // carries exactly the properties the one that was never given an environment carries:
-    // what a client reads is the HOLDING, not which request member stated it.
+    // An environment configured with no variable is a property the resource CARRIES, so its
+    // model carries exactly the properties the one configured with a variable carries — the
+    // two differ in the map's contents and not in which properties are there.
     assert_eq!(
         names_of(&empty),
-        names_of(&unconfigured),
+        names_of(&configured),
         "expected an {ENVIRONMENT} naming no variable to leave the property set of a function \
-         holding none, got {empty:?} against {unconfigured:?}"
+         holding one with variables, got {empty:?} against {configured:?}"
     );
     let configured_names = names_of(&configured);
     let unconfigured_names = names_of(&unconfigured);

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListConnectors
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListConnectors`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListConnectors::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -144,20 +135,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListConnectors` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListConnectorsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListConnectors"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListConnectorsErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the AppFlow emulator holds no state on this engine".to_string()),
+            })
+        })?;
+
+        // The cursor names the registration the next page starts at. A token this listing did
+        // not mint is refused rather than silently served from the beginning, the way every
+        // other keyed listing of this service refuses one.
+        let start_at = match input.next_token.as_deref() {
+            Some(token) => Some(
+                crate::state::decode_cursor(crate::state::REGISTERED_CONNECTOR_CURSOR, token)
+                    .ok_or_else(|| {
+                        ListConnectorsErrorModeled::ValidationException(ValidationException {
+                            message: Some(
+                                "nextToken is not a cursor this operation issued".to_string(),
+                            ),
+                        })
+                    })?,
+            ),
+            None => None,
+        };
+        let page_size =
+            crate::state::page_size_or(input.max_results, crate::state::DEFAULT_CONNECTOR_PAGE_SIZE);
+
+        let store = state.lock();
+
+        // Name the page's registrations FIRST, so the work this request does is proportional to
+        // the page it answers with rather than to the whole store: `range` SEEKS to the cursor
+        // instead of walking the labels before it. The extra label past the page is the cursor,
+        // so a token is issued only when a registration is actually left over and the last page
+        // ends the listing.
+        let page_labels: Vec<&String> = match start_at.as_deref() {
+            Some(start) => store
+                .registered_connectors
+                .range::<str, _>((
+                    ::std::ops::Bound::Included(start),
+                    ::std::ops::Bound::Unbounded,
+                ))
+                .map(|(connector_label, _)| connector_label)
+                .take(page_size + 1)
+                .collect(),
+            None => store
+                .registered_connectors
+                .keys()
+                .take(page_size + 1)
+                .collect(),
+        };
+        let next_token = page_labels.get(page_size).map(|connector_label| {
+            crate::state::encode_cursor(
+                crate::state::REGISTERED_CONNECTOR_CURSOR,
+                connector_label,
+            )
+        });
+        let page_labels = &page_labels[..page_labels.len().min(page_size)];
+
+        // "This API lists only custom connectors registered in this account, not the Amazon Web
+        // Services authored connectors", so the listing is the account's own registrations and
+        // nothing of the vended catalog: each is reported as the detail it was registered with,
+        // which is what `DescribeConnectors` reports for one too.
+        let connectors: Vec<ConnectorDetail> = page_labels
+            .iter()
+            .filter_map(|connector_label| store.registered_connectors.get(*connector_label))
+            .map(|registration| registration.detail.clone())
+            .collect();
+
+        Ok(ListConnectorsOutput {
+            connectors: Some(connectors),
+            next_token,
+        })
     }
 }

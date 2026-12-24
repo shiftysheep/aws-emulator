@@ -160,6 +160,9 @@ mod agents;
 /// Superseded: the per-field refusal envelope this plane states is now built where every
 /// other refusal of this service is ([`refusals::field_diagnostics_exception`]).
 mod agent_field_validation;
+/// The caller's agent PREFERENCES, and the AWS Organizations entitlement the one preference
+/// they publish decides.
+mod agent_preferences;
 /// The ORGANIZATIONAL REPORTS of the agent plane: the asynchronous snapshot a create
 /// records, the pipeline the clock walks it through and the retention it is held for.
 mod organizational_reports;
@@ -181,6 +184,7 @@ pub use workload::*;
 pub use profiles::*;
 pub use profile_priorities::*;
 pub use agents::*;
+pub use agent_preferences::*;
 pub use organizational_reports::*;
 pub use organizational_report_artifact::*;
 pub use shares::*;
@@ -4852,6 +4856,12 @@ pub struct ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// created. Caller input keys it, so it is a BOUNDED [`TokenLedger`].
     pub create_agent_organizational_report_tokens:
         TokenLedger<CreateAgentOrganizationalReportToken>,
+    /// The caller's Well-Architected Agent preferences: a `PreferenceKey` the model
+    /// publishes to the `PreferenceStatus` the last `PutAgentPreferences` reached for it.
+    /// Bounded by that enum — a key it does not publish is refused before any write — and a
+    /// key no write has named is reported `DISABLED` rather than held
+    /// ([`Self::agent_preference_status`]).
+    pub agent_preferences: BTreeMap<String, String>,
     /// The account's global settings — what `UpdateGlobalSettings` records and
     /// `GetGlobalSettings` reports. One set per account, so a singleton rather than a
     /// map, and `Default` (every member unrecorded) is the account before any write.

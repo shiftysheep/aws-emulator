@@ -2697,10 +2697,10 @@ pub const INVALID_ASSET_FILE_TOKEN_MESSAGE: &str = "Invalid pagination token";
 /// The refusal message every OTHER listing of this service answers with when the
 /// `nextToken` it was given is not one this service issued.
 ///
-/// Wholly FIXED text, with no variable part: it states that what the request
-/// carried is not in the form a pagination token of this service takes, echoing
-/// neither the offending token, nor the member it arrived in, nor a constraint
-/// violation, so the refusal carries no `fieldList`. The asset plane words the same
+/// Wholly FIXED text, with no variable part: it states that what arrived is not in the
+/// form of a token this service hands out and says nothing else, naming neither the
+/// member the token arrived in nor the token itself, and reporting no constraint
+/// violation — so the refusal carries no `fieldList`. The asset plane words the same
 /// refusal its own way, in the words the constants above carry.
 pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token format";
 

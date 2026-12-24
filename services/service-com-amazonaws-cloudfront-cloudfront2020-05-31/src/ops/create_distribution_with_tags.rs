@@ -477,7 +477,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(
                 CreateDistributionWithTagsErrorModeled::InvalidWebACLId(InvalidWebACLId {
-                    message: Some(message.to_string()),
+                    message: Some(message),
                 })
                 .into(),
             );

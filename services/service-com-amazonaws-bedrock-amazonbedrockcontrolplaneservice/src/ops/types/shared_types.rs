@@ -803,14 +803,6 @@ pub struct AutomatedEvaluationConfig {
     pub custom_metric_config: Option<AutomatedEvaluationCustomMetricConfig>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrock#EvaluationDatasetMetricConfig")]
-#[derive(Debug, Clone, Default)]
-pub struct EvaluationDatasetMetricConfig {
-    pub task_type: String,
-    pub dataset: EvaluationDataset,
-    pub metric_names: Vec<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrock#EvaluationDataset")]
 #[derive(Debug, Clone, Default)]
 pub struct EvaluationDataset {

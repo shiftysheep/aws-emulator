@@ -2,10 +2,11 @@
 
 //! @op CompleteSnapshot
 //!
-//! Implemented: verifies the aggregate `Checksum` a request declares against the blocks
-//! written into the stored snapshot, checks the `ChangedBlocksCount` it declares against
-//! those same blocks, finalises that record accordingly, and acknowledges with the status
-//! it was in when the request was accepted.
+//! Implemented: checks the account a request declares of the content it wrote — its
+//! `ChangedBlocksCount` and, where it carries one, its aggregate `Checksum` — against the
+//! blocks written into the stored snapshot, finalises that record accordingly, and
+//! acknowledges the sealing request with the modelled 202 reporting the snapshot with that
+//! sealing outstanding.
 //!
 //! ## Shape of an operation
 //!
@@ -102,7 +103,7 @@ use ::aws_smithy_schema_server::constraints::{
     EnumTrait, LengthTrait, PatternTrait, RangeTrait, ValidatingSerializer,
 };
 
-use crate::state::{checksum_mismatch_message, SnapshotIdRefusal, SnapshotStatus};
+use crate::state::{SnapshotIdRefusal, SnapshotStatus};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -225,69 +226,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .stored_snapshot_mut("snapshotId", &input.snapshot_id)
             .map_err(unresolved_snapshot)?;
 
-        // The aggregate `Checksum`, once its FORM has been judged above, is judged on what
-        // it SAYS: it is the producer's checksum over the content it wrote, so the service
-        // recomputes that aggregate from the blocks the snapshot holds and a request
-        // declaring any other value does not correspond to this snapshot's content. Such a
-        // request is refused and seals nothing — the member is optional, so a completion
-        // that declares no aggregate has nothing to disagree with and is unaffected.
+        // `ChangedBlocksCount` and the aggregate `Checksum` are the caller's own account of
+        // the content it wrote — "The number of blocks that were written to the snapshot"
+        // and "An aggregated Base-64 SHA256 checksum based on the checksums of each written
+        // block" — each bounded only by the modelled form already judged above. NEITHER is a
+        // precondition of the REQUEST: whatever they say within that form, the completion is
+        // accepted — the 202 below, never a refusal. What they decide is the status the
+        // record FINALISES to: a snapshot whose declared count is the number of blocks that
+        // were written to it and whose declared aggregate is the aggregate of those blocks
+        // completes, and one whose account disagrees was not filled as its producer claimed
+        // and finalises to `error`, which no read then resolves and whose blocks the store
+        // therefore releases ([`crate::state::Snapshot::apply_completion`]). The aggregate
+        // is optional, so a completion that declares none is decided by the count alone.
         //
-        // The composition is the one `CompleteSnapshotRequest$Checksum` documents, not a
-        // guessed one: the per-block checksums, in ascending block-index order,
-        // concatenated into a single string, hashed with SHA256
+        // The composition the declared aggregate is checked against is the one
+        // `CompleteSnapshotRequest$Checksum` documents, not a guessed one: the per-block
+        // checksums, in ascending block-index order, concatenated into a single string,
+        // hashed with SHA256
         // ([`crate::state::Snapshot::written_blocks_linear_checksum`]). That is also what
         // `ChecksumAggregationMethod` names — `LINEAR`, the one method the modelled enum
         // declares and the only value the form walk above admits — so the aggregation a
         // request that reaches here asked for, or left to the one method there is, is this
         // one.
-        if let Some(declared) = input
-            .checksum
-            .as_deref()
-            // Compared against the blocks the snapshot HOLDS, which is the content the
-            // aggregate describes. A snapshot finalised to `error` released its blocks
-            // ([`crate::state::Snapshot::finalise_to_error`]), so there is no content left
-            // for an aggregate to describe and such a completion is answered by the status
-            // it is in, below.
-            .filter(|_| snapshot.status != SnapshotStatus::Error)
-        {
-            let computed = snapshot.written_blocks_linear_checksum();
-            if computed != declared {
-                return Err(validation(
-                    "INVALID_PARAMETER_VALUE",
-                    checksum_mismatch_message(&computed, declared),
-                ));
-            }
-        }
-
-        // `ChangedBlocksCount` is the caller's own accounting of the writes it made ("The
-        // number of blocks that were written to the snapshot"), bounded only by the
-        // model's `range` min 0 and already judged against it above. It is NOT
-        // a precondition of the REQUEST: whatever it says WITHIN that range, the request is
-        // accepted — the 202 below, never a refusal. What it decides is the status the
-        // record FINALISES
-        // to: a snapshot whose declared count is the number of blocks that were written to
-        // it completes, and one whose count disagrees was not filled as its producer
-        // claimed and finalises to `error`, which no read then resolves and whose blocks the
-        // store therefore releases ([`crate::state::Snapshot::apply_completion`]).
-        //
-        // The status the snapshot is in when this request is ACCEPTED is what the 202
-        // reports. `CompleteSnapshot` is modelled `@http(code: 202)` — Accepted — so the
-        // response acknowledges the snapshot the completion was applied TO: the request has
-        // been taken, and the sealing it asks for is finished only after the answer. The
-        // completion itself is applied by this call ("Completing the snapshot changes the
-        // status to completed"), so every LATER call reads the finalised status off the
-        // record, and nothing is left outstanding for the clock to materialise.
-        let accepted_status = snapshot.status;
         match snapshot.status {
             SnapshotStatus::Pending => {
-                snapshot.apply_completion(input.changed_blocks_count, now);
+                snapshot.apply_completion(
+                    input.changed_blocks_count,
+                    input.checksum.as_deref(),
+                    now,
+                );
             }
-            // Already completed: completing it again changes nothing, so the stored status
-            // is the answer.
+            // Already completed: the completion was taken once and this call applies no
+            // second one, so the record is left exactly as that one finalised it.
             SnapshotStatus::Completed => {}
-            // A snapshot whose completion was already accepted and finalised to `error`
-            // reads that status back for the same reason a completed one does: the
-            // completion was taken, and this call applies no second one.
+            // A snapshot whose completion was already accepted and finalised to `error` is
+            // left alone for the same reason a completed one is.
             SnapshotStatus::Error if snapshot.completion_accepted() => {}
             // A snapshot whose `Timeout` cancelled it before anything completed it can no
             // longer be completed.
@@ -307,11 +280,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // naming the earliest change the clock really does owe.
         store.refresh_transition_schedule();
 
-        // Rendered from the stored record, never from a literal: the status this request
-        // was accepted against. The record itself now holds the finalised status, which is
-        // what every later call — including a repeat of this one — reads back.
+        // What the 202 ACKNOWLEDGES. `CompleteSnapshot` is modelled `@http(code: 202)` —
+        // Accepted — so the answer reports the snapshot with the sealing this request asks
+        // for still outstanding, which is the modelled `Status` value of a snapshot whose
+        // content is not yet final: `pending`. It is never the status the seal finalises the
+        // record to, whichever that is and whether this call applied it or an earlier
+        // accepted completion already had — that status belongs to the READS of the record
+        // afterwards (the EC2 read of the same snapshot reports it, and this service's own
+        // read path resolves a snapshot that completed and refuses one that finalised to
+        // `error`), not to the acknowledgement of a request.
         Ok(CompleteSnapshotOutput {
-            status: Some(accepted_status.as_wire().to_string()),
+            status: Some(SnapshotStatus::Pending.as_wire().to_string()),
         })
     }
 }

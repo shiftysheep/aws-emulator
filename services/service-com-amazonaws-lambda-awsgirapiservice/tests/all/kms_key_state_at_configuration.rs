@@ -388,32 +388,36 @@ async fn assert_stored(router: &MultiServiceRouter, case: &str, name: &str, crea
 
 /// Lambda's own sentence for the ENCRYPTION of a function's environment variables it could not
 /// perform under a key in this state, with the key service's answer relayed after it: the class
-/// that service states the refusal under and the sentence it states about the key. The two
-/// sentences run together with no separating space, and one space follows the class.
+/// that service states the refusal under and the sentence it states about the key. A disabled
+/// key's sentence is followed by one space, a key whose state admits no encryption runs straight
+/// into the relayed clause, and one space follows the class either way.
 ///
 /// Written out here rather than read from the implementation, so a wrong constant there cannot
 /// make this pass.
 fn encrypt_refusal_message(key_arn: &str, key_state: &str, key_exception: &str) -> String {
-    let because = if key_state == "Disabled" {
-        "is disabled"
+    let (because, lead) = if key_state == "Disabled" {
+        ("is disabled", " ")
     } else {
-        "is an invalid state for Encrypt"
+        ("is an invalid state for Encrypt", "")
     };
     format!(
         "Lambda was unable to encrypt your environment variables because the KMS key used \
-         {because}. Please check your KMS key settings. KMS Exception: {key_exception} KMS \
+         {because}. Please check your KMS key settings.{lead}KMS Exception: {key_exception} KMS \
          Message: {key_arn} is {state}.",
         state = key_state_prose(key_state)
     )
 }
 
 /// How Lambda words the refusal of a DURABLE configuration naming a key in a state it cannot
-/// wrap a data key from: the member, the value the request carried and the key state the key
-/// service reports. Written out here for the same reason as [`encrypt_refusal_message`].
+/// wrap a data key from: the configuration it could not apply, the key the request named, the
+/// state the key service reports it in, and the KMS call that reported that state with what it
+/// reported. Written out here for the same reason as [`encrypt_refusal_message`].
 fn durable_refusal_message(key_arn: &str, key_state: &str) -> String {
+    let state = key_state_prose(key_state);
     format!(
-        "The DurableConfig.KMSKeyArn value {key_arn} is not enabled (key state: {key_state}). \
-         Durable Functions require an enabled KMS key."
+        "Lambda was unable to configure your durable function because the specified KMS key \
+         {key_arn} is {state}. Please check your KMS key settings. KMS Exception: DescribeKey \
+         KMS Message: Key is {state}"
     )
 }
 

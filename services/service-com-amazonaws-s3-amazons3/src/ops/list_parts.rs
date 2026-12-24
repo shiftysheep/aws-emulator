@@ -261,9 +261,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A read needs nothing from the request beyond its deserialized input.
-        let _ = ctx;
-
         // The SSE-C members carry a customer-provided KEY this listing does not keep
         // (`CreateMultipartUpload` refuses an upload initiated with one for the same
         // reason), so a request asking for them is refused rather than answered as if it
@@ -297,7 +294,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Sets the maximum number of parts to return" (`ListPartsRequest$MaxParts`),
         // bounded by what one page may carry: "The ListParts request returns a maximum of
         // 1,000 uploaded parts. The limit of 1,000 parts is also the default value" (this
-        // operation's own documentation). A negative value is not a count at all, which is
+        // operation's own documentation). TEXT that states no integer of that member's own
+        // type — a word, a fraction, a number past the range the type holds — states no count
+        // at all, which S3 refuses naming the parameter and the rule the text broke
+        // ([`crate::state::not_an_integer_argument_message`]) with the text as sent beside it.
+        // Read off the request's own query, that text being withheld from the codec whose own
+        // report of it is a sentence about Rust types
+        // (`crate::service::wire::rejected_integer_argument` states the rule), and before
+        // anything about the upload is resolved, which is where the boundary would have
+        // refused it.
+        if let Some(value) = crate::service::wire::rejected_integer_argument(
+            ctx.parts(),
+            super::types::LIST_PARTS_INPUT_SCHEMA,
+            crate::state::MAX_PARTS_ARGUMENT,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::MAX_PARTS_ARGUMENT,
+                Some(&value),
+                crate::state::not_an_integer_argument_message(crate::state::MAX_PARTS_ARGUMENT),
+            ));
+        }
+
+        // A negative value is not a count at all, which is
         // `InvalidArgument` (400) — the code `ListObjectsV2` answers an out-of-range
         // `max-keys` with, under the sentence this service states for every integer argument
         // outside its published bounds ([`crate::state::integer_argument_bounds_message`]) and

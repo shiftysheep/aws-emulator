@@ -183,6 +183,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // gone. The Region is the one the request is signed for, as every other firewall
         // call reads it.
         let region = crate::state::request_region(ctx);
+        // The endpoint service THIS firewall's endpoints are endpoints to, read before the
+        // record goes away: it is what names those endpoints in Amazon EC2, whether or not
+        // this service recorded the id of every one of them (see
+        // `crate::state::firewall_endpoints::removable`).
+        let endpoint_service = self.endpoint_service_name(&region, &input);
         // "You can check whether a firewall is in use by reviewing the route tables … When
         // the route tables no longer use the firewall endpoints, you can remove the firewall
         // safely" (`DeleteFirewall`): an endpoint a route table still sends traffic to is in
@@ -206,12 +211,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let (deleted, removed) = self.remove_firewall(&input)?;
+        // Every endpoint of this firewall goes with it — the ones the record named and the
+        // ones Amazon EC2 still holds for its endpoint service — so nothing of the firewall's
+        // is left holding the VPC it filtered in.
+        let removed = match endpoint_service {
+            Some(service_name) => {
+                crate::state::firewall_endpoints::removable(
+                    ctx,
+                    &region,
+                    &service_name,
+                    removed,
+                )
+                .await
+            }
+            None => removed,
+        };
         crate::state::firewall_endpoints::remove(ctx, &region, removed).await;
         Ok(deleted)
     }
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteFirewall<Eng> {
+    /// The endpoint service the firewall this request names is reached through, or `None` when
+    /// the request names no firewall this store holds.
+    ///
+    /// A READ: the guard is taken and dropped here, so the hop that asks Amazon EC2 what it
+    /// holds for that service holds none.
+    fn endpoint_service_name(&self, region: &str, input: &DeleteFirewallInput) -> Option<String> {
+        let state = crate::state::service_state(&*self.engine)?;
+        let state = state.lock();
+        let key = state
+            .resolve_firewall_request(
+                input.firewall_name.as_deref(),
+                input.firewall_arn.as_deref(),
+                input.firewall_type.as_deref(),
+            )
+            .ok()?;
+        let record = state.firewalls.get(&key)?;
+        Some(crate::state::firewall_endpoints::endpoint_service_name(
+            region,
+            &record.endpoint_service_id,
+        ))
+    }
     /// The firewall endpoints this delete would take away in Amazon EC2 — read BEFORE anything
     /// is removed, so EC2's route tables can be asked whether they still send traffic to any
     /// of them.
@@ -342,10 +383,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteFirewall<En
         for sync_state in record.sync_states.values_mut() {
             sync_state.attachment_status = crate::state::ATTACHMENT_DELETING.to_string();
         }
-        // The response projects the removed record rather than echoing a
-        // request, so the firewall's tag collection is reported as a list —
-        // empty when it carries no tags (see `state::projected_resource_tags`).
-        record.tags = crate::state::projected_resource_tags(record.tags.take());
+        // The delete released the firewall's tags with the firewall, so the
+        // response reports an empty tag collection rather than the set it held
+        // (see `state::released_resource_tags`).
+        record.tags = crate::state::released_resource_tags();
 
         Ok((
             DeleteFirewallOutput {

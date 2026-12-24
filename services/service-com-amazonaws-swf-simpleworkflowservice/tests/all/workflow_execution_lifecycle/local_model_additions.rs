@@ -90,11 +90,11 @@ const ADDED_MEMBERS: &[(&str, &[&str])] = &[
 const RELAXED_MEMBERS: &[(&str, &[&str])] = &[
     (
         "com.amazonaws.swf#ActivityTask",
-        &["activityId", "activityType", "workflowExecution"],
+        &["taskToken", "activityId", "activityType", "workflowExecution"],
     ),
     (
         "com.amazonaws.swf#DecisionTask",
-        &["workflowExecution", "workflowType"],
+        &["taskToken", "events", "workflowExecution", "workflowType"],
     ),
 ];
 

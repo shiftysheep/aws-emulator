@@ -1444,3 +1444,192 @@ async fn every_reported_offset_counts_the_characters_in_utf16_code_units() {
         }
     }
 }
+
+/// One row of the site table: the text, the mention as written, and the body site the
+/// mention's own written form names.
+type SiteRow = (&'static str, &'static str, &'static str);
+
+/// RULE: a modifier modifies the mention it is written WITH, so a body site the mention's
+/// OWN written form names is reported as that mention's `SYSTEM_ORGAN_SITE` attribute — an
+/// attribute whose span lies INSIDE its entity's, carrying an `Id` of its own.
+///
+/// Both ontologies' modelled relationship-type enums carry a member for exactly that
+/// relationship (`smithy_query(query="shape",shape="ICD10CMRelationshipType")` — `OVERLAP`,
+/// `SYSTEM_ORGAN_SITE`, `QUALITY`), and `InferICD10CM`'s own documentation names "System,
+/// Organ or Site" among the attributes it detects, so a site a condition's name states is no
+/// less the site of that condition than one written beside it.
+///
+/// The rows span what the rule generalises over: four body sites from four body systems,
+/// the site written as the noun and as the adjective of the structure, a mention written in
+/// two and in three words, and a mention carrying a second modifier (an acuity) inside it as
+/// well. Both operations whose model names the attribute type answer to the rule.
+#[tokio::test]
+async fn a_site_the_mention_itself_names_is_reported_as_its_system_organ_site() {
+    let router = router();
+    let rows: &[SiteRow] = &[
+        ("Reports chest pain.", "chest pain", "chest"),
+        ("Reports abdominal pain.", "abdominal pain", "abdominal"),
+        ("Reports back pain.", "back pain", "back"),
+        (
+            "History of chronic kidney disease.",
+            "chronic kidney disease",
+            "kidney",
+        ),
+    ];
+    for operation in LINKING_OPERATIONS {
+        for (text, mention, site) in rows {
+            let case = format!("{operation} {text:?}");
+            let answer = infer(&router, operation, text).await;
+            let entity = mention_entity(&case, &answer, mention);
+            let placed = modifier_attribute(&case, &entity, "SYSTEM_ORGAN_SITE", site);
+            let (entity_begin, entity_end, entity_id) = placement(&entity);
+            let (site_begin, site_end, site_id) = placement(&placed);
+            assert!(
+                entity_begin <= site_begin && site_end <= entity_end,
+                "case {case}: the site is written inside the mention \
+                 {entity_begin}..{entity_end}, got {site_begin}..{site_end} in {placed}"
+            );
+            assert_ne!(
+                site_id, entity_id,
+                "case {case}: the site is a span of its own, so it is numbered on its own, \
+                 got {site_id} for the site and the mention alike in {entity}"
+            );
+            assert_eq!(
+                placed["RelationshipType"].as_str(),
+                Some("SYSTEM_ORGAN_SITE"),
+                "case {case}: a site relates to the mention as the site of it, got {placed}"
+            );
+            assert_spans_are_placed_and_numbered(&case, text, &answer);
+        }
+    }
+}
+
+/// One row of the phrase table: the text, the mention, the `QUALITY` attribute as written,
+/// and the attributes written INSIDE that phrase, each as its modelled type and its written
+/// form.
+type PhraseRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// RULE: a `QUALITY` modifier states how a finding presents, which a record states over the
+/// phrase the modifier governs, so the attribute's `Text` — "the segment of input text which
+/// contains the detected attribute" — is that whole phrase, and the laterality and the site
+/// written inside it are themselves attributes of the same mention.
+///
+/// The rows span what the rule generalises over: three prepositions joining the phrase and
+/// three body sites it reaches, and both polarities — a modifier that governs a phrase, and
+/// two that nothing is joined to (one followed by a word that joins nothing, one written in
+/// front of the mention), which are reported as the single word they are written as.
+#[tokio::test]
+async fn a_quality_modifier_is_reported_over_the_phrase_it_governs() {
+    let router = router();
+    let rows: &[PhraseRow] = &[
+        (
+            "Reports chest pain radiating to the left arm.",
+            "chest pain",
+            "radiating to the left arm",
+            &[("DIRECTION", "left"), ("SYSTEM_ORGAN_SITE", "arm")],
+        ),
+        (
+            "Reports chest pain radiating into the right shoulder.",
+            "chest pain",
+            "radiating into the right shoulder",
+            &[("DIRECTION", "right"), ("SYSTEM_ORGAN_SITE", "shoulder")],
+        ),
+        (
+            "Reports chest pain radiating down the left leg.",
+            "chest pain",
+            "radiating down the left leg",
+            &[("DIRECTION", "left"), ("SYSTEM_ORGAN_SITE", "leg")],
+        ),
+        (
+            "Reports chest pain radiating since yesterday.",
+            "chest pain",
+            "radiating",
+            &[],
+        ),
+        ("Severe chest pain.", "chest pain", "Severe", &[]),
+    ];
+    for operation in LINKING_OPERATIONS {
+        for (text, mention, quality, inside) in rows {
+            let case = format!("{operation} {text:?}");
+            let answer = infer(&router, operation, text).await;
+            let entity = mention_entity(&case, &answer, mention);
+            let placed = modifier_attribute(&case, &entity, "QUALITY", quality);
+            let (quality_begin, quality_end, _) = placement(&placed);
+            for (attribute_type, written) in *inside {
+                let inner = modifier_attribute(&case, &entity, attribute_type, written);
+                let (begin, end, _) = placement(&inner);
+                assert!(
+                    quality_begin <= begin && end <= quality_end,
+                    "case {case}: the {attribute_type} {written:?} is written inside the \
+                     phrase {quality_begin}..{quality_end}, got {begin}..{end} in {inner}"
+                );
+            }
+            assert_spans_are_placed_and_numbered(&case, text, &answer);
+        }
+    }
+}
+
+/// The attribute of `entity` whose modelled type and written form are exactly these.
+fn modifier_attribute(
+    case: &str,
+    entity: &Value,
+    attribute_type: &str,
+    written: &str,
+) -> Value {
+    attributes(entity)
+        .into_iter()
+        .find(|attribute| {
+            attribute["Type"].as_str() == Some(attribute_type)
+                && attribute["Text"].as_str() == Some(written)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case}: expected a {attribute_type} attribute written {written:?}, \
+                 got {entity}"
+            )
+        })
+}
+
+/// A span's reported `BeginOffset`, `EndOffset` and `Id`.
+fn placement(span: &Value) -> (usize, usize, i64) {
+    (
+        span["BeginOffset"].as_u64().unwrap_or_default() as usize,
+        span["EndOffset"].as_u64().unwrap_or_default() as usize,
+        span["Id"].as_i64().unwrap_or_default(),
+    )
+}
+
+/// Every span of `answer` — entities and their attributes alike — reports an `Id` no other
+/// span of the same response reports, and its offsets delimit exactly the `Text` it is
+/// reported with.
+fn assert_spans_are_placed_and_numbered(case: &str, text: &str, answer: &Value) {
+    let mut ids: Vec<i64> = Vec::new();
+    for entity in entities(case, answer) {
+        let mut spans = vec![entity.clone()];
+        spans.extend(attributes(&entity));
+        for span in spans {
+            let (begin, end, id) = placement(&span);
+            let reported = span["Text"].as_str().unwrap_or_default();
+            let written = by_characters(text, begin, end);
+            assert_eq!(
+                written, reported,
+                "case {case}: the offsets {begin}..{end} must delimit the reported text, \
+                 got {written:?} for {reported:?} in {span}"
+            );
+            ids.push(id);
+        }
+    }
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        ids.len(),
+        "case {case}: every Id of one response is unique, got {ids:?} in {answer}"
+    );
+}

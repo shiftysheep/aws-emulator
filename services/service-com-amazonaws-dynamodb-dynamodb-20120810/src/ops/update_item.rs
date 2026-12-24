@@ -444,6 +444,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.expected.as_ref(),
             input.conditional_operator.as_deref(),
             substitutions,
+            // This write hands over the CHANGE it applies, and its refusal of an `Expected`
+            // entry's expectation members is counted
+            // ([`crate::state::ExpectationClauseForm::Counted`]).
+            crate::state::ExpectationClauseForm::Counted,
         )
         .map_err(lift)?;
 
@@ -565,6 +569,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.conditional_operator.as_deref(),
             substitutions,
             before.as_ref(),
+            crate::state::ExpectationClauseForm::Counted,
         )
         .map_err(lift)?;
         if !satisfied {

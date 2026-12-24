@@ -9,9 +9,9 @@
 //! table of inputs:
 //!
 //! 1. An operation the spec documents as CHANGING a resource's status applies that
-//!    change when it runs, so every later reader — including a repeat of the call — sees
-//!    the changed record, while an `Accepted` (202) response acknowledges the status the
-//!    record was in when the request arrived.
+//!    change when it runs, so every later READER of the record sees the changed one, while
+//!    an `Accepted` (202) response acknowledges the request that asked for the change
+//!    rather than reporting the record it changed.
 //! 2. A payload the service cannot read as the request declared it is a bad request
 //!    parameter — `INVALID_PARAMETER_VALUE` with the service's fixed sentence for a
 //!    failed read — while `INVALID_BLOCK` stays with a block that WAS read and is then
@@ -26,7 +26,10 @@ use crate::snapshot_block_loop::{
 
 /// The fixed sentence the service answers with when the declared block payload cannot be
 /// read, mirroring `crate::state::FAILED_TO_READ_BLOCK_DATA_MESSAGE`.
-const FAILED_TO_READ_BLOCK_DATA: &str = "Failed to read block data";
+///
+/// `pub(crate)` so the sibling suite whose rule is WHEN that sentence is decided reads it
+/// from the suite that owns the fixed refusal texts.
+pub(crate) const FAILED_TO_READ_BLOCK_DATA: &str = "Failed to read block data";
 
 /// The fixed sentence `StartSnapshot` answers with when a request asks for both a parent
 /// snapshot and encryption, mirroring
@@ -64,10 +67,9 @@ async fn started_snapshot(
 
 /// RULE 1: `CompleteSnapshot` "[s]eals and completes the snapshot … Completing the
 /// snapshot changes the status to completed", so the seal is applied by the call: its
-/// `Accepted` (202) answer carries the status the record was in when the request arrived,
-/// and every later observation shows the sealed snapshot — a repeat of the call reads
-/// `completed`, no further block is accepted, the snapshot may be used as a parent (only
-/// a sealed snapshot may), and everything written into it is still served.
+/// `Accepted` (202) answer acknowledges the sealing request, and every later observation
+/// shows the sealed snapshot — no further block is accepted, the snapshot may be used as a
+/// parent (only a sealed snapshot may), and everything written into it is still served.
 #[tokio::test]
 async fn completing_a_snapshot_applies_the_seal_every_later_reader_then_sees() {
     // Rows differ along what the rule generalises over: how many blocks the snapshot
@@ -112,17 +114,17 @@ async fn completing_a_snapshot_applies_the_seal_every_later_reader_then_sees() {
         assert_eq!(
             member(&sealed, "Status"),
             "pending",
-            "case {case:?}: the 202 must acknowledge the status the seal was applied to, got {}",
+            "case {case:?}: the 202 must acknowledge the sealing request, got {}",
             sealed.json()
         );
 
-        // The sealed status through a second call: the seal was applied by the first one,
-        // so nothing is left outstanding.
+        // The acknowledgement of a second call says the same: it reports the request, not
+        // the record the first one sealed.
         let again = complete_snapshot(&router, &snapshot_id, count).await;
         assert_eq!(
             member(&again, "Status"),
-            "completed",
-            "case {case:?}: a later call must read the sealed status back, got {}",
+            "pending",
+            "case {case:?}: a repeat must acknowledge its own request too, got {}",
             again.json()
         );
 
@@ -266,6 +268,24 @@ async fn an_unreadable_block_payload_is_refused_as_a_bad_parameter() {
         );
     }
 
+    // A declared length that is no number of bytes at all: no payload delivers it, so the
+    // read fails before the value is judged against the one supported size.
+    let negative = put_block(&router, &snapshot_id, 0, Vec::new(), -1, &checksum(&[])).await;
+    assert_eq!(
+        member(&negative, "Reason"),
+        "INVALID_PARAMETER_VALUE",
+        "case \"a declared length of -1\": a payload the service cannot read is a bad parameter, \
+         got {}",
+        negative.json()
+    );
+    assert_eq!(
+        member(&negative, "Message"),
+        FAILED_TO_READ_BLOCK_DATA,
+        "case \"a declared length of -1\": no payload delivers it, so the read is what answers, \
+         got {}",
+        negative.json()
+    );
+
     // A block that IS read in full and then rejected on its content keeps the content
     // reason: the two members of the enum must stay distinguishable. (A payload whose
     // CHECKSUM does not match is not in this table: the checksum header is the request's
@@ -341,13 +361,16 @@ async fn the_parent_and_encryption_refusal_is_the_same_fixed_sentence_for_every_
     assert_eq!(
         member(&complete_snapshot(&router, &parent, 0).await, "Status"),
         "pending",
-        "the parent fixture's seal must be acknowledged against the status it sealed"
+        "the parent fixture's seal must be acknowledged as the sealing request it is"
     );
-    assert_eq!(
-        member(&complete_snapshot(&router, &parent, 0).await, "Status"),
-        "completed",
-        "the parent fixture must be sealed before it is used as a parent"
-    );
+    // Sealed by that call, which is what lets it be a parent at all: only a snapshot whose
+    // content is final is resolved by a read.
+    crate::changed_blocks_count_decides_the_terminal_status::assert_finalised_completed(
+        &router,
+        "the parent fixture",
+        &parent,
+    )
+    .await;
 
     // Rows differ along every member the request may carry beside the two that conflict:
     // which parent id (one the service holds, and one it does not), the volume size, and

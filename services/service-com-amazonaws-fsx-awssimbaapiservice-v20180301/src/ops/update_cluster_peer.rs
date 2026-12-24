@@ -79,7 +79,8 @@
 use super::types::*;
 
 use crate::state::{
-    cluster_peer_is_deleting_message, cluster_peer_not_found_message, ONTAP_LIFECYCLE_DELETING,
+    cluster_peer_is_deleting_message, cluster_peer_not_found_message, OntapLookup,
+    ONTAP_LIFECYCLE_DELETING,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -171,9 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = store.cluster_peers.get_mut(&input.cluster_peer_id) else {
             return Err(UpdateClusterPeerErrorModeled::ClusterPeerNotFound(
                 ClusterPeerNotFound {
-                    // Built from the id the caller asked about, so the response says WHICH
-                    // cluster peer was missing.
-                    message: Some(cluster_peer_not_found_message(&input.cluster_peer_id)),
+                    // The sentence AWS words this class with names what was asked and the
+                    // resource, and echoes no id.
+                    message: Some(cluster_peer_not_found_message(OntapLookup::Update)),
                 },
             )
             .into());

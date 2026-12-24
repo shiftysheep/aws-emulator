@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteEnvironmentBlueprintConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteEnvironmentBlueprintConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteEnvironmentBlueprintConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the stored configuration of ONE environment blueprint of one domain — the record
+//! `PutEnvironmentBlueprintConfiguration` wrote and `GetEnvironmentBlueprintConfiguration`
+//! reports — leaving the blueprint itself, and every other blueprint's configuration, where
+//! they are.
+//!
+//! The model declares no not-found error for this operation and marks it `@idempotent`
+//! (smithy_query operation="DeleteEnvironmentBlueprintConfiguration"), so a delete addressing
+//! a blueprint nothing has configured, or an identifier the domain holds no blueprint under at
+//! all, answers the same empty 204 as the one that removed a record: after either call the
+//! blueprint carries no configuration.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +142,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteEnvironmentBlueprintConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteEnvironmentBlueprintConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteEnvironmentBlueprintConfiguration"))
+        let _ = ctx;
+        use crate::state::now_ms;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteEnvironmentBlueprintConfigurationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a caller
+        // holds none on an identifier this store serves no domain for, and the delete is
+        // denied before any resource lookup rather than reported as a success.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(
+                DeleteEnvironmentBlueprintConfigurationErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::not_permitted_message(Self::NAME),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The configuration is held IN the domain, keyed by the blueprint it configures, so the
+        // delete takes that one record and leaves the blueprint and the configurations of the
+        // domain's other blueprints alone. The domain is resolved by the one liveness rule every
+        // handler of this crate resolves a domain-scoped resource by, so a domain whose own
+        // delete is under way holds nothing this call still reaches — its configurations are
+        // going with it. A blueprint nothing has configured leaves nothing to take either: the
+        // state the caller asked for already holds, and this operation models neither a miss nor
+        // a conflict to report either case with, so both answer the same empty 204.
+        if let Some(domain) = store.live_domain_mut(&input.domain_identifier) {
+            domain
+                .environment_blueprint_configurations
+                .remove(&input.environment_blueprint_identifier);
+        }
+
+        Ok(DeleteEnvironmentBlueprintConfigurationOutput {})
     }
 }

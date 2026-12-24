@@ -960,6 +960,129 @@ async fn a_client_whose_channel_goes_away_leaves_the_session_for_a_reconnect() {
     );
 }
 
+/// Re-establish a connection to `session_id` through this service's own front door, and answer
+/// the channel that reconnect announced and the token that channel admits from then on.
+async fn resume_session(emulator: &Emulator, case: &str, session_id: &str) -> (String, String) {
+    let (status, body) = emulator
+        .ssm(REGION, "ResumeSession", &json!({ "SessionId": session_id }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: ResumeSession must be served, got {status}: {body}"
+    );
+    let read = |member: &str| {
+        body[member]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: ResumeSession must answer {member}: {body}"))
+            .to_string()
+    };
+    assert_eq!(
+        read("SessionId"),
+        session_id,
+        "case {case:?}: a reconnect is of the session it named, got {body}"
+    );
+    (read("StreamUrl"), read("TokenValue"))
+}
+
+/// Read this endpoint's report of `session_id` until it says `wanted`, and answer what it last
+/// said. What the end of a CONNECTION does to the session is the channel's own asynchronous
+/// work, so the report is polled for the state it must reach rather than read once.
+async fn status_settles_on(
+    emulator: &Emulator,
+    case: &str,
+    session_id: &str,
+    wanted: &str,
+) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + FRAME_DEADLINE;
+    let mut reported = session_status(emulator, case, session_id).await;
+    while reported.as_deref() != Some(wanted) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        reported = session_status(emulator, case, session_id).await;
+    }
+    reported
+}
+
+/// RULE: the `StreamUrl` and `TokenValue` a RECONNECT answers address the same data channel this
+/// emulator serves as the start's did, and a session's channel admits the token that session was
+/// LAST handed — so each reconnect carries the session's shell again on the token it minted, and
+/// every token the session was handed before that one opens nothing.
+#[tokio::test]
+async fn a_reconnect_carries_the_session_on_the_token_it_minted_and_retires_the_one_before() {
+    let emulator = Emulator::new();
+    let case = "a session reconnected by its client";
+    let instance = node(&emulator, case, "session-channel-resume").await;
+    let (session_id, first_url, first_token) =
+        start_session(&emulator, case, &instance, None).await;
+    // The socket the START announced, which every session of this store is carried on: a
+    // reconnect announces that same socket and that same session, never a new address.
+    let announced = dialled(case, &first_url);
+
+    // The rows differ along the CALL that handed the token out — the start, and each reconnect
+    // after it. The rule is about the LAST token a session was handed, so it has to go on
+    // holding past the first reconnect.
+    let rounds: [&str; 3] = [
+        "the token the start handed",
+        "the token the first reconnect handed",
+        "the token the second reconnect handed",
+    ];
+    let mut current = (first_url, first_token);
+    let mut retired: Vec<String> = Vec::new();
+    for (round, label) in rounds.iter().enumerate() {
+        assert_eq!(
+            dialled(label, &current.0),
+            announced,
+            "case {label:?}: every connection of one session is announced on the one socket this \
+             endpoint opened for it"
+        );
+        let mut channel = dial(label, &current.0, &current.1).await.unwrap_or_else(|| {
+            panic!("case {label:?}: the token this session was last handed must open its channel")
+        });
+        // The channel carries the shell of the node's own guest: its prompt, and a line it runs.
+        read_until_prompt(&mut channel, label).await;
+        let marker = format!("round-{round}-marker");
+        channel.type_line(label, &format!("echo {marker}")).await;
+        let read = channel.read_until(label, &marker).await;
+        assert!(
+            read.contains(&marker),
+            "case {label:?}: expected the stream to carry {marker:?}, got {read:?}"
+        );
+        assert_eq!(
+            session_status(&emulator, label, &session_id).await.as_deref(),
+            Some(CONNECTED),
+            "case {label:?}: a session whose stream is being carried is connected"
+        );
+        // Every token this session was handed BEFORE this one opens nothing — on the very channel
+        // this one is carrying the session on.
+        for (older, token) in retired.iter().enumerate() {
+            let replaced = format!("{label}, with the token of round {older} it replaced");
+            assert!(
+                dial(&replaced, &current.0, token).await.is_none(),
+                "case {replaced:?}: a token a reconnect replaced must open no stream"
+            );
+        }
+
+        // The client goes away with no shell exit, which leaves the session for a reconnect.
+        drop(channel);
+        retired.push(current.1.clone());
+        if round + 1 == rounds.len() {
+            break;
+        }
+        assert_eq!(
+            status_settles_on(&emulator, label, &session_id, DISCONNECTED)
+                .await
+                .as_deref(),
+            Some(DISCONNECTED),
+            "case {label:?}: a client that went away leaves the session for a reconnect"
+        );
+        let (url, token) = resume_session(&emulator, label, &session_id).await;
+        assert!(
+            !retired.contains(&token),
+            "case {label:?}: a reconnect mints a token of its own, got one already handed out"
+        );
+        current = (url, token);
+    }
+}
+
 /// Create the bucket `name` through Amazon S3's own front door, with `encryption` as the
 /// default encryption configuration a row configures on it.
 async fn bucket(emulator: &Emulator, case: &str, name: &str, encryption: Option<&str>) {

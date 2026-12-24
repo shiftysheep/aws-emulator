@@ -10,11 +10,9 @@
 //! what the last accepted update left. A request that asks for the setting the
 //! zone already holds changes nothing and is refused as invalid input, as is
 //! turning the feature on for a zone it does not apply to; an id that names no
-//! zone is a not-found, and a zone nobody configured the feature on reports NO
-//! status for it — every status the member carries is a state an accepted update
-//! puts the zone into, so its absence is what tells "never configured" from
-//! "configured off", while the feature still behaves as off for such a zone, which
-//! is what makes a disable against it a refusal.
+//! zone is a not-found, and a zone nobody configured the feature on reports the
+//! OFF status for it — the feature is off for such a zone, which is what the read
+//! reports and what makes a disable against it a refusal.
 //!
 //! One zone and one setting are ONE row of that class, so the tables below span
 //! it: zones differing in label count, in public/private and in their position
@@ -204,15 +202,15 @@ async fn a_features_update_persists_and_every_hosted_zone_read_reports_it() {
     let mut ids = Vec::new();
     for (case, name) in zones {
         let id = create_zone_ok(&router, name, &format!("features-persist-{case}")).await;
-        // Every status the member carries is a setting that was asked for, and a zone
-        // nobody has configured the feature on holds none, so a fresh zone reports no
-        // status at all.
+        // Accelerated recovery is a feature every public zone has, so a fresh zone reports
+        // the off status for it: nothing has turned it on.
         let fresh = get_zone(&router, &id).await;
         assert_eq!(
             reported_status(&fresh),
-            None,
-            "case {case:?}: a zone whose features were never updated holds no \
-             accelerated-recovery setting, so it must report no status, got {:?} with body {}",
+            Some(ACCELERATED_RECOVERY_DISABLED),
+            "case {case:?}: a zone whose features were never updated has accelerated \
+             recovery off, so it must report {ACCELERATED_RECOVERY_DISABLED}, got {:?} with \
+             body {}",
             reported_status(&fresh),
             fresh.body
         );
@@ -478,12 +476,12 @@ async fn an_update_for_an_id_that_names_no_zone_is_a_not_found() {
     }
 
     // The real zone is untouched by any of that: nothing configured the feature on
-    // it, so it still holds no setting of it and reports no status.
+    // it, so it still reports the off status it was created with.
     let read = get_zone(&router, &real).await;
     assert_eq!(
         reported_status(&read),
-        None,
-        "the untouched zone must still report no status, got {:?} with \
+        Some(ACCELERATED_RECOVERY_DISABLED),
+        "the untouched zone must still report {ACCELERATED_RECOVERY_DISABLED}, got {:?} with \
          body {}",
         reported_status(&read),
         read.body

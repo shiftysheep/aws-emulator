@@ -14,7 +14,8 @@
 //! answers and the choices selected for it, while what that question SAYS — its title, its
 //! description, the choices it offers and how many of them may be selected — is read off
 //! here ([`profile_template_question`], which
-//! [`super::ProfileRecord::profile_questions`] reports a profile's answers through). One
+//! [`super::ProfileRecord::profile_questions`] reports a profile's answers through — one row
+//! per question that profile has answered, and none for a question it has not). One
 //! table, so the template a client reads and the question text a profile reports cannot
 //! disagree.
 //!
@@ -29,13 +30,14 @@
 //! are the API's vocabulary: `ProfileQuestionUpdate$QuestionId` and `$SelectedChoiceIds`
 //! name them, so a client built against the published template sends exactly these and an id
 //! of this emulator's own would refuse a request the service accepts. The ORDER of the rows
-//! is published too — a profile reports its answers in it
+//! is published too — a profile reports the questions it answers in it
 //! ([`super::ProfileRecord::profile_questions`]) — as is the text of the questions this
-//! emulator carries the published wording of: the organization's cloud-adoption phase, its
-//! AWS Cloud Adoption Framework choices and the wording of the question about the business
-//! value the workloads represent. A question's remaining text (its description, and the
-//! titles and descriptions of the choices whose published prose this emulator does not
-//! carry) is this emulator's own, exactly as the lens question sets in
+//! emulator carries the published wording of: the organization's cloud-adoption phase and
+//! the phases of the AWS Cloud Adoption Framework it offers, the question about the business
+//! value the workloads represent together with the kinds of value it offers, and the
+//! question about the lifecycle phase those workloads are at. A question's remaining text
+//! (its description, and the titles and descriptions of the choices whose published prose
+//! this emulator does not carry) is this emulator's own, exactly as the lens question sets in
 //! [`super::official_lenses`] are. Every value sits inside the bounds the modelled
 //! shapes publish — `ProfileTemplate$TemplateName` is a `ProfileName`
 //! (`@length(3, 100)`), `ProfileTemplateQuestion$QuestionId` `@length(1, 128)`,
@@ -168,12 +170,14 @@ impl ProfileTemplateQuestionEntry {
 
 /// The questions the published profile template asks, in the template's own order: the
 /// phase of cloud adoption the organization is in first, then the business value its
-/// workloads represent, then what the organization and its workloads are, and last where
-/// those workloads sit and what their review is prioritized for.
+/// workloads represent, then the lifecycle phase those workloads are at, then the industries
+/// they serve, and last the type of organization around them — which is the one question a
+/// profile may be created without answering.
 ///
-/// A profile is the published questionnaire answered, and a read of one reports its rows in
-/// this order ([`super::profile_questions_of`]), so a client that walks a profile beside
-/// the template it fetched meets the same question at the same position in both. The
+/// A profile is the published questionnaire answered, and a read of one reports the
+/// questions it answers in this order ([`super::profile_questions_of`]), so a client that
+/// walks a profile beside the template it fetched meets those questions in the order the
+/// template asks them. The
 /// questions a create has to answer are published in this order too, which is the order the
 /// service's own refusal of an incomplete create names them in
 /// ([`super::answerable_template_questions`]).
@@ -200,28 +204,41 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
                 choice_id: "adoption-envision",
                 title: "Envision Adoption Phase",
                 description: "The Envision phase focuses on demonstrating how the cloud will \
-                              help accelerate your business outcomes.",
+                              help accelerate your business outcomes. It does so by \
+                              identifying and prioritizing transformation opportunities \
+                              across each of the four transformation domains, in line with \
+                              your strategic business objectives. Associating your \
+                              transformation initiatives with key stakeholders (senior \
+                              individuals capable of influencing and driving change) and \
+                              measurable business outcomes will help you demonstrate value as \
+                              you progress through your transformation journey.",
             },
             ProfileTemplateChoiceEntry {
                 choice_id: "adoption-align",
                 title: "Align Adoption Phase",
                 description: "The Align phase focuses on identifying capability gaps across \
-                              the AWS CAF perspectives, identifying cross-organizational \
+                              the six AWS CAF perspectives, identifying cross-organizational \
                               dependencies, and surfacing stakeholder concerns and \
-                              challenges.",
+                              challenges. Doing so helps you create action plans for \
+                              improving your cloud readiness, ensure stakeholder alignment, \
+                              and facilitate relevant organizational change management \
+                              activities.",
             },
             ProfileTemplateChoiceEntry {
                 choice_id: "adoption-launch",
                 title: "Launch Adoption Phase",
                 description: "The Launch phase focuses on delivering pilot initiatives in \
-                              production and on demonstrating incremental business value.",
+                              production and on demonstrating incremental business value. \
+                              Pilots should have a meaningful impact on your business and \
+                              their learnings should help influence future direction.",
             },
             ProfileTemplateChoiceEntry {
                 choice_id: "adoption-scale",
                 title: "Scale Adoption Phase",
                 description: "The Scale phase focuses on expanding production pilots and \
-                              business value to the desired scale, and on sustaining the \
-                              business benefits the cloud investment was made for.",
+                              business value to the desired scale and ensuring that the \
+                              business benefits associated with your cloud investments are \
+                              realized and sustained.",
             },
             ProfileTemplateChoiceEntry {
                 choice_id: "adoption-optimize",
@@ -242,87 +259,97 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
         question_id: "profile-business-priorities",
         title: "What is the business value that workloads in this profile represent for your \
                 team, organization, or company?",
-        description: "The priority selected here is what a review weighs most heavily, so \
-                      answer it for the business rather than for one workload.",
+        description: "The business value selected here is what a review weighs most heavily, \
+                      so answer it for the business rather than for one workload.",
+        // The published kinds of business value, in the order the template offers them, each
+        // under the `ChoiceId` the template publishes it as: how much of the business rests
+        // on the workloads, from the ones it cannot operate without down to the ones that
+        // exist to try something out.
         choices: &[
             ProfileTemplateChoiceEntry {
-                choice_id: "cost-reduction",
-                title: "Reduce cost",
-                description: "Spend less on the workload without giving up the outcomes it \
-                              delivers.",
+                choice_id: "value-business-critical",
+                title: "Business-Critical Workloads",
+                description: "The business cannot operate while these workloads are down, so a \
+                              review of them weighs staying available and protected above \
+                              everything else.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "operational-resilience",
-                title: "Improve operational resilience",
-                description: "Keep the workload available, and recoverable, when a component \
-                              it depends on fails.",
+                choice_id: "value-external-strategic",
+                title: "Strategic External-facing Workloads",
+                description: "These workloads carry a strategic initiative to the people \
+                              outside the organization it is aimed at.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "security-and-compliance",
-                title: "Strengthen security and compliance",
-                description: "Protect the data the workload holds and meet the obligations it \
-                              is subject to.",
+                choice_id: "value-internal-strategic",
+                title: "Strategic Internal-facing Workloads",
+                description: "These workloads carry a strategic initiative for the \
+                              organization's own teams.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "speed-to-market",
-                title: "Increase speed to market",
-                description: "Release changes to the workload more often, and with less risk \
-                              in each release.",
+                choice_id: "value-internal-business",
+                title: "Internal Business Workloads",
+                description: "These workloads run the business day to day for the \
+                              organization's own teams.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "performance-at-scale",
-                title: "Sustain performance at scale",
-                description: "Keep the workload's performance predictable as the demand on it \
-                              grows.",
+                choice_id: "value-general-use",
+                title: "General Use Workloads",
+                description: "These workloads serve general purposes, and the business \
+                              tolerates an interruption of them.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "environmental-impact",
-                title: "Reduce environmental impact",
-                description: "Lower the energy and the resources the workload consumes for the \
-                              work it does.",
+                choice_id: "value-experiment-test",
+                title: "Experiment and Test Workloads",
+                description: "These workloads exist to try something out, and nothing the \
+                              business depends on runs on them.",
             },
         ],
-        // The question asks which priority matters MOST, so exactly one of the choices it
-        // offers answers it.
+        // The question asks what the workloads are worth to the business, so exactly one of
+        // the kinds of value it offers answers it.
         min_selected_choices: 1,
         max_selected_choices: 1,
         answer_required: true,
     },
     ProfileTemplateQuestionEntry {
-        question_id: "profile-industry-type",
-        title: "Which industry type best describes your organization?",
-        description: "An organization's industry type is what its review is compared against, \
-                      so exactly one of these describes it.",
+        // The published question about the WORKLOADS a profile covers rather than about the
+        // organization around them: where they sit in their architectural and operational
+        // lifecycle.
+        question_id: "profile-workload-lifecycle",
+        title: "What is the current architectural and operational lifecycle phase of the \
+                workloads in this profile?",
+        description: "A profile covers a set of workloads, and the phase they are at decides \
+                      which best practices a review of them raises first, so select the phase \
+                      that describes them.",
         choices: &[
             ProfileTemplateChoiceEntry {
-                choice_id: "enterprise",
-                title: "Enterprise",
-                description: "A large organization running many workloads across several \
-                              business units.",
+                choice_id: "planning",
+                title: "Being planned",
+                description: "The workload is being designed and nothing is running yet.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "public-sector",
-                title: "Public sector",
-                description: "A government, education or non-profit organization.",
+                choice_id: "in-development",
+                title: "In development",
+                description: "The workload is being built and is not serving traffic yet.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "small-or-medium-business",
-                title: "Small or medium business",
-                description: "An organization running a small number of workloads with a small \
-                              operations team.",
+                choice_id: "pre-production",
+                title: "In pre-production",
+                description: "The workload is running and being validated before it serves \
+                              customers.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "startup",
-                title: "Startup",
-                description: "An organization whose workloads are still finding their market.",
+                choice_id: "production",
+                title: "In production",
+                description: "The workload is serving customers.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "independent-software-vendor",
-                title: "Independent software vendor",
-                description: "An organization whose workloads are the software it sells to \
-                              others.",
+                choice_id: "sunsetting",
+                title: "Being retired",
+                description: "The workload is being wound down and its traffic moved elsewhere.",
             },
         ],
+        // The question asks for the phase those workloads are AT, so exactly one of the
+        // phases answers it.
         min_selected_choices: 1,
         max_selected_choices: 1,
         answer_required: true,
@@ -385,7 +412,7 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
         // organization has lines of business — a payments platform beside the retail
         // storefront it settles for is the ordinary case — so an answer selects every industry
         // that describes them. Bounded BELOW the industries the question offers, for the
-        // reason the question after it is: a profile records the few industries a review is
+        // reason the question before it is: a profile records the few industries a review is
         // weighed for, and a selection covering the whole catalog would prioritize nothing, so
         // the published maximum stays a bound a caller can reach and exceed.
         min_selected_choices: 1,
@@ -393,72 +420,46 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
         answer_required: true,
     },
     ProfileTemplateQuestionEntry {
-        question_id: "profile-workload-lifecycle",
-        title: "Which of the following describe the workloads this profile is used to \
-                review, and the operational outcomes they are reviewed for?",
-        description: "A profile covers a set of workloads, which may sit at more than one \
-                      point in their lifecycle and be reviewed for more than one operational \
-                      outcome, so select up to three of the choices that describe them.",
+        // The question the template publishes LAST: what the organization around those
+        // workloads is.
+        question_id: "profile-industry-type",
+        title: "Which industry type best describes your organization?",
+        description: "An organization's industry type is what its review is compared against, \
+                      so exactly one of these describes it.",
         choices: &[
             ProfileTemplateChoiceEntry {
-                choice_id: "planning",
-                title: "Being planned",
-                description: "The workload is being designed and nothing is running yet.",
+                choice_id: "enterprise",
+                title: "Enterprise",
+                description: "A large organization running many workloads across several \
+                              business units.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "in-development",
-                title: "In development",
-                description: "The workload is being built and is not serving traffic yet.",
+                choice_id: "public-sector",
+                title: "Public sector",
+                description: "A government, education or non-profit organization.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "pre-production",
-                title: "In pre-production",
-                description: "The workload is running and being validated before it serves \
-                              customers.",
+                choice_id: "small-or-medium-business",
+                title: "Small or medium business",
+                description: "An organization running a small number of workloads with a small \
+                              operations team.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "production",
-                title: "In production",
-                description: "The workload is serving customers.",
+                choice_id: "startup",
+                title: "Startup",
+                description: "An organization whose workloads are still finding their market.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "sunsetting",
-                title: "Being retired",
-                description: "The workload is being wound down and its traffic moved elsewhere.",
-            },
-            // Beside the points of the lifecycle, this question offers the operational
-            // outcomes a review of those workloads is prioritized for, under the `priority-`
-            // ids the template publishes them as.
-            ProfileTemplateChoiceEntry {
-                choice_id: "priority-availability",
-                title: "Availability",
-                description: "The workloads are reviewed first for staying available to the \
-                              people who depend on them.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "priority-monitoring-observability",
-                title: "Monitoring and observability",
-                description: "The workloads are reviewed first for what their operators can \
-                              see of them while they run.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "priority-ops-incident-response",
-                title: "Incident response",
-                description: "The workloads are reviewed first for how an incident in them is \
-                              detected and answered.",
+                choice_id: "independent-software-vendor",
+                title: "Independent software vendor",
+                description: "An organization whose workloads are the software it sells to \
+                              others.",
             },
         ],
-        // A set of workloads spans points of its lifecycle and outcomes at once — a fleet
-        // part way through a release is in development AND in pre-production — so an answer
-        // selects as many of this question's choices as describe it. It is bounded BELOW the
-        // choices the question offers: a profile records the few outcomes a review is weighed
-        // against first, and a selection covering every choice would prioritize nothing, so
-        // the published maximum is a bound a caller can reach and exceed rather than the size
-        // of the catalog.
         min_selected_choices: 1,
-        max_selected_choices: 3,
+        max_selected_choices: 1,
         // NOT one of the questions a create has to answer: a profile may be created saying
-        // nothing about where its workloads sit, and answer this question in a later
+        // nothing about the organization it is built for, and answer this question in a later
         // revision (see [`ProfileTemplateQuestionEntry::answer_required`]).
         answer_required: false,
     },

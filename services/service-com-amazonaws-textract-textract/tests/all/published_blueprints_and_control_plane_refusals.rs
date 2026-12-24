@@ -682,9 +682,9 @@ async fn the_published_blueprints_are_listed_under_service_and_read_back() {
     .await;
     assert_eq!(status, 200, "the account's blueprint must be created, got {body}");
     let own = string_member(&body, "BlueprintArn");
-    // The listing reports a blueprint once there is an immutable version of it, so one is
-    // cut here: what this test is about is which OWNER each listing reports, and both
-    // listings must have something to report.
+    // One version is cut here so the account's own record carries one as well: what this
+    // test is about is which OWNER each listing reports, and both listings must have
+    // something to report.
     let (status, body) = call(
         &router,
         "CreateBlueprintVersion",

@@ -195,10 +195,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let scopes = session.scopes.clone();
         let audiences = session.audiences.clone();
         let resources = session.resources.clone();
-        let Some(provider) = store.provider(&provider_arn).cloned() else {
-            // The provider the session was started for is gone from the registry, so there is
-            // no authorization server to obtain a token from: the session names a resource
-            // that no longer exists.
+        // Resolved against the plane that OWNS the provider: a provider that is gone from the
+        // control plane has no authorization server to obtain a token from, so the session
+        // names a resource that no longer exists.
+        let Some(provider) =
+            crate::state::provider_registry::resolved_provider(&*self.engine, &provider_arn, now)
+        else {
             return Err(provider_not_found(&provider_arn));
         };
         let sequence = store.next_sequence();

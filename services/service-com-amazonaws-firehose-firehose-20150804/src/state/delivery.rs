@@ -1634,8 +1634,8 @@ fn stream_icebergs(stream: &DeliveryStream) -> Vec<iceberg::IcebergTarget> {
 }
 
 /// When this stream's buffer comes due for delivery, or `None` when nothing is owed — an
-/// empty buffer, or a destination with no location, no endpoint and no index to deliver
-/// to.
+/// empty buffer, a stream marked for deletion, or a destination with no location, no
+/// endpoint and no index to deliver to.
 ///
 /// A buffer that has reached the destination's size threshold is due straight away; every
 /// other one is due at the next TURN of this stream's own flush cadence
@@ -1646,6 +1646,14 @@ fn stream_icebergs(stream: &DeliveryStream) -> Vec<iceberg::IcebergTarget> {
 /// interval ends in, waits only what is LEFT of it, and never a second one.
 #[must_use]
 pub fn due_at(stream: &DeliveryStream, floor: DeliveryFloor) -> Option<SystemTime> {
+    // A stream marked for deletion owes no delivery at all: its delete took "a Firehose
+    // stream and its data" with it and, from that instant on, the service "doesn't make any
+    // guarantees with respect to delivering the data" (`DeleteDeliveryStream`). So whatever
+    // such a stream still holds — a buffer put back by a delivery that was in flight when the
+    // delete landed — reaches no destination, and no wake-up of the pump is owed for it.
+    if stream.is_marked_for_deletion() {
+        return None;
+    }
     let opened_at = stream.records.first()?.received_at;
     // What the buffer HOLDS right now, which is what the size hint is about. Read off the
     // records themselves rather than off `buffered_bytes`, which also carries the bytes of

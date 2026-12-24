@@ -75,7 +75,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::cluster_peer_not_found_message;
+use crate::state::{cluster_peer_not_found_message, OntapLookup};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -169,9 +169,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = store.begin_cluster_peer_deletion(&input.cluster_peer_id) else {
             return Err(DeleteClusterPeerErrorModeled::ClusterPeerNotFound(
                 ClusterPeerNotFound {
-                    // Built from the id the caller asked about, so the response says WHICH
-                    // cluster peer was missing.
-                    message: Some(cluster_peer_not_found_message(&input.cluster_peer_id)),
+                    // The sentence AWS words this class with names what was asked and the
+                    // resource, and echoes no id.
+                    message: Some(cluster_peer_not_found_message(OntapLookup::Delete)),
                 },
             )
             .into());

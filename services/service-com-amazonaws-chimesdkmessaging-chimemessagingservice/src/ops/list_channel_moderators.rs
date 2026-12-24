@@ -233,13 +233,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // pages agree.
         let mut view: Vec<&crate::state::ChannelModeratorRecord> =
             channel.moderators.iter().collect();
-        view.sort_by(|left, right| left.moderator_arn.cmp(&right.moderator_arn));
+        crate::state::ordered_by_cursor(&mut view, |moderator| moderator.moderator_arn.as_str());
 
-        // A `NextToken` names the last moderator of the previous page, so this page
-        // resumes at the one after it in THIS ordered view — the one paging rule every
-        // listing of this service cuts its page by ([`crate::state::page_of`]).
+        // A `NextToken` names the last moderator of the previous page AND the view it was
+        // issued for — this channel's moderators — so this page resumes at the one after it
+        // in THAT ordered view, and a token presented to another channel's moderators, where
+        // the same moderator ARN sits at another position, is refused instead
+        // ([`crate::state::page_of`]).
+        let identity = crate::state::view_identity(&[Some(channel.arn.as_str())]);
         let page = crate::state::page_of(
             &view,
+            &identity,
             page_size,
             token_key,
             input.next_token.as_deref(),

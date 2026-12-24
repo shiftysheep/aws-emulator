@@ -218,7 +218,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateDBParameterGroupErrorModeled::DBParameterGroupAlreadyExistsFault(
                     DBParameterGroupAlreadyExistsFault {
-                        message: Some(format!("Parameter group {name} already exists")),
+                        message: Some(crate::state::parameter_group_already_exists_message(
+                            &name,
+                        )),
                     },
                 )
                 .into(),

@@ -130,9 +130,9 @@ mod accessibility_reports;
 /// may be in the catalog at all.
 mod programme_reports;
 use programme_reports::SEED;
-/// The nondisclosure class of the published report catalog: the rows whose document AWS
-/// serves only once the term governing it has been accepted, which [`seed_catalog`]
-/// materialises beside [`SEED`].
+/// The rows of the published report catalog whose record fixes the click-through
+/// acceptance: the documents AWS serves only once the term governing them has been
+/// accepted, which [`seed_catalog`] materialises beside [`SEED`].
 mod nda_reports;
 
 /// The Region this service is served in, and the one every ARN it mints names.
@@ -504,6 +504,15 @@ pub const ACCEPTANCE_TYPE_EXPLICIT: &str = "EXPLICIT";
 /// `AcceptanceType`'s `PASSTHROUGH`: downloading the report requires no explicit
 /// click-through acceptance of the term governing it.
 pub const ACCEPTANCE_TYPE_PASSTHROUGH: &str = "PASSTHROUGH";
+
+/// The `category` AWS publishes an evaluation of something against published criteria in —
+/// a certificate, an attestation, an examination report, an accessibility-conformance
+/// report — as the recorded catalog entries of those reports carry it.
+///
+/// One spelling for the whole catalog: the published category is a value of the record, not
+/// of the class file a row is seeded in, so every class that publishes in it names this
+/// rather than repeating the text.
+pub const CERTIFICATIONS_CATEGORY: &str = "Certifications and Attestations";
 
 /// One version of one AWS Artifact report, as this emulator persists it.
 ///
@@ -3464,12 +3473,14 @@ fn at(seconds: u64) -> SystemTime {
 
 /// Build the catalog from every class the published inventory holds: the one row per
 /// compliance programme in [`SEED`], the one row per evaluated product in
-/// [`accessibility_reports::ACCESSIBILITY_SEED`], and the rows published under a term that
-/// has to be accepted first in [`nda_reports::NDA_SEED`]. A report belongs to the catalog
+/// [`accessibility_reports::ACCESSIBILITY_SEED`], and the rows whose record fixes the
+/// click-through acceptance in [`nda_reports::NDA_SEED`]. A report belongs to the catalog
 /// whatever class seeds it, so every one of them is materialised here and `ListReports`
 /// enumerates the union — which is why the union spans both of `AcceptanceType`'s values
-/// rather than leaving one of its classes with nothing to list. Deterministic: the same
-/// records, keyed by `ReportId`, every time the state is constructed.
+/// rather than leaving one of its classes with nothing to list, each row carrying the value
+/// the record for its own key fixes rather than one the file it is seeded in chose.
+/// Deterministic: the same records, keyed by `ReportId`, every time the state is
+/// constructed.
 fn seed_catalog() -> BTreeMap<String, Report> {
     SEED.iter()
         .chain(accessibility_reports::ACCESSIBILITY_SEED.iter())

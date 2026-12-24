@@ -80,7 +80,8 @@ use ::std::marker::PhantomData;
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::aws_smithy_schema::Schema;
 use ::service_common::validation::{
-    list_of_element, refusing_violations_with_mapped_echoes, SubmittedEcho,
+    list_of_element, modelled_instant, refusing_violations_with_mapped_echoes_printing,
+    PrintedStructures, SubmittedEcho,
 };
 use ::service_common::validation_message::quoting_the_submitted_collection;
 use ::smithy_server_runtime::{
@@ -155,8 +156,20 @@ impl<Op: Operation> ErasedOperation for QuotingSubmittedCollection<Op> {
 /// served operation, and the service crate is linked into a binary that carries every service
 /// of the workspace.
 fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
-    let (refusing, lists) =
-        refusing_violations_with_mapped_echoes::<Op>(svc.definition().protocol(), req);
+    let (refusing, lists) = refusing_violations_with_mapped_echoes_printing::<Op>(
+        svc.definition().protocol(),
+        req,
+        // The layer in front of CodeBuild prints a modelled structure over every member its
+        // shape DECLARES, in declaration order, with one the request left unset as `null` —
+        // which is what its recorded refusals carry where a clause quotes a collection of
+        // structures, rather than the client-SDK form that prints only the members that were
+        // set. One choice for the service: two operations quoting a structure must not print
+        // it two ways.
+        PrintedStructures::MembersDeclared,
+        // An instant keeps the MODELLED wire form the framework's own walk states; nothing
+        // about the printed form is recorded for this service.
+        modelled_instant,
+    );
     quoting_refusal_of(svc, req, Op::INPUT_SCHEMA, refusing, lists)
 }
 

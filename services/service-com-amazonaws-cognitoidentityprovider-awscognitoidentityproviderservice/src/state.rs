@@ -2273,12 +2273,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// this emulator handed out no such challenge or the clock has taken it past
     /// [`WebAuthnRegistration::expires_at`].
     ///
-    /// A challenge is answerable for its WINDOW, not for one response:
-    /// `WebAuthnChallengeNotFoundException` is "thrown when the challenge from
-    /// StartWebAuthn registration has expired" (this service's model), which is the one
-    /// ground a challenge is refused on, so a response that answers a registration leaves it
-    /// where it stands and a later response presenting the same challenge is served against
-    /// it. The CLOCK is what retires it.
+    /// A challenge is answerable inside its WINDOW and until a response ANSWERS it: a
+    /// registration the clock has taken past [`WebAuthnRegistration::expires_at`] resolves
+    /// to nothing here, and a registration a completion has spent
+    /// ([`WebAuthnRegistration::registered_credential_id`]) answers no FURTHER credential —
+    /// which is the caller's business to decide, because re-presenting the very response
+    /// that spent it is the retry of the call that answered it. The record itself is left
+    /// where it stands either way; the CLOCK is what retires it.
     ///
     /// A PURE read: an expired registration is refused where it stands rather
     /// than swept, so asking changes nothing a later caller sees.
@@ -2290,6 +2291,21 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         self.web_authn_registrations
             .get(challenge)
             .filter(|registration| registration.expires_at > now)
+    }
+
+    /// Record that the response presenting `credential_id` ANSWERED the registration
+    /// `challenge` names, so the challenge is spent.
+    ///
+    /// Called by the completion that registered the credential, which is the response that
+    /// ends the ceremony the challenge named. A registration already answered keeps the
+    /// credential it first registered: the retry that re-presents that response registers
+    /// the same credential again, and no other response can answer it.
+    pub fn answer_web_authn_registration(&mut self, challenge: &str, credential_id: &str) {
+        if let Some(registration) = self.web_authn_registrations.get_mut(challenge) {
+            registration
+                .registered_credential_id
+                .get_or_insert_with(|| credential_id.to_string());
+        }
     }
 
     /// The token record for `token`, or `None` when this emulator never issued it.
@@ -2827,6 +2843,15 @@ pub struct TokenRecord {
     /// for a generation whose methods this service states none of, and for a token
     /// issued to an app client, which authenticated no user at all.
     pub authentication: Vec<String>,
+    /// When the SIGN-IN this token came from AUTHENTICATED the user, which is what the
+    /// `auth_time` claim of every token of that sign-in states: "time when the End-User
+    /// authentication occurred" (OpenID Connect Core 1.0 §2). Held on every token of the
+    /// sign-in, so a generation that continues it — a refresh, a rotation, a token
+    /// derived from one of its tokens — states the authentication that actually happened
+    /// instead of the instant it was minted, and a relying party reading the claim learns
+    /// how long ago the user authenticated. A token issued to an app client authenticated
+    /// no user, so its record holds the instant it was issued.
+    pub authenticated_at: SystemTime,
     pub issued_at: SystemTime,
     pub expires_at: SystemTime,
     pub revoked: bool,
@@ -2889,6 +2914,17 @@ pub struct WebAuthnRegistration {
     /// When the challenge stops being answerable, one
     /// [`WEB_AUTHN_REGISTRATION_TIMEOUT`] after it was handed out.
     pub expires_at: SystemTime,
+    /// The credential the response that ANSWERED this registration presented, and
+    /// `None` while no response has answered it.
+    ///
+    /// A challenge names ONE ceremony, so the response that completes it SPENDS it: a
+    /// later completion presenting another credential over the same challenge answers a
+    /// ceremony that is over, which is refused as a challenge that cannot be answered
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::web_authn_registration`]).
+    /// Re-presenting the SAME response is the retry of the call that answered it, and
+    /// registers the credential it already registered, so the credential is recorded here
+    /// rather than a bare flag.
+    pub registered_credential_id: Option<String>,
 }
 
 /// One passkey credential registered to a user, as the completed registration
@@ -4415,10 +4451,12 @@ impl LimitLookupFailure {
 /// Why a requested rate is not one this account can provision for a limit.
 ///
 /// Two of these are a rate OUTSIDE the account's range for the limit. The third
-/// is the rate the limit already STANDS at: an adjustment to the rate already
-/// in force adjusts nothing, so it is refused rather than stored, which is what
-/// lets a caller tell a limit that already stands where it asked from one this
-/// call moved.
+/// is the rate this account has already PROVISIONED for the limit: provisioning
+/// it again provisions nothing, so it is refused rather than stored, which is
+/// what lets a caller tell a limit it has already set from one this call moved.
+/// A limit this account has provisioned NOTHING for is in no such state,
+/// whatever rate that limit is enforced at, so its FIRST provisioning is stored
+/// at every rate of the range — the included rate among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateRefusal {
     /// The requested rate is below the rate the limit includes, which is the
@@ -4427,11 +4465,10 @@ pub enum RateRefusal {
     /// The requested rate is above the account's Service Quotas ceiling for
     /// this limit, so provisioning it would need a quota increase first.
     AboveQuotaCeiling { requested: i32, ceiling: i32 },
-    /// The requested rate is the rate the limit already STANDS at — the rate
-    /// Amazon Cognito enforces for this account, which is what a read of the
-    /// limit publishes as its `ProvisionedLimitValue`
-    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::enforced_api_rate`])
-    /// — so the request asks for no adjustment at all.
+    /// The requested rate is the rate this account has already PROVISIONED for
+    /// this limit
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::provisioned_api_rate`])
+    /// — so the request provisions nothing at all.
     SameAsProvisioned,
 }
 
@@ -4464,19 +4501,19 @@ impl RateRefusal {
             Self::AboveQuotaCeiling { requested, ceiling } => {
                 format!("Requested value {requested} exceeds Service Quota ceiling of {ceiling}")
             }
-            // A request that asks for the rate the limit already stands at
-            // names neither a rate nor a bound: the whole of what the caller
-            // has to know is that the limit it asked for is the limit already
-            // in force, so the sentence states that relation and nothing about
-            // the category, the rate or the account.
+            // A request for the rate this account has already provisioned names
+            // neither a rate nor a bound: the whole of what the caller has to
+            // know is that the limit it asked for is the limit it has already
+            // provisioned, so the sentence states that relation and nothing
+            // about the category, the rate or the account.
             Self::SameAsProvisioned => SAME_AS_PROVISIONED_MESSAGE.to_string(),
         }
     }
 }
 
-/// The one sentence a request for the rate a limit already stands at is refused
-/// with. It carries no category, no rate and no bound, so it is the same
-/// sentence for every limit and every rate.
+/// The one sentence a request for the rate this account has already provisioned
+/// is refused with. It carries no category, no rate and no bound, so it is the
+/// same sentence for every limit and every rate.
 pub const SAME_AS_PROVISIONED_MESSAGE: &str =
     "Requested value is the same as the current provisioned limit";
 
@@ -4655,16 +4692,18 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// for any rate in that range moves the limit to it, whichever rate the
     /// limit stood at before.
     ///
-    /// The rate the limit already STANDS at is refused
-    /// ([`RateRefusal::SameAsProvisioned`]), because such a request asks for no
-    /// adjustment: the limit is already where it asks for. What it stands at is
-    /// the rate Amazon Cognito ENFORCES for the account
-    /// ([`Self::enforced_api_rate`]) — the rate a read of the limit publishes as
-    /// its `ProvisionedLimitValue`, whether an adjustment put it there or the
-    /// limit still includes it — so a caller that sends a read's own report back
-    /// is told the limit already stands there, however the limit came to stand
-    /// there. That comparison is made BEFORE the range is examined, so it is the
-    /// answer whatever headroom the account's quota leaves.
+    /// The rate this account has already PROVISIONED for the limit is refused
+    /// ([`RateRefusal::SameAsProvisioned`]), because such a request provisions
+    /// nothing: the account holds that very rate for that very definition
+    /// already. The comparison is against the rate the account PROVISIONED
+    /// ([`Self::provisioned_api_rate`]) rather than against the rate the limit is
+    /// enforced at, because a limit the account has provisioned nothing for holds
+    /// no rate of its own at all — it is enforced at the rate its category
+    /// INCLUDES ([`Self::enforced_api_rate`]) — so the FIRST provisioning of a
+    /// limit is one the account has not made yet whichever rate of the range it
+    /// asks for, the included rate itself included, and it is stored. That
+    /// comparison is made BEFORE the range is examined, so it is the answer
+    /// whatever headroom the account's quota leaves.
     ///
     /// A rate OUTSIDE the range is refused on the bound it missed, and every
     /// refused call stores nothing, so the limit a later read reports is the one
@@ -4674,7 +4713,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         category: &ApiCategory,
         requested: i32,
     ) -> Result<LimitType, RateRefusal> {
-        if self.enforced_api_rate(category) == requested {
+        if self.provisioned_api_rate(category) == Some(requested) {
             return Err(RateRefusal::SameAsProvisioned);
         }
         if requested < category.free_rate {

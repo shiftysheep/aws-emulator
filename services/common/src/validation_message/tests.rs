@@ -33,6 +33,7 @@ use super::{
     stated_enum_value_set, stated_length, string_too_long, string_too_short, tabled_enum_order,
     StatedEnumValueSets,
 };
+use super::{blob_byte_count, stated_blob_byte_count};
 use crate::submitted_collections::{map_entry_bucket, MAP_ENTRY_TABLE_MIN_BUCKETS};
 use crate::validation::{rendered_blob, rendered_list, unanchored_grouping_alternation,
     SubmittedEcho};
@@ -3107,5 +3108,117 @@ fn a_parameter_refusal_states_the_parameter_and_its_requirement() {
     assert_eq!(
         stated, composed,
         "case \"one sentence for one requirement\": expected {composed:?}, got {stated:?}"
+    );
+}
+
+/// RULE: the walk's own summary of a BLOB it length-checked (`<n> bytes`) is read as that
+/// summary whatever count it names, and a caller's own string that merely READS like one is
+/// not — told apart by the clause: `@length` is the only constraint a blob can break, and the
+/// value a clause is about is a value that broke the bound the clause states, so text
+/// satisfying that bound is the walk's summary and not the value.
+///
+/// The rows span what that generalises over: the size summarised (zero, one short of a floor,
+/// one past a ceiling, far past it), which bound was broken, and the strings of the same shape
+/// that a caller really could have sent — at a bound their own width breaks, and at a
+/// constraint class no blob can break.
+#[test]
+fn a_blobs_summary_is_read_as_one_whatever_count_it_names() {
+    // (case, the constraint the clause states, the text the walk stored, the count read)
+    let rows: [(&str, ViolationKind, &str, Option<usize>); 10] = [
+        (
+            "an empty blob below its floor",
+            ViolationKind::MinLength(1),
+            "0 bytes",
+            Some(0),
+        ),
+        (
+            "a blob below a floor its summary's own width satisfies",
+            ViolationKind::MinLength(7),
+            "6 bytes",
+            Some(6),
+        ),
+        (
+            "a blob below a floor wider than its summary",
+            ViolationKind::MinLength(16),
+            "15 bytes",
+            Some(15),
+        ),
+        (
+            "a blob one byte past its ceiling",
+            ViolationKind::MaxLength(6144),
+            "6145 bytes",
+            Some(6145),
+        ),
+        (
+            "a blob far past its ceiling",
+            ViolationKind::MaxLength(1024),
+            "1048576 bytes",
+            Some(1_048_576),
+        ),
+        (
+            // The caller's own text: seven characters, which is what broke a ceiling of
+            // four, and it names a count no larger than that width.
+            "a string past a ceiling below its own width",
+            ViolationKind::MaxLength(4),
+            "0 bytes",
+            None,
+        ),
+        (
+            "another string past a ceiling below its own width",
+            ViolationKind::MaxLength(6),
+            "5 bytes",
+            None,
+        ),
+        (
+            "a string below a floor above its own width",
+            ViolationKind::MinLength(19),
+            "0 bytes",
+            None,
+        ),
+        (
+            // No blob reaches an expression at all, so this is a caller's string.
+            "a string outside the expression its shape declares",
+            ViolationKind::Pattern(r"[\w]+".to_owned()),
+            "6145 bytes",
+            None,
+        ),
+        (
+            "a collection's summary, which is not a blob's",
+            ViolationKind::MaxLength(10),
+            "11 items",
+            None,
+        ),
+    ];
+
+    for (case, kind, stored, expected) in rows {
+        let held = violation("member", kind, stored);
+        let actual = stated_blob_byte_count(&held);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    // A member that was ABSENT carries no text at all, so no summary is read for it.
+    let absent = Violation {
+        path: "member".to_owned(),
+        kind: ViolationKind::MissingRequiredMember,
+        value: None,
+        sensitive: false,
+    };
+    assert_eq!(
+        stated_blob_byte_count(&absent),
+        None,
+        "case \"an absent member\": expected no summary, got {:?}",
+        stated_blob_byte_count(&absent)
+    );
+
+    // The reading that holds the TEXT alone keeps its own discipline: it can only take a
+    // count exceeding the text stating it, which is why a clause is read with the bound
+    // beside it.
+    assert_eq!(
+        (blob_byte_count("0 bytes"), blob_byte_count("6145 bytes")),
+        (None, Some(6145)),
+        "case \"the text-only reading\": expected the count exceeding its own text alone"
     );
 }

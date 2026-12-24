@@ -82,6 +82,14 @@ pub struct ManagedAssetType {
 /// alone.
 pub const PUBLISHED_CATALOG_REVISION: u32 = 24;
 
+/// The name the service publishes the asset type of a table of the AWS Glue Data Catalog
+/// under: the type an asset BACKED BY a Glue table is created against.
+///
+/// Named once here, beside the catalog entry it is the name of, because more than the
+/// catalog turns on it: an asset of this type is the only one whose ownership can be
+/// transferred ([`super::ownership_transfer_supported_for_type`]).
+pub const GLUE_TABLE_ASSET_TYPE_NAME: &str = "amazon.datazone.GlueTableAssetType";
+
 /// Every asset type the service defines, in name order.
 ///
 /// See this module's own documentation for where the catalog comes from. A type is listed
@@ -92,7 +100,7 @@ pub const MANAGED_ASSET_TYPES: &[ManagedAssetType] = &[
     ManagedAssetType {
         // The type an asset imported from a table of the AWS Glue Data Catalog is of. Its
         // published revision is the one RECORDED for this type.
-        name: "amazon.datazone.GlueTableAssetType",
+        name: GLUE_TABLE_ASSET_TYPE_NAME,
         revision: PUBLISHED_CATALOG_REVISION,
         form_name: "GlueTableForm",
         form_type_name: "amazon.datazone.GlueTableFormType",

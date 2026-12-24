@@ -617,6 +617,42 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     }
 }
 
+/// The schema names `endpoint` holds, read off the endpoint's OWN data plane.
+///
+/// A schema is a container of tables, and the one endpoint data plane this emulator holds is
+/// an Amazon S3 bucket, where a table's full-load objects sit at
+/// `<BucketFolder>/<schema>/<table>/LOAD…` — so the schemas of such an endpoint are the
+/// schema segments of the keys that have that shape ([`full_load_object`]), each reported
+/// once. An endpoint of any other engine has no data plane here to read, so it holds no
+/// schema this emulator can report, rather than schema names it never read.
+///
+/// The listing is the same bounded read a full load makes ([`source_tables`]), over the same
+/// in-process hop to the object store.
+pub async fn endpoint_schemas(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    endpoint: &EndpointRecord,
+) -> Vec<String> {
+    let Some(source) = s3_side(Some(endpoint)) else {
+        ::tracing::debug!(
+            endpoint = %endpoint.arn,
+            "a refreshed endpoint is not one this emulator holds the data plane of, so it \
+             holds no schema to read"
+        );
+        return Vec::new();
+    };
+    let client = ::service_common::s3_client::s3_client(callback, region);
+    // The listing's keys are sorted, so one pass over them leaves each schema once, in the
+    // order a report lists them.
+    let mut schemas: Vec<String> = source_tables(&client, &source)
+        .await
+        .into_keys()
+        .map(|(schema, _table)| schema)
+        .collect();
+    schemas.dedup();
+    schemas
+}
+
 /// Perform every full load the clock has already made due.
 ///
 /// Called by each operation that reports or acts on a replication task, with that

@@ -283,18 +283,26 @@ fn published(row: &Row, which: &str, cluster: &str) -> (String, String, u16) {
             assert_endpoint_name_pair(&case, row.identifier, REGION, suffix, &writer, &reader);
         }
     }
-    // The WRITER's socket is the one the cluster's `Port` names, so its member leaves the port
-    // to `Port`; the read path's own socket is named by no `Port` member of the envelope, so the
-    // reader's member carries that port itself for a cluster served a second socket, and carries
-    // none where one socket answers both paths or no plane of this emulator's does.
-    assert!(
-        !writer.contains(&reported_port) && !writer.contains(':'),
-        "case {case:?}: <Endpoint> leaves the port to <Port>, got {writer:?}"
-    );
-    assert!(
-        !reader.contains(&format!(":{reported_port}")),
-        "case {case:?}: <ReaderEndpoint> never names the writer's socket, got {reader:?}"
-    );
+    // The WRITER's socket is named by the member itself where the cluster's `Port` does not name
+    // it, and by `Port` where it does; the read path's own socket is named by no `Port` member of
+    // the envelope, so the reader's member carries that port itself for a cluster served a second
+    // socket, and carries none where one socket answers both paths or no plane of this
+    // emulator's does.
+    // Neither member carries the CONFIGURED port the cluster's `Port` reports: each names the
+    // socket its own path is answered on, which for a cluster served on listeners of its own is
+    // a port the core assigned, and a minted name carries no port at all.
+    for (member, value) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
+        assert!(
+            !value.contains(&format!(":{reported_port}")),
+            "case {case:?}: <{member}> leaves the configured port to <Port>, got {value:?}"
+        );
+    }
+    if matches!(row.plane, Plane::None) {
+        assert!(
+            !writer.contains(':') && !reader.contains(':'),
+            "case {case:?}: a minted name carries no port, got {writer:?} and {reader:?}"
+        );
+    }
     // The zone is reported beside the names rather than glued onto either, and it is the one
     // Amazon Route 53 publishes for this Region and the control plane that owns the cluster's
     // engine — the table both front doors read it out of

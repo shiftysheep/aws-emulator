@@ -259,7 +259,8 @@ async fn group_holding(harness: &Harness, name: &str, callgraph: &str, label: &s
 
 /// The series `name` reports for the metric on `frame_name` over `thread_states`, having
 /// checked the datum names the metric the request asked for. The period is the one hourly
-/// window the profiles sit in, so the series reports on that one window. A position
+/// window the profiles sit in, so the series reports on that window and on the one its end
+/// opens. A position
 /// carrying no value — a step with no metric data — reads back as `None`.
 async fn reported_series(
     harness: &Harness,
@@ -275,7 +276,7 @@ async fn reported_series(
         &format!(
             "?startTime={}&endTime={}&targetResolution=PT1H",
             iso(window_start()),
-            iso(window_start() + HOUR - 1)
+            iso(window_start() + HOUR)
         ),
         std::slice::from_ref(&requested),
     )
@@ -316,8 +317,9 @@ async fn a_sample_count_is_counted_at_the_magnitude_its_notation_states() {
         .await;
         assert_eq!(
             values.len(),
-            1,
-            "case {label:?}: expected one value per reported step, got {values:?}"
+            2,
+            "case {label:?}: expected one value per reported step — the hourly window the \
+             period opens in and the one its end opens — got {values:?}"
         );
         assert_value(&values, 0, case.expected, label);
     }
@@ -423,8 +425,9 @@ async fn counts_of_one_frame_add_up_at_any_magnitude() {
         let values = reported_series(&harness, &name, "A", &["RUNNABLE"], label).await;
         assert_eq!(
             values.len(),
-            1,
-            "case {label:?}: expected one value per reported step, got {values:?}"
+            2,
+            "case {label:?}: expected one value per reported step — the hourly window the \
+             period opens in and the one its end opens — got {values:?}"
         );
         assert_value(&values, 0, Some(1.0), label);
     }

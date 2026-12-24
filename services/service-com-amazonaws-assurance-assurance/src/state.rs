@@ -514,6 +514,17 @@ pub fn environment_not_found_message(reference: &str) -> String {
     format!("Environment not found: {}", environment_id_of(reference))
 }
 
+/// How this service states that no environment publishes its portal under the domain a lookup
+/// named.
+///
+/// The not-found template names the IDENTIFIER of the resource that was not found, and an
+/// environment's identifier is its id. A lookup by portal domain that resolves to nothing has no
+/// id to name — the domain is the key the environment was sought by, not the identity of
+/// anything this store holds — so this refusal is the fixed text alone.
+pub fn environment_not_found_by_domain_message() -> String {
+    "Environment not found".to_string()
+}
+
 /// How this service states that the project a request named does not exist.
 ///
 /// The same template, with the project name the request asked for. A project is named within
@@ -573,11 +584,14 @@ pub fn framework_not_empty_message(framework: &str, version: &str) -> String {
 }
 
 /// How this service states that the environment already holds that framework version.
-pub fn framework_conflict_message(environment_id: &str, framework: &str, version: &str) -> String {
-    format!(
-        "A framework named {framework} version {version} already exists in environment \
-         {environment_id}."
-    )
+///
+/// AWS's template for a resource that already exists, in the same form as the not-found one:
+/// the fixed text naming the kind of resource and the state it is in, then the identity the
+/// request addressed — for a framework its name together with its version, which is what every
+/// framework operation names one by. The environment the request scoped the create to is not
+/// named: it is a separate member of the same request, not part of the framework's identity.
+pub fn framework_conflict_message(framework: &str, version: &str) -> String {
+    format!("Framework already exists: {framework} version {version}")
 }
 
 /// How this service states that the control group a request named does not exist within the
@@ -629,19 +643,31 @@ pub fn names_a_managed_framework(framework: &str) -> bool {
 
 /// How this service states that another environment already carries the name a create
 /// asked for.
+///
+/// The same template as every other already-exists refusal: the fixed text naming the kind of
+/// resource and the state it is in, then the identifier the request asked for — here the
+/// environment name the create supplied.
 pub fn environment_name_conflict_message(name: &str) -> String {
-    format!("An environment named {name} already exists.")
+    format!("Environment already exists: {name}")
 }
 
 /// How this service states that another environment already publishes its portal under
 /// the domain prefix a create asked for.
+///
+/// The portal domain is an environment's other identifier — `EnvironmentLookup$domain` resolves
+/// one by it — so the refusal names the kind of resource that already exists and the domain
+/// prefix the create asked for, in the same template as the name conflict above.
 pub fn domain_prefix_conflict_message(domain_prefix: &str) -> String {
-    format!("The domain prefix {domain_prefix} is already in use.")
+    format!("Environment already exists: {domain_prefix}")
 }
 
 /// How this service states that the environment already holds a project of that name.
-pub fn project_conflict_message(environment_id: &str, project: &str) -> String {
-    format!("A project named {project} already exists in environment {environment_id}.")
+///
+/// The same template, with the project name the request asked for. A project is named within
+/// its environment, which the request addressed separately, so the sentence names the project
+/// alone — as [`project_not_found_message`] does.
+pub fn project_conflict_message(project: &str) -> String {
+    format!("Project already exists: {project}")
 }
 
 /// How this service states that this store holds as many environments as it may.
@@ -681,8 +707,11 @@ pub fn organizational_unit_scope_message() -> String {
 /// deletion result", so it names the project this call removed. A repeat of the call finds
 /// no project of that name to remove and is answered as a project that is not found, so
 /// this confirmation is only ever worded about a project that existed.
+///
+/// The wording is the same template the refusals above follow: the fixed text naming the kind
+/// of resource and the state the call left it in, then the identifier the request asked for.
 pub fn project_deleted_message(project: &str) -> String {
-    format!("Deleted project {project}.")
+    format!("Project deleted: {project}")
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

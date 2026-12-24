@@ -484,7 +484,12 @@ pub fn cache_facts(
             CacheFacts {
                 exists: true,
                 engine: cluster.engine.clone(),
-                engine_version: cluster.engine_version.clone(),
+                // The RELEASE this node runs, resolved the one way every read of
+                // an engine version resolves it ([`super::patch_release`]), so
+                // what a client reads as `redis_version` is the version the
+                // control plane publishes for this very cluster.
+                engine_version: super::patch_release(&cluster.engine, &cluster.engine_version)
+                    .to_string(),
                 // A standalone cluster is the only node there is, so it is the writer.
                 writable: true,
                 cluster_enabled: false,
@@ -527,7 +532,11 @@ pub fn cache_facts(
             CacheFacts {
                 exists: member.is_some(),
                 engine: group.engine.clone(),
-                engine_version: group.engine_version.clone(),
+                // The RELEASE this member runs, resolved as above: a group's
+                // members run the group's engine version, and the cluster read
+                // reports that same release for each of them.
+                engine_version: super::patch_release(&group.engine, &group.engine_version)
+                    .to_string(),
                 // "You can't write against a read only replica": only the member holding
                 // the primary role of its shard takes writes.
                 writable: group.is_shard_primary(cache_cluster_id),

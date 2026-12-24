@@ -943,37 +943,37 @@ struct Expiry {
 async fn a_token_past_its_expiry_is_refused_with_the_decode_stages_expiry_reason() {
     let router = harness::router();
 
-    // ONE store holding both an access-token source and an identity-token source, so the
-    // same policy decides for a token presented in either member.
-    let store = harness::store_with_validation_off(&router).await;
+    // A store per source: a policy store holds ONE identity source (the published
+    // quota), so the access-token source and the identity-token source live in a store
+    // each, and each store holds the SAME permit — what a presented token earns is
+    // decided by the stage that reads it, not by which store it was sent to.
+    let access_store = harness::store_with_validation_off(&router).await;
     oidc_source(
         &router,
-        &store,
+        &access_store,
         &json!({
             "issuer": ACCESS_ISSUER,
             "tokenSelection": { "accessTokenOnly": { "principalIdClaim": "sub" } },
         }),
     )
     .await;
+    let identity_store = harness::store_with_validation_off(&router).await;
     oidc_source(
         &router,
-        &store,
+        &identity_store,
         &json!({
             "issuer": IDENTITY_ISSUER,
             "tokenSelection": { "identityTokenOnly": { "principalIdClaim": "sub" } },
         }),
     )
     .await;
-    let permit = policy(
-        &router,
-        &store,
-        format!(
-            "permit(principal == {PRINCIPAL_TYPE}::\"carlos\", \
-             action == {}::\"{}\", resource == MyCorp::Doc::\"{DOCUMENT}\");",
-            ACTION.0, ACTION.1
-        ),
-    )
-    .await;
+    let statement = format!(
+        "permit(principal == {PRINCIPAL_TYPE}::\"carlos\", \
+         action == {}::\"{}\", resource == MyCorp::Doc::\"{DOCUMENT}\");",
+        ACTION.0, ACTION.1
+    );
+    let access_permit = policy(&router, &access_store, statement.clone()).await;
+    let identity_permit = policy(&router, &identity_store, statement).await;
 
     let rows = [
         Expiry {
@@ -1021,15 +1021,20 @@ async fn a_token_past_its_expiry_is_refused_with_the_decode_stages_expiry_reason
         expired,
     } in rows
     {
-        let (issuer, reported) = if member == "accessToken" {
-            (ACCESS_ISSUER, "AccessToken")
+        let (issuer, reported, store, permit) = if member == "accessToken" {
+            (ACCESS_ISSUER, "AccessToken", &access_store, &access_permit)
         } else {
-            (IDENTITY_ISSUER, "IdentityToken")
+            (
+                IDENTITY_ISSUER,
+                "IdentityToken",
+                &identity_store,
+                &identity_permit,
+            )
         };
         let presented = token(&json!({ "iss": issuer, "sub": "carlos", "exp": expiry }));
         let mut tokens = serde_json::Map::new();
         tokens.insert(member.to_string(), json!(presented));
-        let single = request(&store, Value::Object(tokens.clone()));
+        let single = request(store, Value::Object(tokens.clone()));
         let mut batched = json!({
             "policyStoreId": store,
             "requests": [{

@@ -11,26 +11,46 @@ use super::*;
 /// the count is taken on, and every member of such a row but that counted thing and the
 /// limit is the same across the class: the `QuotaName` is `<what is counted> per domain`,
 /// the limit is counted in the countable `None` unit, AWS publishes the row as adjustable,
-/// and the `Description` is that counted phrase worded as a sentence
-/// ([`maximum_number_phrase`], with no closing stop). Those are the quota's PUBLISHED
-/// members, so one constructor fills them and two rows of the class cannot drift apart.
+/// and the `Description` states the same count as a sentence — the counted thing, what a
+/// caller may DO with it and the domain it is counted on, closed with a full stop. Those are
+/// the quota's PUBLISHED members, so one constructor fills them and two rows of the class
+/// cannot drift apart.
+///
+/// `held` is the counted phrase as the row's SENTENCE publishes it, including the verb that
+/// sentence states (the watchlists and jobs a caller may HAVE, the speakers it may ENROLL),
+/// because the verb belongs to the row rather than to the class.
 ///
 /// The LIMIT is not a fact of the class: it belongs to the one plane the row is published
 /// for, so it is passed per row and a row whose own limit no source available here states
 /// is left unpublished rather than filled in from a neighbour's.
 ///
-/// THE SENTENCE IS THE ONE MEMBER NO SOURCE AVAILABLE HERE STATES. The recorded listing
-/// states that each row below publishes one, and a row that published none would make a
-/// quota AWS describes look undescribed, so each carries its own counted phrase worded as
-/// the catalogs that word a plane this way word it — a choice of this catalog rather than a
-/// published fact, marked here and replaced the moment the row's own sentence can be
-/// sourced, which is why the suites that pin these rows assert nothing about it.
+/// SOURCE: the recorded default-quota listing of `voiceid`, which states this name form,
+/// the sentence of each row of the class it states one for, and the limit of each row below.
+fn voice_id_domain_plane(counted: &str, held: &str, limit: f64) -> QuotaRow {
+    quota(format!("{counted} per domain"), limit)
+        .describe(&format!("The maximum number of {held} per domain."))
+}
+
+/// One PER-JOB plane of Amazon Connect Voice ID: how many requests one batch job of the
+/// named kind may carry.
 ///
-/// SOURCE: the recorded default-quota listing of `voiceid`, which states this name form
-/// and the limit of each row below.
-fn voice_id_domain_plane(counted: &str, limit: f64) -> QuotaRow {
-    quota(format!("{counted} per domain"), limit).describe(&format!(
-        "{} per domain",
+/// Voice ID publishes a batch job's plane the way it publishes a domain's — the count, then
+/// the job the count is taken on — and the rest of the row is what the per-domain class
+/// carries: the countable `None` unit and an adjustable limit.
+///
+/// THE SENTENCE IS THE ONE MEMBER NO SOURCE AVAILABLE HERE STATES for these rows. The
+/// recorded listing states that each publishes one, and a row that published none would make
+/// a quota AWS describes look undescribed, so each carries its own counted phrase worded as
+/// the per-domain class above is worded, around the job the count is taken on — a choice of
+/// this catalog rather than a published fact, marked here and replaced the moment the row's
+/// own sentence can be sourced, which is why the suites that pin these rows assert nothing
+/// about it.
+///
+/// SOURCE: the recorded default-quota listing of `voiceid`, which states this name form and
+/// the limit of each row below.
+fn voice_id_job_plane(counted: &str, job: &str, limit: f64) -> QuotaRow {
+    quota(format!("{counted} per {job}"), limit).describe(&format!(
+        "{} per {job}.",
         maximum_number_phrase(&lowercased(counted))
     ))
 }
@@ -50,8 +70,8 @@ fn lowercased(counted: &str) -> String {
 /// SOURCE: AWS's published Service Quotas data for the `voiceid` service code (what `aws
 /// service-quotas list-aws-default-service-quotas --service-code voiceid` reports, which is
 /// the "Quotas" page of the Amazon Connect Administrator Guide), and the recorded
-/// default-quota listing of that code for which `QuotaCode` names which plane and what its
-/// limit is.
+/// default-quota listing of that code for which `QuotaCode` names which plane, what its
+/// limit is and what sentence it publishes.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in code order. The rest of
 /// that listing's codes name no plane this catalog can cite — the code is the only thing
@@ -60,11 +80,48 @@ fn lowercased(counted: &str) -> String {
 pub(in crate::state) fn voice_id_quotas() -> Vec<QuotaRow> {
     vec![
         // The WATCHLIST plane of a domain, published under the code the recorded listing
-        // states the plane and the limit of.
-        voice_id_domain_plane("Watchlists", 3.0).code("L-3790424B"),
-        // The speaker-enrollment jobs a domain may have RUNNING at once.
-        voice_id_domain_plane("Active speaker enrollment jobs", 1.0).code("L-55441DAB"),
-        // The SPEAKER plane of a domain.
-        voice_id_domain_plane("Speakers", 100_000.0).code("L-65FE7850"),
+        // states the plane, the limit and the row's own sentence of.
+        voice_id_domain_plane("Watchlists", "watchlists you can have", 3.0).code("L-3790424B"),
+        // The FRAUDSTER-REGISTRATION jobs a domain may have RUNNING at once, published under
+        // the code that listing states the plane, the unit, the limit and the adjustability
+        // of. Its own sentence is not among that listing's data, so the row carries the
+        // sentence of its own CLASS as this service words a job plane of a domain — the form
+        // the enrollment-job row below is published in — marked here and replaced the moment
+        // its own sentence can be sourced.
+        voice_id_domain_plane(
+            "Active fraudster registration jobs",
+            "active fraudster registration jobs you can have",
+            1.0,
+        )
+        .code("L-38B73369"),
+        // The fraudster-registration requests ONE registration job may carry, published
+        // under the code that listing states the plane and the limit of.
+        voice_id_job_plane(
+            "Fraudster registration requests",
+            "fraudster registration job",
+            500.0,
+        )
+        .code("L-429DC46D"),
+        // The speaker-enrollment jobs a domain may have RUNNING at once, published under the
+        // code the recorded listing states the plane, the limit and the row's own sentence
+        // of.
+        voice_id_domain_plane(
+            "Active speaker enrollment jobs",
+            "active speaker enrollment jobs you can have",
+            1.0,
+        )
+        .code("L-55441DAB"),
+        // The SPEAKER plane of a domain, whose sentence states what a caller does with the
+        // speakers it counts — enrol them — rather than hold them.
+        voice_id_domain_plane("Speakers", "speakers you can enroll", 100_000.0)
+            .code("L-65FE7850"),
+        // The speaker-enrollment requests ONE enrollment job may carry, published under the
+        // code the recorded listing states the plane and the limit of.
+        voice_id_job_plane(
+            "Speaker enrollment requests",
+            "speaker enrollment job",
+            10_000.0,
+        )
+        .code("L-9EB99B73"),
     ]
 }

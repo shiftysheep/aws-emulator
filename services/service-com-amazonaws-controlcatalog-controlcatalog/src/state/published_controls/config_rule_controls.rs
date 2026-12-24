@@ -79,11 +79,9 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     // --- encryption at rest, across the services that store data ------------
     ControlSeed {
         slug: "ec2-ebs-encryption-by-default",
-        name: "Checks if the account-level Amazon Elastic Block Store (EBS) encryption by \
-               default is enabled",
-        description: "Checks if the account-level Amazon Elastic Block Store (EBS) \
-                      encryption by default is enabled. The rule is NON_COMPLIANT if the \
-                      account-level encryption by default is not enabled.",
+        name: "Checks if Amazon Elastic Block Store (EBS) encryption is enabled by default",
+        description: "Checks if Amazon Elastic Block Store (EBS) encryption is enabled by \
+                      default. The rule is NON_COMPLIANT if the encryption is not enabled.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -151,12 +149,14 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "sagemaker-endpoint-configuration-kms-key-configured",
-        name: "Checks if an AWS Key Management Service (KMS) key is configured for an \
+        // The published text carries no article before the key, expands the abbreviation as
+        // `(AWS KMS)` and quotes the rule's own `'KmsKeyId'` parameter name.
+        name: "Checks if AWS Key Management Service (AWS KMS) key is configured for an \
                Amazon SageMaker endpoint configuration",
-        description: "Checks if an AWS Key Management Service (KMS) key is configured for \
+        description: "Checks if AWS Key Management Service (AWS KMS) key is configured for \
                       an Amazon SageMaker endpoint configuration. The rule is \
-                      NON_COMPLIANT if KmsKeyId is not specified for the Amazon SageMaker \
-                      endpoint configuration.",
+                      NON_COMPLIANT if 'KmsKeyId' is not specified for the Amazon \
+                      SageMaker endpoint configuration.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -330,10 +330,12 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "opensearch-node-to-node-encryption-check",
-        name: "Checks if Amazon OpenSearch Service nodes are encrypted end to end",
-        description: "Checks if Amazon OpenSearch Service nodes are encrypted end to end. \
+        // The published text opens with `Check that` rather than `Checks if`, and its
+        // criterion ends without a full stop.
+        name: "Check that Amazon OpenSearch Service nodes are encrypted end to end",
+        description: "Check that Amazon OpenSearch Service nodes are encrypted end to end. \
                       The rule is NON_COMPLIANT if the node-to-node encryption is not \
-                      enabled on the domain.",
+                      enabled on the domain",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -454,9 +456,9 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "lambda-inside-vpc",
-        name: "Checks if an AWS Lambda function is allowed access to a virtual private \
+        name: "Checks if a Lambda function is allowed access to a virtual private \
                cloud (VPC)",
-        description: "Checks if an AWS Lambda function is allowed access to a virtual \
+        description: "Checks if a Lambda function is allowed access to a virtual \
                       private cloud (VPC). The rule is NON_COMPLIANT if the Lambda \
                       function is not VPC enabled.",
         behavior: DETECTIVE,
@@ -548,11 +550,13 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "cloud-trail-encryption-enabled",
+        // The published text expands the key service as `(AWS KMS)` and states the
+        // criterion the COMPLIANT way round, not as its negation.
         name: "Checks if AWS CloudTrail is configured to use the server side encryption \
-               (SSE) AWS Key Management Service key encryption",
+               (SSE) AWS Key Management Service (AWS KMS) encryption",
         description: "Checks if AWS CloudTrail is configured to use the server side \
-                      encryption (SSE) AWS Key Management Service key encryption. The \
-                      rule is NON_COMPLIANT if the KmsKeyId is not defined.",
+                      encryption (SSE) AWS Key Management Service (AWS KMS) encryption. \
+                      The rule is COMPLIANT if the KmsKeyId is defined.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -620,12 +624,13 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "ec2-security-group-attached-to-eni",
-        name: "Checks if non-default security groups are attached to Elastic network \
-               interfaces (ENIs)",
-        description: "Checks if non-default security groups are attached to Elastic \
-                      network interfaces (ENIs). The rule is NON_COMPLIANT if the \
-                      security group is not associated with an Elastic network interface \
-                      (ENI).",
+        // The published text spells the interface in lower case and introduces no
+        // abbreviation for it.
+        name: "Checks if non-default security groups are attached to elastic network \
+               interfaces",
+        description: "Checks if non-default security groups are attached to elastic \
+                      network interfaces. The rule is NON_COMPLIANT if the security group \
+                      is not associated with a network interface.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -697,7 +702,7 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         description: "Checks if none of your AWS Identity and Access Management (IAM) \
                       users have policies attached. IAM users must inherit permissions \
                       from IAM groups or roles. The rule is NON_COMPLIANT if there is at \
-                      least one IAM user with a policy attached.",
+                      least one policy that is attached to the IAM user.",
         behavior: DETECTIVE,
         severity: LOW,
         implementation_type: CONFIG_RULE,
@@ -898,42 +903,48 @@ pub(super) const PUBLISHED_CONFIG_RULE_CATALOG_RECORDS: &[PublishedCatalogRecord
     PublishedCatalogRecord {
         slug: "cloud-trail-encryption-enabled",
         identifier: "b5uo2i5cg3b32u00h3fx6fbrt",
-        release_time: None,
+        release_time: Some(1_535_500_800),
     },
     PublishedCatalogRecord {
         slug: "ec2-ebs-encryption-by-default",
         identifier: "do2podvuuqioqdro24fny7tbf",
-        release_time: None,
+        release_time: Some(1_590_364_800),
     },
+    // Released with the control over HTTPS viewer policies on CloudFront distributions
+    // above, which carries the same instant: one release, one instant.
     PublishedCatalogRecord {
         slug: "ec2-security-group-attached-to-eni",
         identifier: "96ojkxif5ixxv48cgnmbd6486",
-        release_time: None,
+        release_time: Some(1_563_408_000),
     },
     PublishedCatalogRecord {
         slug: "iam-user-no-policies-check",
         identifier: "edlyctp7fji2loww5ndk0ym5w",
-        release_time: None,
+        release_time: Some(1_479_772_800),
     },
+    // Released with the control over internet gateways on authorized VPCs above, which
+    // carries the same instant: one release, one instant.
     PublishedCatalogRecord {
         slug: "lambda-inside-vpc",
         identifier: "jy5yd51dcuq7lndh6tzq1odh",
-        release_time: None,
+        release_time: Some(1_558_310_400),
     },
     PublishedCatalogRecord {
         slug: "opensearch-in-vpc-only",
         identifier: "eii6ethb01dgch5ruy0ycag5g",
-        release_time: None,
+        release_time: Some(1_636_416_000),
     },
+    // Released with the control over bucket access control lists below, which carries the
+    // same instant: one release, one instant.
     PublishedCatalogRecord {
         slug: "opensearch-node-to-node-encryption-check",
         identifier: "6zhndmw4dunmhrc0kgb7hbs4q",
-        release_time: None,
+        release_time: Some(1_637_193_600),
     },
     PublishedCatalogRecord {
         slug: "sagemaker-endpoint-configuration-kms-key-configured",
         identifier: "i4cdcl01auws2k0z9x9nt0ka",
-        release_time: None,
+        release_time: Some(1_575_936_000),
     },
     // Released with the controls over CloudWatch log-group retention, CloudFront default
     // root objects and Application Load Balancer web ACLs above, which carry the same

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeRefreshSchemasStatus
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeRefreshSchemasStatus`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeRefreshSchemasStatus::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the schema refresh the endpoint the request names holds — which
+//! replication instance performed it, when, and the status it is in now. An ARN naming no
+//! endpoint of the account and an endpoint nobody has refreshed yet are each answered with
+//! the modelled refusal that names what is missing. The notes below are the scaffold's, kept
+//! for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -138,18 +134,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeRefreshSchemasStatus` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeRefreshSchemasStatusErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeRefreshSchemasStatus"))
+        // Every value this report answers with is held on the endpoint's own refresh record,
+        // so `ctx` carries nothing it reads.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(invalid_state(
+                "the dms emulator is mounted on an engine that holds no state for it"
+                    .to_string(),
+            ));
+        };
+
+        // `EndpointArn` is documented as the ARN of a resource and targeted at a bare
+        // `String`, so the ARN FORM is read here: text that is not written as an ARN of this
+        // service names nothing the store could be searched for.
+        crate::state::check_arn_member("EndpointArn", &input.endpoint_arn)?;
+
+        let mut store = state.lock();
+        // The refresh a call started is not finished when that call answered, so the status
+        // the clock owes it is materialised before it is read — the same transition every
+        // later reading would have applied.
+        store.settle(::std::time::SystemTime::now());
+
+        if !store.endpoints.contains_key(&input.endpoint_arn) {
+            return Err(not_found(
+                crate::state::refresh_endpoint_not_found_message(&input.endpoint_arn),
+            ));
+        }
+        let Some(record) = store.refresh_schemas.get(&input.endpoint_arn) else {
+            return Err(invalid_state(
+                crate::state::schemas_never_refreshed_message(&input.endpoint_arn),
+            ));
+        };
+
+        Ok(DescribeRefreshSchemasStatusOutput {
+            refresh_schemas_status: Some(record.to_shape()),
+        })
     }
+}
+
+/// An endpoint the request named that the account does not hold — which is also the answer
+/// for an endpoint it has deleted.
+fn not_found(message: String) -> DescribeRefreshSchemasStatusError {
+    DescribeRefreshSchemasStatusErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// An endpoint whose refresh cannot be reported in the state it is in: one nobody has
+/// refreshed yet. The unreachable "no store" branch answers with it too rather than a 501,
+/// which would claim the operation is unimplemented.
+fn invalid_state(message: String) -> DescribeRefreshSchemasStatusError {
+    DescribeRefreshSchemasStatusErrorModeled::InvalidResourceStateFault(
+        InvalidResourceStateFault {
+            message: Some(message),
+        },
+    )
+    .into()
 }

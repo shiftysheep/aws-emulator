@@ -25,8 +25,31 @@
 //! ([`super::default_encryption_key`] — the same resolution a project's `encryptionKey`
 //! goes through). A client reading a report group back to learn where and how its reports
 //! are exported needs both stated rather than null.
+//!
+//! # What the EXPORT itself puts there
+//!
+//! A configured destination is where the raw data of every run of that group really goes: "S3:
+//! The report results are exported to an S3 bucket", so the build that produced the run writes
+//! the result files its `reports` section declared into that bucket, under the key the
+//! destination composes for that run ([`report_raw_export`]) — one object per file for the
+//! packaging that creates "the raw data in the output bucket", and one archive for the
+//! packaging that creates "a ZIP file with the raw data in the output bucket". A group that
+//! exports nowhere has nothing written for it, and a run whose declared files held nothing has
+//! nothing to write.
+//!
+//! That write is made by the build, AS the build: it is the object store's own write action,
+//! so it is authorized against the permissions in force on the project's service role before
+//! anything is put anywhere — the one decision every object a build writes goes through
+//! ([`super::artifact_upload::withheld_object_writes`]) — and raw data the documents in force
+//! withhold is raw data the store would refuse, so nothing of the export is written and the
+//! phase that puts a build's output reports the refusal.
 
-use crate::ops::types::{ReportExportConfig, S3ReportExportConfig};
+use ::smithy_server_runtime::EmbeddedEmulator;
+
+use super::artifact_upload::{self, UploadIdentity};
+use super::source_archive;
+use super::ClaimedRun;
+use crate::ops::types::{PhaseContext, ReportExportConfig, S3ReportExportConfig};
 
 /// The `ReportPackagingType` a report group's raw data is packaged as when its destination
 /// names none.
@@ -85,6 +108,236 @@ pub fn effective_report_export_config(
         .s3_destination
         .map(|destination| effective_s3_report_export_config(destination, region));
     config
+}
+
+/// The `ReportPackagingType` that puts a run's whole raw data in ONE object: "ZIP: CodeBuild
+/// creates a ZIP file with the raw data in the output bucket"
+/// (`S3ReportExportConfig$packaging`). The other value creates the raw data itself in the
+/// bucket, which is a folder of the result files ([`DEFAULT_REPORT_PACKAGING`]).
+const REPORT_PACKAGING_ZIP: &str = "ZIP";
+
+/// The raw data of ONE report run as it is EXPORTED: the bucket and key the objects go to, how
+/// they are sealed there, and the result files that go into them.
+#[derive(Debug, Clone)]
+pub struct ReportRawExport {
+    /// The bucket the group's destination names.
+    pub bucket: String,
+    /// The key the raw data of this run is exported under: the folder the result files go in
+    /// for the packaging that creates the raw data itself, and the archive object for the
+    /// packaging that creates a ZIP file.
+    pub key: String,
+    /// Whether the whole raw data goes into ONE archive object.
+    pub zipped: bool,
+    /// The key every object of the export is encrypted under — `None` for a destination that
+    /// opted out of encryption, whose objects are written naming none and so take the
+    /// bucket's own default.
+    pub sealed_under: Option<String>,
+    /// The result files the run was read from, each as the path the section stores it under
+    /// and the document it holds.
+    pub files: Vec<(String, String)>,
+}
+
+/// The KMS key the objects of one export are SEALED under — `None` for a destination that
+/// opted OUT of encryption, and for one that names no key at all.
+///
+/// `S3ReportExportConfig$encryptionDisabled` is "a boolean value that specifies if the results
+/// of a report are encrypted", so a destination that does not set it has its raw data
+/// encrypted ([`super::DEFAULT_ENCRYPTION_DISABLED`], the same opt-out a build's artifacts
+/// carry), under the `encryptionKey` the destination was configured with — which is the
+/// account's managed Amazon S3 key when the request named none
+/// ([`effective_s3_report_export_config`]).
+fn sealing_key(destination: &S3ReportExportConfig) -> Option<String> {
+    if destination
+        .encryption_disabled
+        .unwrap_or(super::DEFAULT_ENCRYPTION_DISABLED)
+    {
+        return None;
+    }
+    destination
+        .encryption_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_string)
+}
+
+/// Where the raw data of ONE run of the group `group_name` goes, as `config` configures that
+/// group — `None` when it goes nowhere.
+///
+/// Nowhere is every configuration that names no bucket to export to: a group whose export
+/// configuration type exports nothing, one that names no destination or no bucket in it, and a
+/// run whose declared files held nothing to export.
+///
+/// The key is composed of what identifies the raw data in the bucket: the destination's own
+/// `path` ("the path to the exported report's raw data results"), then the group the run
+/// belongs to and the kind of report it is, then the run itself — the group and the run's own
+/// identifier, which is what tells two runs of one group apart — and finally the raw data of
+/// that run. A destination naming no path exports under the bucket's own root, the way every
+/// other key this service composes leaves an empty part out ([`artifact_upload::joined`]).
+#[must_use]
+pub fn report_raw_export(
+    config: Option<&ReportExportConfig>,
+    group_name: &str,
+    report_type: &str,
+    report_id: &str,
+    files: &[(String, String)],
+) -> Option<ReportRawExport> {
+    let config = config?;
+    if config.export_config_type.as_deref() != Some(super::REPORT_EXPORT_TYPE_S3) {
+        return None;
+    }
+    let destination = config.s3_destination.as_ref()?;
+    let bucket = destination
+        .bucket
+        .as_deref()
+        .map(str::trim)
+        .filter(|bucket| !bucket.is_empty())?;
+    if files.is_empty() {
+        return None;
+    }
+    let run = format!("{group_name}-{report_id}");
+    let raw_data = format!("{group_name}-raw");
+    Some(ReportRawExport {
+        bucket: bucket.to_string(),
+        key: artifact_upload::joined(&[
+            destination.path.as_deref().unwrap_or_default(),
+            group_name,
+            report_type,
+            &run,
+            &raw_data,
+        ]),
+        zipped: destination.packaging.as_deref() == Some(REPORT_PACKAGING_ZIP),
+        sealed_under: sealing_key(destination),
+        files: files.to_vec(),
+    })
+}
+
+/// What the report runs `runs` have to EXPORT, for the build `claimed` that produced them.
+///
+/// One export per run whose group is configured to export its raw data, keyed by the run's own
+/// identifier — the one the report the build is about to record will carry
+/// ([`super::report_uuid`], derived from the same build, group, position and instant), so a
+/// client that reads a report back finds its raw data where the report's own export
+/// configuration says it is.
+///
+/// Reads the store and writes nothing: the group each run belongs to is the one the account
+/// HOLDS ([`super::build_reports::held_group_of`]), and a group the build itself creates for a
+/// run was configured by nobody and so exports nowhere.
+#[must_use]
+pub fn report_exports(
+    state: &super::ComAmazonawsCodebuildCodebuild20161006State,
+    claimed: &ClaimedRun,
+    runs: &[super::ReportRun],
+) -> Vec<ReportRawExport> {
+    let mut exports = Vec::new();
+    for (sequence, run) in runs.iter().enumerate() {
+        let Some(group) =
+            super::build_reports::held_group_of(state, run, &claimed.project_name)
+        else {
+            continue;
+        };
+        let report_id = super::report_uuid(
+            &claimed.id,
+            &group.name,
+            i64::try_from(sequence).unwrap_or_default(),
+            claimed.due_millis,
+        );
+        if let Some(export) = report_raw_export(
+            group.export_config.as_ref(),
+            &group.name,
+            run.report_type,
+            &report_id,
+            &run.raw_files,
+        ) {
+            exports.push(export);
+        }
+    }
+    exports
+}
+
+/// Put the raw data `export` describes in its bucket, through this emulator's own object
+/// store, and answer what the phase that puts a build's output reports about it — `None` for
+/// an export that is at its destination.
+///
+/// `identity` is as WHOM the build exports it — the role it runs as and the session it acts in
+/// — and every object of the export is authorized against the permissions in force on that
+/// role BEFORE the first of them is written
+/// ([`artifact_upload::withheld_object_writes`]): raw data those documents withhold is raw data
+/// the store would refuse, so nothing of the export is written and the phase reports that
+/// refusal. `None` for a build that names no role, which withholds nothing.
+pub async fn export_raw_data(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    export: &ReportRawExport,
+    identity: Option<&UploadIdentity>,
+) -> Option<PhaseContext> {
+    // The objects this export is made of: the single archive for the packaging that creates a
+    // ZIP file, and one object per result file for the packaging that creates the raw data
+    // itself, each under the folder the key names.
+    let objects: Vec<(String, Vec<u8>)> = if export.zipped {
+        let Some(archive) = source_archive::packed(&export.files) else {
+            return Some(artifact_upload::client_error(
+                &artifact_upload::not_uploaded_message(&export.key),
+            ));
+        };
+        vec![(export.key.clone(), archive)]
+    } else {
+        export
+            .files
+            .iter()
+            .map(|(path, contents)| {
+                (
+                    artifact_upload::joined(&[&export.key, path]),
+                    contents.as_bytes().to_vec(),
+                )
+            })
+            .collect()
+    };
+    // WHETHER the build may put the raw data there at all is decided before the first object
+    // is written, so an export the permissions in force withhold leaves the bucket exactly as
+    // it was rather than half of this run's raw data.
+    if let Some(identity) = identity {
+        let keys: Vec<&str> = objects.iter().map(|(key, _)| key.as_str()).collect();
+        if let Some(context) = artifact_upload::withheld_object_writes(
+            callback,
+            region,
+            &export.bucket,
+            &keys,
+            identity,
+        )
+        .await
+        {
+            return Some(context);
+        }
+    }
+    let client = ::service_common::s3_client::s3_client(callback, region);
+    for (key, bytes) in &objects {
+        let mut writing = client
+            .put_object()
+            .bucket(&export.bucket)
+            .key(key)
+            .body(::aws_sdk_s3::primitives::ByteStream::from(bytes.clone()));
+        // The raw data is SEALED under the key its destination states, the reference
+        // travelling as the destination states it and the store resolving it to the key the
+        // object records — the way a build's artifact objects are sealed.
+        if let Some(key_reference) = export.sealed_under.as_deref() {
+            writing = writing
+                .server_side_encryption(::aws_sdk_s3::types::ServerSideEncryption::AwsKms)
+                .ssekms_key_id(key_reference);
+        }
+        if let Err(error) = writing.send().await {
+            ::tracing::warn!(
+                bucket = %export.bucket,
+                %key,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "a report run's exported raw data was not taken by the emulator's Amazon S3"
+            );
+            return Some(artifact_upload::client_error(
+                &artifact_upload::not_uploaded_message(key),
+            ));
+        }
+    }
+    None
 }
 
 #[cfg(test)]

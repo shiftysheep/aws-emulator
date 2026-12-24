@@ -211,21 +211,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A resource policy statement names the identities it applies to, and a
-        // document whose statements do not is refused, never reported on — under the
-        // sentence for WHY it was refused, which is decided in this order:
-        //
-        // * an identifier the policy language cannot read as a principal at all — a
-        //   bare name, a half-written ARN — leaves the document unparseable, so it is
-        //   the SYNTAX failure, the same sentence any other document outside the
-        //   grammar is refused with;
-        // * an identifier that reads as a principal but names an identity no account
-        //   this emulator serves could hold is the UNSUPPORTED one, which is what that
-        //   sentence is reserved for.
+        // document whose statements do not is refused, never reported on: a value under a
+        // principal type that this service cannot serve is the UNSUPPORTED principal — an
+        // identifier that reads as no principal of any account at all (a bare name, a
+        // half-written ARN) and one that reads as a principal of an account this emulator
+        // does not serve alike, as the recorded refusal of each shows.
         if crate::state::names_an_unusable_policy_principal(&policy) {
             return Err(
                 ValidateResourcePolicyErrorModeled::MalformedPolicyDocumentException(
                     MalformedPolicyDocumentException {
-                        message: Some(crate::state::VALIDATE_SYNTAX_ERROR_MESSAGE.to_string()),
+                        message: Some(
+                            crate::state::VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

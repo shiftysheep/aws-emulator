@@ -26,8 +26,8 @@
 //!    created it.
 //! 5. The members Amazon ECS materialises into a service are resolved once, when the record
 //!    is written, so EVERY operation that answers with a `Service` renders that one record:
-//!    `availabilityZoneRebalancing` (`ENABLED` where the create named none, and settled by an
-//!    update that names none at `DISABLED` for a service no request ever set it on), the
+//!    `availabilityZoneRebalancing` (`ENABLED` where the create named none, and left standing
+//!    by an update that names none), the
 //!    resolved `platformVersion`, the long-ARN form the task
 //!    set Amazon ECS mints names its service by, and every instant the record carries,
 //!    encoded at no finer than millisecond resolution.
@@ -1192,7 +1192,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "LATEST",
             expect_rebalancing: "ENABLED",
-            expect_rebalancing_after_update: "DISABLED",
+            expect_rebalancing_after_update: "ENABLED",
         },
         ServiceRecordRow {
             case: "an ECS-controlled service that pinned a version and disabled rebalancing",
@@ -1214,7 +1214,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "1.4.0",
             expect_rebalancing: "ENABLED",
-            expect_rebalancing_after_update: "DISABLED",
+            expect_rebalancing_after_update: "ENABLED",
         },
         ServiceRecordRow {
             case: "a CodeDeploy-controlled Windows service that named the alias",

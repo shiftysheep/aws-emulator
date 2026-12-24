@@ -47,8 +47,9 @@ pub struct ActionExecutionRecord {
     pub updated_by: Option<String>,
     /// The action's input, as its declaration configures it.
     pub input: ActionExecutionInput,
-    /// What the action's run produced, once it has produced anything.
-    pub output: Option<ActionExecutionOutput>,
+    /// What the action's run has produced SO FAR — empty collections while it has
+    /// produced nothing ([`action_execution_output`]).
+    pub output: ActionExecutionOutput,
 }
 
 impl ActionExecutionRecord {
@@ -163,7 +164,7 @@ impl ActionExecutionRecord {
             updated_by: self.updated_by.clone(),
             status: Some(self.status.clone()),
             input: Some(self.input.clone()),
-            output: self.output.clone(),
+            output: Some(self.output.clone()),
         }
     }
 }
@@ -186,71 +187,103 @@ pub(super) fn unreported_action_status(execution: &PipelineExecutionRecord) -> &
     }
 }
 
-/// What an action's run produced, or `None` while it has produced nothing.
+/// What an action's run has produced SO FAR.
 ///
-/// An action that has not reported an outcome has no output at all: nothing has run, so
-/// there are no artifacts, no result and no variables to report. Once it HAS — by its
-/// own work, by an approver or by a job worker — the output is what that outcome was:
-/// the artifacts it actually produced into the artifact store (an empty list for an
-/// action that produced none, which is a fact about the run rather than a missing
-/// member), the external run its work was performed as, the summary that run reported,
-/// the `errorDetails` of a failure, and the output variables it published.
+/// `ActionExecutionOutput` is the record of what the run PRODUCED, so it belongs to every
+/// action execution a reader can see rather than only to one that has finished: a run that
+/// has produced nothing yet produced an empty set of artifacts and an empty set of
+/// variables, which is a FACT about that run and not a missing member. A client polling an
+/// in-flight action may therefore iterate `outputArtifacts` and read `outputVariables`
+/// without first telling an action that produced nothing from one whose output member is
+/// absent.
 ///
-/// `outputVariables` is what the RUN published ([`ActionRun::output_variables`]), so it
-/// is reported for every action that published any — the `namespace` an action declares
-/// is the prefix its execution's LATER actions resolve those variables through
-/// ([`PipelineExecutionRecord::variables_map`]) and not a condition on reporting them.
-/// The map itself belongs to the output, so a run that published none reports it EMPTY
-/// rather than absent, exactly as the artifact list beside it does.
+/// What each member carries:
+///
+/// * `outputArtifacts` — the artifacts the run actually WROTE into the artifact store,
+///   which are the artifact-store locations the execution recorded for the names this
+///   action's declaration produces. A run that has not finished its work has written none
+///   of them, so the list is empty until it has.
+/// * `outputVariables` — what the RUN published ([`ActionRun::output_variables`]), so it is
+///   reported for every action that published any; the `namespace` an action declares is
+///   the prefix its execution's LATER actions resolve those variables through
+///   ([`PipelineExecutionRecord::variables_map`]) and not a condition on reporting them.
+/// * `executionResult` — what the run in the EXTERNAL system reported about itself, which
+///   is reported only once something has been reported: a run nothing has reported an id, a
+///   summary or a failure for has no result to state, so the member is absent rather than
+///   present and empty. The structure itself is not a collection a caller iterates, so an
+///   empty one would state nothing.
 pub(super) fn action_execution_output(
     execution: &PipelineExecutionRecord,
     action_run: &ActionRun,
     action: &ActionDeclaration,
-) -> Option<ActionExecutionOutput> {
-    if !action_run.is_terminal() {
-        return None;
-    }
-    let output_artifacts = action
-        .output_artifacts
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|artifact| {
-            let location = execution.artifacts.get(&artifact.name)?;
-            Some(ArtifactDetail {
-                name: Some(artifact.name.clone()),
-                s3location: Some(S3Location {
-                    bucket: Some(location.bucket.clone()),
-                    key: Some(location.key.clone()),
-                }),
+) -> ActionExecutionOutput {
+    // Only a run that FINISHED its work wrote the artifacts its declaration names; one
+    // still in flight has produced none of them yet, whatever location it was handed.
+    let output_artifacts = match action_run.is_terminal() {
+        false => Vec::new(),
+        true => action
+            .output_artifacts
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|artifact| {
+                let location = execution.artifacts.get(&artifact.name)?;
+                Some(ArtifactDetail {
+                    name: Some(artifact.name.clone()),
+                    s3location: Some(S3Location {
+                        bucket: Some(location.bucket.clone()),
+                        key: Some(location.key.clone()),
+                    }),
+                })
             })
-        })
-        .collect();
+            .collect(),
+    };
     let output_variables: HashMap<String, String> = action_run
         .output_variables
         .iter()
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    Some(ActionExecutionOutput {
+    ActionExecutionOutput {
         output_artifacts: Some(output_artifacts),
-        execution_result: Some(ActionExecutionResult {
-            external_execution_id: action_run.external_execution_id.clone(),
-            // What the run reported about itself, which is the same text the action's
-            // state reports as its `summary`.
-            external_execution_summary: action_run.summary.clone(),
-            external_execution_url: None,
-            error_details: action_run.error.as_ref().map(|failure| ErrorDetails {
-                code: Some(failure.code.clone()),
-                // A sentence the action PROVIDER published about a failure it classified
-                // is its summary for the execution, reported once — as
-                // `externalExecutionSummary` above — rather than again here. A message
-                // the party that failed published about its own work is that party's own
-                // statement, so the history reports it beside the code
-                // ([`execution::ActionFailure::provider_summary`]).
-                message: (!failure.provider_summary).then(|| failure.message.clone()),
-            }),
-            log_stream_arn: None,
-        }),
+        execution_result: action_execution_result(action_run),
         output_variables: Some(output_variables),
+    }
+}
+
+/// What the run performing an action reported about itself, or `None` while nothing has
+/// been reported for it.
+///
+/// `ActionExecutionResult` states the EXTERNAL run an action's work was performed as: the
+/// id the provider names that run by, the summary the provider published for it, and the
+/// `errorDetails` of a failure. A run none of those is known for — one whose work nothing
+/// has performed yet, and one that was given up without anything having been reported for
+/// it — has no result to state at all, so the member is absent rather than present and
+/// empty. The message an approval request carries is the ACTION's own, not a report of
+/// work performed, which is why it is held apart from the run's summary
+/// ([`execution::ActionRun::request_summary`]) and states no result here.
+fn action_execution_result(action_run: &ActionRun) -> Option<ActionExecutionResult> {
+    let error_details = action_run.error.as_ref().map(|failure| ErrorDetails {
+        code: Some(failure.code.clone()),
+        // A sentence the action PROVIDER published about a failure it classified is its
+        // summary for the execution, reported once — as `externalExecutionSummary` below
+        // — rather than again here. A message the party that failed published about its
+        // own work is that party's own statement, so the history reports it beside the
+        // code ([`execution::ActionFailure::provider_summary`]).
+        message: (!failure.provider_summary).then(|| failure.message.clone()),
+    });
+    if action_run.external_execution_id.is_none()
+        && action_run.summary.is_none()
+        && error_details.is_none()
+    {
+        return None;
+    }
+    Some(ActionExecutionResult {
+        external_execution_id: action_run.external_execution_id.clone(),
+        // What the run that performed the work reported about it, which is the same text
+        // the action's state reports as its `summary`.
+        external_execution_summary: action_run.summary.clone(),
+        external_execution_url: None,
+        error_details,
+        log_stream_arn: None,
     })
 }

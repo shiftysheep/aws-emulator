@@ -1217,10 +1217,14 @@ impl ResolvedStream<'_> {
 /// due at the same instant whether or not anybody called, so it changes nothing a later
 /// caller would not have seen anyway.
 ///
-/// The record's `Status` is not read: a stream is resolved whatever status the control
-/// plane holds it in, so whether a read of a stream that is still creating (or already
-/// marked for deletion) should be refused belongs with the stream-state work on the
-/// control plane, not here.
+/// A stream whose delete the control plane has ACCEPTED is resolved by nothing here:
+/// "This method marks the stream for deletion, and makes the data in the stream
+/// inaccessible immediately" (`DeleteStream`), so the media of a record the registry holds
+/// as marked for deletion stops being served at the instant the delete was accepted rather
+/// than at the instant the clock gets round to removing the record
+/// ([`registered_stream_record`]). Any other status is resolved as it stands: a stream the
+/// control plane is still creating carries no accepted delete, and its readability is that
+/// plane's own question, not this one.
 fn registered_stream<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
@@ -1298,6 +1302,19 @@ fn registered_stream_record<Eng: Send + Sync + 'static>(
         .region(region)
         .resolve(stream_name, stream_arn)
         .ok()?;
+    // The data plane stops serving a stream as the CONTROL plane accepts its delete, not
+    // when the clock finishes removing the record: a delete "makes the data in the stream
+    // inaccessible immediately", and the record stays in the registry for the whole span
+    // the removal is owed over, so a read or a write that resolved it there would go on
+    // serving the media of a stream whose delete has already been accepted with a 200. The
+    // mark is the control plane's own
+    // ([`control_plane::Stream::marked_for_deletion`]), and a stream that carries it is
+    // resolved here exactly as one the registry no longer holds at all: both are the
+    // missing resource `ResourceNotFoundException` names, on the read side and on the
+    // producer side alike.
+    if stream.marked_for_deletion() {
+        return None;
+    }
     Some(RegisteredStream {
         name: stream.stream_name.clone(),
         arn: stream.stream_arn.clone(),
@@ -1417,11 +1434,16 @@ fn drop_oldest_beyond_the_ceiling(stream: &mut MediaStream, mut just_stored: usi
 
 /// `t` as milliseconds since the Unix epoch (negative before it), the unit Kinesis
 /// Video Streams reports its `AWS_KINESISVIDEO_*_TIMESTAMP` MKV tags in.
+///
+/// One ingest records one fragment on BOTH read planes of a stream
+/// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::ingest_fragment`]), and both
+/// report that fragment's instants in this unit, so the reading is stated ONCE — by the
+/// sibling read plane's [`archive::epoch_millis`], which is also the inverse of the
+/// [`archive::from_epoch_millis`] this crate's ingest builds those instants with — rather
+/// than by a second conversion here that could drift from it.
+#[must_use]
 pub fn epoch_millis(t: SystemTime) -> i64 {
-    match t.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
-        Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
-    }
+    archive::epoch_millis(t)
 }
 
 /// The ONE sentence this service answers a `None` from [`service_state`] with, for either

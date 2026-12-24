@@ -499,9 +499,12 @@ pub fn is_minted_channel_id(value: &str) -> bool {
 /// ARN with), and this reader adds what the shared parse leaves to the service — the
 /// partition this emulator mints ([`AWS_PARTITION`]), a Region and an account to address
 /// a regional resource with, and the `channel` resource type. The id inside a
-/// well-formed channel ARN is opaque — the format the model publishes carries one
+/// well-formed channel ARN is written in the identifier alphabet
+/// ([`is_channel_resource_id`]) — the format the model publishes carries one
 /// (`arn:aws:cloudtrail:us-east-2:123456789012:channel/01234567890`) that is not a UUID
-/// at all — so an ARN naming an id no channel carries is an ABSENT channel.
+/// at all, so the id is not held to the minted form — and an ARN naming an id in that
+/// alphabet that no channel carries is an ABSENT channel, while one carrying any other
+/// character is not a channel ARN at all.
 ///
 /// A value that does not start `arn:` must be the other documented form, the channel's
 /// `UUID` ([`is_minted_channel_id`]); a bare value of any other shape is in neither
@@ -518,7 +521,7 @@ pub fn parse_channel_identifier(value: &str) -> Option<ChannelIdentifier> {
             return None;
         }
         let id = ::service_common::arn::resource_id_of_type(value, CHANNEL_RESOURCE_TYPE)?;
-        if id.is_empty() {
+        if !is_channel_resource_id(id) {
             return None;
         }
         return Some(ChannelIdentifier::Arn {
@@ -531,6 +534,26 @@ pub fn parse_channel_identifier(value: &str) -> Option<ChannelIdentifier> {
         return None;
     }
     Some(ChannelIdentifier::Id(value.to_string()))
+}
+
+/// Whether `id` is written the way the resource half of a channel ARN is: at least one
+/// character, every one of them an ASCII letter, digit or hyphen.
+///
+/// That alphabet is what every channel identifier AWS publishes is written in — the `UUID`
+/// CloudTrail mints a channel id as ([`is_minted_channel_id`]), and the digits of the ARN
+/// format the model's own `CloudTrailARNInvalidException` doc shows
+/// (`arn:aws:cloudtrail:us-east-2:123456789012:channel/01234567890`). It is narrower than
+/// the member's modelled `@pattern` (`ChannelArn`, `^[a-zA-Z0-9._/\-:]+$`), which admits
+/// `.`, `_`, `/` and `:` so that it can spell the ARN's own separators: a value carrying one
+/// of those INSIDE the resource id passes modelled validation and is still no channel ARN,
+/// which is why the form is decided here rather than left to the boundary — the recorded
+/// `GetChannel` answer to a channel ARN whose id carries `_` is the ARN-format refusal and
+/// not an absent channel.
+fn is_channel_resource_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 /// The `ChannelARNInvalidException` text for a value in neither form a channel

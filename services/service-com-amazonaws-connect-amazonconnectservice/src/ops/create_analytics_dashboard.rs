@@ -238,18 +238,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The store is bounded: a dashboard is kept for the life of the process, so a create
-        // that would grow this instance's dashboard map past the quota is refused.
+        // that would grow this instance's dashboard map past the quota is refused, in this
+        // service's one sentence for an exceeded limit.
         if instance.analytics_dashboards.len()
             >= crate::state::ANALYTICS_DASHBOARDS_PER_INSTANCE_QUOTA
         {
             return Err(CreateAnalyticsDashboardErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "The maximum number of analytics dashboards ({}) for this instance has \
-                         been reached; delete a dashboard before creating another",
-                        crate::state::ANALYTICS_DASHBOARDS_PER_INSTANCE_QUOTA
-                    )),
-                },
+                crate::state::limit_exceeded(),
             )
             .into());
         }

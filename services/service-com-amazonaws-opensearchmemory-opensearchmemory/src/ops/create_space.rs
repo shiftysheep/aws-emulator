@@ -285,6 +285,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags,
             events: ::std::collections::BTreeMap::new(),
             memories: ::std::collections::BTreeMap::new(),
+            extraction_batches: ::std::collections::BTreeMap::new(),
             metadata_keys: ::std::collections::BTreeSet::new(),
             pending: Some(crate::state::PendingSpaceChange {
                 due: now + crate::state::TRANSITION_SPAN,

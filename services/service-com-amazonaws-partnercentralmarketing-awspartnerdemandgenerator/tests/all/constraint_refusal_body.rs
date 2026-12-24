@@ -25,7 +25,10 @@
 //! The same refusal carries the other two members of the shape beside `Message`: `Reason`
 //! (`FIELD_VALIDATION_FAILED`, the class of failure) and `FieldList`, "Every field that
 //! failed, not just the first", each entry naming the member the same way, stating the
-//! requirement it broke and carrying the `ValidationExceptionFieldCode` for that class.
+//! requirement it broke and carrying the `ValidationExceptionFieldCode` for that class —
+//! where the model declares one. A numeric `@range` bound is named by none of the declared
+//! codes (each one reports a length, an expression, a set of accepted values, or a file or
+//! content condition), so such an entry carries `Name` and `Message` alone.
 //!
 //! Every pattern, bound and value set asserted here is read off the model
 //! (`smithy_query(query="operation",operation="GetCampaignAssetExportTask,GetCampaignTemplate,\
@@ -39,10 +42,11 @@ use ciborium::value::Value as CborValue;
 use service_com_amazonaws_partnercentralmarketing_awspartnerdemandgenerator::ops::types::{
     BatchCreateCampaignAssetEntry, BatchCreateCampaignAssetInput, DeactivateCampaignAssetInput,
     GetCampaignAssetExportTaskInput, GetCampaignTemplateInput, ListCampaignsInput,
-    SearchCampaignTemplatesInput, StartCampaignAssetExportTaskInput, Tag, TagResourceInput,
-    BATCH_CREATE_CAMPAIGN_ASSET_INPUT_SCHEMA, DEACTIVATE_CAMPAIGN_ASSET_INPUT_SCHEMA,
-    GET_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA, GET_CAMPAIGN_TEMPLATE_INPUT_SCHEMA,
-    LIST_CAMPAIGNS_INPUT_SCHEMA, SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA,
+    ListSocialConnectionsInput, SearchCampaignTemplatesInput, StartCampaignAssetExportTaskInput,
+    Tag, TagResourceInput, BATCH_CREATE_CAMPAIGN_ASSET_INPUT_SCHEMA,
+    DEACTIVATE_CAMPAIGN_ASSET_INPUT_SCHEMA, GET_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA,
+    GET_CAMPAIGN_TEMPLATE_INPUT_SCHEMA, LIST_CAMPAIGNS_INPUT_SCHEMA,
+    LIST_SOCIAL_CONNECTIONS_INPUT_SCHEMA, SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA,
     START_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA, TAG_RESOURCE_INPUT_SCHEMA,
     VALIDATION_EXCEPTION_FIELD_CODE_VALUES, VALIDATION_EXCEPTION_REASON_VALUES,
 };
@@ -112,8 +116,9 @@ struct Row {
     member: &'static str,
     /// What that member had to satisfy.
     requirement: String,
-    /// The `ValidationExceptionFieldCode` naming the class it broke.
-    code: &'static str,
+    /// The `ValidationExceptionFieldCode` naming the class it broke, and `None` for a
+    /// class the model declares no code for.
+    code: Option<&'static str>,
 }
 
 /// The clause one violation is stated with: the member as the request names it, and the
@@ -208,7 +213,7 @@ fn assert_single_field_refusal(row: &Row, answered: &Answer) {
     let expected_fields = vec![Field {
         name: row.member.to_string(),
         message: row.requirement.clone(),
-        code: Some(row.code.to_string()),
+        code: row.code.map(str::to_string),
     }];
     assert_eq!(
         exception.field_list.as_deref(),
@@ -217,12 +222,13 @@ fn assert_single_field_refusal(row: &Row, answered: &Answer) {
         row.member,
         exception.field_list
     );
-    assert!(
-        VALIDATION_EXCEPTION_FIELD_CODE_VALUES.contains(&row.code),
-        "case {case:?}: {:?} is not a value the modelled ValidationExceptionFieldCode \
-         declares ({VALIDATION_EXCEPTION_FIELD_CODE_VALUES:?})",
-        row.code
-    );
+    if let Some(code) = row.code {
+        assert!(
+            VALIDATION_EXCEPTION_FIELD_CODE_VALUES.contains(&code),
+            "case {case:?}: {code:?} is not a value the modelled ValidationExceptionFieldCode \
+             declares ({VALIDATION_EXCEPTION_FIELD_CODE_VALUES:?})"
+        );
+    }
     assert!(
         !exception.message.contains('^') && !exception.message.contains('$'),
         "case {case:?}: the message quotes the model's anchors: {:?}",
@@ -245,7 +251,7 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                 operation: "GetCampaignAssetExportTask",
                 member: "CampaignAssetExportTaskIdentifier",
                 requirement: pattern("etsk-[A-Za-z0-9]{13}"),
-                code: "PATTERN_MISMATCH",
+                code: Some("PATTERN_MISMATCH"),
             },
             emulator
                 .call(
@@ -265,7 +271,7 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                 operation: "GetCampaignTemplate",
                 member: "Catalog",
                 requirement: "Member must satisfy enum value set: [AWS, Sandbox]".to_string(),
-                code: "INVALID_VALUE",
+                code: Some("INVALID_VALUE"),
             },
             emulator
                 .call(
@@ -284,7 +290,8 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                 operation: "ListCampaigns",
                 member: "MaxResults",
                 requirement: "Member must have value less than or equal to 100".to_string(),
-                code: "INVALID_VALUE",
+                // No code: the model declares none that reports a value's magnitude.
+                code: None,
             },
             emulator
                 .call(
@@ -304,7 +311,7 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                 operation: "ListCampaigns",
                 member: "MaxResults",
                 requirement: "Member must have value greater than or equal to 1".to_string(),
-                code: "INVALID_VALUE",
+                code: None,
             },
             emulator
                 .call(
@@ -324,7 +331,7 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                 operation: "ListCampaigns",
                 member: "NextToken",
                 requirement: "Member must have length greater than or equal to 1".to_string(),
-                code: "VALUE_TOO_SHORT",
+                code: Some("VALUE_TOO_SHORT"),
             },
             emulator
                 .call(
@@ -344,7 +351,7 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                 operation: "StartCampaignAssetExportTask",
                 member: "ClientToken",
                 requirement: pattern("[\\x21-\\x7E]+"),
-                code: "PATTERN_MISMATCH",
+                code: Some("PATTERN_MISMATCH"),
             },
             emulator
                 .call(
@@ -364,7 +371,7 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                 operation: "DeactivateCampaignAsset",
                 member: "CampaignAssetIdentifier",
                 requirement: pattern("ast-[0-9a-z]{13}"),
-                code: "PATTERN_MISMATCH",
+                code: Some("PATTERN_MISMATCH"),
             },
             emulator
                 .call(
@@ -388,7 +395,7 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                     "arn:[\\w+=/,.@-]+:partnercentral:[\\w+=/,.@-]*:[0-9]{12}:catalog/\
                      ([a-zA-Z]+)/campaign/[\\w+=,.@-]+",
                 ),
-                code: "PATTERN_MISMATCH",
+                code: Some("PATTERN_MISMATCH"),
             },
             emulator
                 .call(
@@ -412,7 +419,7 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                 operation: "BatchCreateCampaignAsset",
                 member: "Entries.1.Member.SourceAssetTemplateIdentifier",
                 requirement: pattern("[\\w:/+=,.@-]+"),
-                code: "PATTERN_MISMATCH",
+                code: Some("PATTERN_MISMATCH"),
             },
             emulator
                 .call(
@@ -424,6 +431,76 @@ async fn every_constraint_class_states_the_member_the_requirement_and_no_value()
                         entries: vec![BatchCreateCampaignAssetEntry {
                             source_asset_template_identifier: "not a template id!".to_string(),
                         }],
+                    },
+                )
+                .await,
+        ),
+        (
+            Row {
+                // A page size under the floor of the SAME @range, on the search: a range
+                // bound is named by no ValidationExceptionFieldCode, so the entry carries
+                // the member and the clause alone.
+                case: "a search page size one under the declared floor",
+                operation: "SearchCampaignTemplates",
+                member: "MaxResults",
+                requirement: "Member must have value greater than or equal to 1".to_string(),
+                code: None,
+            },
+            emulator
+                .call(
+                    "SearchCampaignTemplates",
+                    SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA,
+                    &SearchCampaignTemplatesInput {
+                        catalog: CATALOG.to_string(),
+                        max_results: Some(0),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        ),
+        (
+            Row {
+                // An OPTIONAL member off its enumerated set, on a third operation: the
+                // set is the model's own (`smithy_query(query="shape",shape="Platform")`:
+                // FACEBOOK, LINKEDIN, X).
+                case: "a Platform off the enumerated value set",
+                operation: "ListSocialConnections",
+                member: "Platform",
+                requirement: "Member must satisfy enum value set: [FACEBOOK, LINKEDIN, X]"
+                    .to_string(),
+                code: Some("INVALID_VALUE"),
+            },
+            emulator
+                .call(
+                    "ListSocialConnections",
+                    LIST_SOCIAL_CONNECTIONS_INPUT_SCHEMA,
+                    &ListSocialConnectionsInput {
+                        catalog: CATALOG.to_string(),
+                        platform: Some("facebook".to_string()),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        ),
+        (
+            Row {
+                // A COLLECTION under its own size floor: the clause names the list member
+                // itself, with the length requirement and no element position
+                // (`CampaignIdentifierList` @length 1..100).
+                case: "an empty CampaignIdentifiers filter list",
+                operation: "ListCampaigns",
+                member: "CampaignIdentifiers",
+                requirement: "Member must have length greater than or equal to 1".to_string(),
+                code: Some("VALUE_TOO_SHORT"),
+            },
+            emulator
+                .call(
+                    "ListCampaigns",
+                    LIST_CAMPAIGNS_INPUT_SCHEMA,
+                    &ListCampaignsInput {
+                        catalog: CATALOG.to_string(),
+                        campaign_identifiers: Some(Vec::new()),
+                        ..Default::default()
                     },
                 )
                 .await,

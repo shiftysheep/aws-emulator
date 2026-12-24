@@ -459,6 +459,7 @@ pub struct AudioDescription {
     pub stream_name: Option<String>,
     pub audio_dash_roles: Option<Vec<String>>,
     pub dvb_dash_accessibility: Option<String>,
+    pub arib_dynamic_audio_track: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#AudioNormalizationSettings")]
@@ -2892,9 +2893,9 @@ pub struct SdiSourceMapping {
     pub sdi_source: Option<String>,
 }
 
-// `com.amazonaws.medialive#SdiSource` is declared once, in
-// `sdi_source_types.rs`, against the overlay model that adds the member AWS
-// reports but the snapshot does not declare. See `smithy-model/LOCAL-ADDITIONS.md`.
+// `SdiSource` is in `sdi_source_types`: AWS reports one member of it the model snapshot
+// does not declare, so it is generated from the overlay model beside the snapshot
+// (see `smithy-model/LOCAL-ADDITIONS.md`), which this module is not generated against.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MediaResource")]
 #[derive(Debug, Clone, Default)]

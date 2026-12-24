@@ -17,7 +17,7 @@
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::ops::types::ClusterParameterGroup;
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Emulator};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Emulator};
 
 /// A name of exactly `len` characters that satisfies every other part of the
 /// documented syntax: a leading letter and then alphanumerics.
@@ -779,9 +779,9 @@ async fn parameter_groups_are_paginated_over_the_documented_window() {
         "case the walked pages: expected the unpaged sequence, got {walked:?}"
     );
 
-    // A cursor this service did not hand out names a position past the end of
-    // the sequence: the read is SERVED, with the empty page that position holds
-    // and no cursor after it, rather than refused.
+    // A cursor this service did not hand out names no position in the sequence:
+    // the read is REFUSED with the service's own invalid-marker sentence rather
+    // than served as an empty last page.
     for (case, cursor) in [
         ("not a cursor at all", "nonsense"),
         ("a bare offset", "20"),
@@ -791,17 +791,12 @@ async fn parameter_groups_are_paginated_over_the_documented_window() {
             .call("DescribeClusterParameterGroups", &[("Marker", cursor)])
             .await;
         assert_eq!(
-            (bogus.status, bogus.text("Marker")),
-            (200, None),
-            "case {case}: expected the cursor {cursor:?} served with an empty last page, got {} / {:?} with body {}",
+            (bogus.status, bogus.text("Message")),
+            (400, Some(invalid_marker_message(cursor))),
+            "case {case}: expected the cursor {cursor:?} refused as an invalid marker, got {} / {:?} with body {}",
             bogus.status,
             bogus.error_code(),
             bogus.body
-        );
-        assert!(
-            listed_groups(&bogus.body).is_empty(),
-            "case {case}: expected no group in the page, got {:?}",
-            listed_groups(&bogus.body)
         );
     }
 }

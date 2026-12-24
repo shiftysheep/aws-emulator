@@ -15,7 +15,8 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cognitoidentityprovider
 #[derive(Debug, Clone, Default)]
 pub struct CreateManagedLoginBrandingInput {
     pub user_pool_id: String,
-    pub client_id: String,
+    pub client_id: Option<String>,
+    pub managed_login_branding_name: Option<String>,
     pub use_cognito_provided_values: bool,
     pub settings: Option<::aws_smithy_types::Document>,
     pub assets: Option<Vec<AssetType>>,

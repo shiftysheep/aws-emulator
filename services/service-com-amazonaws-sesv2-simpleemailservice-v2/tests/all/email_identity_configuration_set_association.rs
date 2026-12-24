@@ -455,25 +455,40 @@ async fn a_name_outside_the_documented_rule_is_refused() {
         ses.put_association(identity, Some(&sets[1])).await;
     }
 
-    // `ConfigurationSetName`'s documented rule: "The name can contain up to 64
-    // alphanumeric characters, including letters, numbers, hyphens (-) and underscores
-    // (_) only" — so the empty name, one character past the bound, and each kind of
-    // character outside the allowed set are all refused. The bound itself is exercised
-    // from the other side by `set_names`, whose longest row is a 64-character name that
-    // is created and associated successfully above.
+    // `ConfigurationSetName`'s documented rule is TWO requirements — "The name can contain
+    // up to 64 alphanumeric characters, including letters, numbers, hyphens (-) and
+    // underscores (_) only" — and each is refused in its own sentence: the empty name and
+    // each kind of character outside the allowed set break the CHARACTER rule, while a name
+    // built only of allowed characters that runs past the bound breaks the LENGTH rule
+    // alone. The bound itself is exercised from the other side by `set_names`, whose longest
+    // row is a 64-character name that is created and associated successfully above.
     let one_past_the_bound = "d".repeat(MAX_CONFIGURATION_SET_NAME_LEN + 1);
-    let invalid: Vec<String> = vec![
+    let invalid: Vec<(String, String)> = vec![
         String::new(),
-        one_past_the_bound,
         "has space".to_string(),
         "dots.not.allowed".to_string(),
         "plus+sign".to_string(),
         "slash/set".to_string(),
         "unicode-\u{e9}".to_string(),
-    ];
+    ]
+    .into_iter()
+    .map(|set| {
+        let message = format!(
+            "Invalid configuration set name <{set}>: only alphanumeric ASCII \
+             characters, '_', and '-' are allowed."
+        );
+        (set, message)
+    })
+    .chain([(
+        one_past_the_bound,
+        format!(
+            "Configuration set name cannot exceed {MAX_CONFIGURATION_SET_NAME_LEN} characters."
+        ),
+    )])
+    .collect();
 
     for identity in IDENTITIES {
-        for set in &invalid {
+        for (set, expected) in &invalid {
             let case = format!("({identity:?}, {set:?})");
             let put = ses.put_association(identity, Some(set)).await;
             assert_eq!(
@@ -489,12 +504,9 @@ async fn a_name_outside_the_documented_rule_is_refused() {
                 put.error_code()
             );
             assert_eq!(
-                put.message(),
-                format!(
-                    "Invalid configuration set name <{set}>: only alphanumeric ASCII \
-                     characters, '_', and '-' are allowed."
-                ),
-                "case {case}: expected the refusal AWS words for a name it does not accept, got {:?}",
+                &put.message(),
+                expected,
+                "case {case}: expected the refusal AWS words for the rule the name breaks, got {:?}",
                 put.message()
             );
             let seen = reported_set(&ses, identity, &case).await;

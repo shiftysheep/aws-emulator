@@ -1,15 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Updates one mutable field of a project. This is the ONLY file to touch for this
+//! operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this handler does
+//!
+//! The update WRITES into the one stored project record every read of that project is
+//! projected from
+//! ([`crate::state::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::project_mut`]),
+//! so a later `GetProject`, `ListProjects` or archive reports exactly what this call
+//! accepted: a `name` becomes the project's display name, a `dataRetention` becomes its
+//! project-scope mode. The response is read back out of that stored record, through the one
+//! projection every project-returning operation reports a project with
+//! ([`crate::state::project_view`]).
+//!
+//! Three refusals come before any write, so a refused update leaves the project exactly as
+//! it stood:
+//!
+//! * a request that sets neither `name` nor `dataRetention`, or both, is refused 400
+//!   `ValidationException` — the operation documents "exactly one of name or dataRetention
+//!   must be set";
+//! * the account's DEFAULT project is refused 400 `ValidationException` — "The default
+//!   project and archived projects cannot be updated";
+//! * a project that has been ARCHIVED is refused 400 `ValidationException`, the other half of
+//!   that sentence: `archived` is the terminal state, in which the project "rejects new
+//!   inference requests and mutations".
+//!
+//! An identifier naming no project of this account in the region the request addresses is
+//! refused with the modelled 404 `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +189,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateProject"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateProjectErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("project state is not available on this engine".to_string()),
+                },
+            )
+            .into());
+        };
+        let region = crate::state::request_region(ctx.parts());
+
+        // "Updates one mutable project field per call: exactly one of name or dataRetention
+        // must be set" — a cross-member rule no modelled constraint can carry, so it is asked
+        // of the request here, ahead of every lookup and every write. The refusal is worded
+        // around the member it is about: `dataRetention` "must be set on its own", and a
+        // request naming no field at all names the two it could have carried.
+        let field_choice = match (input.name.is_some(), input.data_retention.is_some()) {
+            (true, true) => Some(crate::state::PROJECT_UPDATE_RETENTION_NOT_ALONE),
+            (false, false) => Some(crate::state::PROJECT_UPDATE_NO_FIELD),
+            _ => None,
+        };
+        if let Some(refusal) = field_choice {
+            return Err(
+                UpdateProjectErrorModeled::ValidationException(ValidationException {
+                    message: Some(refusal.to_string()),
+                })
+                .into(),
+            );
+        }
+
+        // "The default project and archived projects cannot be updated": the project every
+        // account holds without having created it, in either spelling a `ProjectIdentifier`
+        // admits, is a request this service will not serve rather than a project to resolve.
+        if crate::state::names_the_default_project(&input.project_identifier, &region) {
+            return Err(
+                UpdateProjectErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::DEFAULT_PROJECT_NOT_UPDATABLE.to_string()),
+                })
+                .into(),
+            );
+        }
+
+        let mut store = state.lock();
+
+        let Some(project) = store.project_mut(&input.project_identifier, &region) else {
+            return Err(UpdateProjectErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::project_not_found_message()),
+                },
+            )
+            .into());
+        };
+
+        // The other half of that sentence: an `archived` project "rejects new inference
+        // requests and mutations", and archive is terminal, so the update is one this service
+        // will not take on that project and nothing is written.
+        if project.status == crate::state::PROJECT_STATUS_ARCHIVED {
+            return Err(
+                UpdateProjectErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::ARCHIVED_PROJECT_NOT_UPDATABLE.to_string()),
+                })
+                .into(),
+            );
+        }
+
+        // The ONE mutable field this call carries, written into the stored record the next
+        // read is projected from.
+        if let Some(name) = input.name {
+            project.name = name;
+        }
+        if let Some(retention) = input.data_retention {
+            project.data_retention_mode = retention.mode;
+        }
+
+        // Read the response back out of the record just written, so what the caller is told
+        // is exactly what a later GetProject finds.
+        let view = crate::state::project_view(project);
+        Ok(UpdateProjectOutput {
+            id: view.id,
+            arn: view.arn,
+            name: view.name,
+            status: view.status,
+            created_at: view.created_at,
+            archived_at: view.archived_at,
+            data_retention: view.data_retention,
+        })
     }
 }

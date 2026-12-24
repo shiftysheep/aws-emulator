@@ -169,26 +169,29 @@ async fn every_read_reports_the_group_entity_type_the_write_resolved() {
     let seed = provider(&pool, None);
 
     for (case, requested, expected) in rows {
-        // One store per row, so a row's list holds only that row's sources.
-        let store_id = store_with_validation_off(&router).await;
+        // One store per WRITER as well as per row: a policy store holds ONE
+        // identity source (the published quota), and what a read reports about
+        // the resolved type does not name the store.
+        let create_store = store_with_validation_off(&router).await;
+        let update_store = store_with_validation_off(&router).await;
         let written = provider(&pool, requested);
-        let created = created_with(&router, &store_id, &written).await;
-        let updated = updated_to(&router, &store_id, &seed, &written).await;
+        let created = created_with(&router, &create_store, &written).await;
+        let updated = updated_to(&router, &update_store, &seed, &written).await;
 
         let expected_group_configuration = json!({ "groupEntityType": expected });
         let written_by = [
-            ("CreateIdentitySource", &created),
-            ("UpdateIdentitySource", &updated),
+            ("CreateIdentitySource", &create_store, &created),
+            ("UpdateIdentitySource", &update_store, &updated),
         ];
-        for (writer, id) in written_by {
-            let got = read(&router, &store_id, id).await;
+        for (writer, store_id, id) in written_by {
+            let got = read(&router, store_id, id).await;
             assert_eq!(
                 reported_group_configuration(&got),
                 &expected_group_configuration,
                 "case {case:?}: expected GetIdentitySource to report {expected_group_configuration} \
                  for a source written by {writer}, got {got}"
             );
-            let item = listed(&router, &store_id, id).await;
+            let item = listed(&router, store_id, id).await;
             assert_eq!(
                 reported_group_configuration(&item),
                 &expected_group_configuration,
@@ -207,18 +210,22 @@ async fn every_read_reports_the_group_entity_type_the_write_resolved() {
 async fn naming_the_default_and_naming_nothing_store_one_source() {
     let router = harness::router();
     let pool = harness::user_pool(&router, "default-equivalence-pool").await;
-    let store_id = store_with_validation_off(&router).await;
+    // A store each: a policy store holds ONE identity source (the published
+    // quota), and the comparison is between the two stored CONFIGURATIONS, which
+    // name no store.
+    let absent_store = store_with_validation_off(&router).await;
+    let named_store = store_with_validation_off(&router).await;
 
-    let absent = created_with(&router, &store_id, &provider(&pool, None)).await;
+    let absent = created_with(&router, &absent_store, &provider(&pool, None)).await;
     let named = created_with(
         &router,
-        &store_id,
+        &named_store,
         &provider(&pool, Some(DEFAULT_COGNITO_GROUP_ENTITY_TYPE)),
     )
     .await;
 
-    let from_absent = read(&router, &store_id, &absent).await;
-    let from_named = read(&router, &store_id, &named).await;
+    let from_absent = read(&router, &absent_store, &absent).await;
+    let from_named = read(&router, &named_store, &named).await;
     assert_eq!(
         from_absent["configuration"], from_named["configuration"],
         "expected a write naming no groupConfiguration to store the configuration a write \

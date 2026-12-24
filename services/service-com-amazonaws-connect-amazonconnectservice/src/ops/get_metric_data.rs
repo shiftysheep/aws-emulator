@@ -212,6 +212,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         let now = ::std::time::SystemTime::now();
 
+        // The page size, read before anything is resolved and by this operation rather than at the
+        // request boundary (`skip_validation` in `super::types::get_metric_data_types`): past the
+        // ceiling its member's `@range` declares, this metric family states a published sentence of
+        // its own, and below the floor it states the validation envelope — both under the modelled
+        // error this endpoint words a parameter it cannot act on with
+        // (`crate::state::metric_page_size_refusal`, the one rule the real-time endpoint beside it
+        // applies as well).
+        if let Some(refusal) = crate::state::metric_page_size_refusal(input.max_results) {
+            return Err(GetMetricDataErrorModeled::InvalidParameterException(refusal).into());
+        }
+
         // The grouping list is judged by this operation rather than at the request boundary
         // (`skip_validation` in `super::types::get_metric_data_types`): the limit on how many
         // dimensions one metric request may aggregate by is this service's own sentence, and the

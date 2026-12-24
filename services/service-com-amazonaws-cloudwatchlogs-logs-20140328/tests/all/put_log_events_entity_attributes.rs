@@ -15,13 +15,16 @@
 //! `rejectedEntityInfo.errorType` `InvalidAttributes` while still ingesting the batch and
 //! reporting no `rejectedLogEventsInfo`. What a name STATES is the producer's own observation:
 //! text held to the length its shape declares (`EntityAttributesValue`, 1..512) and to nothing
-//! else, so an entity carrying attribute names is read whatever they say.
+//! else — EXCEPT where the coordinate is one the SERVICE defines the values of (the platform an
+//! entity runs on), which is readable only as one of those values and is rejected the same way
+//! a name that names no coordinate is.
 //!
 //! The table spans what the rule generalises over: which name the value is stated under (the
 //! guide's own names and a producer's namespaced ones), a value the guide documents for that
 //! name, one it documents for ANOTHER name, text no guide documents, names that name no
-//! attribute at all, and how many attributes the map holds — up to the whole count the member
-//! admits (`EntityAttributes`, map length 0..10).
+//! attribute at all, every value a name drawn from a value set admits and values outside it,
+//! and how many attributes the map holds — up to the whole count the member admits
+//! (`EntityAttributes`, map length 0..10).
 
 use serde_json::{json, Value};
 
@@ -56,10 +59,27 @@ const PUBLISHED_ATTRIBUTE_NAMES: [&str; 16] = [
     "Telemetry.Source",
 ];
 
-/// Values the guide DOCUMENTS for one name each, which any name takes: the platform an entity
-/// runs on and where a service entity's name came from are the two the table documents values
-/// for.
+/// Values the guide DOCUMENTS for one name each, which a name stating a coordinate of the
+/// producer's own takes whichever name it was documented for.
 const DOCUMENTED_VALUES: [&str; 4] = ["AWS::EC2", "Generic", "Instrumentation", "RdsDbInstance"];
+
+/// The platforms an entity can run ON, the values `PlatformType` states: the compute platforms
+/// the guide's table publishes for that name — the container and instance platforms of AWS, its
+/// serverless one, Kubernetes anywhere else, and the platform of a producer on none of them.
+const PLATFORM_TYPES: [&str; 6] = [
+    "AWS::EC2",
+    "AWS::ECS",
+    "AWS::EKS",
+    "AWS::Lambda",
+    "Generic",
+    "K8s",
+];
+
+/// The values `name` is drawn FROM, for a published name whose coordinate the SERVICE defines
+/// rather than the producer; `None` for one whose value is the producer's own text.
+fn value_set(name: &str) -> Option<&'static [&'static str]> {
+    (name == "PlatformType").then_some(&PLATFORM_TYPES)
+}
 
 /// A group and a stream to ingest into.
 async fn ingesting_logs() -> Logs {
@@ -122,6 +142,32 @@ fn rows() -> Vec<(String, Value, bool)> {
         "Service.Mesh.Name",
     ]);
     for name in named {
+        // A coordinate the service defines the values of is read as one of them and as nothing
+        // else: a value of ANOTHER name's list, the same value in another case and another
+        // form, and text no guide documents are all outside the set.
+        if let Some(values) = value_set(name) {
+            for value in values {
+                rows.push((
+                    format!("{name}={value:?}, a value of its own set"),
+                    json!({ name: value }),
+                    true,
+                ));
+            }
+            for value in [
+                "Instrumentation",
+                "aws::ec2",
+                "AWS.EC2",
+                "ManagedMainframe",
+                "a value a producer chose",
+            ] {
+                rows.push((
+                    format!("{name}={value:?}, a value outside its set"),
+                    json!({ name: value }),
+                    false,
+                ));
+            }
+            continue;
+        }
         // A name that names an attribute is read whatever it states: a value the guide
         // documents for it, one it documents for another name, and text no guide documents.
         for value in DOCUMENTED_VALUES
@@ -162,14 +208,14 @@ fn rows() -> Vec<(String, Value, bool)> {
         true,
     ));
     rows.push((
-        "free-text coordinates beside a platform the guide documents no value for".to_string(),
+        "free-text coordinates beside a platform outside the values it is drawn from".to_string(),
         json!({
             "PlatformType": "ManagedMainframe",
             "EKS.Cluster": "orders-cluster",
             "K8s.Namespace": "orders",
             "K8s.Workload": "orders-api",
         }),
-        true,
+        false,
     ));
     // The WHOLE map the member admits — "attributes: EntityAttributes map length 0..10" — is
     // read, the guide's own names and a producer's namespaced ones alike.
@@ -197,10 +243,11 @@ fn rows() -> Vec<(String, Value, bool)> {
 }
 
 /// RULE: an additional attribute is read when its NAME names an attribute — one the guide
-/// publishes, or a producer's own in the same namespaced form — whatever that name states; a
-/// word that names no coordinate of anything is no attribute of an entity, which the response
-/// reports as `InvalidAttributes` — and the batch is ingested either way, with no
-/// `rejectedLogEventsInfo`.
+/// publishes, or a producer's own in the same namespaced form — and, where that name states a
+/// coordinate the service defines the values of, when it states one of those values; a word that
+/// names no coordinate of anything and a value outside the set its name is drawn from are no
+/// readable attribute of an entity, which the response reports as `InvalidAttributes` — and the
+/// batch is ingested either way, with no `rejectedLogEventsInfo`.
 #[tokio::test]
 async fn an_additional_attribute_is_read_by_the_name_it_states() {
     for (case, attributes, readable) in rows() {

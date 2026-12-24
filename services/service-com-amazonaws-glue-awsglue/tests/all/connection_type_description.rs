@@ -35,7 +35,7 @@ use service_com_amazonaws_glue_awsglue::ops::types::{
     CONNECTION_TYPE_VALUES, DATA_OPERATION_VALUES, O_AUTH2_GRANT_TYPE_VALUES,
     PROPERTY_TYPE_VALUES,
 };
-use service_com_amazonaws_glue_awsglue::state::connector_profile;
+use service_com_amazonaws_glue_awsglue::state::{connector_profile, is_published_rest_connector};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok};
@@ -252,16 +252,24 @@ fn assert_description(connection_type: &str, body: &Value) {
     );
 
     // One configuration per environment the type supports, and no configuration for an
-    // environment it does not.
+    // environment it does not — except for a connector the catalog publishes as a REST
+    // INTEGRATION, which publishes no per-environment configuration at all, because what
+    // reaches its source is the connector the service ships for the protocol rather than a
+    // driver each runtime loads for the product.
+    let published_by_protocol = is_published_rest_connector(connection_type);
     let configurations = map_keys(body, "ComputeEnvironmentConfigurations");
+    let configured: BTreeSet<String> = if published_by_protocol {
+        BTreeSet::new()
+    } else {
+        environments.iter().cloned().collect()
+    };
     assert_eq!(
-        configurations,
-        environments.iter().cloned().collect::<BTreeSet<String>>(),
+        configurations, configured,
         "case {case}: ComputeEnvironmentConfigurations must cover exactly the supported \
          compute environments, got {body}"
     );
     let options = map_keys(body, "ConnectionOptions");
-    for environment in &environments {
+    for environment in environments.iter().filter(|_| !published_by_protocol) {
         let configuration = &body["ComputeEnvironmentConfigurations"][environment];
         assert_eq!(
             configuration["ComputeEnvironment"].as_str(),
@@ -429,18 +437,20 @@ struct FamilyRow {
 const FAMILY_ROWS: &[FamilyRow] = &[
     FamilyRow {
         connection_type: "MYSQL",
-        required_properties: &["HOST", "PORT"],
+        // The address of the engine and the database a job reads or writes, which are the
+        // three keys this CONNECTOR's own catalog publishes as due of every create.
+        required_properties: &["HOST", "PORT", "DATABASE"],
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
+        compute_environments: &["SPARK", "ATHENA"],
         placement_required: false,
     },
     FamilyRow {
         connection_type: "POSTGRESQL",
-        required_properties: &["HOST", "PORT"],
+        required_properties: &["HOST", "PORT", "DATABASE"],
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
+        compute_environments: &["SPARK", "ATHENA"],
         placement_required: false,
     },
     FamilyRow {

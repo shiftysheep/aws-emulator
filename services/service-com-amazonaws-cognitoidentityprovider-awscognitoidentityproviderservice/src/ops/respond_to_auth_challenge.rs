@@ -1878,12 +1878,12 @@ fn choice_refused(refusal: crate::state::ChoiceRefusal) -> RespondToAuthChalleng
         crate::state::ChoiceRefusal::NotAnAvailableChallenge => invalid_parameter(
             crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),
         ),
-        // A value that names no first-factor challenge of this service at all is
-        // outside the set a selection may name, whatever this pool and this user
-        // are configured for, so the refusal lists the challenges this POOL
-        // supports ([`crate::state::selected_challenge_unsupported_message`]).
-        crate::state::ChoiceRefusal::NotASelectableChallenge(supported) => invalid_parameter(
-            crate::state::selected_challenge_unsupported_message(&supported),
+        // A value that names no challenge of this service at all is outside the set
+        // a selection may name, whatever this pool and this user are configured for,
+        // so the refusal lists the challenges the SERVICE supports as a selection
+        // ([`crate::state::selected_challenge_unsupported_message`]).
+        crate::state::ChoiceRefusal::NotASelectableChallenge => invalid_parameter(
+            crate::state::selected_challenge_unsupported_message(),
         ),
         // A session of an app client that no longer enables the choice-based flow
         // names a challenge that app client has none of, which is the refusal this

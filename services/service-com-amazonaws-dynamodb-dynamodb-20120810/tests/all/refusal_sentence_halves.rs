@@ -16,8 +16,8 @@
 //!    either way;
 //! 2. a text an `N` carries that denotes no number is refused with that class's fixed text
 //!    ("The parameter cannot be converted to a numeric value"), with the text the request sent
-//!    named behind it as `: <text>` — the separator INTRODUCES that text, so a request that
-//!    sent no characters at all earns the sentence alone.
+//!    named behind it as `: <text>` — the separator belongs to that fixed text, so a request
+//!    that sent no characters at all is named behind it as the nothing it is.
 //!
 //! The rows span what each rule generalises over: for rule 1, HOW the token fails to be that
 //! key (an attribute the schema declares no key for, a declared key attribute left out, a
@@ -62,7 +62,7 @@ const OUTSIDE_THE_PREDICATE: &str = "The provided starting key does not match th
 
 /// The fixed text of the numeric-conversion class, which the text the request sent follows
 /// behind a `: ` separator — the separator belonging to the SENTENCE, so a request that sent no
-/// text at all is named behind it as the nothing it is.
+/// text at all is named behind it as the nothing it is, the sentence keeping its separator.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 /// The table rule 1 pages WITHOUT an index: `pk` (S) HASH, `sk` (N) RANGE.
@@ -440,8 +440,8 @@ fn positions(text: &str, clause: &str) -> Vec<(&'static str, &'static str, Value
     ]
 }
 
-/// Rule 2: the text the request sent follows the separator wherever it arrives — and a request
-/// that sent no characters at all, which has no text to introduce, earns the sentence alone.
+/// Rule 2: the text the request sent follows the separator wherever it arrives — a request that
+/// sent no characters at all being named behind that separator as the nothing it is.
 #[tokio::test]
 async fn a_text_that_is_no_number_follows_the_separator_wherever_it_arrives() {
     let router = emulator();
@@ -453,13 +453,9 @@ async fn a_text_that_is_no_number_follows_the_separator_wherever_it_arrives() {
     .await;
 
     // The forms a text that denotes no number takes, the empty text among them: it is the one
-    // that shows the separator belongs to the SENTENCE rather than to the text it introduces.
+    // that shows the separator belongs to the SENTENCE rather than to the text behind it.
     for text in ["", " ", "abc", "-", "1.2.3", "0x10", "e2", "1,000", "NaN"] {
-        let clause = if text.is_empty() {
-            NOT_NUMERIC.to_string()
-        } else {
-            format!("{NOT_NUMERIC}: {text}")
-        };
+        let clause = format!("{NOT_NUMERIC}: {text}");
         for (position, operation, request, expected) in positions(text, &clause) {
             let case = format!("the text {text:?} as {position}");
             let stated = refusal(&router, &case, operation, request).await;

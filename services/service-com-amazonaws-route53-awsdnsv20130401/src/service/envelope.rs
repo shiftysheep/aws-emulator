@@ -433,6 +433,17 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
             {
                 return finished(refused);
             }
+            // A change batch is addressed by `(HostedZoneId, ChangeId)`, and Route 53
+            // resolves the ZONE half of that address before it holds the rest of the request
+            // to its shape: a request naming a zone that does not exist is told THAT,
+            // whatever its change id looks like (see `change_batch_address`, the third seam
+            // implementing the rule `resource_address` states). Every other request — one
+            // whose zone exists, and one whose own zone id breaks its bound — is handed on.
+            if let Some(refused) =
+                crate::service::change_batch_address::refusal(&*self.engine, svc, req)
+            {
+                return finished(refused);
+            }
             // The resource type a tag request names is put in scope around the run, so
             // a refusal of one of its resource ids can be stated at the field that type
             // reports its own id at, and the OPERATION the request resolved to is put in

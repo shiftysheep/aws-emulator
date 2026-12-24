@@ -45,8 +45,12 @@ mod broker_published_values;
 mod broker_restart;
 /// The form a configuration revision's document is stored in.
 mod configuration_document;
+/// Which elements of a configuration document the service keeps, and what it removes.
+mod configuration_sanitizer;
 /// Whether a configuration document parses for the engine it is sent as.
 mod configuration_syntax;
+/// How much storage a broker of a given host instance type may be created with.
+mod host_instance_storage;
 /// The AMQP 0-9-1 wire a RabbitMQ broker's clients speak, and the message broker behind it.
 mod rabbitmq_plane;
 /// The management HTTP API a RabbitMQ broker answers on its console's address.
@@ -63,7 +67,9 @@ pub use broker_endpoints::*;
 pub use broker_published_values::*;
 pub use broker_restart::*;
 pub use configuration_document::*;
+pub use configuration_sanitizer::*;
 pub use configuration_syntax::*;
+pub use host_instance_storage::*;
 pub use rabbitmq_management::*;
 pub use rabbitmq_plane::*;
 pub use taggable_resources::*;
@@ -1205,11 +1211,12 @@ pub fn validate_present(attribute: &str, value: &str) -> Result<(), Invalid> {
     Ok(())
 }
 
-/// The sentence Amazon MQ answers an operation whose `ResourceArn` names a
-/// resource it does not hold with. It is the whole sentence for that failure:
-/// nothing from the request is interpolated, so the ARN that resolved to
-/// nothing — its Region, account and resource id — is not part of it.
-pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
+/// The input member a tag operation's refusal names, for
+/// `BadRequestException$errorAttribute` ("The attribute which caused the
+/// error"). Every tagging operation binds the same path label, so the refusal
+/// names it the same way — in the dashed spelling this service names a path
+/// label in (see [`CONFIGURATION_ID_ATTRIBUTE`]).
+pub const RESOURCE_ARN_ATTRIBUTE: &str = "resource-arn";
 
 /// The sentence Amazon MQ answers a `BrokerId` that resolves to no broker
 /// with, on every operation that resolves one. Only the requested id varies, so

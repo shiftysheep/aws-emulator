@@ -19,14 +19,26 @@
 //! with the OWNING ACCOUNT: a customer managed permission this account created, the
 //! library Amazon Web Services publishes (whose ARN names no account of a caller's) and
 //! a customer managed permission another account owns.
+//!
+//! EVERY projection carries the member, so a PAGED read carries it on every entry of
+//! every page: the last rows walk a permission listing to exhaustion at several page
+//! sizes and under each filter that narrows it, because a page is the only form in which
+//! most callers ever see a permission summary.
+//!
+//! And the member does not depend on how a listing was narrowed, so the rows also span
+//! every value the `permissionType` filter admits
+//! ([`PERMISSION_TYPE_FILTER_NAMES`], the one catalogue this service filters against):
+//! each value reports the owner of every permission it keeps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ram_amazonresourcesharing::state::{
     aws_managed_permission_arn, PermissionRecord, PermissionVersionRecord, AWS_MANAGED_PERMISSIONS,
     FIRST_PERMISSION_VERSION, PERMISSION_FEATURE_SET_STANDARD, PERMISSION_STATUS_ATTACHABLE,
-    PERMISSION_TYPE_CUSTOMER_MANAGED, RESOURCE_OWNER_OTHER_ACCOUNTS, RESOURCE_OWNER_SELF,
+    PERMISSION_TYPE_AWS_MANAGED, PERMISSION_TYPE_CUSTOMER_MANAGED, PERMISSION_TYPE_FILTER_ALL,
+    PERMISSION_TYPE_FILTER_AWS, PERMISSION_TYPE_FILTER_LOCAL, PERMISSION_TYPE_FILTER_NAMES,
+    RESOURCE_OWNER_OTHER_ACCOUNTS, RESOURCE_OWNER_SELF,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -43,6 +55,18 @@ const FOREIGN_ACCOUNT: &str = "111122223333";
 /// attached by name stands in for it.
 const COMPONENT_TYPE: &str = "imagebuilder:Component";
 const COMPONENT_ACTION: &str = "imagebuilder:GetComponent";
+
+/// A second resource type a customer managed permission can be created for, and an
+/// action it supports, so a paged row can narrow a listing to one resource type that is
+/// not the one every other row uses (`ListResourceTypes` publishes both).
+const PARAMETER_TYPE: &str = "ssm:Parameter";
+const PARAMETER_ACTION: &str = "ssm:GetParameter";
+
+/// The most pages a listing walk below reads before it is called broken. The store it
+/// reads is bounded — the published library plus the permissions the case created — so
+/// even a walk one entry at a time ends well inside this; the cap only keeps a
+/// regression from looping forever.
+const MAX_PAGES: usize = 1_000;
 
 /// The member under test.
 const OWNER_MEMBER: &str = "resourceOwner";
@@ -168,7 +192,13 @@ fn assert_owners(case: &str, body: &Value) -> Vec<(String, String)> {
 }
 
 /// Mint a customer managed permission in the calling account and answer its ARN.
-async fn mint(router: &MultiServiceRouter, case: &str, name: &str, resource_type: &str) -> String {
+async fn mint(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    resource_type: &str,
+    action: &str,
+) -> String {
     let minted = ok(
         case,
         create_permission(
@@ -176,12 +206,40 @@ async fn mint(router: &MultiServiceRouter, case: &str, name: &str, resource_type
             &json!({
                 "name": name,
                 "resourceType": resource_type,
-                "policyTemplate": policy_template(COMPONENT_ACTION),
+                "policyTemplate": policy_template(action),
             }),
         )
         .await,
     );
     arn_of_permission(case, &projected(case, &minted)[0])
+}
+
+/// Walk EVERY page of one permission listing, asserting each page reports the owner of
+/// each permission it carries, and answer the `(arn, owner)` pairs of the whole walk.
+///
+/// The walk follows `nextToken` exactly as a caller does: the member under test has to
+/// be on every entry of every page, not only on the entries of the first one.
+async fn walk_pages(
+    router: &MultiServiceRouter,
+    case: &str,
+    request: &Value,
+) -> Vec<(String, String)> {
+    let mut collected: Vec<(String, String)> = Vec::new();
+    let mut next_token: Option<String> = None;
+    for page in 0..MAX_PAGES {
+        let mut body = request.clone();
+        if let Some(token) = &next_token {
+            body["nextToken"] = json!(token);
+        }
+        let case = format!("{case}, page {page}");
+        let answered = ok(&case, list_permissions(router, &body).await);
+        collected.extend(assert_owners(&case, &answered));
+        match answered.get("nextToken").and_then(Value::as_str) {
+            Some(token) => next_token = Some(token.to_string()),
+            None => return collected,
+        }
+    }
+    panic!("case {case:?}: the listing did not end within {MAX_PAGES} pages")
 }
 
 /// A customer managed permission another account owns and shares in, written straight
@@ -224,7 +282,14 @@ async fn every_permission_projection_reports_the_account_that_owns_the_permissio
 
     // The three populations the rows span: one permission this account created, one the
     // library Amazon Web Services publishes, and one another account owns.
-    let own = mint(&router, "CreatePermission", "OwnershipProbe", COMPONENT_TYPE).await;
+    let own = mint(
+        &router,
+        "CreatePermission",
+        "OwnershipProbe",
+        COMPONENT_TYPE,
+        COMPONENT_ACTION,
+    )
+    .await;
     let published = aws_managed_permission_arn(AWS_MANAGED_PERMISSIONS[0].name);
     let foreign = store_foreign_permission(&engine, "SharedInProbe");
 
@@ -380,7 +445,14 @@ async fn every_permission_projection_reports_the_account_that_owns_the_permissio
 async fn a_filtered_read_reports_every_permission_under_the_owner_it_asked_for() {
     let (router, engine) = emulator_with_engine();
 
-    let own = mint(&router, "the owner filter", "FilterProbe", COMPONENT_TYPE).await;
+    let own = mint(
+        &router,
+        "the owner filter",
+        "FilterProbe",
+        COMPONENT_TYPE,
+        COMPONENT_ACTION,
+    )
+    .await;
     let foreign = store_foreign_permission(&engine, "FilterSharedInProbe");
     let published = aws_managed_permission_arn(AWS_MANAGED_PERMISSIONS[0].name);
 
@@ -421,6 +493,227 @@ async fn a_filtered_read_reports_every_permission_under_the_owner_it_asked_for()
             assert_eq!(
                 reported, wanted,
                 "case {case:?}: expected {probe} to be reported: {wanted}, got {reported}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_page_of_a_permission_listing_reports_the_owner_of_each_permission() {
+    let (router, engine) = emulator_with_engine();
+
+    // The populations a page can carry: two permissions this account created, on two
+    // different resource types, the library Amazon Web Services publishes, and one a
+    // second account owns and shares in.
+    let own_component = mint(
+        &router,
+        "a permission on the component type",
+        "PagedOwnershipProbe",
+        COMPONENT_TYPE,
+        COMPONENT_ACTION,
+    )
+    .await;
+    let own_parameter = mint(
+        &router,
+        "a permission on the parameter type",
+        "PagedOwnershipProbeTwo",
+        PARAMETER_TYPE,
+        PARAMETER_ACTION,
+    )
+    .await;
+    let foreign = store_foreign_permission(&engine, "PagedSharedInProbe");
+    let published = aws_managed_permission_arn(AWS_MANAGED_PERMISSIONS[0].name);
+
+    // The listing read in ONE page: the owner every paged walk below has to report for
+    // each permission it reaches, and the set a walk over the same population has to
+    // reproduce exactly.
+    const WHOLE_STORE: &str = "the whole store in one page";
+    let whole_store: BTreeMap<String, String> =
+        walk_pages(&router, WHOLE_STORE, &json!({"maxResults": 500}))
+            .await
+            .into_iter()
+            .collect();
+    for probe in [&own_component, &own_parameter, &foreign, &published] {
+        assert_eq!(
+            whole_store.get(probe).map(String::as_str),
+            Some(expected_owner(WHOLE_STORE, probe)),
+            "case {WHOLE_STORE:?}: expected {OWNER_MEMBER} {} for {probe}, got {:?}",
+            expected_owner(WHOLE_STORE, probe),
+            whole_store.get(probe)
+        );
+    }
+
+    // The rows vary along what paging generalises over: the PAGE SIZE a walk reads the
+    // listing at, and the FILTER that narrows which permissions it reaches. A row over
+    // the whole population must also reproduce the one-page listing entry for entry.
+    let rows: Vec<(&str, Value, bool)> = vec![
+        (
+            "the whole store, one permission per page",
+            json!({"maxResults": 1}),
+            true,
+        ),
+        (
+            "the whole store, seven permissions per page",
+            json!({"maxResults": 7}),
+            true,
+        ),
+        (
+            "the whole store at the default page size",
+            json!({}),
+            false,
+        ),
+        (
+            "the customer managed permissions, one per page",
+            json!({"permissionType": PERMISSION_TYPE_CUSTOMER_MANAGED, "maxResults": 1}),
+            false,
+        ),
+        (
+            "the permissions of one resource type, one per page",
+            json!({"resourceType": PARAMETER_TYPE, "maxResults": 1}),
+            false,
+        ),
+        (
+            "the attachable permissions, two per page",
+            json!({"permissionStatus": PERMISSION_STATUS_ATTACHABLE, "maxResults": 2}),
+            false,
+        ),
+        (
+            "the permissions this account owns, one per page",
+            json!({"resourceOwner": RESOURCE_OWNER_SELF, "maxResults": 1}),
+            false,
+        ),
+        (
+            "the permissions shared in by other accounts, three per page",
+            json!({"resourceOwner": RESOURCE_OWNER_OTHER_ACCOUNTS, "maxResults": 3}),
+            false,
+        ),
+    ];
+
+    for (case, request, whole_population) in rows {
+        // `walk_pages` has already asserted every entry of every page carries the owner
+        // of the account its ARN names; what is left is that a page walk and a one-page
+        // read never disagree about a permission.
+        let walked = walk_pages(&router, case, &request).await;
+        assert!(
+            !walked.is_empty(),
+            "case {case:?}: expected the walk to report at least one permission"
+        );
+        for (arn, owner) in &walked {
+            assert_eq!(
+                whole_store.get(arn).map(String::as_str),
+                Some(owner.as_str()),
+                "case {case:?}: {arn} was paged in under {OWNER_MEMBER} {owner:?}, where the \
+                 one-page listing reports {:?}",
+                whole_store.get(arn)
+            );
+        }
+        if whole_population {
+            let paged: BTreeMap<String, String> = walked.iter().cloned().collect();
+            assert_eq!(
+                paged.len(),
+                walked.len(),
+                "case {case:?}: expected each permission on one page only, got {} entries for {} \
+                 permissions",
+                walked.len(),
+                paged.len()
+            );
+            assert_eq!(
+                paged, whole_store,
+                "case {case:?}: expected the paged walk to report exactly what the one-page \
+                 listing reports"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_permission_type_filter_value_reports_the_owner_of_each_permission_it_keeps() {
+    let (router, engine) = emulator_with_engine();
+
+    // The three populations a narrowed listing can reach: a permission this account
+    // created, one another account owns and shares in — both customer managed — and the
+    // library Amazon Web Services publishes.
+    let own = mint(
+        &router,
+        "the permissionType rows",
+        "FilterOwnershipProbe",
+        COMPONENT_TYPE,
+        COMPONENT_ACTION,
+    )
+    .await;
+    let foreign = store_foreign_permission(&engine, "FilterOwnershipSharedInProbe");
+    let published = aws_managed_permission_arn(AWS_MANAGED_PERMISSIONS[0].name);
+
+    // One row per value the filter admits, plus the read that names none. Which
+    // population each value keeps is the member's own documentation ("AWS – returns only
+    // Amazon Web Services managed permissions. LOCAL – returns only customer managed
+    // permissions. ALL – returns both", `ListPermissions$permissionType`, beside the
+    // `AWS_MANAGED` and `CUSTOMER_MANAGED` its type declares); what the rows are about is
+    // that the owner a summary reports does not depend on which of them was asked for.
+    let rows: Vec<(&str, Option<&str>, bool, bool)> = vec![
+        ("no permissionType filter at all", None, true, true),
+        ("ALL", Some(PERMISSION_TYPE_FILTER_ALL), true, true),
+        (
+            "AWS_MANAGED",
+            Some(PERMISSION_TYPE_AWS_MANAGED),
+            false,
+            true,
+        ),
+        (
+            "AWS, the documented name",
+            Some(PERMISSION_TYPE_FILTER_AWS),
+            false,
+            true,
+        ),
+        (
+            "CUSTOMER_MANAGED",
+            Some(PERMISSION_TYPE_CUSTOMER_MANAGED),
+            true,
+            false,
+        ),
+        (
+            "LOCAL, the documented name",
+            Some(PERMISSION_TYPE_FILTER_LOCAL),
+            true,
+            false,
+        ),
+    ];
+
+    // The rows span the WHOLE catalogue the filter admits, so a value added to it is not
+    // silently left without a row here.
+    let covered: BTreeSet<&str> = rows.iter().filter_map(|(_, filter, _, _)| *filter).collect();
+    assert_eq!(
+        covered,
+        PERMISSION_TYPE_FILTER_NAMES.iter().copied().collect(),
+        "case the permissionType catalogue: expected a row per admitted filter value, got \
+         {covered:?}"
+    );
+
+    for (case, filter, keeps_customer_managed, keeps_library) in rows {
+        let mut request = json!({"maxResults": 500});
+        if let Some(value) = filter {
+            request["permissionType"] = json!(value);
+        }
+        // Every summary the narrowed listing reports carries the owner of the account its
+        // ARN names.
+        let listed = assert_owners(case, &ok(case, list_permissions(&router, &request).await));
+
+        // And each probe is reported, under the owner its ARN puts it on, exactly when the
+        // filter keeps its population.
+        for (probe, kept) in [
+            (&own, keeps_customer_managed),
+            (&foreign, keeps_customer_managed),
+            (&published, keeps_library),
+        ] {
+            let reported = listed
+                .iter()
+                .find(|(arn, _)| arn == probe)
+                .map(|(_, owner)| owner.as_str());
+            let expected = kept.then(|| expected_owner(case, probe));
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {probe} to be reported with {OWNER_MEMBER} {expected:?}, \
+                 got {reported:?}"
             );
         }
     }

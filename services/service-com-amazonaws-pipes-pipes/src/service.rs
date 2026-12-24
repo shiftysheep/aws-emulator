@@ -63,10 +63,12 @@
 //! and names the member alone (`[tagKeys]`) when the value is EMPTY where the model
 //! requires at least one character or element: an empty query value never becomes a
 //! parameter at all. Everything else about such a member is the SERVICE's own refusal, with
-//! one exception the service validates itself: the pipe NAME, whose `@pattern` is reported
+//! one exception the service validates itself: the pipe NAME a request MINTS, whose
+//! `@pattern` is reported
 //! as this service's own `ValidationErrorFields` document naming the member as the control
 //! plane spells it ([`PIPE_NAME_FIELD`]) — the same document `crate::state` builds for the
-//! refusals its handlers state.
+//! refusals its handlers state. A name a request RESOLVES is graded nowhere; see "A name
+//! this service resolves rather than grades".
 //!
 //! The resource-tagging layer in FRONT of the three ARN-addressed tagging operations owns
 //! what a TAG may contain, and refuses a tag whose content breaks a published tag rule with
@@ -78,6 +80,29 @@
 //! while a rule the model states nowhere is the documented
 //! sentence itself — see `crate::state::ADDED_TAGS_MEMBER` and `crate::state::tag_refusal`
 //! for both.
+//!
+//! # A name this service resolves rather than grades
+//!
+//! `PipeName` declares a `@length` maximum and a `@pattern`, and the model puts that shape
+//! on the `Name` the URI carries for every operation that addresses ONE pipe and on the
+//! `NamePrefix` that narrows a listing. Those two are not the same requirement.
+//!
+//! An operation that MINTS a pipe (`CreatePipe`) is bound by the shape: a name it would have
+//! to store has to be one the shape admits, so the control plane grades it and words the
+//! refusal itself ([`pipe_name_field`]).
+//!
+//! An operation that RESOLVES a pipe ([`NAME_ADDRESSED_LOOKUPS`]) is not: the label is handed
+//! to the lookup as it arrived, and a name no pipe carries — including one the shape would
+//! never have admitted — is reported ABSENT, the `NotFoundException` the handler states. The
+//! name is resolved before the request body is graded, so such a name decides the answer
+//! whatever else the request carries. The same holds for a LISTING's filter arguments
+//! ([`LISTING_FILTER_PATHS`]): each is matched as a literal value against the stored pipes,
+//! so one no pipe can match answers an empty page rather than a refusal.
+//!
+//! The walk that would refuse such a request is model-driven and runs inside the framework's
+//! own sequence, so the only layer that can serve past it is this one:
+//! `service_common::past_the_walk` is where the two steps live, shared with every other
+//! service that has a requirement it does not apply.
 //!
 //! # How an answer that carries no content is framed
 //!
@@ -108,7 +133,11 @@ use service_common::front_door::binds_to_body;
 // The framing of an answer that carries no content, shared with every other service whose
 // success is the no-content status. See "How an answer that carries no content is framed".
 use service_common::no_content_responses::without_content;
-use service_common::validation::{refusing_violations_with_echoes, SubmittedEcho};
+// Serving a request past the framework's constraint walk, for the modelled requirements
+// this service does NOT apply on the wire. See "A name this service resolves rather than
+// grades".
+use service_common::past_the_walk::served_past_the_walk;
+use service_common::validation::{refusing_violations_with_echoes, SubmittedEcho, MAX_VIOLATIONS};
 use service_common::validation_message::{
     array_too_long, numeric_above_maximum, numeric_below_minimum, pattern_mismatch,
     string_too_long, submitted_collection, too_many_properties, SubmittedCollection,
@@ -138,6 +167,35 @@ const PIPE_NAME_PATH: &str = "name";
 /// The member a refused pipe NAME is reported at. The wire member is `Name`; the control
 /// plane's own validation reports it as the recorded refusal names it.
 const PIPE_NAME_FIELD: &str = "PipeName";
+
+/// The operations that ADDRESS one pipe by the `Name` label and resolve it against the
+/// store, rather than minting it.
+///
+/// `CreatePipe` carries the same label and is NOT one of them: it mints the name it is
+/// given, so the shape's form is a requirement of that request and the control plane grades
+/// it ([`pipe_name_field`]). See "A name this service resolves rather than grades".
+const NAME_ADDRESSED_LOOKUPS: &[&str] = &[
+    "DeletePipe",
+    "DescribePipe",
+    "StartPipe",
+    "StopPipe",
+    "UpdatePipe",
+];
+
+/// The one operation whose arguments narrow a LISTING, and the violation paths of the
+/// arguments that do the narrowing — each a value matched against what is stored.
+///
+/// `NextToken` and `Limit` are not among them: a token names a position in a walk THIS
+/// service issued and a limit is the size of a page, neither a value compared against a
+/// stored pipe. See "A name this service resolves rather than grades".
+const LIST_PIPES: &str = "ListPipes";
+const LISTING_FILTER_PATHS: &[&str] = &[
+    "namePrefix",
+    "desiredState",
+    "currentState",
+    "sourcePrefix",
+    "targetPrefix",
+];
 
 /// The input members a TAG's own content arrives on, and the name request validation
 /// reports a refused tag at for each.
@@ -393,40 +451,65 @@ where
             // The protocol is read, used and dropped inside this one block:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
             // below would make this future non-`Send`.
-            let refused = {
+            let decided = {
                 let protocol = svc.definition().protocol();
                 let violations = refusing_violations_with_echoes::<O>(protocol, req);
-                let stated = front_door_refusal(O::INPUT_SCHEMA, &violations).map(|exception| {
-                    protocol
-                        .serialize_error(
-                            &exception,
-                            &crate::ops::types::SCHEMA_VALIDATION_EXCEPTION,
-                            VALIDATION_EXCEPTION,
-                            VALIDATION_EXCEPTION_STATUS,
-                        )
-                        .unwrap_or_else(|error| {
-                            svc.definition().framework_error_response(error, req)
+                // A request the walk refuses ONLY for a requirement this service does not
+                // apply is not worded at all: it is served past the walk, by the handler
+                // that owns the answer. Decided from the violations THIS door already read
+                // rather than through `past_the_walk::only_unapplied_requirements`, which
+                // would read the request a second time to collect the same set.
+                if serves_past_the_walk(O::NAME, &violations) {
+                    AtTheDoor::PastTheWalk
+                } else {
+                    let stated =
+                        front_door_refusal(O::INPUT_SCHEMA, &violations).map(|exception| {
+                            protocol
+                                .serialize_error(
+                                    &exception,
+                                    &crate::ops::types::SCHEMA_VALIDATION_EXCEPTION,
+                                    VALIDATION_EXCEPTION,
+                                    VALIDATION_EXCEPTION_STATUS,
+                                )
+                                .unwrap_or_else(|error| {
+                                    svc.definition().framework_error_response(error, req)
+                                })
+                        });
+                    // The tagging layer's own refusal, worded HERE rather than in
+                    // `override_refusal` because its clause echoes the tag's value and the
+                    // validating walk withholds the value of a `@sensitive` member — which a
+                    // tag's is — as it records the violation. This reading of the request is
+                    // what still holds it.
+                    let refused = stated.or_else(|| {
+                        tag_rule_refusal(&violations).map(|stated| {
+                            svc.definition().refusal_response(
+                                ::aws_smithy_schema_server::ProtocolError::Invalid(
+                                    violations
+                                        .iter()
+                                        .map(|(violation, _)| violation.clone())
+                                        .collect(),
+                                ),
+                                Some(stated),
+                                req,
+                            )
                         })
-                });
-                // The tagging layer's own refusal, worded HERE rather than in
-                // `override_refusal` because its clause echoes the tag's value and the
-                // validating walk withholds the value of a `@sensitive` member — which a
-                // tag's is — as it records the violation. This reading of the request is
-                // what still holds it.
-                stated.or_else(|| {
-                    tag_rule_refusal(&violations).map(|stated| {
-                        svc.definition().refusal_response(
-                            ::aws_smithy_schema_server::ProtocolError::Invalid(
-                                violations.iter().map(|(violation, _)| violation.clone()).collect(),
-                            ),
-                            Some(stated),
-                            req,
-                        )
-                    })
-                })
+                    });
+                    match refused {
+                        Some(response) => AtTheDoor::Refused(response),
+                        None => AtTheDoor::Through,
+                    }
+                }
             };
-            if let Some(response) = refused {
-                return response;
+            match decided {
+                AtTheDoor::Refused(response) => return response,
+                AtTheDoor::PastTheWalk => {
+                    if let Some(response) =
+                        served_past_the_walk(&self.operation, svc, req, ctx).await
+                    {
+                        return response;
+                    }
+                }
+                AtTheDoor::Through => {}
             }
             self.operation.run(svc, req, ctx).await
         })
@@ -437,6 +520,58 @@ where
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
     }
+}
+
+/// What this service's front door decided about one request, before any handler ran.
+enum AtTheDoor {
+    /// Refused HERE, in the wording this layer owns.
+    Refused(RtResponse),
+    /// Served PAST the framework's constraint walk, because everything that walk found is a
+    /// requirement this service does not apply — see "A name this service resolves rather
+    /// than grades".
+    PastTheWalk,
+    /// Nothing for this layer to say: the framework's own sequence answers the request.
+    Through,
+}
+
+/// Whether the walk's refusal of this request is one to serve PAST the walk: everything it
+/// found is a requirement this service does not apply to the operation that carried it.
+///
+/// A set at the collecting ceiling may have stopped before a requirement the service DOES
+/// apply, so it is refused rather than served — the fail-safe direction, the same one
+/// `service_common::past_the_walk` takes.
+fn serves_past_the_walk(operation: &str, refused: &[(Violation, SubmittedEcho)]) -> bool {
+    if refused.is_empty() || refused.len() >= MAX_VIOLATIONS {
+        return false;
+    }
+    if NAME_ADDRESSED_LOOKUPS.contains(&operation) {
+        // A name the shape would never have admitted can name no stored pipe, so it decides
+        // the answer whatever else the request carries: the lookup's own not-found path owns
+        // the response, and the body's rules — which this service DOES apply — are moot
+        // beside a pipe that cannot exist.
+        return refused
+            .iter()
+            .any(|(violation, _)| violation.path == PIPE_NAME_PATH && unapplied_form(violation));
+    }
+    operation == LIST_PIPES
+        && refused.iter().all(|(violation, _)| {
+            LISTING_FILTER_PATHS.contains(&violation.path.as_str()) && unapplied_form(violation)
+        })
+}
+
+/// Whether a violation is about the FORM a value takes — how long it may be, which
+/// characters it may carry, which values it may be one of — rather than about the value
+/// being there at all.
+///
+/// The form of a value this service resolves or matches is not a requirement of the request:
+/// a value outside it simply matches nothing. Whether the value ARRIVED is a different rule
+/// and keeps the refusal it has: a `@httpQuery` member sent empty never became a parameter,
+/// which is the one thing the front door reports about a member outside the body.
+fn unapplied_form(violation: &Violation) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::MaxLength(_) | ViolationKind::Pattern(_) | ViolationKind::EnumValue(_)
+    )
 }
 
 /// The tagging layer's refusal of a tag whose CONTENT breaks a published tag rule, or
@@ -483,7 +618,8 @@ fn tag_rule_refusal(refused: &[(Violation, SubmittedEcho)]) -> Option<Refused> {
 /// The `ValidationException` the front door answers one refused request with, or `None`
 /// when it has no wording for it and the layers behind it answer instead.
 ///
-/// The pipe NAME comes FIRST: it is read from the request URI before a body is parsed at
+/// The pipe NAME comes FIRST for the request that MINTS one: it is read from the request
+/// URI before a body is parsed at
 /// all, and the control plane validates it itself, so a request that gets its name wrong is
 /// refused by that document whatever else it carries. Otherwise every violation has to be
 /// one this layer states a clause for — a request carrying one it does not is left whole to
@@ -535,25 +671,30 @@ fn front_door_refusal(
     })
 }
 
-/// The field a refused pipe NAME is reported as, or `None` when the violation is not the
-/// name's modelled `@pattern`.
+/// The field a refused pipe NAME is reported as, or `None` when the violation is not one of
+/// the name shape's own rules.
 ///
-/// The sentence states the rule and the expression the MODEL declares for `PipeName`, both
-/// taken from the violation rather than written out, so it follows the model. A name
-/// outside the length bound is a different rule with no recorded sentence of its own, so it
-/// keeps the framework's wording, which states the bound it broke.
+/// Reached only for a request whose name this service GRADES — `CreatePipe`, which mints the
+/// name it is given; a request that RESOLVES a pipe by name never gets here, because its name
+/// is not graded at all (see "A name this service resolves rather than grades").
+///
+/// One sentence per rule the shape states, each built from the violation rather than written
+/// out — the expression for the `@pattern`, the bound for the `@length` maximum — so both
+/// follow the model. A rule `PipeName` does not state keeps the framework's own wording.
 fn pipe_name_field(violation: &Violation) -> Option<crate::ops::types::ValidationExceptionField> {
-    let ViolationKind::Pattern(pattern) = &violation.kind else {
+    if violation.path != PIPE_NAME_PATH {
         return None;
+    }
+    let stated = match &violation.kind {
+        ViolationKind::Pattern(pattern) => {
+            format!("Invalid pattern for pipe name. Pipe name should match pattern {pattern}.")
+        }
+        ViolationKind::MaxLength(max) => {
+            format!("Invalid length for pipe name. Pipe name should be up to {max} characters.")
+        }
+        _ => return None,
     };
-    (violation.path == PIPE_NAME_PATH).then(|| {
-        crate::state::validation_field(
-            PIPE_NAME_FIELD,
-            format!(
-                "Invalid pattern for pipe name. Pipe name should match pattern {pattern}."
-            ),
-        )
-    })
+    Some(crate::state::validation_field(PIPE_NAME_FIELD, stated))
 }
 
 /// The clause the front door states for one violation, or `None` when it states none.

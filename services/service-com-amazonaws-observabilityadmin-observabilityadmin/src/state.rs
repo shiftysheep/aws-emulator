@@ -56,14 +56,21 @@
 //! the account's own resources, which the telemetry-config audit reports: a resource belongs
 //! to the service that owns it, so [`resource_telemetry`] reads each one's configuration
 //! where its owner holds it instead of this module keeping a copy that could disagree.
+//!
+//! Every resource above carries the `Tags` its create was given on its own record, so
+//! which record an ARN handed to the tagging surface addresses, and the tag map a read of
+//! it reports, is [`tagging`] — one resolution behind every operation that takes a
+//! resource ARN rather than one per operation.
 
 pub mod connectors;
 pub mod dataset_integrations;
 pub mod resource_telemetry;
+pub mod tagging;
 pub mod third_party_enrichments;
 
 pub use connectors::*;
 pub use dataset_integrations::*;
+pub use tagging::*;
 pub use third_party_enrichments::*;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -721,16 +728,10 @@ impl StoredTelemetryPipeline {
         }
     }
 
-    /// The tags this pipeline carries, as the modelled `TagMapOutput` a read reports.
-    ///
-    /// Always a map, EMPTY when nothing tagged the pipeline: the member reports the
-    /// resource's tag set, and an untagged resource has an empty one — a different
-    /// observation from a member a response never carried.
+    /// The tags this pipeline carries, as the modelled `TagMapOutput` a read reports:
+    /// [`reported_tag_map`], the one rendering of a record's tags this service has.
     pub fn tag_map(&self) -> ::std::collections::HashMap<String, String> {
-        self.tags
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect()
+        reported_tag_map(&self.tags)
     }
 
     /// The `ConfigurationSummary` this pipeline's stored configuration document

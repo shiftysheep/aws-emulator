@@ -37,6 +37,19 @@
 //! Both the single-run read and the listing of a flow's runs are recorded answering that
 //! way, so the order holds for the whole surface rather than for one route.
 //!
+//! A call that WRITES is answered by one further rule, which is about the addressed
+//! INSTANCE rather than about anything the request carries: an accepted deletion does not
+//! remove an instance, it owes its removal, and from that instant the instance and
+//! everything addressed by it is leaving the store — so a write addressed to an instance
+//! whose deletion has been accepted is refused by the instance's state machine
+//! ([`instance_mutation_refusal`], `ValidationException`) rather than served and then
+//! discarded. It is asked once every value of the request that can be judged without
+//! reading the store has been judged — a caller whose request is itself invalid is told
+//! that, exactly as the boundary walk would have told it — and before the handler looks the
+//! addressed resource up, so a refused write touches nothing. Reads are not gated on it at
+//! all: that an instance settling its deletion stays READABLE, with the resources addressed
+//! by it, is what makes that state observable.
+//!
 //! WHAT LIVES HERE is step 2 for the whole instance-scoped surface — the predicate every
 //! instance-scoped handler asks, [`instance_refusal`], which decides whether the addressed
 //! instance is one of this account's and states the one sentence the refusal carries — and
@@ -146,6 +159,75 @@ pub(crate) fn arn_instance_refusal(
         | crate::state::TaggedResource::Flow((instance_id, _)) => instance_id,
     };
     instance_refusal(store, &instance_id)
+}
+
+/// The sentence a call that asks to WRITE state addressed by an instance is refused with
+/// when a deletion of that instance has already been accepted, or `None` when it has not —
+/// and `None` as well for an `instanceId` the store holds no instance for, whose refusal is
+/// the authorization step's ([`instance_refusal`]) and is asked before this one.
+///
+/// This is the instance's STATE MACHINE, asked by every handler that writes state addressed
+/// by an instance — a namespace, a dataset, a flow, an event, or the tags any of them and
+/// the instance itself carries. It is a different refusal from the authorization failure,
+/// because the instance DOES exist: what refused the call is the state the instance is in
+/// ([`crate::state::INSTANCE_NOT_ACTIVE_MESSAGE`], `ValidationException`, HTTP 400), the
+/// one sentence this service states for a call that asks to mutate an instance which is not
+/// `Active`.
+///
+/// The rule it states is one rule for the whole surface: an accepted deletion does not
+/// remove an instance, it OWES its removal
+/// ([`crate::state::InstanceRecord::is_settling_deletion`]), and from that instant the
+/// instance and everything addressed by it is on its way out of the store
+/// ([`crate::state::ComAmazonawsSupplychainGalaxypublicapigatewayState::remove_instance`]) —
+/// so a write served inside that window would be reported to its caller as a success and
+/// then thrown away by the clock, with nothing the caller did removing it. Reads are NOT
+/// gated on it: the instance and the resources addressed by it stay readable throughout the
+/// window, which is what makes `Deleting` an observable state at all.
+///
+/// The instance's OWN members are held to MORE than this: `UpdateInstance` serves a
+/// mutation of them only while the instance is `Active`, so it refuses while the instance is
+/// still initializing too. That stricter half stays in that handler, because what it is
+/// about is the instance's own state machine rather than the state addressed BY the
+/// instance: an instance that is still being built already holds a data lake a caller can
+/// write into, and nothing written into it is lost — whereas nothing written into an
+/// instance whose deletion was accepted survives.
+///
+/// The sentence and the decision live here so no handler can drift from either; the error
+/// VARIANT stays with the caller, because the variant is the operation's own
+/// (`ValidationException` of that operation's modelled error enum).
+pub(crate) fn instance_mutation_refusal(
+    store: &ComAmazonawsSupplychainGalaxypublicapigatewayState,
+    instance_id: &str,
+) -> Option<String> {
+    if !store.instances.get(instance_id)?.is_settling_deletion() {
+        return None;
+    }
+    Some(crate::state::INSTANCE_NOT_ACTIVE_MESSAGE.to_string())
+}
+
+/// The same state machine, for a write that addresses its resource by ARN rather than by an
+/// `instanceId` label: the sentence it is refused with when a deletion of the instance the
+/// ARN names, or of the instance the resource it names lives in, has already been accepted.
+///
+/// An `AscResourceArn` of this service spells the instance the resource lives in
+/// ([`crate::state::tagged_resource`]), so a tag write carried by one is a write addressed
+/// to that instance exactly as an instance-scoped route is. Unlike the authorization step
+/// ([`arn_instance_refusal`]), an ARN naming the INSTANCE ITSELF is gated here too: the
+/// instance is then the resource the write addresses, and its tags are its own state, which
+/// goes with it when the deletion settles. An ARN this service mints no resource kind for
+/// names no instance to ask about, so there is nothing to refuse here and the caller keeps
+/// its not-found.
+pub(crate) fn arn_instance_mutation_refusal(
+    store: &ComAmazonawsSupplychainGalaxypublicapigatewayState,
+    resource_arn: &str,
+) -> Option<String> {
+    let instance_id = match crate::state::tagged_resource(resource_arn)? {
+        crate::state::TaggedResource::Instance(instance_id) => instance_id,
+        crate::state::TaggedResource::Namespace((instance_id, _))
+        | crate::state::TaggedResource::Dataset((instance_id, _, _))
+        | crate::state::TaggedResource::Flow((instance_id, _)) => instance_id,
+    };
+    instance_mutation_refusal(store, &instance_id)
 }
 
 /// The modelled constraint a resource NAME label is held to once its instance is

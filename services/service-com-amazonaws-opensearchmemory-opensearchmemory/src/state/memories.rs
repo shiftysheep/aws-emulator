@@ -15,8 +15,8 @@ use std::time::SystemTime;
 use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
-    CreateMemoryDetail, Memory, MemorySearchSummary, MemoryStrategy, ResourceNotFoundException,
-    StrategySelector, SystemMetadata, ValidationException,
+    CreateMemoryDetail, Memory, MemoryListSummary, MemorySearchSummary, MemoryStrategy,
+    ResourceNotFoundException, StrategySelector, SystemMetadata, ValidationException,
 };
 
 use super::{epoch_millis_of, invalid_field, push_field, Space, SpaceStatus};
@@ -73,6 +73,10 @@ pub struct StoredMemory {
     /// When this memory expires, from the space's `memoryExpiryDays` as it stood when the
     /// memory was written. `None` for a space that keeps its memories forever.
     pub expires_at_millis: Option<i64>,
+    /// The events an extraction pass derived this memory from, "without duplicates".
+    /// Empty for a memory a caller wrote with `CreateMemory`, which is derived from no
+    /// event.
+    pub source_event_ids: Vec<String>,
     /// Where this memory falls in its space's creation order, which breaks the tie when
     /// two memories carry the same timestamp.
     pub seq: u64,
@@ -104,6 +108,21 @@ impl StoredMemory {
             created_at: Some(DateTime::from_millis(self.created_at_millis)),
             updated_at: Some(DateTime::from_millis(self.updated_at_millis)),
         }
+    }
+
+    /// Where this memory falls in the order a time-ordered listing of memories puts it in:
+    /// the instant the request asks to sort by, then the memory's place in its space's
+    /// creation order, which breaks the tie when two memories carry the same instant.
+    ///
+    /// The instant is `MemorySortField`'s own: `CREATED_AT` reads
+    /// `systemMetadata.createdAt` and `UPDATED_AT` reads `systemMetadata.updatedAt`.
+    pub fn list_sort_key(&self, by_updated_at: bool) -> (i64, u64) {
+        let at = if by_updated_at {
+            self.updated_at_millis
+        } else {
+            self.created_at_millis
+        };
+        (at, self.seq)
     }
 
     /// The `CreateMemoryDetail` `CreateMemory` answers: the stored record's identifiers.
@@ -156,6 +175,9 @@ impl Space {
     /// a memory whose expiry has passed is purged, and a memory whose indexing is due
     /// becomes readable. Each was owed at this instant whether or not anybody called.
     pub fn settle_memories(&mut self, now: SystemTime) {
+        // An extraction pass whose idle trigger has come due was owed at this instant too,
+        // and what it writes is a memory of this space like any other, so it runs first.
+        self.settle_extractions(now);
         let now_millis = epoch_millis_of(now);
         // "Searches and lists leave out a memory past its expiry, and reading, updating,
         // or deleting it returns ResourceNotFoundException."
@@ -217,9 +239,10 @@ impl Space {
     /// projection a read of the memory answers, plus the relevance score the ranking gave
     /// it.
     ///
-    /// `sourceEventIds` is "Absent for a memory created directly with `CreateMemory`",
-    /// which is how every memory this store holds came into being, so no result claims an
-    /// event it was derived from.
+    /// `sourceEventIds` names "The IDs of the events the memory was derived from, without
+    /// duplicates", and is "Absent for a memory created directly with `CreateMemory`" —
+    /// which is the memory that was derived from no event, so the member is present exactly
+    /// when an extraction pass wrote the record.
     pub fn memory_search_summary(&self, memory: &StoredMemory, score: f64) -> MemorySearchSummary {
         MemorySearchSummary {
             memory_id: memory.memory_id.clone(),
@@ -231,7 +254,73 @@ impl Space {
             score: Some(score),
             system_metadata: Some(memory.system_metadata()),
             metadata: memory.metadata_map(),
-            source_event_ids: None,
+            source_event_ids: (!memory.source_event_ids.is_empty())
+                .then(|| memory.source_event_ids.clone()),
+        }
+    }
+
+    /// The `MemoryListSummary` a listing renders for this record: "its ID, type,
+    /// provenance, and tags. It doesn't include `content`."
+    ///
+    /// `strategyName` follows the same rule every memory projection does — present only
+    /// while this space still declares the strategy the memory was written to.
+    pub fn memory_list_summary(&self, memory: &StoredMemory) -> MemoryListSummary {
+        MemoryListSummary {
+            memory_id: memory.memory_id.clone(),
+            memory_type: memory.memory_type.clone(),
+            strategy_name: self
+                .declared_strategy(&memory.strategy_name)
+                .map(|_| memory.strategy_name.clone()),
+            system_metadata: memory.system_metadata(),
+            metadata: memory.metadata_map(),
+        }
+    }
+}
+
+/// The collection a `ListMemories` cursor is issued FOR: a token minted for one space, one
+/// set of selected strategies, one actor and session filter and one sort names a position
+/// in THAT listing and in no other.
+///
+/// The parts are length-delimited and then digested, so the token the position goes into
+/// stays well inside `PaginationToken`'s modelled `length {min: 1, max: 2048}` however many
+/// actors, sessions and strategies a request named.
+pub fn list_memories_scope(
+    space_id: &str,
+    selected: Option<&BTreeSet<String>>,
+    actor_ids: Option<&[String]>,
+    session_ids: Option<&[String]>,
+    sort_by: &str,
+    sort_order: &str,
+) -> String {
+    let mut scope = String::new();
+    push_field(&mut scope, "spaceId", space_id);
+    match selected {
+        None => push_field(&mut scope, "strategies", "*"),
+        Some(names) => {
+            for name in names {
+                push_field(&mut scope, "strategy", name);
+            }
+        }
+    }
+    push_filter(&mut scope, "actorId", actor_ids);
+    push_filter(&mut scope, "sessionId", session_ids);
+    push_field(&mut scope, "sortBy", sort_by);
+    push_field(&mut scope, "sortOrder", sort_order);
+    ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(scope.as_bytes()))
+}
+
+/// Append one id filter to a listing's scope.
+///
+/// The ids go in sorted and deduplicated, because the filter is a SET: "A memory ... matches
+/// when it belongs to any of them", so two requests that name the same ids in different
+/// orders are the same listing and one's cursor resumes the other.
+fn push_filter(out: &mut String, name: &str, ids: Option<&[String]>) {
+    match ids {
+        None => push_field(out, name, "*"),
+        Some(ids) => {
+            for id in ids.iter().collect::<BTreeSet<_>>() {
+                push_field(out, name, id);
+            }
         }
     }
 }
@@ -261,11 +350,10 @@ pub fn selected_strategies(
                         .declared_strategy(name)
                         .is_none_or(|strategy| strategy.r#type != selector.memory_type)
                     {
-                        return Err(undeclared_strategy_of_type(
+                        return Err(undeclared_strategy(
                             field,
-                            &space.space_id,
                             name,
-                            &selector.memory_type,
+                            Some(&selector.memory_type),
                         ));
                     }
                     selected.insert(name.clone());
@@ -336,14 +424,20 @@ pub fn create_memory_fingerprint(
 pub const MEMORY_NOT_FOUND_READ_MESSAGE: &str = "No memory with the requested id exists in the space.";
 
 /// The sentence a memory-plane WRITE that resolves no record answers with: the same class
-/// of refusal as [`MEMORY_NOT_FOUND_READ_MESSAGE`], in the wording the write side uses,
-/// and just as free of anything the request supplied.
+/// of refusal as [`MEMORY_NOT_FOUND_READ_MESSAGE`], but worded for a caller that is
+/// changing records rather than probing for them.
 ///
-/// The write side's own sentence opens `No memory record `; the rest of it follows the
-/// read sentence word for word, because the two differ only in what they call the thing
-/// that did not resolve.
-pub const MEMORY_NOT_FOUND_WRITE_MESSAGE: &str =
-    "No memory record with the requested id exists in the space.";
+/// `No memory record <memoryId> in <spaceId>` — the fixed text is `No memory record ` and
+/// ` in `, and the two variable parts are the request's own `memoryId` and `spaceId`,
+/// interpolated verbatim and in that order, so a caller writing many records in a loop can
+/// tell from the refusal alone WHICH record of WHICH space did not resolve. Unlike the
+/// read sentence it names the ids the request already supplied, and like it, it names
+/// nothing else of the request: a scope the record is outside of (`actorId`,
+/// `strategyName`) is never disclosed, so the wording cannot tell "exists but not yours"
+/// from "does not exist".
+pub fn memory_record_not_found_message(memory_id: &str, space_id: &str) -> String {
+    format!("No memory record {memory_id} in {space_id}")
+}
 
 /// The refusal a READ of a memory the space serves no record for earns — also the answer
 /// when a supplied `actorId` or `strategyName` does not match the stored memory, which the
@@ -357,9 +451,14 @@ pub fn memory_not_found(memory_id: &str) -> ResourceNotFoundException {
 
 /// The refusal a memory-plane WRITE that resolves no record earns: every reason the record
 /// cannot be reached (never minted, outside the request's actor or strategy, still being
-/// indexed, carried past its expiry, already deleted) answers this one sentence.
-pub fn memory_record_not_found(memory_id: &str) -> ResourceNotFoundException {
-    memory_refusal(MEMORY_NOT_FOUND_WRITE_MESSAGE, memory_id)
+/// indexed, carried past its expiry, already deleted) answers this one sentence, naming
+/// the record and the space the request asked about
+/// ([`memory_record_not_found_message`]).
+pub fn memory_record_not_found(space_id: &str, memory_id: &str) -> ResourceNotFoundException {
+    memory_refusal(
+        &memory_record_not_found_message(memory_id, space_id),
+        memory_id,
+    )
 }
 
 /// One memory not-found payload: a fixed sentence, plus the modelled identity of the
@@ -403,34 +502,34 @@ pub fn check_strategy_name(field: &str, name: &str) -> Result<(), ValidationExce
 
 /// The refusal a strategy name the space does not declare earns.
 ///
-/// One wording wherever an operation names a strategy of a space, because the request is
-/// wrong in exactly one way: the space declares no strategy under that name. The
-/// `memoryStrategies` doc states the answer — "A name that is not a declared strategy of
-/// that type fails with `ValidationException`" — and `CreateMemory`'s `name` doc states
-/// the requirement, "The space must already declare the strategy".
-pub fn undeclared_strategy(field: &str, space_id: &str, name: &str) -> ValidationException {
-    invalid_field(
-        field,
-        format!("Space {space_id} doesn't declare a memory strategy named {name}."),
-        "fieldValidationFailed",
-    )
-}
-
-/// The refusal a strategy name a SELECTOR names earns when the space declares no strategy
-/// of that type under it — whether it declares none at all or declares one of another type.
+/// One sentence wherever an operation names a strategy of a space, because the request is
+/// wrong in exactly one way however it was reached — the space declares no strategy of that
+/// name, whether it declares none at all or declares one of another type:
+/// `No strategy named '<name>' of type <memoryType> exists in this space.` The fixed text is
+/// `No strategy named '`, `' of type ` and ` exists in this space.`, and the variable parts
+/// are the submitted name, quoted, and the memory type the request asked for it under. The
+/// space is not named and no remediation clause follows: the caller already supplied the
+/// space, and the sentence reports only what was wrong.
 ///
-/// A selector always names the type together with the names, and the `memoryStrategies` doc
-/// states the answer for exactly that pair: "A name that is not a declared strategy of that
-/// type fails with `ValidationException`."
-pub fn undeclared_strategy_of_type(
+/// A request that names a strategy WITHOUT a type — `CreateMemory`, where "the memory's type
+/// comes from that strategy" rather than from the request — has no type to report, so the
+/// `of type` clause is left out of the same sentence.
+///
+/// The `memoryStrategies` doc states the answer — "A name that is not a declared strategy
+/// of that type fails with `ValidationException`" — and `CreateMemory`'s `name` doc states
+/// the requirement, "The space must already declare the strategy". `field` names the member
+/// the name was read from, which the refusal reports in its field list rather than in the
+/// sentence.
+pub fn undeclared_strategy(
     field: &str,
-    space_id: &str,
     name: &str,
-    memory_type: &str,
+    memory_type: Option<&str>,
 ) -> ValidationException {
+    let of_type = memory_type
+        .map_or_else(String::new, |memory_type| format!(" of type {memory_type}"));
     invalid_field(
         field,
-        format!("Space {space_id} doesn't declare a {memory_type} memory strategy named {name}."),
+        format!("No strategy named '{name}'{of_type} exists in this space."),
         "fieldValidationFailed",
     )
 }

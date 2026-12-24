@@ -129,7 +129,18 @@ fn dead_letter_name(fifo: bool) -> String {
 /// never for the value beside it.
 fn value_for(name: &str, fifo: bool) -> String {
     match name {
-        "Policy" => "{}".to_string(),
+        // A `Policy` value is a document in the IAM JSON policy language, so the row states
+        // one: what a `Policy` has to BE is [`super::queue_policy_document_form`]'s table.
+        "Policy" => json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Principal": {"AWS": "arn:aws:iam::210987654321:root"},
+                "Action": "sqs:SendMessage",
+                "Resource": "*",
+            }],
+        })
+        .to_string(),
         "RedrivePolicy" => json!({
             "deadLetterTargetArn": expected_arn(&dead_letter_name(fifo)),
             "maxReceiveCount": 5,

@@ -232,6 +232,18 @@ pub const SESSION_CREATION: Duration = Duration::from_secs(3);
 /// the terminate itself gives and in a read made straight after it.
 pub const SESSION_TERMINATION: Duration = Duration::from_millis(500);
 
+/// The instant `SessionStatus$EndDateTime` carries for a session that has NOT ended.
+///
+/// RECORDED behaviour: "The date and time that the session ended" is part of the status of
+/// every session, including one that is still being started, is running or is shutting down —
+/// where the member beside it is the one the model documents as droppable ("Can be empty if
+/// the session is not currently idle", `SessionStatus$IdleSinceDateTime`). A session with no
+/// end to date carries the epoch instant there rather than no member at all, so a client
+/// reading the member to decide whether a session has finished is handed a value either way
+/// instead of having to tell "not ended" apart from "no such field"
+/// ([`SessionRecord::to_session_status`]).
+const SESSION_HAS_NOT_ENDED: SystemTime = SystemTime::UNIX_EPOCH;
+
 /// The session idle timeout a start that names none is given, in minutes.
 ///
 /// CHOSEN by this emulator: `StartSessionRequest$SessionIdleTimeoutInMinutes` publishes no
@@ -406,10 +418,11 @@ impl SessionRecord {
     /// The instant this session ENDED, as of `now`, or `None` for a session that has not
     /// ended.
     ///
-    /// "The date and time that the session ended" (`SessionStatus$EndDateTime`) — a member
-    /// that has a value only once the session HAS one, the way the instant beside it is absent
-    /// while the session is not idle ("Can be empty if the session is not currently idle",
-    /// `SessionStatus$IdleSinceDateTime`). A session that is running has not ended, and
+    /// "The date and time that the session ended" (`SessionStatus$EndDateTime`) — the end
+    /// itself, which only a session that HAS ended has; what the status REPORTS for a session
+    /// without one is decided where the status is projected
+    /// ([`Self::to_session_status`], [`SESSION_HAS_NOT_ENDED`]), since the member is served for
+    /// every session. A session that is running has not ended, and
     /// neither has one whose shutdown is still under way ("TERMINATING - The session is in the
     /// process of shutting down"): the end such a shutdown is due to settle at
     /// ([`Self::ended_at`]) is not an end the session reports, and neither is the instant the
@@ -517,11 +530,15 @@ impl SessionRecord {
         SessionStatus {
             start_date_time: Some(reported_time(self.created_at)),
             last_modified_date_time: Some(reported_time(self.state_changed_at(state, now))),
-            // "The date and time that the session ended": reported only once the session HAS
-            // ended ([`Self::ended_date_time`]), and then the instant it ended at — a session
-            // that has not ended reports no end at all, the way the instant below is absent
-            // while the session is not idle.
-            end_date_time: self.ended_date_time(now).map(reported_time),
+            // "The date and time that the session ended": the instant the session ended at
+            // once it HAS ended ([`Self::ended_date_time`]), and [`SESSION_HAS_NOT_ENDED`]
+            // while it has not — the member is part of every session's status rather than one
+            // dropped until there is an end to date. The instant BELOW is the member of this
+            // structure the model documents as one that "can be empty if the session is not
+            // currently idle"; this one carries no such clause.
+            end_date_time: Some(reported_time(
+                self.ended_date_time(now).unwrap_or(SESSION_HAS_NOT_ENDED),
+            )),
             idle_since_date_time: self.idle_since(state).map(reported_time),
             state: Some(state.to_string()),
             state_change_reason: self
@@ -1537,11 +1554,11 @@ mod tests {
                 );
                 let state = record.state_at(now);
                 let status = record.to_session_status(state, now);
-                // A session that has not ended reports no end at all, rather than one it has
-                // not reached.
+                // The member is served for every session: the end a session that HAS ended
+                // reached, and the instant a session without one carries, never no member.
                 assert_eq!(
                     status.end_date_time,
-                    expected_end.map(reported_time),
+                    Some(reported_time(expected_end.unwrap_or(SESSION_HAS_NOT_ENDED))),
                     "case {case:?}: expected the status to report {expected_end:?} as the end, \
                      got {status:?}"
                 );

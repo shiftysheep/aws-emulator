@@ -384,18 +384,105 @@ pub fn table_column_names(table: &TableEntry) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The statistics the catalog holds for ONE column of a stored table, or `None` when it
-/// holds none for that column.
+/// The statistics one container of the catalog holds for its columns, keyed by the FOLDED
+/// column name with the declared spelling inside the entry.
+///
+/// One type, because the catalog holds such a set in more than one place — on a table
+/// ([`TableEntry::column_statistics`]) and on each of its partitions
+/// ([`PartitionEntry::column_statistics`]) — and every operation that addresses them
+/// resolves, stores, drops and reports a column name through the functions below, so the
+/// table-level and the partition-level surfaces cannot drift apart.
+pub type ColumnStatisticsByColumn = BTreeMap<String, ColumnStatistics>;
+
+/// The statistics `held` carries for ONE column, or `None` when it carries none for it.
 ///
 /// ONE lookup, so every operation that addresses a column's statistics — the read, the
-/// write and the delete — resolves a column name the same way: folded, because the catalog
-/// addresses a column name without regard to case
-/// ([`TableEntry::column_statistics`]).
+/// write and the delete, of a table and of a partition alike — resolves a column name the
+/// same way: folded, because the catalog addresses a column name without regard to case.
+pub fn held_column_statistics<'a>(
+    held: &'a ColumnStatisticsByColumn,
+    column_name: &str,
+) -> Option<&'a ColumnStatistics> {
+    held.get(&fold_name(column_name))
+}
+
+/// Store `statistics` in `held` as the statistics of the column they name, replacing
+/// whatever was held for that column: there is at most one entry per column, so a later
+/// write of the same column supersedes the earlier one.
+pub fn hold_column_statistics(held: &mut ColumnStatisticsByColumn, statistics: ColumnStatistics) {
+    held.insert(fold_name(&statistics.column_name), statistics);
+}
+
+/// Take the statistics `held` carries for one column out of it, answering `None` when it
+/// carried none — in which case nothing is removed.
+pub fn release_column_statistics(
+    held: &mut ColumnStatisticsByColumn,
+    column_name: &str,
+) -> Option<ColumnStatistics> {
+    held.remove(&fold_name(column_name))
+}
+
+/// Whether storing statistics for this column would take `held` past `limit`.
+///
+/// Only a column `held` carries NO statistics for yet can reach the ceiling: one it already
+/// carries is replaced rather than added, so a client that refreshes the statistics it
+/// stored is never refused.
+pub fn held_column_statistics_at_capacity(
+    held: &ColumnStatisticsByColumn,
+    column_name: &str,
+    limit: usize,
+) -> bool {
+    held_column_statistics(held, column_name).is_none() && held.len() >= limit
+}
+
+/// The statistics `held` carries for the columns a read asked for, and the requested columns
+/// it carries none for.
+///
+/// `declared` is the column list the answer is ORDERED by, in the order its container
+/// declares it. A requested column `declared` does not name — one a caller stored statistics
+/// for outside the schema — follows the declared ones, and a name asked for twice is
+/// answered twice: nothing of the request is dropped.
+///
+/// A PARTIAL-SUCCESS read ([`column_statistics_not_found_error`]): every requested column is
+/// accounted for in exactly one of the two lists, and the columns that failed are named in
+/// the order the request asked for them.
+#[must_use]
+pub fn requested_held_column_statistics(
+    held: &ColumnStatisticsByColumn,
+    declared: &[String],
+    requested: &[String],
+) -> (Vec<ColumnStatistics>, Vec<ColumnError>) {
+    let declared: Vec<String> = declared.iter().map(|name| fold_name(name)).collect();
+    // (where the container declares the column, where the request asked for it, the statistics)
+    let mut found: Vec<(usize, usize, ColumnStatistics)> = Vec::new();
+    let mut errors: Vec<ColumnError> = Vec::new();
+    for (asked_at, name) in requested.iter().enumerate() {
+        match held_column_statistics(held, name) {
+            Some(stored) => {
+                let folded = fold_name(name);
+                let declared_at = declared
+                    .iter()
+                    .position(|column| *column == folded)
+                    .unwrap_or(declared.len());
+                found.push((declared_at, asked_at, stored.clone()));
+            }
+            None => errors.push(column_statistics_not_found_error(name)),
+        }
+    }
+    found.sort_by_key(|(declared_at, asked_at, _)| (*declared_at, *asked_at));
+    (
+        found.into_iter().map(|(_, _, entry)| entry).collect(),
+        errors,
+    )
+}
+
+/// The statistics the catalog holds for ONE column of a stored table, or `None` when it
+/// holds none for that column ([`held_column_statistics`] on the table's own set).
 pub fn stored_column_statistics<'a>(
     table: &'a TableEntry,
     column_name: &str,
 ) -> Option<&'a ColumnStatistics> {
-    table.column_statistics.get(&fold_name(column_name))
+    held_column_statistics(&table.column_statistics, column_name)
 }
 
 /// The statistics the catalog holds for the columns a read of a table's statistics asked
@@ -417,30 +504,10 @@ pub fn requested_column_statistics(
     table: &TableEntry,
     requested: &[String],
 ) -> (Vec<ColumnStatistics>, Vec<ColumnError>) {
-    let declared: Vec<String> = table_column_names(table)
-        .iter()
-        .map(|name| fold_name(name))
-        .collect();
-    // (where the table declares the column, where the request asked for it, the statistics)
-    let mut found: Vec<(usize, usize, ColumnStatistics)> = Vec::new();
-    let mut errors: Vec<ColumnError> = Vec::new();
-    for (asked_at, name) in requested.iter().enumerate() {
-        match stored_column_statistics(table, name) {
-            Some(stored) => {
-                let folded = fold_name(name);
-                let declared_at = declared
-                    .iter()
-                    .position(|column| *column == folded)
-                    .unwrap_or(declared.len());
-                found.push((declared_at, asked_at, stored.clone()));
-            }
-            None => errors.push(column_statistics_not_found_error(name)),
-        }
-    }
-    found.sort_by_key(|(declared_at, asked_at, _)| (*declared_at, *asked_at));
-    (
-        found.into_iter().map(|(_, _, entry)| entry).collect(),
-        errors,
+    requested_held_column_statistics(
+        &table.column_statistics,
+        &table_column_names(table),
+        requested,
     )
 }
 
@@ -449,20 +516,17 @@ pub fn requested_column_statistics(
 /// ([`TableEntry::column_statistics`]), so a later write of the same column supersedes the
 /// earlier one.
 pub fn store_column_statistics(table: &mut TableEntry, statistics: ColumnStatistics) {
-    table
-        .column_statistics
-        .insert(fold_name(&statistics.column_name), statistics);
+    hold_column_statistics(&mut table.column_statistics, statistics);
 }
 
 /// Whether storing statistics for this column would take the table past
 /// [`MAX_COLUMN_STATISTICS_PER_TABLE`].
-///
-/// Only a column the table holds NO statistics for yet can reach the ceiling: one it
-/// already holds is replaced rather than added, so a client that refreshes the statistics
-/// it stored is never refused.
 pub fn column_statistics_at_capacity(table: &TableEntry, column_name: &str) -> bool {
-    stored_column_statistics(table, column_name).is_none()
-        && table.column_statistics.len() >= MAX_COLUMN_STATISTICS_PER_TABLE
+    held_column_statistics_at_capacity(
+        &table.column_statistics,
+        column_name,
+        MAX_COLUMN_STATISTICS_PER_TABLE,
+    )
 }
 
 /// Take the statistics the catalog holds for one column of a stored table out of it,
@@ -471,7 +535,7 @@ pub fn remove_column_statistics(
     table: &mut TableEntry,
     column_name: &str,
 ) -> Option<ColumnStatistics> {
-    table.column_statistics.remove(&fold_name(column_name))
+    release_column_statistics(&mut table.column_statistics, column_name)
 }
 
 /// The `ErrorDetail$ErrorCode` the catalog reports a column it holds no statistics for

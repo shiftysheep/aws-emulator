@@ -13,34 +13,30 @@
 //! `smithy_query(query="doc",shape="com.amazonaws.ebs#CompleteSnapshotRequest",member="Checksum")`).
 //! A checksum IS its digest — the 32 raw SHA256 bytes — and Base64 is only how one travels
 //! in a header, so the parts concatenated are those digest bytes and not their renderings:
-//! a producer that hashes the concatenated digests is served, and the completion it declares
-//! seals the snapshot so the whole read path resolves it, while the same producer hashing
-//! the concatenated Base64 texts is refused.
+//! a producer that hashes the concatenated digests declared the aggregate its content
+//! produces, so the completion it asks for seals the snapshot and the whole read path
+//! resolves it, while the same producer hashing the concatenated Base64 texts declared an
+//! aggregate that describes nothing this snapshot holds, so its record finalises to `error`
+//! — accepted either way, because the aggregate decides the finalised status and not the
+//! request.
 //!
 //! The rows differ along what the aggregation ranges over: how many blocks were written
 //! (one, two, three, four), where they sit (adjacent, sparse, the last index the volume
 //! addresses), and the order they were WRITTEN in (ascending, descending, interleaved) —
 //! the aggregation order is the block INDEX, so the same set of blocks produces the same
 //! aggregate whichever order its writes arrived in, which the last test asserts directly.
-
 use std::collections::BTreeMap;
 
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::aggregate_checksum_of_a_completion::linear_aggregate;
-use crate::declared_block_inputs::assert_validation;
-// The two checksums a mismatch names, worded once by the suite that owns that sentence for
-// the `x-amz-Checksum` header.
-use crate::payload_checksum_integrity::mismatch_message;
-use crate::snapshot_block_loop::{
-    block_bytes, checksum, complete_snapshot, get_block, list_blocks, listed_blocks, member,
-    put_block, router, send, start_snapshot, Reply, BLOCK_SIZE,
+use crate::changed_blocks_count_decides_the_terminal_status::{
+    assert_finalised_completed, assert_finalised_error,
 };
-
-/// The reason a refused aggregate carries: the value of a parameter is not one the service
-/// accepts for it (`ValidationExceptionReason`,
-/// `smithy_query(query="shape",shape="com.amazonaws.ebs#ValidationExceptionReason")`).
-const REFUSAL_REASON: &str = "INVALID_PARAMETER_VALUE";
+use crate::snapshot_block_loop::{
+    block_bytes, checksum, get_block, list_blocks, listed_blocks, member, put_block, router, send,
+    start_snapshot, Reply, BLOCK_SIZE,
+};
 
 /// The composition this rule rejects: the same per-block checksums hashed as the Base64
 /// TEXT a header carries them in rather than as the digests they encode.
@@ -189,21 +185,13 @@ async fn an_aggregate_over_the_concatenated_digests_seals_the_snapshot() {
         assert_eq!(
             member(&sealed, "Status"),
             "pending",
-            "case {:?}: the 202 must report the status the snapshot was in when the completion \
-             was accepted, got {}",
+            "case {:?}: the 202 must acknowledge the sealing request, got {}",
             row.case,
             sealed.json()
         );
 
-        // The seal the completion applied is what every later call reads off the record.
-        let repeated = complete_snapshot(&router, &snapshot_id, row.written_count()).await;
-        assert_eq!(
-            member(&repeated, "Status"),
-            "completed",
-            "case {:?}: the sealed snapshot must read back completed, got {}",
-            row.case,
-            repeated.json()
-        );
+        // The record that completion finalised, through the calls that report it.
+        assert_finalised_completed(&router, row.case, &snapshot_id).await;
 
         // Every block the aggregate was taken over is listable and serves its bytes back.
         let listing = list_blocks(&router, &snapshot_id, "").await;
@@ -252,12 +240,12 @@ async fn an_aggregate_over_the_concatenated_digests_seals_the_snapshot() {
     }
 }
 
-/// RULE, refused: the same per-block checksums hashed as the Base64 TEXT they travel in is
-/// not the aggregate the snapshot's content produces, so it is refused with the modelled
-/// `ValidationException` naming the digest aggregate as the computed value — and it seals
-/// nothing, which the accepted completion afterwards proves by still reporting `pending`.
+/// RULE, the `error` half: the same per-block checksums hashed as the Base64 TEXT they travel
+/// in is not the aggregate the snapshot's content produces, so the completion declaring it is
+/// accepted and the record it asks to seal finalises to `error` — while the digest aggregate
+/// of the very same blocks completes a record of its own.
 #[tokio::test]
-async fn an_aggregate_over_the_base64_renderings_is_refused_and_seals_nothing() {
+async fn an_aggregate_over_the_base64_renderings_finalises_the_record_to_error() {
     for row in ROWS {
         let router = router();
         let snapshot_id = pending_snapshot(&router, row).await;
@@ -271,39 +259,48 @@ async fn an_aggregate_over_the_base64_renderings_is_refused_and_seals_nothing() 
             row.case
         );
 
-        let refused =
+        let accepted_miss =
             complete_with_aggregate(&router, &snapshot_id, row.written_count(), &over_text).await;
-        assert_validation(
+        assert_eq!(
+            accepted_miss.status, 202,
+            "case {:?}: a completion inside its modelled form must be accepted 202, got {} with \
+             body {}",
             row.case,
-            &refused,
-            REFUSAL_REASON,
-            &mismatch_message(&computed, &over_text),
+            accepted_miss.status,
+            String::from_utf8_lossy(&accepted_miss.body)
         );
+        assert_eq!(
+            member(&accepted_miss, "Status"),
+            "pending",
+            "case {:?}: the 202 must acknowledge the sealing request, got {}",
+            row.case,
+            accepted_miss.json()
+        );
+        assert_finalised_error(&router, row.case, &snapshot_id).await;
 
+        // The control, on a snapshot of its own: the DIGEST aggregate of the same blocks
+        // completes the record, so the row above is about the composition and not about the
+        // request.
+        let control_router = crate::snapshot_block_loop::router();
+        let control_id = pending_snapshot(&control_router, row).await;
         let accepted =
-            complete_with_aggregate(&router, &snapshot_id, row.written_count(), &computed).await;
+            complete_with_aggregate(&control_router, &control_id, row.written_count(), &computed)
+                .await;
         assert_eq!(
             accepted.status, 202,
-            "case {:?}: the digest aggregate must still be served after the refusal, got {} with \
-             body {}",
+            "case {:?}: the digest aggregate must be accepted 202, got {} with body {}",
             row.case,
             accepted.status,
             String::from_utf8_lossy(&accepted.body)
         );
-        assert_eq!(
-            member(&accepted, "Status"),
-            "pending",
-            "case {:?}: the refusal must have sealed nothing, so the accepted completion still \
-             reports pending, got {}",
-            row.case,
-            accepted.json()
-        );
+        assert_finalised_completed(&control_router, row.case, &control_id).await;
     }
 }
 
 /// RULE, the order the aggregation uses: ascending block INDEX, not write order — so the
-/// same set of blocks written in two different orders produces one and the same accepted
-/// aggregate, and the aggregate of the digests in write (descending-index) order is refused.
+/// same set of blocks written in two different orders produces one and the same aggregate,
+/// which completes either record, and the aggregate of the digests in write
+/// (descending-index) order describes neither, so it finalises the record to `error`.
 #[tokio::test]
 async fn the_aggregate_is_ordered_by_block_index_not_by_write_order() {
     let ascending = Row {
@@ -337,17 +334,11 @@ async fn the_aggregate_is_ordered_by_block_index_not_by_write_order() {
             accepted.status,
             String::from_utf8_lossy(&accepted.body)
         );
-        let repeated = complete_snapshot(&router, &snapshot_id, row.written_count()).await;
-        assert_eq!(
-            member(&repeated, "Status"),
-            "completed",
-            "case {:?}: the sealed snapshot must read back completed, got {}",
-            row.case,
-            repeated.json()
-        );
+        assert_finalised_completed(&router, row.case, &snapshot_id).await;
     }
 
-    // The digests concatenated in the OTHER order are a different value, and refused.
+    // The digests concatenated in the OTHER order are a different value, so the record a
+    // completion declaring it asks to seal finalises to `error`.
     let mut reversed = ascending.block_checksums();
     reversed.reverse();
     let over_reversed = linear_aggregate(&reversed);
@@ -357,17 +348,24 @@ async fn the_aggregate_is_ordered_by_block_index_not_by_write_order() {
     );
     let router = router();
     let snapshot_id = pending_snapshot(&router, &ascending).await;
-    let refused = complete_with_aggregate(
+    let accepted = complete_with_aggregate(
         &router,
         &snapshot_id,
         ascending.written_count(),
         &over_reversed,
     )
     .await;
-    assert_validation(
-        "the digests concatenated in descending index order",
-        &refused,
-        REFUSAL_REASON,
-        &mismatch_message(&expected, &over_reversed),
+    assert_eq!(
+        accepted.status, 202,
+        "case \"the digests concatenated in descending index order\": CompleteSnapshot must \
+         answer 202, got {} with body {}",
+        accepted.status,
+        String::from_utf8_lossy(&accepted.body)
     );
+    assert_finalised_error(
+        &router,
+        "the digests concatenated in descending index order",
+        &snapshot_id,
+    )
+    .await;
 }

@@ -41,9 +41,9 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse}
 use aws_smithy_schema::Schema;
 use smithy_server_runtime::{ServerHttpProtocol, Service};
 
-use super::resource_address::{label_value, only_these_paths_are_refused, rendered};
+use super::resource_address::{label_value, only_these_paths_are_refused, rendered, zone_is_absent};
 use crate::ops::types::shared_types::NoSuchKeySigningKey;
-use crate::state::{normalize_zone_id, signing_key};
+use crate::state::signing_key;
 
 /// The member path the framework states a clause about the key's `Name` label at: the
 /// member name in lowerCamel (`aws_smithy_schema_server::constraints::path::member`).
@@ -60,10 +60,7 @@ fn missing_zone<Eng: Send + Sync + 'static>(
     engine: &Eng,
     zone_label: &str,
 ) -> Option<NoSuchKeySigningKey> {
-    // A pure read: nothing here writes to the store.
-    let state = crate::state::service_state(engine)?;
-    let store = state.lock();
-    (!store.zones.contains_key(normalize_zone_id(zone_label)))
+    zone_is_absent(engine, zone_label)
         .then(|| signing_key::no_such_key_signing_key_for_missing_zone(zone_label))
 }
 

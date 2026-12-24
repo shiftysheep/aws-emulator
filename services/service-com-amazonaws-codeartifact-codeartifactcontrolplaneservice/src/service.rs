@@ -22,10 +22,10 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. THIS SERVICE answers a modelled request with the same operation the
-//!   generated table resolves, served behind the shared pre-handler wrapper
-//!   ([`::service_common::quoted_refusals::QuotedRefusals`]) so a constraint refusal quotes
-//!   the value the caller submitted rather than the framework's elision of it, and a
-//!   repository endpoint's own traffic with the operation that serves it.
+//!   generated table resolves, served behind this crate's own pre-handler wrapper
+//!   ([`stated_constraints`]) so a constraint refusal quotes the value the caller submitted
+//!   rather than the framework's elision of it and states a map's value constraint at the map
+//!   member, and a repository endpoint's own traffic with the operation that serves it.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. THIS SERVICE words every boundary input-constraint refusal
 //!   through [`request_validation`]. See the inline note on that method.
@@ -91,6 +91,8 @@ pub mod pypi_registry;
 
 pub mod request_validation;
 
+pub mod stated_constraints;
+
 pub mod repository_data_plane;
 
 pub mod ruby_registry;
@@ -104,23 +106,24 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
-use ::service_common::quoted_refusals::QuotedRefusals;
+use stated_constraints::StatedConstraints;
 
 /// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served behind
-/// [`QuotedRefusals`] and keyed by its operation shape name — the routing key
+/// [`StatedConstraints`] and keyed by its operation shape name — the routing key
 /// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
 ///
-/// [`QuotedRefusals::new`] is the mode whose clause quotes the submitted value at every
-/// position the shared walk can render one for, which is what this service's refusals do:
-/// the only values its model declares a `@length` maximum for are scalars, and the longest
-/// (`PolicyDocument`, 7168) is inside the shared ceiling, so no member of this model needs a
-/// ceiling of its own.
+/// [`StatedConstraints`] states the submitted value at every position the shared walk can
+/// render one for, which is what this service's refusals do: the only values its model
+/// declares a `@length` maximum for are scalars, and the longest (`PolicyDocument`, 7168) is
+/// inside the shared ceiling, so no member of this model needs a ceiling of its own. It also
+/// states a constraint one of a MAP's VALUES broke at the map member, which is the other half
+/// a seam handed the violations alone cannot word (see that module).
 macro_rules! wrap_operations {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 stringify!($operation),
-                ::std::boxed::Box::new(QuotedRefusals::new(
+                ::std::boxed::Box::new(StatedConstraints::new(
                     crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
                 )) as ::std::boxed::Box<dyn ErasedOperation>,
             );
@@ -154,7 +157,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// over the same records.
     ruby_registry_endpoint: ruby_registry::RubyRegistryEndpoint<Eng>,
     /// The same modelled operations the generated table holds, each served behind
-    /// [`QuotedRefusals`] so a constraint refusal quotes the value the caller submitted.
+    /// [`StatedConstraints`] so a constraint refusal quotes the value the caller submitted
+    /// and states a map's value constraint at the map member.
     /// Keyed by the routing key the protocol resolves — the key the generated table uses —
     /// and built from the SAME shared engine, so a wrapped operation reads and writes the one
     /// store.
@@ -305,7 +309,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         // Every OTHER request is served by the operation the generated table resolves for
         // it — NOT a re-route: the key is the one that table's own protocol reads, and the
-        // operation it names is the one served, behind [`QuotedRefusals`] so a constraint
+        // operation it names is the one served, behind [`StatedConstraints`] so a constraint
         // refusal quotes the value the caller submitted rather than the framework's elision
         // of it. A key the model does not name resolves to `None` here exactly as it does in
         // the generated table, so the router's routing-error path is unchanged.

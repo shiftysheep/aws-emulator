@@ -220,13 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // status of the resource this call just removed.
         record.status = crate::state::RESOURCE_DELETING.to_string();
         record.last_modified_time = ::std::time::SystemTime::now();
-        // The policy's tags go with the resource this call removed, so the
-        // response reports an EMPTY tag collection rather than the set the
-        // policy held: a delete answers from the removed record, so the
-        // collection is reported as a list and not as an absent member (see
-        // `state::projected_resource_tags`), and that list carries no entry
-        // because the delete released them.
-        record.tags = crate::state::projected_resource_tags(None);
+        // The delete released the policy's tags with the policy, so the response
+        // reports an empty tag collection rather than the set the policy held: the
+        // member is still a list, as it is for a policy deleted with no tags at
+        // all (see `state::released_resource_tags`).
+        record.tags = crate::state::released_resource_tags();
         let consumed = state.consumed_policy_v2_capacity(&record.policy);
         let associations = state.firewall_policy_associations(&record.policy_arn);
         let errors = state.firewall_policy_v2_errors(&record.policy);

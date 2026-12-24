@@ -95,8 +95,18 @@
 //! operation at all — it is Prometheus's own HTTP API, not this service's Smithy surface —
 //! so [`Service::override_operation`] resolves it to [`prometheus_plane::PrometheusDataPlane`].
 //! See that module for what is served and why this is the seam for it.
+//!
+//! ## The audit leg every modelled call is served through
+//!
+//! Each call of this service's API is a management event of the account, recorded where
+//! CloudTrail's `LookupEvents` reads it. That is a property of SERVING a call rather than of
+//! any one operation, so it is not written per handler: the entry below routes through the
+//! AUDITED operations ([`management_events`]), which is the table the response envelope and
+//! the router both resolve an operation from. The workspace data plane above is no
+//! control-plane call, so nothing is recorded for one.
 
 mod data_plane_authorization;
+pub mod management_events;
 mod prometheus_plane;
 
 use std::collections::HashMap;
@@ -107,8 +117,8 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse}
 use aws_smithy_schema_server::constraints::{validate, Violation};
 use aws_smithy_schema_server::ProtocolError;
 use smithy_server_runtime::{
-    http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
-    OperationError, Refusal, Refused, ServerHttpProtocol, Service,
+    http, BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
+    OperationContext, OperationError, Refusal, Refused, ServerHttpProtocol, Service,
 };
 
 /// `ValidationException`'s wire error code — the shape name, which restJson1 puts in
@@ -125,7 +135,13 @@ const VALIDATION_EXCEPTION_STATUS: u16 = 400;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, routing through this service's AUDITED operations: every call
+    /// this service serves is a management event of the account, recorded where CloudTrail's
+    /// `LookupEvents` reads it (see [`management_events`]). The wrapper answers the audited
+    /// routing table and hands back everything else — identity, the protocol, the
+    /// framework-level error renderers — from the generated definition untouched, so every
+    /// layer that resolves an operation for a request reaches the recorded one.
+    entry: ::service_common::audited_operation::AuditedDefinition<crate::ServiceDefinition<Eng>>,
     /// The [`ApsResponse`] gate for each modelled operation, keyed by the routing key the
     /// protocol resolves for it (the operation's own `NAME`). Built once, in `new`.
     response_envelope: HashMap<&'static str, Box<dyn ErasedOperation>>,
@@ -142,9 +158,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: ::service_common::audited_operation::AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                management_events::audited_table(&engine),
+            ),
             data_plane: prometheus_plane::PrometheusDataPlane::new(Arc::clone(&engine)),
-            response_envelope: response_envelopes::<Eng>(engine),
+            response_envelope: response_envelopes::<Eng>(),
         }
     }
 
@@ -167,9 +186,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// Each gate is zero-sized: it carries only the operation TYPE, which is what names the
 /// input shape and its schema. The key is the operation's own `NAME`, so it is the
 /// model's routing key rather than a literal written here.
-fn response_envelopes<Eng: Send + Sync + 'static>(
-    engine: Arc<Eng>,
-) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
+fn response_envelopes<Eng: Send + Sync + 'static>() -> HashMap<&'static str, Box<dyn ErasedOperation>> {
     let mut gates: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
     macro_rules! gate {
         ($map:ident; $($module:ident :: $operation:ident),+ $(,)?) => {
@@ -235,12 +252,44 @@ fn response_envelopes<Eng: Send + Sync + 'static>(
     );
     // `ListScrapers` is the one operation the generated walk cannot serve: the framework
     // cannot read its `@httpQueryParams` map of value lists. Its gate binds the input
-    // itself and calls the handler directly — see [`ListScrapersFromQuery`].
+    // itself and calls the handler directly — see [`ListScrapersFromQuery`], which is served
+    // from the routing table (around the audited call, like every other operation's
+    // handler) rather than from this map, so this key carries the plain routing gate.
     gates.insert(
         <crate::ops::list_scrapers::ListScrapers<Eng> as Operation>::NAME,
-        Box::new(ListScrapersFromQuery::new(engine)) as Box<dyn ErasedOperation>,
+        Box::new(AnnouncedFromTable) as Box<dyn ErasedOperation>,
     );
     gates
+}
+
+/// Serves the modelled operation the request names off this service's routing table and
+/// announces the media type every aps response carries, making no constraint check of its
+/// own.
+///
+/// What fronts the one operation whose input the framework cannot bind at all
+/// ([`ListScrapersFromQuery`]): [`ApsResponse`] asks the framework to READ the request in
+/// order to find what it violates, and for that operation reading it is exactly what fails —
+/// so the request goes straight to the handler's own gate, which binds the input the model's
+/// way and states a violation itself.
+struct AnnouncedFromTable;
+
+impl ErasedOperation for AnnouncedFromTable {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move {
+            let response = match modeled_operation(svc, req) {
+                Some(op) => op.run(svc, req, ctx).await,
+                // Unreachable: this gate is only reached through `override_operation`,
+                // which resolved its key from that same routing table.
+                None => svc.definition().routing_error_response(req),
+            };
+            announced(response)
+        })
+    }
 }
 
 /// This service's response envelope in front of one operation `Op`: the media type every
@@ -299,28 +348,34 @@ impl<Op: Operation + 'static> ErasedOperation for ApsResponse<Op> {
 /// service's protocol — and nothing else: the behaviour is still the operation's own
 /// `handle`. Unlike the generated walk it records no per-operation telemetry, exactly as
 /// any other author-written operation served from this seam does not.
-struct ListScrapersFromQuery<Eng> {
-    operation: crate::ops::list_scrapers::ListScrapers<Eng>,
+///
+/// Generic over WHAT it calls, rather than holding the operation by type: the audited
+/// routing table serves this gate around that operation's audited call
+/// ([`management_events::audited_table`]), so the handler it drives is the recording one and
+/// the record reports this operation's own input and outcome.
+struct ListScrapersFromQuery<Op> {
+    operation: Op,
 }
 
-impl<Eng> ListScrapersFromQuery<Eng> {
-    /// Built from the SAME shared engine the generated entry threads into every
-    /// operation, so this gate and the rest of the service read one store.
-    fn new(engine: Arc<Eng>) -> Self {
-        Self {
-            operation: crate::ops::list_scrapers::ListScrapers::new(engine),
-        }
+impl<Op> ListScrapersFromQuery<Op> {
+    /// Built around the operation the routing table serves, which is constructed from the
+    /// SAME shared engine the generated entry threads into every operation — so this gate
+    /// and the rest of the service read one store.
+    fn new(operation: Op) -> Self {
+        Self { operation }
     }
 }
 
-impl<Eng: Send + Sync + 'static> ErasedOperation for ListScrapersFromQuery<Eng> {
+impl<Op> ErasedOperation for ListScrapersFromQuery<Op>
+where
+    Op: Operation<Input = crate::ops::types::ListScrapersInput>,
+{
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        type Op<Eng> = crate::ops::list_scrapers::ListScrapers<Eng>;
         Box::pin(async move {
             let protocol = svc.definition().protocol();
             let query = req.uri().split_once('?').map_or("", |(_, query)| query);
@@ -335,13 +390,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ListScrapersFromQuery<Eng> 
                         req,
                         protocol,
                         &refused,
-                        <Op<Eng> as Operation>::NAME,
+                        Op::NAME,
                     ))
                 }
             };
             // The model's own constraints, checked by the framework's own walk — the
             // same call the centralized sequence makes for every other operation.
-            let violations = validate(&input, <Op<Eng> as Operation>::INPUT_SCHEMA);
+            let violations = validate(&input, Op::INPUT_SCHEMA);
             if !violations.is_empty() {
                 let refused = crate::state::constraint_validation_failed(&violations);
                 return announced(modelled_validation_response(
@@ -349,15 +404,15 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ListScrapersFromQuery<Eng> 
                     req,
                     protocol,
                     &refused,
-                    <Op<Eng> as Operation>::NAME,
+                    Op::NAME,
                 ));
             }
             let response = match self.operation.handle(input, ctx).await {
                 Ok(output) => protocol.serialize_output(
                     &output,
-                    <Op<Eng> as Operation>::OUTPUT_SCHEMA,
-                    <Op<Eng> as Operation>::NAME,
-                    <Op<Eng> as Operation>::SUCCESS_STATUS,
+                    Op::OUTPUT_SCHEMA,
+                    Op::NAME,
+                    Op::SUCCESS_STATUS,
                 ),
                 Err(error) => protocol.serialize_error(
                     error.as_serializable(),

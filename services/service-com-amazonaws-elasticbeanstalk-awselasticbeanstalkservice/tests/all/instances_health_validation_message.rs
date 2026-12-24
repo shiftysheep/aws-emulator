@@ -40,7 +40,10 @@ use crate::request_refusals::envelope;
 /// `eb::ops::types::INSTANCES_HEALTH_ATTRIBUTE_VALUES`) and is asserted to be
 /// here in full below; only the SEQUENCE is stated here, because the service
 /// publishes it in neither the model's declaration order nor a sorted one.
-const PUBLISHED_INSTANCES_HEALTH_ATTRIBUTES: &[&str] = &[
+/// `pub(crate)` so the sibling suite that drives the SAME refusal over a store
+/// holding environments states the value set through this one sequence rather
+/// than keeping a second copy of it, which could then drift from it.
+pub(crate) const PUBLISHED_INSTANCES_HEALTH_ATTRIBUTES: &[&str] = &[
     "All",
     "Color",
     "Deployment",
@@ -57,7 +60,9 @@ const PUBLISHED_INSTANCES_HEALTH_ATTRIBUTES: &[&str] = &[
 /// The whole sentence the boundary refuses `rejected` — the elements of
 /// `AttributeNames` outside the value set, in the order the request carried them
 /// — with.
-fn expected_message(rejected: &[&str]) -> String {
+///
+/// `pub(crate)` for the reason the sequence above is.
+pub(crate) fn expected_message(rejected: &[&str]) -> String {
     format!(
         "{}Value '[{}]' at 'attributeNames' failed to satisfy constraint: Member must satisfy \
          constraint: [Member must satisfy enum value set: [{}]]",

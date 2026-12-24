@@ -4802,3 +4802,15 @@ pub use configuration_prefixes::*;
 /// is reported in.
 mod tag_sets;
 pub use tag_sets::*;
+
+/// The schemas the two single-member bucket-setting documents are judged against.
+mod bucket_setting_documents;
+pub use bucket_setting_documents::*;
+
+/// The schema a create's `CreateBucketConfiguration` document is judged against.
+mod create_bucket_document;
+pub use create_bucket_document::*;
+
+/// The schema a completion's parts list is judged against.
+mod completed_upload_document;
+pub use completed_upload_document::*;

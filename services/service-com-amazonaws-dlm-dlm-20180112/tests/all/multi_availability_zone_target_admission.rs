@@ -18,12 +18,24 @@
 //! policy that targets volumes, and a member volume-targeting policies take is
 //! applied and reported by a later read.
 //!
-//! The update path is where a policy of the class states such a member at all: a
-//! CREATE of one "specif[ies] the request parameters in the request body. You
-//! can't use the PolicyDetails request structure"
-//! (`policy_class_states_its_parameters_in_the_request_body.rs`), and the only
-//! members of that body the table judges are the two `Exclusions` ones, both
-//! documented for volumes.
+//! The update path is where a policy of the class states a configuration
+//! structure at all: a CREATE of one "specif[ies] the request parameters in the
+//! request body. You can't use the PolicyDetails request structure"
+//! (`policy_class_states_its_parameters_in_the_request_body.rs`).
+//!
+//! Which members of that structure such a policy may state at all is decided
+//! before any target is judged: `Schedules`, `Parameters`, `ResourceTypes`,
+//! `TargetTags`, `ResourceLocations`, `EventSource` and `Actions` are documented
+//! for a CUSTOM policy alone (`smithy_query(query="shape",
+//! shape="PolicyDetails")`), and a policy of this class is no custom policy
+//! (`PolicyDetails$PolicyLanguage`: "`SIMPLIFIED` To create a default or
+//! MultiAvailabilityZone policy. `STANDARD` To create a custom policy"), so a
+//! replacement stating one of them is refused for its KIND. The table below is
+//! therefore driven on a policy of the class for every member it may state — the
+//! `Exclusions` ones, "[Default and MultiAvailabilityZone policies only]" — and
+//! the members that sit inside a structure only a custom policy states are
+//! refused for the kind on one and for the target on a custom policy that targets
+//! volumes.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the
@@ -251,12 +263,39 @@ impl Kind {
 
     /// A complete replacement configuration for a policy of this kind carrying
     /// `schedules`, WITHOUT the member a row patches onto it.
-    fn replacement(self, schedules: Value) -> Value {
+    ///
+    /// A policy of the class may state no member a CUSTOM policy alone is
+    /// configured from, `Schedules` among them, so its replacement carries the
+    /// language its configuration is written in and carries the schedule list
+    /// only for a row whose member sits inside one — the very configuration such
+    /// a policy is refused for its kind.
+    fn replacement(self, parent: &str, schedules: Value) -> Value {
         match self {
             Kind::MultiAvailabilityZone => {
-                json!({"PolicyLanguage": CLASS_POLICY_LANGUAGE, "Schedules": schedules})
+                let mut details = json!({"PolicyLanguage": CLASS_POLICY_LANGUAGE});
+                if parent.starts_with("/Schedules") {
+                    details["Schedules"] = schedules;
+                }
+                details
             }
             Kind::Custom => custom_details(schedules),
+        }
+    }
+
+    /// Whether a policy of this kind may state the configuration member at
+    /// `parent` at all.
+    ///
+    /// The structures a row's member sits in are `Schedules` and `Parameters`,
+    /// both documented "[Custom snapshot (and AMI) policies only]", and
+    /// `Exclusions`, "[Default and MultiAvailabilityZone policies only]"
+    /// (`smithy_query(query="shape", shape="PolicyDetails")`), so a policy of the
+    /// class states the `Exclusions` members and neither of the others.
+    fn states(self, parent: &str) -> bool {
+        match self {
+            Kind::Custom => true,
+            Kind::MultiAvailabilityZone => !CUSTOM_POLICY_ONLY_MEMBERS
+                .iter()
+                .any(|member| parent.starts_with(&format!("/{member}"))),
         }
     }
 
@@ -282,6 +321,72 @@ fn custom_details(schedules: Value) -> Value {
         "TargetTags": [{"Key": "backup", "Value": "daily"}],
         "Schedules": schedules,
     })
+}
+
+/// The `PolicyDetails` members a CUSTOM policy alone is configured from, in the
+/// order the structure declares them — which is the order a refusal names them
+/// in.
+///
+/// Source: `smithy_query(query="shape", shape="PolicyDetails")` —
+/// `ResourceTypes` opens "[Custom snapshot policies only]",
+/// `ResourceLocations`, `TargetTags`, `Schedules` and `Parameters` "[Custom
+/// snapshot and AMI policies only]", and `EventSource` and `Actions`
+/// "[Event-based policies only]", every one of those a kind of custom policy.
+const CUSTOM_POLICY_ONLY_MEMBERS: [&str; 7] = [
+    "ResourceTypes",
+    "ResourceLocations",
+    "TargetTags",
+    "Schedules",
+    "Parameters",
+    "EventSource",
+    "Actions",
+];
+
+/// The members of that set `details` states, each qualified by the structure it
+/// sits in, as a refusal names a parameter stated inside the configuration.
+fn custom_policy_only_members_of(details: &Value) -> Vec<String> {
+    CUSTOM_POLICY_ONLY_MEMBERS
+        .into_iter()
+        .filter(|member| details.get(member).is_some())
+        .map(|member| format!("PolicyDetails.{member}"))
+        .collect()
+}
+
+/// The refusal wording this service answers for members a CUSTOM policy alone is
+/// configured from, stated by a request for a policy of another kind: the fixed
+/// text, naming each parameter refused and the kind of policy that takes them.
+fn supported_for_custom_policies_only(members: &[String]) -> String {
+    let (parameter, is) = if members.len() == 1 {
+        ("parameter", "is")
+    } else {
+        ("parameters", "are")
+    };
+    format!(
+        "The {parameter} {} {is} supported for custom policies only.",
+        members.join(", ")
+    )
+}
+
+/// Assert `answer` is the modelled refusal naming exactly `members` as parameters
+/// a custom policy alone is configured from.
+fn assert_refused_for_kind(case: &str, answer: &Answer, members: &[String]) {
+    assert_eq!(
+        answer.status, INVALID_REQUEST_STATUS,
+        "case {case:?}: expected HTTP {INVALID_REQUEST_STATUS}, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert!(
+        answer.error_code().ends_with(INVALID_REQUEST_EXCEPTION),
+        "case {case:?}: expected the modelled {INVALID_REQUEST_EXCEPTION}, got {:?}",
+        answer.error_code()
+    );
+    let expected = supported_for_custom_policies_only(members);
+    assert_eq!(
+        answer.message(),
+        expected,
+        "case {case:?}: expected {expected:?}, got {:?}",
+        answer.message()
+    );
 }
 
 /// One configuration member whose own documentation names a target resource type,
@@ -501,15 +606,16 @@ async fn created_policy(router: &MultiServiceRouter, case: &str, kind: Kind) -> 
 }
 
 /// RULE — an update of a policy of the MultiAvailabilityZone class is judged
-/// against the `VOLUME` its class fixes: a member documented for
-/// instance-targeting policies is refused naming that target and that member, and
-/// changes nothing, while a member volume-targeting policies take (and one no
-/// sentence restricts) is applied and read back.
+/// against the `VOLUME` its class fixes for every member such a policy may state:
+/// a member volume-targeting policies take (and one no sentence restricts) is
+/// applied and read back. A member that sits inside a structure a CUSTOM policy
+/// alone is configured from is refused for the policy's KIND before any target is
+/// judged, naming that structure, and changes nothing.
 ///
-/// The rows span every member of the admission table such a policy could state,
-/// both directions of the restriction, a member of each structure a configuration
-/// nests, the first and a later element of `Schedules`, and the member whose
-/// sentence names no target at all.
+/// The rows span every member of the admission table, both directions of the
+/// restriction, a member of each structure a configuration nests, the first and a
+/// later element of `Schedules`, and the member whose sentence names no target at
+/// all.
 #[tokio::test]
 async fn a_policy_of_the_class_is_judged_against_the_volume_target_it_holds() {
     for row in target_restricted_members() {
@@ -519,15 +625,22 @@ async fn a_policy_of_the_class_is_judged_against_the_volume_target_it_holds() {
         let (id, stored) = created_policy(&router, case, Kind::MultiAvailabilityZone).await;
 
         let details = stating(
-            Kind::MultiAvailabilityZone.replacement((row.schedules)()),
+            Kind::MultiAvailabilityZone.replacement(row.parent, (row.schedules)()),
             row.parent,
             row.member,
             &row.value,
         );
-        let answer = update(&router, &id, json!({"PolicyDetails": details})).await;
+        let answer = update(&router, &id, json!({"PolicyDetails": details.clone()})).await;
         let pointer = format!("/PolicyDetails{}/{}", row.parent, row.member);
 
-        if row.admitted.contains(&CLASS_TARGET) {
+        if !Kind::MultiAvailabilityZone.states(row.parent) {
+            assert_refused_for_kind(case, &answer, &custom_policy_only_members_of(&details));
+            let after = at(get(&router, &id).await.policy(), "/PolicyDetails");
+            assert_eq!(
+                after, stored,
+                "case {case:?}: a refused update must leave the stored policy as it was, got {after:?}"
+            );
+        } else if row.admitted.contains(&CLASS_TARGET) {
             assert_eq!(
                 answer.status, 200,
                 "case {case:?}: expected HTTP 200, got {} with {:?}",
@@ -552,77 +665,89 @@ async fn a_policy_of_the_class_is_judged_against_the_volume_target_it_holds() {
     }
 }
 
-/// The same rule on whichever member states the target: a policy of the class
-/// holds `VOLUME` as `PolicyDetails$ResourceType` and a custom policy names it as
-/// `PolicyDetails$ResourceTypes`, so one configuration is refused for both, word
-/// for word.
+/// One replacement configuration, refused for a policy of either kind by the rule
+/// that reaches it first: a policy of the class may state no member a CUSTOM
+/// policy alone is configured from, so it is refused for its KIND naming that
+/// member, while a custom policy targeting `VOLUME` states them and is refused
+/// for the TARGET naming the restricted member inside them. Neither stored policy
+/// is touched.
 ///
 /// The rows span every member the table refuses for a volume-targeting policy
 /// that a custom policy of no class can state at all — the `Exclusions` members
 /// are "[Default and MultiAvailabilityZone policies only]", so a custom policy is
 /// refused them for its kind instead.
 #[tokio::test]
-async fn both_spellings_of_the_volume_target_refuse_the_same_configuration() {
+async fn one_configuration_is_refused_for_either_kind_by_its_own_rule() {
     for row in target_restricted_members() {
         if row.admitted.contains(&CLASS_TARGET) || !row.stated_by_a_custom_policy {
             continue;
         }
         let case = format!("{} on a policy targeting {CLASS_TARGET}", row.case);
         let case = case.as_str();
-        let mut answered: Vec<(Kind, String)> = Vec::new();
         for kind in [Kind::MultiAvailabilityZone, Kind::Custom] {
             let router = emulator();
-            let (id, _) = created_policy(&router, case, kind).await;
+            let (id, stored) = created_policy(&router, case, kind).await;
             let details = stating(
-                kind.replacement((row.schedules)()),
+                kind.replacement(row.parent, (row.schedules)()),
                 row.parent,
                 row.member,
                 &row.value,
             );
-            let answer = update(&router, &id, json!({"PolicyDetails": details})).await;
-            assert_refused_for_target(case, &answer, CLASS_TARGET, &[row.member]);
-            answered.push((kind, answer.message().to_string()));
-        }
-        let (first_kind, first) = &answered[0];
-        for (kind, message) in &answered[1..] {
+            let answer = update(&router, &id, json!({"PolicyDetails": details.clone()})).await;
+            if kind.states(row.parent) {
+                assert_refused_for_target(case, &answer, CLASS_TARGET, &[row.member]);
+            } else {
+                assert_refused_for_kind(case, &answer, &custom_policy_only_members_of(&details));
+            }
+            let after = at(get(&router, &id).await.policy(), "/PolicyDetails");
             assert_eq!(
-                message,
-                first,
-                "case {case:?}: {} and {} must state the refusal alike, got {message:?} and \
-                 {first:?}",
-                kind.label(),
-                first_kind.label()
+                after,
+                stored,
+                "case {case:?}: a refused update of {} must leave the stored policy as it was, \
+                 got {after:?}",
+                kind.label()
             );
         }
     }
 }
 
-/// An update of a policy of the class stating SEVERAL members the target it holds
-/// admits nowhere is refused naming every one of them, once each, in the order
-/// the configuration declares them — the `Schedules` members before the
-/// `Parameters` ones.
+/// An update stating SEVERAL refused members at once is refused naming every one
+/// of them, once each, in the order the configuration declares them: for a policy
+/// of the class the structures a custom policy alone states — `Schedules` before
+/// `Parameters` — and for a custom policy targeting `VOLUME` the instance-only
+/// members inside them.
 #[tokio::test]
-async fn an_update_refuses_every_member_the_held_target_does_not_admit() {
-    let case = "every instance-only member at once on a MultiAvailabilityZone policy";
-    let router = emulator();
-    let (id, stored) = created_policy(&router, case, Kind::MultiAvailabilityZone).await;
+async fn an_update_refuses_every_member_it_may_not_state() {
+    for kind in [Kind::MultiAvailabilityZone, Kind::Custom] {
+        let case = format!("every instance-only member at once on {}", kind.label());
+        let case = case.as_str();
+        let router = emulator();
+        let (id, stored) = created_policy(&router, case, kind).await;
 
-    let mut details = Kind::MultiAvailabilityZone.replacement(json!([good_schedule("daily")]));
-    let mut refused: Vec<&str> = Vec::new();
-    for row in target_restricted_members() {
-        if row.admitted.contains(&CLASS_TARGET) || row.parent.starts_with("/Schedules/1") {
-            continue;
+        let mut details = kind.replacement("/Schedules/0", json!([good_schedule("daily")]));
+        let mut refused: Vec<&str> = Vec::new();
+        for row in target_restricted_members() {
+            if row.admitted.contains(&CLASS_TARGET)
+                || row.parent.starts_with("/Schedules/1")
+                || !row.stated_by_a_custom_policy
+            {
+                continue;
+            }
+            details = stating(details, row.parent, row.member, &row.value);
+            if !refused.contains(&row.member) {
+                refused.push(row.member);
+            }
         }
-        details = stating(details, row.parent, row.member, &row.value);
-        if !refused.contains(&row.member) {
-            refused.push(row.member);
+        let answer = update(&router, &id, json!({"PolicyDetails": details.clone()})).await;
+        if kind.states("/Schedules/0") {
+            assert_refused_for_target(case, &answer, CLASS_TARGET, &refused);
+        } else {
+            assert_refused_for_kind(case, &answer, &custom_policy_only_members_of(&details));
         }
+        let after = at(get(&router, &id).await.policy(), "/PolicyDetails");
+        assert_eq!(
+            after, stored,
+            "case {case:?}: a refused update must leave the stored policy as it was, got {after:?}"
+        );
     }
-    let answer = update(&router, &id, json!({"PolicyDetails": details})).await;
-    assert_refused_for_target(case, &answer, CLASS_TARGET, &refused);
-    let after = at(get(&router, &id).await.policy(), "/PolicyDetails");
-    assert_eq!(
-        after, stored,
-        "case {case:?}: a refused update must leave the stored policy as it was, got {after:?}"
-    );
 }

@@ -21,7 +21,9 @@
 //!   (`SlidingWindow`), which is also the window an alarm naming none uses and whose periods are
 //!   counted back from the end that range has advanced to, or one aligned to the clock
 //!   boundaries the alarm's period repeats at (`WallClockWindow`) — and either way only the
-//!   periods that have CLOSED are graded, the period the clock is in still being published into;
+//!   periods that have CLOSED are graded, the period the clock is in still being published into,
+//!   except where that period can hold no value the alarm has not already read
+//!   ([`EvaluationGrid::grading_the_open_period`]);
 //! * each window yields one datapoint — the alarm's `Statistic` or `ExtendedStatistic` over
 //!   the datapoints in it — or no datapoint at all when the window holds none;
 //! * the evaluation looks over a RANGE of windows wider than `EvaluationPeriods`, and
@@ -80,8 +82,7 @@
 //! configured it ("When this operation creates an alarm, the alarm state is immediately set
 //! to INSUFFICIENT_DATA. The alarm is then evaluated and its state is set appropriately." —
 //! `PutMetricAlarm`), and a state `SetAlarmState` forced stands until that alarm's next
-//! evaluation, one of its own periods away ([`forced_state_span_secs`]) or sooner if a
-//! datapoint of the series it watches arrives before then.
+//! evaluation, one of its own periods away ([`forced_state_span_secs`]).
 //!
 //! What is NOT evaluated here keeps the state it has, rather than being answered with a
 //! state nothing computed: an alarm with `EvaluationCriteria` (a PromQL query), one whose
@@ -474,7 +475,28 @@ impl EvaluationBudget {
 /// first child's force stands for — a span shorter than that cadence takes the first child back
 /// before the client has driven the second, and the rule is then never evaluated over the states
 /// the client drove it to.
+///
+/// A client that PUBLISHES into the series the alarm watches is driving the alarm's own evaluation
+/// instead, and the span that client waits is the shorter one below.
 const FORCED_STATE_SECS: f64 = 60.0;
+
+/// How long a state `SetAlarmState` forced stands AT THE LEAST, in seconds, when a datapoint of
+/// the series the alarm watches arrives while it stands.
+///
+/// A datapoint is what an alarm is evaluated FROM, and the write that stores one makes the alarms
+/// that grade it due ([`crate::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State::make_alarms_due`]) —
+/// so a client that forces a state and then publishes into the series has asked for a verdict over
+/// that series, and waits for the alarm to reach it. The force is not thereby cancelled: it still
+/// stands long enough to be READ, by the caller that made it and by every composite alarm whose
+/// rule references this one, which is what the span above exists for. It stands for THIS span
+/// instead of that one, the shortest period an alarm may be evaluated on at all ("Valid values are
+/// 10, 20, 30, and any multiple of 60", `PutMetricAlarmInput$Period`) — the soonest cadence on
+/// which any alarm's own evaluation comes round, and so the soonest one a forced state can be
+/// taken back on without being a state nothing could read.
+///
+/// An alarm nothing publishes for keeps the full span above: there is no new measurement for an
+/// evaluation to find, so nothing was asked of it.
+const FORCED_STATE_WITH_NEW_DATA_SECS: f64 = 10.0;
 
 /// How one evaluated window's datapoint stands against the alarm's threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1190,19 +1212,25 @@ fn contributor_verdict(graded: &[GradedContributor]) -> Option<Evaluation> {
 impl State {
     /// Arm the span the state `SetAlarmState` has just forced on the metric alarm `name` stands
     /// for: its next evaluation is owed at the end of it
-    /// ([`Self::forced_state_span_secs`]). A name no metric alarm carries arms nothing.
+    /// ([`Self::forced_state_span_secs`]), or at the end of the shorter span a force stands for
+    /// against an arriving datapoint ([`FORCED_STATE_WITH_NEW_DATA_SECS`]) when the series is
+    /// published into meanwhile. A name no metric alarm carries arms nothing.
     pub fn arm_forced_state(&mut self, name: &str, now_secs: f64) {
         // The alarm as it now stands, read before the write: the span is a function of its own
         // configuration.
         let Some(alarm) = self.alarms.get(name).map(|stored| stored.alarm.clone()) else {
             return;
         };
-        let due = now_secs + self.forced_state_span_secs(&alarm, now_secs);
+        let span = self.forced_state_span_secs(&alarm, now_secs);
+        let due = now_secs + span;
         if let Some(stored) = self.alarms.get_mut(name) {
             stored.evaluation_due_secs = due;
-            // The instant the force stands until, so nothing brings the evaluation that takes
-            // it back forward of it ([`State::make_alarms_due`]).
-            stored.forced_state_until_secs = due;
+            // The instant the force stands until against an arriving datapoint, which is the one
+            // thing that brings the evaluation taking it back forward
+            // ([`State::make_alarms_due`]): a client publishing into the series has asked for a
+            // verdict over it, so the force stands only as long as it takes to be read
+            // ([`FORCED_STATE_WITH_NEW_DATA_SECS`]) rather than for the whole span above.
+            stored.forced_state_until_secs = now_secs + span.min(FORCED_STATE_WITH_NEW_DATA_SECS);
             // The explanation the alarm now reports is the CALLER'S ("The reason that this
             // alarm is set to this specific state", `SetAlarmStateInput$StateReason`), so it is
             // not one an evaluation that grades a datapoint explains again
@@ -1532,9 +1560,14 @@ impl State {
             comparison,
         };
         let evaluation_periods = evaluated_periods(alarm)?;
-        let grid = EvaluationGrid::of(alarm, now_secs);
-        let period = graded_period(queries, watched);
         let read = self.watched_data(alarm, now_secs, budget);
+        let grid = EvaluationGrid::of(alarm, now_secs).grading_the_open_period(
+            read.storage_span,
+            graded_window_secs(alarm),
+            read.newest_instant,
+            now_secs,
+        );
+        let period = graded_period(queries, watched);
         let range_periods = evaluation_range_periods(
             evaluation_periods,
             graded_window_secs(alarm),
@@ -1709,17 +1742,26 @@ impl State {
         }
         let operator = alarm.comparison_operator.as_deref()?;
         let evaluation_periods = evaluated_periods(alarm)?;
+        // The granularity the series this alarm grades is STORED at, read before the grid: it is
+        // what says whether the period the clock is in can still hold a value the alarm has not
+        // read ([`EvaluationGrid::grading_the_open_period`]), and how far back the range has to
+        // reach to hold the datapoints the look-back asks for.
+        let watched = self.watched_data(alarm, now_secs, budget);
         // The grid this alarm's periods lie on, and whether the period the clock is IN is one
         // this evaluation may grade at all: the whole of what its `EvaluationWindow` decides
         // ([`EvaluationGrid`]).
-        let grid = EvaluationGrid::of(alarm, now_secs);
+        let grid = EvaluationGrid::of(alarm, now_secs).grading_the_open_period(
+            watched.storage_span,
+            graded_window_secs(alarm),
+            watched.newest_instant,
+            now_secs,
+        );
         // The windows of the EVALUATION RANGE: window 0 is the newest period this evaluation
         // grades ([`EvaluationGrid::newest_graded_period`]), window i the period before it, and
         // the range reaches further back than the look-back ([`evaluation_range_periods`]) — how
         // much further depends on how wide this alarm's windows are and on the granularity the
         // series it grades is STORED at, so both are resolved from the same places the grading
         // itself reads them from ([`graded_window_secs`], [`Self::watched_data`]).
-        let watched = self.watched_data(alarm, now_secs, budget);
         let range_periods = evaluation_range_periods(
             evaluation_periods,
             graded_window_secs(alarm),
@@ -2319,6 +2361,13 @@ impl State {
                 datapoint: substituted,
             });
         }
+        // Back into the order the slots stand in, NEWEST FIRST: the real datapoints were found
+        // newest first and the substituted slots appended behind them, so a hole in a period
+        // NEWER than a measured one would otherwise sit after it — and every reader of this
+        // window takes "newest" from its order (the cut a justification is taken from
+        // ([`justifying_periods`]), the list a reason cites ([`cited_datapoints`]) and the window
+        // of values a record reports ([`state_reason_data`])).
+        evaluated.sort_by_key(|slot| slot.period);
 
         let breaching = evaluated
             .iter()

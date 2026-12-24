@@ -27,14 +27,15 @@
 //! — one instance given a public address, terminated, then the gateway detached and deleted —
 //! is one row among them.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{
-    call, described_instance_state, element, elements, envelope_children, error_code,
-    error_message, filters, indexed, primary_network_interface,
+    POLL_INTERVAL, assert_unit_success, call, element, elements, error_code, error_message,
+    indexed, interfaces_in_subnets, poll_deadline, poll_until_instance_state,
+    primary_network_interface,
 };
 use super::wire::{Param, param};
 
@@ -66,26 +67,6 @@ async fn ok(case: &str, router: &MultiServiceRouter, action: &str, params: &[Par
         "case {case:?}: expected HTTP 200 from {action}, got {status} with body {body}"
     );
     body
-}
-
-/// Assert `action` answered the `requestId` + `return=true` success envelope EC2 serves for a
-/// call whose modelled output is `Unit`, which both halves of the gateway release are.
-fn assert_unit_success(case: &str, action: &str, status: u16, body: &str) {
-    assert_eq!(
-        status, 200,
-        "case {case:?}: {action} must answer HTTP 200, got {status} with body {body}"
-    );
-    assert_eq!(
-        envelope_children(case, body, action, "return"),
-        vec!["true".to_string()],
-        "case {case:?}: expected {action}Response to carry return=true, got {body}"
-    );
-    assert!(
-        envelope_children(case, body, action, "requestId")
-            .first()
-            .is_some_and(|request_id| !request_id.is_empty()),
-        "case {case:?}: expected {action}Response to carry a requestId, got {body}"
-    );
 }
 
 /// What one launch of a row asks for.
@@ -210,24 +191,6 @@ fn expects_public_address(launch: &Launch, subnet_maps_public_ip: bool) -> bool 
         .unwrap_or(subnet_maps_public_ip)
 }
 
-/// Look again until `instance_id` reports `wanted`, or a deadline far past the service's own
-/// transition span passes: what is waited on is the STATE the instance reports, never a span
-/// of time.
-async fn poll_until_state(case: &str, router: &MultiServiceRouter, instance_id: &str, wanted: &str) {
-    let deadline = Instant::now() + ec2::state::TRANSITION_DELAY * 60;
-    loop {
-        let reported = described_instance_state(router, REGION, instance_id).await;
-        if reported == wanted {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: {instance_id} never reached {wanted:?}, last reported {reported:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
 /// Look again at the `subnet-id`-narrowed `DescribeNetworkInterfaces` until it reports exactly
 /// `wanted` interfaces, as the ids it reported — the poll a client doing ordered teardown runs
 /// before it deletes the subnet and the VPC.
@@ -237,25 +200,18 @@ async fn poll_until_interfaces(
     subnets: &[&str],
     wanted: usize,
 ) -> Vec<String> {
-    let deadline = Instant::now() + ec2::state::TRANSITION_DELAY * 60;
+    let deadline = Instant::now() + poll_deadline();
     loop {
-        let body = ok(
-            case,
-            router,
-            "DescribeNetworkInterfaces",
-            &filters(&[("subnet-id", subnets)]),
-        )
-        .await;
-        let held = elements(&body, "networkInterfaceId");
+        let held = interfaces_in_subnets(case, router, REGION, subnets).await;
         if held.len() == wanted {
             return held;
         }
         assert!(
             Instant::now() < deadline,
             "case {case:?}: expected {wanted} interface(s) in {subnets:?} once every \
-             termination had completed, got {held:?} from {body}"
+             termination had completed, got {held:?}"
         );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
@@ -405,7 +361,7 @@ async fn a_vpc_teardown_converges_once_its_terminated_instances_release_their_in
         // the detach documents is about RUNNING instances, so the row waits for the state
         // rather than for a span of time.
         for instance in &launched {
-            poll_until_state(case, &router, &instance.instance_id, RUNNING).await;
+            poll_until_instance_state(case, &router, REGION, &instance.instance_id, RUNNING).await;
             let reported = reported_public_address(case, &router, &instance.instance_id).await;
             assert_eq!(
                 reported.is_some(),
@@ -483,7 +439,8 @@ async fn a_vpc_teardown_converges_once_its_terminated_instances_release_their_in
             "case {case:?}: TerminateInstances answered an empty body"
         );
         for instance in &launched {
-            poll_until_state(case, &router, &instance.instance_id, TERMINATED).await;
+            poll_until_instance_state(case, &router, REGION, &instance.instance_id, TERMINATED)
+                .await;
         }
 
         // The drain: only the interfaces something still holds are left in the launch

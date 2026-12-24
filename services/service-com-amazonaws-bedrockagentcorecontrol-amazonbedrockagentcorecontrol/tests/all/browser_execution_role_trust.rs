@@ -12,8 +12,12 @@
 //!
 //! The rows span what the rule generalises over: a role that trusts this service, one that
 //! trusts another service only, one that trusts several services including this one, one
-//! that trusts nothing at all, a role IAM does not hold, and a create that names no role —
-//! which stores none and so resolves nothing.
+//! that trusts nothing at all, roles IAM does not hold under several ARN shapes, and a
+//! create that names no role — which stores none and so resolves nothing.
+//!
+//! The refusal's sentence is fixed per RESOURCE — a browser's role is refused as the
+//! `Browser role` — and its one variable part is the caller's own `executionRoleArn`, quoted
+//! back verbatim, which the refused rows vary the shape of.
 
 use std::sync::Arc;
 
@@ -36,10 +40,12 @@ const AGENTCORE_PRINCIPAL: &str = "bedrock-agentcore.amazonaws.com";
 /// not admit.
 const LAMBDA_PRINCIPAL: &str = "lambda.amazonaws.com";
 
-/// How this service words an execution role it cannot take on.
+/// How this service words a BROWSER role it cannot take on: the sentence is fixed, naming the
+/// resource whose role failed, and the caller's own `executionRoleArn` is the only part of it
+/// that varies.
 fn role_refusal(role_arn: &str) -> String {
     format!(
-        "Execution role validation failed for '{role_arn}'. Please verify that the role exists \
+        "Browser role validation failed for '{role_arn}'. Please verify that the role exists \
          and its trust policy allows assumption by this service"
     )
 }
@@ -142,8 +148,10 @@ fn error_code(body: &Value) -> String {
 enum NamedRole {
     /// A role IAM holds, whose trust policy admits these principals.
     Held(&'static [&'static str]),
-    /// An ARN naming no role of this account.
-    Absent,
+    /// An ARN naming no role of this account, built over this `role/…` resource — a bare
+    /// name, or a name under an IAM path (`RoleArn`'s own pattern ends `:role/.+$`, so
+    /// everything after `role/` is the caller's).
+    Absent(&'static str),
     /// No `executionRoleArn` at all.
     None,
 }
@@ -153,7 +161,7 @@ enum NamedRole {
 #[tokio::test]
 async fn a_browser_is_created_only_with_a_role_this_service_can_assume() {
     // (case, what the row's executionRoleArn names, whether the create is served)
-    let rows: [(&str, NamedRole, bool); 6] = [
+    let rows: [(&str, NamedRole, bool); 8] = [
         (
             "a role that trusts this service",
             NamedRole::Held(&[AGENTCORE_PRINCIPAL]),
@@ -174,7 +182,21 @@ async fn a_browser_is_created_only_with_a_role_this_service_can_assume() {
             NamedRole::Held(&[]),
             false,
         ),
-        ("an ARN naming no role of this account", NamedRole::Absent, false),
+        (
+            "an ARN naming no role of this account",
+            NamedRole::Absent("NoSuchBrowserRole"),
+            false,
+        ),
+        (
+            "an ARN naming no role of this account, under an IAM path",
+            NamedRole::Absent("service-role/NoSuchBrowserRole"),
+            false,
+        ),
+        (
+            "an ARN naming no role of this account, with punctuation in the name",
+            NamedRole::Absent("no.such_browser-role+probe=1"),
+            false,
+        ),
         ("a create that names no role", NamedRole::None, true),
     ];
 
@@ -190,9 +212,9 @@ async fn a_browser_is_created_only_with_a_role_this_service_can_assume() {
                 body["executionRoleArn"] = json!(arn);
                 Some(arn)
             }
-            NamedRole::Absent => {
+            NamedRole::Absent(resource) => {
                 let arn = format!(
-                    "arn:aws:iam::{}:role/NoSuchBrowserRole",
+                    "arn:aws:iam::{}:role/{resource}",
                     ::engine::emulator_account_id()
                 );
                 body["executionRoleArn"] = json!(arn);

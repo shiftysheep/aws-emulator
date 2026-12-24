@@ -21,7 +21,8 @@
 //! fraction, another base, digits with a suffix, digits with a separator, a sign on its own,
 //! digits outside ASCII) and, for the value rows, in WHERE the number falls relative to the
 //! published class (each bound, one past each bound, zero, a negative, a figure past every
-//! status there is, a code from the other member's class).
+//! status there is, a code from the other member's class, and a number of the redirect
+//! HUNDRED that is no status code at all).
 
 use service_com_amazonaws_s3_amazons3::state::{
     HTTP_ERROR_CODES, HTTP_REDIRECT_CODES, WEBSITE_DOCUMENT_NUMERIC_ELEMENTS,
@@ -192,6 +193,10 @@ async fn a_status_code_outside_its_class_is_refused_for_the_number_it_stated() {
                 "-301".to_string(),
                 "99999999999".to_string(),
                 "404".to_string(),
+                // A number of the 3xx HUNDRED that is no status code at all: the class a
+                // redirect code falls in is the statuses the specification DEFINES, not every
+                // number between 300 and 399, so a rule stated with one could never be applied.
+                "350".to_string(),
             ],
         ),
         (

@@ -193,7 +193,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A value outside that range is refused rather than quietly replaced with a page
         // size the caller did not ask for — a parameter value this listing does not take,
         // which is what `InvalidParameterValue` reports.
-        if let Some(requested) = input.max_results {
+        //
+        // ZERO is not such a value: the member is boxed and its documentation defines its
+        // effect by whether the caller SETS it ("You must set MaxResults to receive a value
+        // for NextToken"), so a request asking for no result at all names no page size and
+        // is served the page a request naming none is served. INFERRED from the sibling
+        // listing of this same namespace, `ListDeadLetterSourceQueues`, whose `MaxResults`
+        // the model and the documentation declare word for word as this one's and whose
+        // zeroed page size is RECORDED as served; no capture covers this listing's own
+        // answer to a zeroed value, so a later capture is what would confirm it.
+        let requested_page = crate::state::supplied_page_size(input.max_results);
+        if let Some(requested) = requested_page {
             if let Some(why) = crate::state::max_results_refusal(
                 "MaxResults",
                 crate::state::LIST_QUEUES_MAX_RESULTS_RANGE,
@@ -219,8 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // listing of this service shares: the count of entries already returned.
         let start = crate::state::count_cursor(input.next_token.as_deref(), urls.len())
             .map_err(crate::scaffolded::Scaffolded::invalid_parameter_value)?;
-        let page_size = input
-            .max_results
+        let page_size = requested_page
             // Inside the range checked above, so the conversion holds.
             .and_then(|max| usize::try_from(max).ok())
             // A request that names no page size still cannot make one answer grow with

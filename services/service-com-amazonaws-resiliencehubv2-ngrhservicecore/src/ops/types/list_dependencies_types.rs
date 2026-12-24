@@ -43,6 +43,8 @@ pub struct DependencySummary {
     pub query_range: QueryRange,
     pub criticality: String,
     pub comment: Option<String>,
+    pub top_attributed_resources: Option<Vec<AttributedResource>>,
+    pub attributed_resource_count: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#QueryRange")]
@@ -58,6 +60,17 @@ pub struct QueryRange {
 #[derive(Debug, Clone)]
 pub struct QueryDataPoint {
     pub timestamp: ::aws_smithy_types::DateTime,
+    pub query_count: i64,
+    pub attributed_resource_count: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.resiliencehubv2#AttributedResource")]
+#[derive(Debug, Clone, Default)]
+pub struct AttributedResource {
+    pub identifier: String,
+    pub resource_type: String,
+    pub aws_region: String,
+    pub name: Option<String>,
     pub query_count: i64,
 }
 

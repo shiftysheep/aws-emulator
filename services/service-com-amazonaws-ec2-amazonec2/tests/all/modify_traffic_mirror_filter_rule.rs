@@ -808,16 +808,22 @@ async fn a_deleted_rule_stops_being_reported_and_its_id_stops_resolving() {
         );
 
         // The id resolves for nothing afterwards: a second delete and a modification of it are
-        // both refused with this resource's own `NotFound`.
-        for action in ["DeleteTrafficMirrorFilterRule", "ModifyTrafficMirrorFilterRule"] {
+        // both refused with this resource's own `NotFound`. Each is sent the parameters IT
+        // declares — the delete names the rule alone — because a parameter the operation does
+        // not declare is refused as unknown before the id is resolved at all.
+        for (action, extra) in [
+            ("DeleteTrafficMirrorFilterRule", Vec::new()),
+            (
+                "ModifyTrafficMirrorFilterRule",
+                vec![param("Description", "never stored")],
+            ),
+        ] {
+            let params = [vec![param("TrafficMirrorFilterRuleId", &rule_id)], extra].concat();
             refused(
                 case,
                 &router,
                 action,
-                &[
-                    param("TrafficMirrorFilterRuleId", &rule_id),
-                    param("Description", "never stored"),
-                ],
+                &params,
                 400,
                 INVALID_TRAFFIC_MIRROR_FILTER_RULE_ID_NOT_FOUND,
                 Some(&format!("{rule_id} does not exist")),

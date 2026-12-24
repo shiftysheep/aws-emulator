@@ -11,10 +11,13 @@
 //! the lookup happened to miss on.
 //!
 //! An operation that MINTS a new resource under that path addresses nothing yet, so it is
-//! the exception the last table states: it resolves the path top-down and names the FIRST
+//! the exception the tables state: it resolves the path top-down and names the FIRST
 //! level that resolves nothing, which is why `CreateHostedConfigurationVersion` under an
 //! application the account does not hold is refused as that APPLICATION while the listing
-//! and the validation of the very same path are refused as the profile.
+//! and the validation of the very same path are refused as the profile — and why
+//! `StartDeployment`, which mints a deployment under an environment, is refused as that
+//! APPLICATION too while reading, updating, deleting the environment and listing its
+//! deployments are refused as the environment.
 //!
 //! Every row drives real HTTP requests through the router the emulator's front door uses, so
 //! what is asserted is the refusal an AppConfig client reads on the wire.
@@ -117,7 +120,8 @@ impl EnvironmentCall {
     }
 }
 
-/// Every operation whose addressed resource is an environment.
+/// Every operation whose path runs through an environment: the four addressed AT one, and
+/// the start that MINTS a deployment under it.
 const ENVIRONMENT_CALLS: [EnvironmentCall; 5] = [
     EnvironmentCall::Get,
     EnvironmentCall::Update,
@@ -125,6 +129,20 @@ const ENVIRONMENT_CALLS: [EnvironmentCall; 5] = [
     EnvironmentCall::ListDeployments,
     EnvironmentCall::StartDeployment,
 ];
+
+impl EnvironmentCall {
+    /// Whether this call MINTS a resource under the path instead of addressing one that is
+    /// already there, which is what decides which level of an unresolvable path it names.
+    fn mints_a_resource(self) -> bool {
+        match self {
+            EnvironmentCall::Get
+            | EnvironmentCall::Update
+            | EnvironmentCall::Delete
+            | EnvironmentCall::ListDeployments => false,
+            EnvironmentCall::StartDeployment => true,
+        }
+    }
+}
 
 /// One operation whose path addresses a DEPLOYMENT under an environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,8 +290,10 @@ fn assert_refused_as(case: &str, operation: &str, answer: &Answer, sentence: &st
     );
 }
 
-/// A path that resolves no environment is refused as that ENVIRONMENT, by every operation
-/// addressed through one and whichever identifier of the path is unresolvable.
+/// A path that resolves no environment is refused as that ENVIRONMENT by every operation
+/// addressed AT one, whichever identifier of the path is unresolvable — while the start that
+/// mints a deployment into it resolves the path top-down and is refused as the APPLICATION
+/// when that first level is the unresolvable one.
 #[tokio::test]
 async fn an_environment_path_that_misses_names_the_environment() {
     let router = router();
@@ -297,71 +317,91 @@ async fn an_environment_path_that_misses_names_the_environment() {
     let other_environment =
         create_environment(&router, &other_application, "elsewhere-environment").await;
 
-    // (case, the ApplicationId the request carries, the EnvironmentId it carries).
-    let rows: Vec<(&str, String, String)> = vec![
+    // (case, the ApplicationId the request carries, the EnvironmentId it carries, whether
+    // that ApplicationId resolves an application of this account).
+    let rows: Vec<(&str, String, String, bool)> = vec![
         (
             "an environment id of the minted shape that was never minted",
             application.clone(),
             "nosuche".to_string(),
+            true,
         ),
         (
             "an environment id of one character",
             application.clone(),
             "e".to_string(),
+            true,
         ),
         (
             "an environment id at the member's length maximum",
             application.clone(),
             "e".repeat(NAME_MAX_LENGTH),
+            true,
         ),
         (
             "an environment id differing from the real one only in case",
             application.clone(),
             environment.to_uppercase(),
+            true,
         ),
         (
             "an environment id that belongs to another application",
             application.clone(),
             other_environment.clone(),
+            true,
         ),
         (
             "an application id that was never minted",
             "zzzzzzz".to_string(),
             environment.clone(),
+            false,
         ),
         (
             "an application id of one character",
             "a".to_string(),
             environment.clone(),
+            false,
         ),
         (
             "an application id at the member's length maximum",
             "a".repeat(NAME_MAX_LENGTH),
             environment.clone(),
+            false,
         ),
         (
             "an application id differing from the real one only in case",
             application.to_uppercase(),
             environment.clone(),
+            false,
         ),
         (
             "a real environment addressed through another application",
             other_application.clone(),
             environment.clone(),
+            true,
         ),
         (
             "neither identifier resolves",
             "zzzzzzz".to_string(),
             "nosuche".to_string(),
+            false,
         ),
     ];
 
-    for (case, application_id, environment_id) in &rows {
-        let expected = format!(
+    for (case, application_id, environment_id, application_resolves) in &rows {
+        let environment_refusal = format!(
             "Environment with Application Id {application_id} and Environment Id \
              {environment_id} could not be found for account {account}."
         );
+        let application_refusal = format!(
+            "Application with Id {application_id} could not be found for account {account}."
+        );
         for call in ENVIRONMENT_CALLS {
+            let expected = if call.mints_a_resource() && !application_resolves {
+                application_refusal.clone()
+            } else {
+                environment_refusal.clone()
+            };
             let answer = call
                 .call(&router, application_id, environment_id, &profile, &strategy)
                 .await;

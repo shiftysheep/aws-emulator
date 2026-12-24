@@ -155,17 +155,17 @@ async fn two_clauses_about_one_member_follow_that_members_order() {
     // (case, operation, request, the whole message).
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
-            "an audit report id past its ceiling: the bound, then the expression",
+            "an audit report id past its ceiling: the expression, then the bound",
             "DescribeCertificateAuthorityAuditReport",
             json!({"CertificateAuthorityArn": ca_arn(), "AuditReportId": audit_report_id(37)}),
             envelope(&[
                 clause(
                     "auditReportId",
-                    "Member must have length less than or equal to 36",
+                    &format!("Member must satisfy regular expression pattern: {audit_report_pattern}"),
                 ),
                 clause(
                     "auditReportId",
-                    &format!("Member must satisfy regular expression pattern: {audit_report_pattern}"),
+                    "Member must have length less than or equal to 36",
                 ),
             ]),
         ),

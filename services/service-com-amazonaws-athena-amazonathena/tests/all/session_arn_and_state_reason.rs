@@ -475,9 +475,9 @@ fn reason_cases() -> Vec<ReasonCase> {
 
 /// Assert the end instant `status` reports follows the STATE it reports: "The date and time
 /// that the session ended" is the instant of the transition that ended the session, which is
-/// the instant that session last changed, and a session that has not ended reports no end at
-/// all. Hands back whether this status was that of an ended session, so a table can assert it
-/// spanned both.
+/// the instant that session last changed, and a session that has not ended carries the epoch
+/// instant there rather than no member. Hands back whether this status was that of an ended
+/// session, so a table can assert it spanned both.
 fn assert_end_instant(case: &str, surface: &str, status: &Value) -> bool {
     let ended = status["State"].as_str() == Some(SESSION_STATE_TERMINATED);
     if ended {
@@ -488,14 +488,15 @@ fn assert_end_instant(case: &str, surface: &str, status: &Value) -> bool {
              last changed in, got {status:?}"
         );
         assert!(
-            status["EndDateTime"].as_f64().is_some(),
+            status["EndDateTime"].as_f64().is_some_and(|ended| ended > 0.0),
             "case {case:?}: expected {surface} to report when the session ended, got {status:?}"
         );
     } else {
-        assert!(
-            status["EndDateTime"].is_null(),
-            "case {case:?}: expected {surface} to report no end for a session that has not \
-             ended, got {status:?}"
+        assert_eq!(
+            status["EndDateTime"].as_f64(),
+            Some(0.0),
+            "case {case:?}: expected {surface} to report the epoch instant as the end of a \
+             session that has not ended, got {status:?}"
         );
     }
     ended

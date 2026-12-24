@@ -17,8 +17,10 @@
 //! The table spans what the rule generalises over: which part of the entity cannot be read
 //! (a missing or empty `Type`, a `Type` outside the catalogue, a missing identifying
 //! attribute of the type that was named, an attribute of another type beside a complete
-//! identity, an unknown key name), which kind of entity it is (one identified by name, one
-//! identified by resource type and identifier), and a request that carries no entity at all.
+//! identity, an unknown key name, an additional attribute whose name names no coordinate and
+//! one whose value is outside the set its coordinate is drawn from), which kind of entity it
+//! is (one identified by name, one identified by resource type and identifier), and a request
+//! that carries no entity at all.
 
 use serde_json::{json, Value};
 
@@ -163,6 +165,30 @@ async fn a_malformed_entity_is_rejected_while_its_events_are_kept() {
             json!({
                 "keyAttributes": {"Type": "Service", "Name": "orders"},
                 "attributes": {"OwnAttribute": "whatever"},
+            }),
+            Some("InvalidAttributes"),
+        ),
+        (
+            "an attribute stating the platform the entity runs on",
+            json!({
+                "keyAttributes": {"Type": "Service", "Name": "orders"},
+                "attributes": {"PlatformType": "AWS::EKS", "EKS.Cluster": "orders-cluster"},
+            }),
+            None,
+        ),
+        (
+            "an attribute whose value is outside the set its coordinate is drawn from",
+            json!({
+                "keyAttributes": {"Type": "Service", "Name": "orders", "Environment": "prod"},
+                "attributes": {"PlatformType": "NotAPlatform"},
+            }),
+            Some("InvalidAttributes"),
+        ),
+        (
+            "a platform value in a case the service does not know",
+            json!({
+                "keyAttributes": {"Type": "Service", "Name": "orders"},
+                "attributes": {"PlatformType": "aws::ec2"},
             }),
             Some("InvalidAttributes"),
         ),

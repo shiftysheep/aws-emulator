@@ -109,6 +109,16 @@ pub fn named_alias(function_name: &str, qualifier: Option<&str>) -> Option<Strin
 /// a runtime management configuration read at an alias is answered
 /// `400 InvalidParameterValueException` with `message` exactly this sentence over the
 /// alias-qualified function ARN.
+///
+/// The sentence NAMES the function reference this endpoint resolved, so it is one an operation
+/// states about a function that STANDS: a caller asks the operations that take it to apply it
+/// only once the store reports the function held
+/// ([`super::names_a_held_function`]), because a name no function of this Region is held under
+/// names nothing to refuse a qualifier on and is answered as the absent function it is —
+/// recorded as `404 ResourceNotFoundException` naming the reference as addressed (fixtures
+/// `lambda-get-runtime-management-config-length-edges` and
+/// `lambda-put-runtime-management-config-length-edges`, step `task#4`, each an unknown function
+/// addressed with a 128-character qualifier).
 #[must_use]
 pub fn alias_qualifier_unsupported_message(
     region: &str,

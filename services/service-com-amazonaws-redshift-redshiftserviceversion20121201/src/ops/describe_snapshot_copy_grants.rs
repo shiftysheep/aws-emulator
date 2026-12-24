@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // members, with nothing of the request in it.
         if input.snapshot_copy_grant_name.is_some() && input.marker.is_some() {
             return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
-                "SnapshotCopyGrantName and Marker cannot both be provided.",
+                st::members_cannot_both_be_provided_message("SnapshotCopyGrantName", "Marker"),
             ));
         }
 

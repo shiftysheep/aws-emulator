@@ -2002,6 +2002,36 @@ pub(super) const DETECTIVE_GRAPH_PATH: &str = "graph";
 /// the width that pattern's `[abcdef\d]{32}` fixes, so a stand-in is exactly that many.
 pub(super) const DETECTIVE_GRAPH_ID_DIGITS: usize = 32;
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of an AMAZON CODEGURU PROFILER PROFILING
+/// GROUP: the group that service's own `CreateProfilingGroup` makes under the name the
+/// declaration states, which the profiling agents of one application report their profiles into.
+///
+/// "Ref returns the profiling group name" — the type's primary identifier, which is the
+/// `profilingGroupName` every later call of that service on a group binds as its URI label — and
+/// `Fn::GetAtt` reads [`CODEGURUPROFILER_PROFILING_GROUP_ATTRIBUTES`], whose one entry is the ARN
+/// that service identifies the group by. The identity is therefore the name the declaration
+/// states rather than anything that service mints, which is why [`identity_is_service_assigned`]
+/// does not name this type.
+pub const CODEGURUPROFILER_PROFILING_GROUP: &str = "AWS::CodeGuruProfiler::ProfilingGroup";
+
+/// Every `Fn::GetAtt` attribute a [`CODEGURUPROFILER_PROFILING_GROUP`] publishes: the ARN of the
+/// profiling group, the one value its own "Return values" section names beside the `Ref` that
+/// carries the group's name.
+pub(super) const CODEGURUPROFILER_PROFILING_GROUP_ATTRIBUTES: &[&str] =
+    &[CODEGURUPROFILER_PROFILING_GROUP_ARN_ATTRIBUTE];
+
+/// The name that one attribute is published under, which is also the attribute the arm that
+/// provisions the group reports Amazon CodeGuru Profiler's own answer over
+/// ([`crate::state::provisioner::Provisioner::CodeGuruProfilerProfilingGroup`]).
+pub const CODEGURUPROFILER_PROFILING_GROUP_ARN_ATTRIBUTE: &str = "Arn";
+
+/// Amazon CodeGuru Profiler's ARN namespace, which is the namespace a profiling group's ARN
+/// carries (that model's own `awsService.arnNamespace`, which is also its `sigv4Name`), and the
+/// resource path such an ARN carries before the group's own name — the form that service's own
+/// `ProfilingGroupArn` is minted in.
+pub(super) const CODEGURUPROFILER_ARN_NAMESPACE: &str = "codeguru-profiler";
+pub(super) const CODEGURUPROFILER_PROFILING_GROUP_PATH: &str = "profilingGroup";
+
 /// Amazon AppIntegrations' ARN namespace, which is the namespace a data integration's ARN
 /// carries (that model's own `awsService.arnNamespace`, which is also its `sigv4Name`), and the
 /// resource path such an ARN carries before the id that service minted.
@@ -2285,13 +2315,52 @@ pub const MSK_ARN_NAMESPACE: &str = "kafka";
 /// The type of an Amazon MQ broker: that middle segment is the Amazon MQ model's own
 /// `awsService.cloudFormationName` (`AmazonMQ`).
 ///
-/// "Ref returns the Amazon MQ broker ID", and `Fn::GetAtt` reads `Arn` — the broker's own
-/// ARN. Amazon MQ MINTS that id (`CreateBroker` takes the broker's name and answers with
-/// the `brokerId` it generated, which is the `@httpLabel` every operation on a broker is
-/// addressed by), which is why [`identity_is_service_assigned`] names this type: the id a
-/// `Ref` resolves to is the one that service created the broker under, not one these naming
-/// rules computed.
+/// "Ref returns the Amazon MQ broker ID", and `Fn::GetAtt` reads the nine values the type's
+/// own "Return values" section publishes ([`MQ_BROKER_ATTRIBUTES`]). Amazon MQ MINTS that id
+/// (`CreateBroker` takes the broker's name and answers with the `brokerId` it generated, which
+/// is the `@httpLabel` every operation on a broker is addressed by), which is why
+/// [`identity_is_service_assigned`] names this type: the id a `Ref` resolves to is the one that
+/// service created the broker under, not one these naming rules computed.
 pub const MQ_BROKER: &str = "AWS::AmazonMQ::Broker";
+
+/// Every `Fn::GetAtt` attribute an [`MQ_BROKER`] publishes, in the sorted order a resource's
+/// own attribute map holds them in.
+///
+/// Source: that type's own "Return values" section — the broker's `Arn`, the wire endpoints of
+/// each broker instance published one list per protocol (`AmqpEndpoints`, `MqttEndpoints`,
+/// `OpenWireEndpoints`, `StompEndpoints`, `WssEndpoints`), the `IpAddresses` of the network
+/// interfaces attached to those instances, and the `ConfigurationId` and `ConfigurationRevision`
+/// of the configuration in force on the broker.
+///
+/// Every one of them is a value only Amazon MQ produces, and all but the ARN exist only once
+/// that service has brought the broker up, so they are read off its own record of the broker
+/// then ([`crate::state::provisioner::mq_brokers::mq_broker_ready_attributes`]).
+pub const MQ_BROKER_ATTRIBUTES: &[&str] = &[
+    "AmqpEndpoints",
+    "Arn",
+    "ConfigurationId",
+    "ConfigurationRevision",
+    "IpAddresses",
+    "MqttEndpoints",
+    "OpenWireEndpoints",
+    "StompEndpoints",
+    "WssEndpoints",
+];
+
+/// Which of those attributes are LIST-valued: the type publishes one endpoint "of each broker
+/// instance as a list of strings" per protocol, and the instances' `IpAddresses` the same way,
+/// while the ARN and the configuration's id and revision are each one value.
+///
+/// This is the catalogue `Fn::Select` reads such an attribute's entries through
+/// ([`super::published_list_attribute_names`]).
+pub const MQ_BROKER_LIST_ATTRIBUTES: &[&str] = &[
+    "AmqpEndpoints",
+    "IpAddresses",
+    "MqttEndpoints",
+    "OpenWireEndpoints",
+    "StompEndpoints",
+    "WssEndpoints",
+];
 
 /// Amazon MQ's ARN namespace, which is its model's own `awsService.arnNamespace` (`mq`)
 /// rather than the `AmazonMQ` its resource type is spelled with.
@@ -3327,7 +3396,8 @@ pub const MEDIACONVERT_PRESET_SEGMENT: &str = "presets";
 /// operations is named for.
 ///
 /// `Ref` returns the resource's ARN — the type's primary identifier — and `Fn::GetAtt` reads
-/// that ARN and the id inside it ([`NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES`] and its
+/// that ARN, the id inside it and the entity's own status
+/// ([`NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES`] and its
 /// siblings). That service MINTS both: each create takes no identifier for the entity and
 /// answers the id it assigned (`^[a-z0-9]{1,64}$`) with the ARN built around it, which is the
 /// `…Identifier` every later call on the entity takes (its ARN member carries the model's own
@@ -3353,14 +3423,32 @@ pub(super) const NETWORK_SECURITY_MANAGER_SCOPE_PATH: &str = "scope";
 /// `^[a-z0-9]{1,64}$` its `RuleId`, `TemplateId`, `PolicyId` and `ScopeId` shapes declare.
 pub(super) const NETWORK_SECURITY_MANAGER_ID_DIGITS: usize = 32;
 
+/// The attribute each of those four types publishes the entity's own STATE as, which is the
+/// `EntityStatus` every one of that service's creates and reads answers as a REQUIRED member
+/// and no declaration can state: an entity saved published is `ACTIVE` ("When true, the
+/// resource is saved in published (ACTIVE) state", `isPublished` defaulting to true) and a
+/// draft is `DRAFT`.
+pub(super) const NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE: &str = "Status";
+
 /// Every `Fn::GetAtt` attribute one of those four types publishes, in the sorted order a
-/// resource's own attribute map holds them in: the ARN that service minted and the id inside
-/// it, which are the two read-only values its create answers the entity's identity in.
-pub(super) const NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES: &[&str] = &["RuleArn", "RuleId"];
-pub(super) const NETWORK_SECURITY_MANAGER_TEMPLATE_ATTRIBUTES: &[&str] =
-    &["TemplateArn", "TemplateId"];
-pub(super) const NETWORK_SECURITY_MANAGER_POLICY_ATTRIBUTES: &[&str] = &["PolicyArn", "PolicyId"];
-pub(super) const NETWORK_SECURITY_MANAGER_SCOPE_ATTRIBUTES: &[&str] = &["ScopeArn", "ScopeId"];
+/// resource's own attribute map holds them in: the values that service ASSIGNS the entity and
+/// reports back for it, which are the ARN it minted, the id inside that ARN and the entity's
+/// own status ([`NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE`]) — the read-only members its
+/// create answers, none of which a declaration can state.
+pub(super) const NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES: &[&str] =
+    &["RuleArn", "RuleId", NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE];
+pub(super) const NETWORK_SECURITY_MANAGER_TEMPLATE_ATTRIBUTES: &[&str] = &[
+    NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE,
+    "TemplateArn",
+    "TemplateId",
+];
+pub(super) const NETWORK_SECURITY_MANAGER_POLICY_ATTRIBUTES: &[&str] = &[
+    "PolicyArn",
+    "PolicyId",
+    NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE,
+];
+pub(super) const NETWORK_SECURITY_MANAGER_SCOPE_ATTRIBUTES: &[&str] =
+    &["ScopeArn", "ScopeId", NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE];
 
 /// Amazon MemoryDB's ARN namespace, which is its model's own `awsService.arnNamespace`
 /// (`memorydb`) rather than the `MemoryDB` its resource types are spelled with.

@@ -18,15 +18,15 @@
 //! * `authenticate` — "Redirect the request to the IdP authorization endpoint. This is the
 //!   default value" ([`authorization_redirect`]).
 //!
-//! WHICH user is authenticated is a question nothing here can answer for anybody. The
-//! session an Application Load Balancer recognises travels in a cookie IT sealed
-//! (`SessionCookieName`, "[t]he name of the cookie used to maintain session information"),
-//! with keys it hands to nothing, and the only thing that mints one is the code exchange
-//! the load balancer performs against the IdP's token endpoint — an outbound connection
-//! this emulator makes none of. So no cookie a client presents under that name is a session
-//! that verifies here, whoever wrote it, and every request such an action guards is an
-//! UNAUTHENTICATED one: a forged session cookie is answered exactly as a request carrying
-//! none, which is the one thing a client must never be able to get past the edge with.
+//! WHICH user is authenticated is the session the request presents. The session an
+//! Application Load Balancer recognises travels in a cookie IT sealed (`SessionCookieName`,
+//! "[t]he name of the cookie used to maintain session information") when the code exchange
+//! at its own callback completed ([`super::authentication_session`]), so a cookie naming a
+//! live session of the addressed load balancer admits the request to the action behind this
+//! one, carrying what the load balancer tells the target about that user — and a cookie
+//! naming none is a session nothing here sealed, whoever wrote it, so a forged session
+//! cookie is answered exactly as a request carrying none. That is the one thing a client
+//! must never be able to get past the edge with.
 //!
 //! # The redirect
 //!
@@ -41,7 +41,7 @@
 //! belong to one another.
 //!
 //! WHERE that endpoint is differs by provider, and each is read from the action alone — no
-//! other service is asked, exactly as no outbound connection is made:
+//! other service is asked for the ADDRESS, exactly as no outbound connection is made:
 //!
 //! * `authenticate-oidc` names it outright: `AuthorizationEndpoint`, "[t]he authorization
 //!   endpoint of the IdP. This must be a full URL, including the HTTPS protocol, the
@@ -50,7 +50,12 @@
 //!   prefix or fully-qualified domain name of the Amazon Cognito user pool" — and a prefix
 //!   resolves to Amazon Cognito's own regional name for it, "a prefix of `myprefix` in the
 //!   us-east-1 Region results in a domain of `myprefix.auth.us-east-1.amazoncognito.com`"
-//!   (`CreateUserPoolDomain$Domain`), in the Region the pool's own ARN names.
+//!   (`CreateUserPoolDomain$Domain`), in the Region the pool's own ARN names. That host is
+//!   the pool's own hosted authorization server, and for a pool of THIS emulator this
+//!   emulator is what answers there: a request whose `Host` carries that domain is served by
+//!   the pool's managed login and OAuth2 endpoints (the user pools crate resolves the pool
+//!   off the host the request addressed), so the client is told the address AWS tells it and
+//!   the sign-in it starts completes here.
 //!
 //! A `jwt-validation` action is not performed here: it carries no `OnUnauthenticatedRequest`
 //! at all, and judging the token a client presented means fetching its
@@ -59,18 +64,22 @@
 //! a rule is answered as an action that was not performed rather than by letting the request
 //! through to what it guards.
 //!
-//! Nothing here is written: the state value and the nonce belong to the one request they
-//! were produced for, so serving a request moves no status, mints no session and leaves
-//! nothing a later caller can read. Nothing is dialled either — the client is TOLD where
-//! the provider is, exactly as Elastic Load Balancing tells it, and this process opens no
-//! connection to it. The URL it is told is bounded by what the action persisted plus the one
-//! host the request carried: each component appears in it once, so no stored template can
-//! multiply the request's own text into it.
+//! Nothing is written for a CHALLENGE: the state value and the nonce belong to the one
+//! request they were produced for, so answering it moves no status, mints no session and
+//! leaves nothing a later caller can read — the session is sealed only where a sign-in
+//! COMPLETES ([`super::authentication_session`]). Nothing is dialled either: the client is
+//! TOLD where the provider is, exactly as Elastic Load Balancing tells it, and this process
+//! opens no connection to it. The URL it is told is bounded by what the action persisted
+//! plus the one host the request carried: each component appears in it once, so no stored
+//! template can multiply the request's own text into it.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
 
+use super::authentication_session::{self, Callback, CALLBACK_PATH};
 use super::data_plane::{DataPlaneRequest, Served};
 use crate::ops::types::{Action, AuthenticateCognitoActionConfig};
+use crate::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState;
 
 /// The two `ActionTypeEnum` values whose action authenticates the user of a request and
 /// states what to do when it is not authenticated — the first two of the three
@@ -91,11 +100,6 @@ pub(super) const UNAUTHORIZED_STATUS: u16 = 401;
 /// the IdP for this request only and the address it asked for is unchanged, which is HTTP
 /// 302 Found — the temporary of the two codes `RedirectActionConfig$StatusCode` admits.
 const FOUND_STATUS: u16 = 302;
-
-/// The path on the load balancer's own name that the authorization answer comes back to:
-/// the endpoint a load balancer that authenticates users serves the IdP's callback at, and
-/// so the one an IdP's client has registered as its callback URL.
-const CALLBACK_PATH: &str = "/oauth2/idpresponse";
 
 /// The path a user pool's domain serves its authorization endpoint at.
 const HOSTED_UI_AUTHORIZE_PATH: &str = "/oauth2/authorize";
@@ -136,19 +140,10 @@ const DEFAULT_SCOPE: &str = "openid";
 /// maintain session information. The default is AWSELBAuthSessionCookie."
 const DEFAULT_SESSION_COOKIE_NAME: &str = "AWSELBAuthSessionCookie";
 
-/// The cookie a load balancer that authenticates users sets on the redirect to the
-/// authorization endpoint, and reads back on the callback: it ties the answer the IdP sends
-/// to the request that was redirected.
-const NONCE_COOKIE: &str = "AWSALBAuthNonce";
-
 /// How many of an action's own extra parameters travel with the redirect: "[t]he query
 /// parameters (up to 10) to include in the redirect request to the authorization endpoint"
 /// (`AuthenticationRequestExtraParams`).
 const MAX_EXTRA_PARAMETERS: usize = 10;
-
-/// How many bytes of randomness the nonce and the state value each carry — enough that
-/// neither is guessable by whoever holds the other.
-const OPAQUE_VALUE_BYTES: usize = 16;
 
 /// What a URL QUERY component may carry unescaped: the unreserved characters of RFC 3986,
 /// so every value this module puts in the authorization request is one parameter whatever
@@ -162,33 +157,73 @@ const QUERY_VALUE: &::percent_encoding::AsciiSet = &::percent_encoding::NON_ALPH
 /// What one user-authentication action decides about the request it guards.
 #[derive(Debug)]
 pub(super) enum Guarded {
-    /// The request goes through to the routing action behind this one.
-    Allowed,
+    /// The request goes through to the routing action behind this one, carrying the headers
+    /// the load balancer tells the target about the authenticated user in — empty for a
+    /// request the action let through WITHOUT authenticating anybody
+    /// ([`ALLOW_UNAUTHENTICATED`]).
+    Allowed(Vec<(String, String)>),
     /// The action answers the client itself.
     Answered(Served),
+    /// The action's own callback took an authorization answer whose grant has to be
+    /// EXCHANGED at the authorization server that issued it, which is done with no store of
+    /// this service held ([`super::authentication_session::authenticated`]).
+    Authenticating(Box<super::authentication_session::Exchange>),
     /// An action this emulator cannot perform at all, so what it guards is not served
     /// either.
     NotPerformed,
 }
 
-/// What `action` does with `request`, whose user is not authenticated — as no user of a
-/// request reaching this emulator is (see this module's own documentation).
-pub(super) fn guarded(action: &Action, request: &DataPlaneRequest) -> Guarded {
-    let Some(provider) = provider(action) else {
+/// What `action` does with `request`, the request addressed to `load_balancer_arn`.
+///
+/// Three questions, in this order, because each decides the next: the request may be the
+/// IdP's own ANSWER coming back to the load balancer's callback, which completes a sign-in
+/// rather than being guarded by it; it may present a SESSION this load balancer sealed, in
+/// which case its user is authenticated and the action behind this one serves it; and
+/// otherwise its user is not authenticated, which is what `OnUnauthenticatedRequest` states
+/// the answer to.
+///
+/// `engine` is how the provider the action names is resolved against the service that OWNS
+/// it, and `store` is this service's own, which the sessions live in.
+///
+/// LOCK ORDER: this is called with THIS service's store held and takes the user pool
+/// service's inside it (to read where that pool's hosted authorization server is served).
+/// That order is safe because the dependency is one-way: nothing in the user pools service
+/// reads this service's state. The code exchange takes neither inside the other
+/// ([`super::authentication_session::authenticated`]).
+pub(super) fn guarded<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &ElbState,
+    action: &Action,
+    load_balancer_arn: &str,
+    request: &DataPlaneRequest,
+    now: SystemTime,
+) -> Guarded {
+    let Some(provider) = provider(engine, action) else {
         return Guarded::NotPerformed;
     };
-    if carries_a_session(request, &provider.session_cookie_name) {
-        // Named, never read: the cookie's VALUE is whatever the client wrote, and the
-        // session it claims verifies against nothing here, so the request is the
-        // unauthenticated one the action's own behaviour is about.
-        tracing::debug!(
-            cookie = %provider.session_cookie_name,
-            "the request carries a session cookie this load balancer did not seal, so its \
-             user is not authenticated"
-        );
+    // The answer the IdP sent back to the load balancer's own callback, which is the one
+    // request of this flow that is not guarded by the action: it COMPLETES it.
+    if request.path == CALLBACK_PATH {
+        return match authentication_session::callback(
+            &provider,
+            &action.r#type,
+            load_balancer_arn,
+            request,
+        ) {
+            Callback::Refused(served) => Guarded::Answered(served),
+            Callback::Exchange(exchange) => Guarded::Authenticating(exchange),
+        };
+    }
+    // The session this load balancer sealed for the user of this request, where it presents
+    // one: its user is authenticated, so the action behind this one serves the request and
+    // the target is told who it is for.
+    if let Some(claims) =
+        authentication_session::admitted(store, &provider, load_balancer_arn, request, now)
+    {
+        return Guarded::Allowed(claims);
     }
     match provider.on_unauthenticated_request.as_str() {
-        ALLOW_UNAUTHENTICATED => Guarded::Allowed,
+        ALLOW_UNAUTHENTICATED => Guarded::Allowed(Vec::new()),
         DENY_UNAUTHENTICATED => Guarded::Answered(Served::status(UNAUTHORIZED_STATUS)),
         // "authenticate ... This is the default value", which is what an action stating no
         // behaviour at all is at.
@@ -196,30 +231,37 @@ pub(super) fn guarded(action: &Action, request: &DataPlaneRequest) -> Guarded {
     }
 }
 
-/// What the action says about the identity provider it authenticates against, read from
-/// the action alone.
+/// What the action says about the identity provider it authenticates against, read from the
+/// action and from the service that owns the provider it names.
 #[derive(Debug)]
-struct Provider {
+pub(super) struct Provider {
     /// The IdP's authorization endpoint, as a full `https` URL.
-    authorization_endpoint: String,
+    pub(super) authorization_endpoint: String,
     /// The client identifier the authorization request asks as.
-    client_id: String,
+    pub(super) client_id: String,
     /// The claims the authorization request asks for.
-    scope: String,
-    /// The cookie this action's session would travel in.
-    session_cookie_name: String,
+    pub(super) scope: String,
+    /// The cookie this action's session travels in.
+    pub(super) session_cookie_name: String,
+    /// How long a session this action seals lasts ([`AuthenticateCognitoActionConfig$SessionTimeout`]).
+    pub(super) session_timeout: Duration,
     /// The action's own extra query parameters, in name order so one configuration renders
     /// one URL.
-    extra_parameters: BTreeMap<String, String>,
+    pub(super) extra_parameters: BTreeMap<String, String>,
     /// What the action does with an unauthenticated request, and the empty string for an
     /// action stating nothing — which is the documented default.
-    on_unauthenticated_request: String,
+    pub(super) on_unauthenticated_request: String,
+    /// Whether the authorization server this provider names is one THIS emulator serves, so
+    /// a grant it issued can be exchanged in this process — which is what a user pool of
+    /// this emulator is, and what a provider reached over a connection this emulator does
+    /// not open is not.
+    pub(super) exchanges_in_process: bool,
 }
 
 /// The provider one authentication action names, or `None` for an action this plane does
 /// not perform: a `jwt-validation` action, and one whose configuration is absent or names
 /// no endpoint a client could be sent to.
-fn provider(action: &Action) -> Option<Provider> {
+fn provider<Eng: Send + Sync + 'static>(engine: &Eng, action: &Action) -> Option<Provider> {
     match action.r#type.as_str() {
         AUTHENTICATE_COGNITO_ACTION => {
             let config = action.authenticate_cognito_config.as_ref()?;
@@ -230,12 +272,16 @@ fn provider(action: &Action) -> Option<Provider> {
                 session_cookie_name: stated(config.session_cookie_name.as_deref())
                     .unwrap_or(DEFAULT_SESSION_COOKIE_NAME)
                     .to_string(),
+                session_timeout: authentication_session::session_timeout(config.session_timeout),
                 extra_parameters: extra_parameters(
                     config.authentication_request_extra_params.as_ref(),
                 ),
                 on_unauthenticated_request: stated(config.on_unauthenticated_request.as_deref())
                     .unwrap_or_default()
                     .to_string(),
+                // The pool's own authorization server answers in this process exactly where
+                // this emulator holds the pool the action's domain names.
+                exchanges_in_process: serves_the_authorization_server(engine, config),
             })
         }
         AUTHENTICATE_OIDC_ACTION => {
@@ -247,16 +293,40 @@ fn provider(action: &Action) -> Option<Provider> {
                 session_cookie_name: stated(config.session_cookie_name.as_deref())
                     .unwrap_or(DEFAULT_SESSION_COOKIE_NAME)
                     .to_string(),
+                session_timeout: authentication_session::session_timeout(config.session_timeout),
                 extra_parameters: extra_parameters(
                     config.authentication_request_extra_params.as_ref(),
                 ),
                 on_unauthenticated_request: stated(config.on_unauthenticated_request.as_deref())
                     .unwrap_or_default()
                     .to_string(),
+                // The provider is reached at an address outside this emulator, so no grant
+                // it issues can be exchanged here.
+                exchanges_in_process: false,
             })
         }
         _ => None,
     }
+}
+
+/// Whether THIS emulator holds the user pool whose hosted authorization server an
+/// `authenticate-cognito` action names, so a grant that server issued can be exchanged in
+/// this process ([`super::authentication_session`]) — read from the service that OWNS the
+/// pool (`serves_hosted_domain`), never assumed from the shape of the action.
+///
+/// The pool is resolved by the DOMAIN the action names, because that is what the action says
+/// the server answers on: `UserPoolDomain` is "[t]he domain prefix or fully-qualified domain
+/// name of the Amazon Cognito user pool", and a pool is reached under either spelling.
+fn serves_the_authorization_server<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    config: &AuthenticateCognitoActionConfig,
+) -> bool {
+    let Some(domain) = stated(Some(&config.user_pool_domain)) else {
+        return false;
+    };
+    ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::serves_hosted_domain(
+        engine, domain,
+    )
 }
 
 /// The value a member STATES, and `None` where it states nothing — an absent member and one
@@ -272,7 +342,9 @@ fn stated(held: Option<&str>) -> Option<&str> {
 /// is a PREFIX under Amazon Cognito's own regional name for a domain — "a prefix of
 /// `myprefix` in the us-east-1 Region results in a domain of
 /// `myprefix.auth.us-east-1.amazoncognito.com`" (`CreateUserPoolDomain$Domain`) — in the
-/// Region `UserPoolArn` names, which is the Region the pool itself lives in.
+/// Region `UserPoolArn` names, which is the Region the pool itself lives in. That host is the
+/// pool's own hosted authorization server, which for a pool of this emulator this emulator
+/// answers for (see the module docs).
 ///
 /// `None` where that resolves to no name a client could be sent to: a domain stating
 /// nothing, a prefix whose pool ARN names no Region, or a value carrying what would
@@ -323,12 +395,14 @@ fn extra_parameters(
     ordered.into_iter().take(MAX_EXTRA_PARAMETERS).collect()
 }
 
-/// Whether the request presents a cookie of the name this action's session would travel in
-/// — a session that verifies against nothing here, whoever wrote it.
+/// Whether the request presents a cookie of the name this action's session travels in —
+/// which is a session of this load balancer only while this store holds it
+/// ([`super::authentication_session::admitted`], the reading that decides a request).
 ///
 /// The cookies are read through the one reading of that header
 /// ([`super::target_group_selection::carried_cookies`]), which bounds how many of them one
 /// request is looked through.
+#[cfg(test)]
 fn carries_a_session(request: &DataPlaneRequest, session_cookie_name: &str) -> bool {
     super::target_group_selection::carried_cookies(
         request.header(super::target_group_selection::COOKIE_HEADER),
@@ -346,8 +420,9 @@ fn carries_a_session(request: &DataPlaneRequest, session_cookie_name: &str) -> b
 
 /// The redirect an unauthenticated request is answered with: the IdP's authorization
 /// endpoint carrying this request's authorization-code request, and the nonce cookie that
-/// ties the answer to it.
+/// ties the answer to it ([`super::authentication_session::challenge`], which pairs the two).
 fn authorization_redirect(provider: &Provider, request: &DataPlaneRequest) -> Served {
+    let challenge = authentication_session::challenge(request);
     let mut parameters: Vec<(&str, String)> = vec![
         (CLIENT_ID_PARAMETER, provider.client_id.clone()),
         (REDIRECT_URI_PARAMETER, callback_url(request)),
@@ -356,7 +431,7 @@ fn authorization_redirect(provider: &Provider, request: &DataPlaneRequest) -> Se
             AUTHORIZATION_CODE_RESPONSE_TYPE.to_string(),
         ),
         (SCOPE_PARAMETER, provider.scope.clone()),
-        (STATE_PARAMETER, opaque_value()),
+        (STATE_PARAMETER, challenge.state.clone()),
     ];
     parameters.extend(
         provider
@@ -382,7 +457,7 @@ fn authorization_redirect(provider: &Provider, request: &DataPlaneRequest) -> Se
             "{endpoint}{separator}{query}",
             endpoint = provider.authorization_endpoint
         )),
-        headers: vec![("set-cookie".to_string(), nonce_cookie())],
+        headers: vec![("set-cookie".to_string(), challenge.nonce_cookie)],
         ..Served::default()
     }
 }
@@ -403,7 +478,7 @@ fn authorization_redirect(provider: &Provider, request: &DataPlaneRequest) -> Se
 /// address a load balancer of this emulator is reached at is the `host:port` it published
 /// ([`crate::state::open_load_balancer_endpoint`]) rather than the port its listener
 /// declares.
-fn callback_url(request: &DataPlaneRequest) -> String {
+pub(super) fn callback_url(request: &DataPlaneRequest) -> String {
     let port = request
         .client_port
         .filter(|port| *port != HTTPS_PORT)
@@ -417,23 +492,6 @@ fn callback_url(request: &DataPlaneRequest) -> String {
 
 /// The port an `https` URL implies, and so leaves out.
 const HTTPS_PORT: i32 = 443;
-
-/// The `Set-Cookie` field carrying this redirect's nonce: it covers the whole load
-/// balancer's paths, travels only over TLS and is kept from any script, because what it
-/// protects is one leg of a sign-in.
-fn nonce_cookie() -> String {
-    format!(
-        "{NONCE_COOKIE}={value}; Path=/; Secure; HttpOnly; SameSite=Lax",
-        value = opaque_value()
-    )
-}
-
-/// One opaque value of this request's own: the state the authorization request carries, and
-/// the nonce beside it. Drawn per request and stored nowhere, so two requests never share
-/// one.
-fn opaque_value() -> String {
-    ::hex::encode(::rand::random::<[u8; OPAQUE_VALUE_BYTES]>())
-}
 
 /// One query component as a URL carries it.
 fn encoded(value: &str) -> String {
@@ -452,6 +510,24 @@ mod tests {
     /// The user pool ARN the rows below name, whose Region is the one a domain PREFIX
     /// resolves under.
     const POOL_ARN: &str = "arn:aws:cognito-idp:eu-west-1:111111111111:userpool/eu-west-1_abc123";
+
+    /// The load balancer the rows below are addressed to.
+    const LOAD_BALANCER_ARN: &str =
+        "arn:aws:elasticloadbalancing:eu-west-1:111111111111:loadbalancer/app/shop/1";
+
+    /// The instant every row is answered at, so nothing turns on how fast the suite runs.
+    fn at() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+    }
+
+    /// What `action` answers `request` on an emulator holding NO user pool and no session:
+    /// the provider each row names is then the one the action's own configuration states,
+    /// which is the reading a pool outside this emulator gets.
+    fn answered(action: &Action, request: &DataPlaneRequest) -> Guarded {
+        let engine = ::engine::InMemoryEngine::new();
+        let store = ElbState::default();
+        guarded(&engine, &store, action, LOAD_BALANCER_ARN, request, at())
+    }
 
     /// An `authenticate-cognito` action over one domain, scope and behaviour.
     fn cognito(domain: &str, pool_arn: &str, behaviour: Option<&str>) -> Action {
@@ -533,7 +609,7 @@ mod tests {
             ),
         ];
         for (case, action, expected) in rows {
-            let answered = location(guarded(&action, &addressed("app.example.com", None, None)), case);
+            let answered = location(answered(&action, &addressed("app.example.com", None, None)), case);
             assert!(
                 answered.starts_with(expected),
                 "case {case:?}: expected a Location under {expected:?}, got {answered:?}"
@@ -568,7 +644,7 @@ mod tests {
             ),
         ];
         for (case, host, port, expected_callback) in rows {
-            let answered = location(guarded(&action, &addressed(host, *port, None)), case);
+            let answered = location(answered(&action, &addressed(host, *port, None)), case);
             for expected in [
                 "client_id=4example%20client",
                 "response_type=code",
@@ -584,8 +660,8 @@ mod tests {
         // Two requests of the same configuration carry two states: the value belongs to the
         // request, and nothing of it is stored.
         let request = addressed("app.example.com", None, None);
-        let first = location(guarded(&action, &request), "the first request");
-        let second = location(guarded(&action, &request), "the second request");
+        let first = location(answered(&action, &request), "the first request");
+        let second = location(answered(&action, &request), "the second request");
         assert_ne!(
             first, second,
             "case two requests: each must carry its own state value, got {first:?} twice"
@@ -610,20 +686,20 @@ mod tests {
             config.authentication_request_extra_params = Some(extra);
         }
         let case = "an action carrying extra parameters";
-        let answered = location(
-            guarded(&action, &addressed("app.example.com", None, None)),
+        let location = location(
+            answered(&action, &addressed("app.example.com", None, None)),
             case,
         );
         for expected in ["prompt=login", "ui_locales=en-GB%20fr", "client_id=4example%20client"] {
             assert!(
-                answered.contains(expected),
-                "case {case:?}: expected {expected:?} in the Location, got {answered:?}"
+                location.contains(expected),
+                "case {case:?}: expected {expected:?} in the Location, got {location:?}"
             );
         }
         assert!(
-            !answered.contains("not-this-one"),
+            !location.contains("not-this-one"),
             "case {case:?}: an extra parameter must not replace one the load balancer writes, \
-             got {answered:?}"
+             got {location:?}"
         );
     }
 
@@ -654,11 +730,11 @@ mod tests {
                 "case {case:?}: expected {expected}, got {read}"
             );
             // Whatever the client carried, the answer is the same: a session it wrote
-            // itself verifies against nothing here.
-            let answered = guarded(&cognito("sign-in", POOL_ARN, None), &request);
+            // itself names no session this load balancer sealed.
+            let challenged = answered(&cognito("sign-in", POOL_ARN, None), &request);
             assert!(
-                matches!(&answered, Guarded::Answered(served) if served.status == FOUND_STATUS),
-                "case {case:?}: expected the redirect, got {answered:?}"
+                matches!(&challenged, Guarded::Answered(served) if served.status == FOUND_STATUS),
+                "case {case:?}: expected the redirect, got {challenged:?}"
             );
         }
     }
@@ -695,10 +771,10 @@ mod tests {
             ),
         ];
         for (case, action) in rows {
-            let answered = guarded(&action, &addressed("app.example.com", None, None));
+            let not_performed = answered(&action, &addressed("app.example.com", None, None));
             assert!(
-                matches!(answered, Guarded::NotPerformed),
-                "case {case:?}: expected an action not performed, got {answered:?}"
+                matches!(not_performed, Guarded::NotPerformed),
+                "case {case:?}: expected an action not performed, got {not_performed:?}"
             );
         }
     }
@@ -715,27 +791,33 @@ mod tests {
             ("nothing stated", None, Some(FOUND_STATUS)),
         ];
         for (case, behaviour, expected) in rows {
-            let answered = guarded(
+            let decided = answered(
                 &cognito("sign-in", POOL_ARN, *behaviour),
                 &addressed("app.example.com", None, None),
             );
-            match (expected, &answered) {
+            match (expected, &decided) {
                 (Some(status), Guarded::Answered(served)) => assert_eq!(
                     served.status, *status,
                     "case {case:?}: expected HTTP {status}, got {}",
                     served.status
                 ),
-                (None, Guarded::Allowed) => {}
-                (expected, answered) => panic!(
-                    "case {case:?}: expected {expected:?}, got {answered:?}"
+                (None, Guarded::Allowed(claims)) => assert!(
+                    claims.is_empty(),
+                    "case {case:?}: a request let through without a session carries no claims, \
+                     got {claims:?}"
+                ),
+                (expected, decided) => panic!(
+                    "case {case:?}: expected {expected:?}, got {decided:?}"
                 ),
             }
             // Only the redirect hands out a nonce: a 401 carries none.
-            if let Guarded::Answered(served) = &answered {
+            if let Guarded::Answered(served) = &decided {
                 let nonces = served
                     .headers
                     .iter()
-                    .filter(|(_, value)| value.starts_with(NONCE_COOKIE))
+                    .filter(|(_, value)| {
+                        value.starts_with(super::authentication_session::NONCE_COOKIE)
+                    })
                     .count();
                 let expected_nonces = usize::from(served.status == FOUND_STATUS);
                 assert_eq!(

@@ -14,12 +14,10 @@
 //! carries, and a deployment naming a version the object store does not hold is refused as the
 //! object store's own answer to the metadata read AppConfig makes before recording one.
 //!
-//! The reader under test here is this service's own `GetConfiguration`, whose answer must come
-//! out of the same resolution the data plane's poll serves: the object store is mounted beside
-//! AppConfig on one engine, the way the assembled emulator mounts them, and the object is
-//! written through Amazon S3's own wire.
-//! `core/router/tests/all/appconfig_s3_sourced_configuration.rs` states the same rule for the
-//! DATA plane's poll, where the whole emulator is assembled.
+//! The reader under test here is this service's own `GetConfiguration` and the AppConfig DATA
+//! plane's poll, whose answers must come out of the same resolution: the object store and the
+//! data plane are mounted beside AppConfig on one engine, the way the assembled emulator mounts
+//! them, and the object is written through Amazon S3's own wire.
 //!
 //! The rows differ along what the rule generalises over: the shape of the object key (a
 //! top-level key and one whose name carries separators), the media type the object was written
@@ -95,6 +93,74 @@ fn router_with_object_store() -> MultiServiceRouter {
         engine,
     ));
     router
+}
+
+/// The same two services with AppConfig's own DATA plane beside them, for the reader a running
+/// application uses: what it receives is read where that application reads it.
+fn router_with_the_data_plane() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = crate::appconfig_workflow::router_on(&engine);
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router.register_service(
+        service_com_amazonaws_appconfigdata_appconfigdata::EmulatedService::new(engine),
+    );
+    router
+}
+
+/// Open one configuration session over the triple through the data plane, answering its initial
+/// token.
+async fn start_session(
+    router: &MultiServiceRouter,
+    case: &str,
+    application: &str,
+    environment: &str,
+    profile: &str,
+) -> String {
+    let started = json_call(
+        router,
+        "POST",
+        "/configurationsessions",
+        &json!({
+            "ApplicationIdentifier": application,
+            "EnvironmentIdentifier": environment,
+            "ConfigurationProfileIdentifier": profile,
+        }),
+    )
+    .await;
+    assert_eq!(
+        started.status,
+        201,
+        "case {case:?}: StartConfigurationSession must answer 201, got {} / {}",
+        started.status,
+        String::from_utf8_lossy(&started.body)
+    );
+    started
+        .string("InitialConfigurationToken")
+        .unwrap_or_else(|| panic!("case {case:?}: StartConfigurationSession answered no token"))
+}
+
+/// One poll of a session, answering what it served and the media type it described those bytes
+/// with.
+async fn poll(router: &MultiServiceRouter, case: &str, token: &str) -> (Vec<u8>, Option<String>) {
+    let polled = send(
+        router,
+        "GET",
+        &format!("/configuration?configuration_token={token}"),
+        "application/json",
+        Vec::new(),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        polled.status,
+        200,
+        "case {case:?}: GetLatestConfiguration must answer 200, got {} / {}",
+        polled.status,
+        String::from_utf8_lossy(&polled.body)
+    );
+    (polled.body.to_vec(), polled.header("Content-Type"))
 }
 
 /// One call to Amazon S3's own REST wire, path-addressed. The router picks the service by the
@@ -575,4 +641,119 @@ async fn a_deployment_naming_an_object_version_the_store_does_not_hold_is_refuse
         vec![1],
         "expected the one deployment the held object version started, got {numbers:?}"
     );
+}
+
+/// RULE (the same resolution, at the reader a running application uses): the AppConfig DATA
+/// plane's poll of a session over a profile whose `LocationUri` names an Amazon S3 object serves
+/// the bytes that object holds at the VERSION the deployment named, described by that object's
+/// media type — and a later write at the key, which mints a version no deployment names, changes
+/// nothing a session is served.
+///
+/// The rows are the same class the reader above is stated over: the shape of the key, the media
+/// type the object was written with (one the write named and none at all), and the bytes of each
+/// version.
+#[tokio::test]
+async fn a_deployed_object_version_is_served_to_the_data_plane_poll() {
+    let router = router_with_the_data_plane();
+    for (index, row) in ROWS.iter().enumerate() {
+        let case = row.case;
+        versioned_bucket(&router, case, row.bucket).await;
+        let deployed = put_object(
+            &router,
+            case,
+            row.bucket,
+            row.key,
+            row.content_type,
+            row.deployed,
+        )
+        .await;
+
+        let application = create_application(&router, &format!("s3-poll-app-{index}")).await;
+        let environment = create_environment(&router, &application, "production").await;
+        let strategy =
+            create_instant_strategy(&router, case, &format!("instant-s3-poll-{index}")).await;
+        let profile = create_profile_from(
+            &router,
+            &application,
+            case,
+            &json!({
+                "Name": format!("s3-poll-profile-{index}"),
+                "LocationUri": format!("s3://{}/{}", row.bucket, row.key),
+                "RetrievalRoleArn": RETRIEVAL_ROLE,
+                "Type": "AWS.Freeform",
+            }),
+        )
+        .await
+        .string("Id")
+        .unwrap_or_else(|| panic!("case {case:?}: the profile answered no Id"));
+
+        let started = start_deployment(
+            &router,
+            &application,
+            &environment,
+            &profile,
+            &strategy,
+            &deployed,
+        )
+        .await;
+        assert_eq!(
+            started.status,
+            201,
+            "case {case:?}: StartDeployment({deployed:?}) must be accepted, got {} / {}",
+            started.status,
+            String::from_utf8_lossy(&started.body)
+        );
+        deployment_in_state(
+            &router,
+            case,
+            &application,
+            &environment,
+            1,
+            TERMINAL_DEPLOYMENT_STATES,
+        )
+        .await;
+
+        let token = start_session(&router, case, &application, &environment, &profile).await;
+        let (served, content_type) = poll(&router, case, &token).await;
+        assert_eq!(
+            String::from_utf8_lossy(&served),
+            row.deployed,
+            "case {case:?}: the poll must serve the deployed object version's bytes {:?}, got {:?}",
+            row.deployed,
+            String::from_utf8_lossy(&served)
+        );
+        assert_eq!(
+            content_type.as_deref(),
+            Some(row.served_content_type),
+            "case {case:?}: the poll must describe the bytes with the object's media type {:?}, \
+             got {content_type:?}",
+            row.served_content_type
+        );
+
+        // A version written at the same key that no deployment names leaves the deployed one in
+        // service, at a fresh session as well as at the one already open.
+        let unnamed = put_object(
+            &router,
+            case,
+            row.bucket,
+            row.key,
+            row.content_type,
+            row.unnamed,
+        )
+        .await;
+        assert_ne!(
+            unnamed, deployed,
+            "case {case:?}: the second write must mint a version of its own, got {unnamed:?}"
+        );
+        let fresh = start_session(&router, case, &application, &environment, &profile).await;
+        let (served_again, _) = poll(&router, case, &fresh).await;
+        assert_eq!(
+            String::from_utf8_lossy(&served_again),
+            row.deployed,
+            "case {case:?}: a fresh session must still be served the deployed version {:?}, got \
+             {:?}",
+            row.deployed,
+            String::from_utf8_lossy(&served_again)
+        );
+    }
 }

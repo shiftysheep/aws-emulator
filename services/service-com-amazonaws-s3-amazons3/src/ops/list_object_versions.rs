@@ -317,12 +317,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The position this request asks to resume from has to be one a page can resume from.
-        // A version marker names a version WITHIN one key's versions and `key-marker` is the
-        // only parameter that names that key, so the pair is judged before anything about the
-        // bucket's contents is reported — see [`crate::state::unanchored_version_id_marker`],
-        // which is the one reading of that pair, and whose refusal carries the marker as the
-        // request spelled it in the envelope's `<ArgumentValue>`.
+        // The position this request asks to resume from has to be one a page can resume from,
+        // and the marker's own VALUE is what is judged first — the same order every value of
+        // this service is judged in, the value before the pairing it takes part in.
+        //
+        // A `version-id-marker` stated with no value names no version to start from at all,
+        // which S3 refuses for being empty ([`crate::state::EMPTY_VERSION_ID_MARKER_MESSAGE`]).
+        if input
+            .version_id_marker
+            .as_deref()
+            .is_some_and(str::is_empty)
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::VERSION_ID_MARKER_ARGUMENT,
+                input.version_id_marker.as_deref(),
+                crate::state::EMPTY_VERSION_ID_MARKER_MESSAGE,
+            ));
+        }
+
+        // Then the PAIR: a version marker names a version WITHIN one key's versions and
+        // `key-marker` is the only parameter that names that key, so a marker that anchors to no
+        // key is refused before anything about the bucket's contents is reported — see
+        // [`crate::state::unanchored_version_id_marker`], which is the one reading of that pair,
+        // and whose refusal carries the marker as the request spelled it in the envelope's
+        // `<ArgumentValue>`.
         if let Some(unanchored) = crate::state::unanchored_version_id_marker(
             input.key_marker.as_deref(),
             input.version_id_marker.as_deref(),
@@ -332,6 +350,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(unanchored),
                 crate::state::VERSION_ID_MARKER_WITHOUT_KEY_MARKER_MESSAGE,
             ));
+        }
+
+        // And a marker anchored to a key has to BE a version id: `version-id-marker` "specifies
+        // the object version you want to start listing from"
+        // (`ListObjectVersionsRequest$VersionIdMarker`), so text that is no version id of any
+        // object names no version to start from — refused as the malformed argument it is, in
+        // the sentence every `versionId` of this service that is not one is refused with
+        // ([`crate::state::INVALID_VERSION_ID_MESSAGE`], over the one reading of that form,
+        // [`crate::state::version_id_is_well_formed`]), with the parameter and the marker as
+        // sent in the `<ArgumentName>` / `<ArgumentValue>` pair.
+        if let Some(marker) = input
+            .version_id_marker
+            .as_deref()
+            .filter(|marker| !marker.is_empty())
+        {
+            if !crate::state::version_id_is_well_formed(marker) {
+                return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                    crate::state::VERSION_ID_MARKER_ARGUMENT,
+                    Some(marker),
+                    crate::state::INVALID_VERSION_ID_MESSAGE,
+                ));
+            }
         }
 
         // `MaxKeys` publishes no range of its own and a value that bounds no page is refused

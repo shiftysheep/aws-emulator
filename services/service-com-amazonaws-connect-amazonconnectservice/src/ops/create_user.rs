@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateUser
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateUser`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateUser::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a user account inside an existing instance: a parameter the service cannot accept is
+//! a 400 refused before anything is resolved, an identity member the instance's
+//! identity-management type does not admit is a 400, an unknown `InstanceId` or a routing
+//! profile, security profile or hierarchy group the instance holds no record of is a 404, a
+//! `Username` already taken within that instance is a 409, and the stored user's ARN is the
+//! instance's own ARN plus `/agent/<UserId>`.
 //!
 //! ## Shape of an operation
 //!
@@ -206,18 +204,160 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateUser` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateUserErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateUser"))
+        // A tag key inside the namespace AWS keeps for its own tags is not a key this
+        // request may write, and the whole request is refused for it — the crate's single
+        // tag-key check, judged from the request alone before any state is resolved.
+        crate::state::reject_reserved_tag_keys(input.tags.as_ref())?;
+        // Every identifier the request carries is checked BEFORE any state is resolved: a
+        // label the service could never have minted names no resource that could exist, so it
+        // is answered as the client-input fault it is (`InvalidParameterException`, HTTP 400)
+        // whatever the store happens to hold. Resolving first would report a missing resource
+        // for a request that was never valid, and would mask which parameter was wrong.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.routing_profile_id) {
+            return Err(invalid_parameter("RoutingProfileId"));
+        }
+        if input
+            .security_profile_ids
+            .iter()
+            .any(|id| !crate::state::is_resource_id(id))
+        {
+            return Err(invalid_parameter("SecurityProfileIds"));
+        }
+        if input
+            .hierarchy_group_id
+            .as_deref()
+            .is_some_and(|id| !crate::state::is_resource_id(id))
+        {
+            return Err(invalid_parameter("HierarchyGroupId"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateUserErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // Minted before the instance is borrowed, so the borrow below is the only one.
+        // Identifiers need not be contiguous: a refused create simply leaves its id unused.
+        let id = store.mint_resource_id();
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            CreateUserErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
+        })?;
+
+        // WHICH identity members a user may carry follows the instance's own
+        // identity-management type, not the request: a Connect-managed instance's user carries
+        // a password of its own, and an instance federating through SAML manages the identity
+        // itself, so the directory identifier and the email address are not Connect's to take
+        // (`crate::state::identity_member_refusal` states the rule).
+        if let Some(refusal) = crate::state::identity_member_refusal(
+            &instance.identity_management_type,
+            input.password.as_deref(),
+            input.directory_user_id.as_deref(),
+            input
+                .identity_info
+                .as_ref()
+                .and_then(|identity| identity.email.as_deref()),
+        ) {
+            return Err(match refusal {
+                crate::state::IdentityMemberRefusal::Missing(member) => {
+                    CreateUserErrorModeled::InvalidRequestException(
+                        crate::state::missing_mandatory_parameter(member),
+                    )
+                    .into()
+                }
+                crate::state::IdentityMemberRefusal::NotAdmitted(member) => {
+                    invalid_parameter(member)
+                }
+            });
+        }
+
+        // A user's routing profile and security profiles are the INSTANCE's: a user may only
+        // be created naming ones that exist, or a later read of the user would report a
+        // reference that resolves to nothing.
+        if !instance
+            .routing_profiles
+            .contains_key(&input.routing_profile_id)
+        {
+            return Err(CreateUserErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        }
+        if !instance.holds_every_security_profile(
+            input.security_profile_ids.iter().map(String::as_str),
+        ) {
+            return Err(CreateUserErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        }
+        // The same rule reaches the hierarchy group a user may belong to. This service stores
+        // no hierarchy groups at all — every operation of that plane is a scaffold of its own
+        // — so no identifier names a group an instance holds, and a request naming one is
+        // refused rather than stored as a reference to nothing.
+        if input.hierarchy_group_id.is_some() {
+            return Err(CreateUserErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        }
+
+        // A user name is unique within its instance.
+        if instance.user_id_named(&input.username).is_some() {
+            return Err(CreateUserErrorModeled::DuplicateResourceException(
+                crate::state::duplicate_username(),
+            )
+            .into());
+        }
+
+        // The store is bounded: a user is kept until the instance is deleted, so a create that
+        // would grow this instance's map past the quota is refused — in the one sentence this
+        // service states for an exceeded limit (`crate::state::limit_exceeded`), which names
+        // neither the bound nor the collection it is about.
+        if instance.users.len() >= crate::state::USERS_PER_INSTANCE_QUOTA {
+            return Err(
+                CreateUserErrorModeled::LimitExceededException(crate::state::limit_exceeded())
+                    .into(),
+            );
+        }
+
+        let arn = instance.user_arn(&id);
+        let record = crate::state::UserRecord {
+            id: id.clone(),
+            arn: arn.clone(),
+            username: input.username,
+            identity_info: input.identity_info,
+            phone_config: input.phone_config,
+            directory_user_id: input.directory_user_id,
+            security_profile_ids: input.security_profile_ids,
+            routing_profile_id: input.routing_profile_id,
+            hierarchy_group_id: input.hierarchy_group_id,
+            auto_accept_configs: input.auto_accept_configs,
+            after_contact_work_configs: input.after_contact_work_configs,
+            phone_number_configs: input.phone_number_configs,
+            persistent_connection_configs: input.persistent_connection_configs,
+            voice_enhancement_configs: input.voice_enhancement_configs,
+            tags: crate::state::tags_in(input.tags),
+            last_modified_time: now,
+            last_modified_region: region,
+        };
+        instance.users.insert(id.clone(), record);
+
+        Ok(CreateUserOutput {
+            user_id: Some(id),
+            user_arn: Some(arn),
+        })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a parameter this operation cannot
+/// accept is refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> CreateUserError {
+    CreateUserErrorModeled::InvalidParameterException(crate::state::invalid_parameter(member)).into()
 }

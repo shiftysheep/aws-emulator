@@ -180,10 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let stored = match environment.projects.entry(input.project) {
             ::std::collections::btree_map::Entry::Occupied(taken) => {
                 return Err(CreateProjectErrorModeled::ConflictException(ConflictException {
-                    message: crate::state::project_conflict_message(
-                        &environment_id,
-                        taken.key(),
-                    ),
+                    message: crate::state::project_conflict_message(taken.key()),
                 })
                 .into())
             }

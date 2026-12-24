@@ -277,7 +277,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created resource, so the create is refused and nothing is written
         // (`crate::state::added_tags_refusal`, shared by every create that carries a
         // `TagMap`).
-        if let Some(message) = crate::state::added_tags_refusal(input.tags.as_ref()) {
+        if let Some(message) = crate::state::added_tags_refusal(
+            input.tags.as_ref(),
+            crate::state::tag_key_origin(ctx),
+        ) {
             return Err(CreateGraphqlApiErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
                 ..Default::default()

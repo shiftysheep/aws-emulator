@@ -14,9 +14,10 @@
 //! rather than storing it opaquely.
 //!
 //! Only the SYNTAX of the document is judged here: whether it is a well-formed XML
-//! document, or a Cuttlefish configuration whose statements are assignments. What the
-//! elements and the settings mean is the engine's, and a document whose syntax this
-//! module accepts is stored in the form [`super::stored_configuration_data`] decides.
+//! document, or a Cuttlefish configuration whose statements are assignments or
+//! instance-specific section markers. What the elements and the settings mean is the
+//! engine's, and a document whose syntax this module accepts is stored in the form
+//! [`super::stored_configuration_data`] decides.
 //!
 //! The XML half is the ONE walk `configuration_document` makes over the document's
 //! events with the `quick-xml` crate, the walk that also decides the form the document
@@ -40,6 +41,14 @@
 /// vocabulary for a sentence no recording shows.
 fn invalid_token_at(line: usize) -> String {
     format!("invalid token at line {line}")
+}
+
+/// The reason a parse reports for a SECTION marker whose contents name no section the
+/// service has: the marker's own contents and the line it stands on. A marker is not a
+/// token the parse failed to read — it was read, and names something that does not
+/// exist — so the reason names the section rather than a token.
+fn invalid_section_at(section: &str, line: usize) -> String {
+    format!("invalid section [{section}] at line {line}")
 }
 
 /// The 1-based line an offset into `document` falls on.
@@ -98,10 +107,10 @@ fn xml_syntax_error(document: &str) -> Option<String> {
 /// `rabbitmq.conf` takes — or `None` when it is.
 ///
 /// A Cuttlefish configuration is a sequence of statements, one per line: a blank line,
-/// a `#` comment, or a dotted key assigned a value (`consumer_timeout = 1800000`).
-/// Anything else — a line carrying no assignment, a key outside the characters a
-/// Cuttlefish key is spelled with, or an assignment with no value — is the token the
-/// parse stops on.
+/// a `#` comment, an instance-specific SECTION marker ([`instance_section_mode`]), or a
+/// dotted key assigned a value (`consumer_timeout = 1800000`). Anything else — a line
+/// carrying no assignment, a key outside the characters a Cuttlefish key is spelled with,
+/// or an assignment with no value — is the token the parse stops on.
 fn cuttlefish_syntax_error(document: &str) -> Option<String> {
     for (index, line) in document.lines().enumerate() {
         let statement = line.trim();
@@ -109,6 +118,15 @@ fn cuttlefish_syntax_error(document: &str) -> Option<String> {
             continue;
         }
         let reason = || Some(invalid_token_at(index + 1));
+        // A marker line opens or closes an instance-specific section; it carries the
+        // section's name rather than an assignment, so it is judged as a section and
+        // the settings it encloses are read like any other statement.
+        if let Some(section) = section_marker_contents(statement) {
+            if instance_section_mode(section).is_none() {
+                return Some(invalid_section_at(section, index + 1));
+            }
+            continue;
+        }
         let Some((key, value)) = statement.split_once('=') else {
             return reason();
         };
@@ -122,6 +140,42 @@ fn cuttlefish_syntax_error(document: &str) -> Option<String> {
     }
     None
 }
+
+/// The contents of a section marker line — the text between the braces of
+/// `{{<hostInstanceType>.<mode>}}` — or `None` when the line is no marker at all.
+///
+/// A marker is spelled the same way where a section opens and where it closes, so one
+/// reading serves both.
+fn section_marker_contents(statement: &str) -> Option<&str> {
+    let inner = statement.strip_prefix("{{")?.strip_suffix("}}")?;
+    Some(inner.trim())
+}
+
+/// The MODE an instance-specific section marker names, or `None` when its contents name
+/// no section this service has.
+///
+/// Amazon MQ's instance-specific RabbitMQ sections are written
+/// `{{<hostInstanceType>.<mode>}}`, where the mode selects which of the service's
+/// published resource-limit modes the settings in the section apply to
+/// ([`INSTANCE_SECTION_MODES`]). The instance type in front of the mode is the size the
+/// section applies to, written without the `mq.` prefix a `HostInstanceType` carries; it
+/// is not checked against the published sizes here, since only the MODE decides whether a
+/// section exists.
+pub fn instance_section_mode(section: &str) -> Option<&'static str> {
+    let (instance_type, mode) = section.rsplit_once('.')?;
+    if instance_type.is_empty() {
+        return None;
+    }
+    INSTANCE_SECTION_MODES
+        .iter()
+        .find(|published| **published == mode)
+        .copied()
+}
+
+/// The modes an instance-specific section marker may name. Amazon MQ publishes two
+/// resource-limit modes for RabbitMQ brokers, so a marker naming any other mode names a
+/// section the service does not have.
+pub const INSTANCE_SECTION_MODES: &[&str] = &["1", "3"];
 
 /// The characters a Cuttlefish key is spelled with: a dotted path of alphanumerics,
 /// underscores and dashes (`secure.management.http.headers.enabled`).

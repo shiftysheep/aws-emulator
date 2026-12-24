@@ -14,7 +14,12 @@
 //! The `kmsKeyId` a request names is resolved against the service that OWNS keys before
 //! anything is minted, and one AWS KMS holds no key for is refused with the modelled
 //! `ValidationException` (HTTP 400), so nothing is created
-//! ([`crate::state::unresolvable_kms_key_id`]).
+//! ([`crate::state::unresolvable_kms_key_id`]). A key that IS there has to admit the
+//! authorization this service needs to encrypt the guardrail under it: the grant is taken on
+//! the caller's behalf before anything is written ([`crate::state::kms_grant`]), so a caller
+//! whose permissions do not reach the key earns the modelled `AccessDeniedException` (HTTP
+//! 403) and every other answer KMS gives about the key is relayed as that same
+//! `ValidationException` — and nothing is created either way.
 //!
 //! A `contentPolicyConfig` whose filters do not go together is refused the same way and at
 //! the same point: a harmful category Guardrails evaluates on PROMPTS only carries no
@@ -288,24 +293,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let kms_key_arn =
             crate::state::kms_key_arn(&*self.engine, input.kms_key_id.as_deref(), &region);
 
-        let mut store = state.lock();
+        // Everything this create would refuse on its OWN state, settled under one guard that is
+        // then given up: what it hands back is the id the guardrail will carry, which the grant
+        // below is confined to and which no later request mints again. A create any later step
+        // refuses leaves that id unused and writes nothing.
+        let id = {
+            let mut store = state.lock();
 
-        // `@idempotencyToken`: a replay answers with what the first request minted.
-        if let Some(minted) = token
-            .as_deref()
-            .and_then(|token| store.create_tokens.get(token))
-        {
-            if let Some(existing) = store.guardrails.get(minted) {
-                return Ok(CreateGuardrailOutput {
-                    guardrail_id: existing.id.clone(),
-                    guardrail_arn: existing.arn.clone(),
-                    version: existing.draft.version.clone(),
-                    created_at: crate::state::date_time(existing.created_at),
-                });
+            // `@idempotencyToken`: a replay answers with what the first request minted.
+            if let Some(minted) = token
+                .as_deref()
+                .and_then(|token| store.create_tokens.get(token))
+            {
+                if let Some(existing) = store.guardrails.get(minted) {
+                    return Ok(CreateGuardrailOutput {
+                        guardrail_id: existing.id.clone(),
+                        guardrail_arn: existing.arn.clone(),
+                        version: existing.draft.version.clone(),
+                        created_at: crate::state::date_time(existing.created_at),
+                    });
+                }
             }
-        }
 
-        if store.guardrail_names.contains_key(&input.name) {
+            if store.guardrail_names.contains_key(&input.name) {
+                return Err(CreateGuardrailErrorModeled::ConflictException(ConflictException {
+                    message: Some(format!(
+                        "a guardrail named {} already exists in this account",
+                        input.name
+                    )),
+                })
+                .into());
+            }
+
+            // The account's guardrail quota. Enforcing it here is also what bounds this
+            // service's store: without a server-side cap a caller could grow it with
+            // nothing but fresh names.
+            if store.guardrails.len() >= crate::state::MAX_GUARDRAILS_PER_ACCOUNT {
+                return Err(CreateGuardrailErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "this account already holds the maximum of {} guardrails; delete one \
+                             or request a quota increase",
+                            crate::state::MAX_GUARDRAILS_PER_ACCOUNT
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            store.mint_guardrail_id(now)
+        };
+        let arn = crate::state::guardrail_arn(&region, &id);
+
+        // The AUTHORIZATION a guardrail encrypted under a customer managed key needs on that
+        // key, taken on the caller's behalf with no store of this service held: a key AWS KMS
+        // will not let this service take that grant on is a key the guardrail's contents could
+        // never be encrypted under, so the create is refused and nothing is written
+        // ([`crate::state::kms_grant`]). The grant is confined to THIS guardrail — the ARN it
+        // acts on behalf of, and the encryption context that use carries.
+        let kms_grants = match crate::state::kms_grant::take(
+            &*self.engine,
+            ctx,
+            &region,
+            input.kms_key_id.as_deref(),
+            &arn,
+            Some((crate::state::kms_grant::GUARDRAIL_ENCRYPTION_CONTEXT_KEY, &id)),
+        )
+        .await
+        {
+            Ok(grants) => grants,
+            Err(refusal) => {
+                // Which of the two modelled errors words it is what KMS answered: a caller whose
+                // permissions do not reach the key is an authorization refusal, stated in this
+                // operation's OWN fixed sentence for such a key
+                // ([`crate::state::kms_grant::INSUFFICIENT_KMS_PERMISSIONS`]), and everything
+                // else KMS said about the key is reported against the request in KMS's own
+                // words.
+                return Err(if refusal.unauthorized() {
+                    CreateGuardrailErrorModeled::AccessDeniedException(AccessDeniedException {
+                        message: Some(
+                            crate::state::kms_grant::INSUFFICIENT_KMS_PERMISSIONS.to_string(),
+                        ),
+                    })
+                } else {
+                    CreateGuardrailErrorModeled::ValidationException(ValidationException {
+                        message: Some(refusal.stated),
+                    })
+                }
+                .into());
+            }
+        };
+
+        // The name was free when the id above was minted, and a create that lost it in between
+        // writes no guardrail — so the authorization just taken is given back rather than left
+        // on the key for a guardrail that does not exist. Read under a guard of its own, which
+        // is released before the retirement below: no store of this service is held across a
+        // call into another.
+        let lost_the_name = state.lock().guardrail_names.contains_key(&input.name);
+        if lost_the_name {
+            crate::state::kms_grant::retire(ctx, &region, &kms_grants).await;
             return Err(CreateGuardrailErrorModeled::ConflictException(ConflictException {
                 message: Some(format!(
                     "a guardrail named {} already exists in this account",
@@ -315,23 +401,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The account's guardrail quota. Enforcing it here is also what bounds this
-        // service's store: without a server-side cap a caller could grow it with
-        // nothing but fresh names.
-        if store.guardrails.len() >= crate::state::MAX_GUARDRAILS_PER_ACCOUNT {
-            return Err(CreateGuardrailErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: Some(format!(
-                        "this account already holds the maximum of {} guardrails; delete one \
-                         or request a quota increase",
-                        crate::state::MAX_GUARDRAILS_PER_ACCOUNT
-                    )),
-                },
-            )
-            .into());
-        }
+        let mut store = state.lock();
 
-        let id = store.mint_guardrail_id(now);
         let mut draft = crate::state::GuardrailRevision::new(
             crate::state::DRAFT_VERSION,
             input.blocked_input_messaging,
@@ -343,9 +414,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let guardrail = crate::state::Guardrail {
             id: id.clone(),
-            arn: crate::state::guardrail_arn(&region, &id),
+            arn,
             name: input.name.clone(),
             kms_key_arn,
+            kms_grants,
             tags: input.tags.unwrap_or_default(),
             created_at: now,
             draft,

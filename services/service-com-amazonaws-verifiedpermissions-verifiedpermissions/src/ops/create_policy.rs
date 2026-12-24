@@ -335,6 +335,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(invalid)?;
             crate::state::cedar::check_statement_size(&def.statement).map_err(invalid)?;
         }
+        // The other arm carries no caller-sized text, but it does carry the
+        // template reference, which is a member of this payload and is judged
+        // against its own modelled type here — before the reference is resolved,
+        // so a value no `policyTemplateId` can have is a bad request rather than
+        // a template that does not exist.
+        if let PolicyDefinition::templateLinked(def) = &input.definition {
+            crate::ops::check_template_linked_policy_template_id(&def.policy_template_id)
+                .map_err(invalid)?;
+        }
 
         // The effect and the scope are properties of the Cedar this definition
         // resolves to, so they come from Cedar: the parser for a `static`

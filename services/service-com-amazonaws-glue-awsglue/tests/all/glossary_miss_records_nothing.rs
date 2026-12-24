@@ -23,7 +23,7 @@
 //! the row showing the answer comes from the lookup either way.
 //!
 //! The ORDER is what this suite adds to its sibling `glossary_identifier_resolution.rs`, which
-//! pins the refusal itself and the exact document it is worded in: here the refused write comes
+//! pins the refusal itself and the exact wording it is stated in: here the refused write comes
 //! FIRST and every read follows it, so what is asserted is that the refusal recorded nothing.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
@@ -67,8 +67,9 @@ fn identifiers() -> Vec<(&'static str, String)> {
 }
 
 /// The sentence the surface words a GLOSSARY it holds nothing for with, whose one variable part
-/// is the identifier the request carried. The JSON document the sentence travels in is pinned
-/// by `tests/all/glossary_identifier_resolution.rs`, so this suite asserts the sentence alone.
+/// is the identifier the request carried. That sentence is the whole `Message` of the refusal,
+/// pinned as such by `tests/all/glossary_identifier_resolution.rs`, so this suite asserts the
+/// sentence alone.
 fn glossary_miss(identifier: &str) -> String {
     format!("Business glossary {identifier} not found.")
 }

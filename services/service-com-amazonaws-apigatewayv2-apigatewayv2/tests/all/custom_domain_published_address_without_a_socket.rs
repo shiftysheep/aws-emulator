@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The HOST a custom domain name publishes for its endpoint, composed from the record's own parts
-//! — whatever address the creating request reached this emulator at, and whether or not this
-//! emulator could open the record a socket of its own.
+//! The HOST a custom domain name's endpoint is KNOWN BY, composed from the record's own parts
+//! — whatever address the creating request reached this emulator at — which is also what such a
+//! record publishes when this emulator could open it no socket of its own.
 //!
 //! The rule these cases assert, one level above the recorded case (one record whose published
 //! value a client could not use as a `CloudFront` origin or a DNS target at all):
 //!
-//! > `DomainNameConfiguration$ApiGatewayDomainName` is the endpoint a caller points its own DNS
-//! > record at — a `CNAME`, or a Route 53 ALIAS whose target may carry neither a port nor an
-//! > address literal — so EVERY value of it this emulator publishes is a PORTLESS, MULTI-LABEL DNS
-//! > name whose parent zone a resolver can be asked for name servers: the record's own minted
+//! > The NAME API Gateway gives the endpoint of a custom domain name is the one a caller points its
+//! > own DNS record at — a `CNAME`, or a Route 53 ALIAS whose target may carry neither a port nor
+//! > an address literal — so EVERY value of it this emulator composes is a PORTLESS, MULTI-LABEL
+//! > DNS name whose parent zone a resolver can be asked for name servers: the record's own minted
 //! > endpoint id behind `d-`, the `execute-api` label and the Region, written over the zone this
 //! > emulator may announce a name of its own in. An `<address>:<port>` authority is no value of
-//! > the member — it carries a port, its leading labels are numeric and it lies in no zone at all
+//! > that NAME — it carries a port, its leading labels are numeric and it lies in no zone at all
 //! > — and neither is a host AWS publishes its OWN endpoints at, which resolves nowhere near this
-//! > process. The composition does not depend on a socket: a record this emulator could open none
-//! > for publishes the same name, and is answered at this emulator's own front door for a client
-//! > that states the record's name there.
+//! > process. The composition does not depend on a socket: it is what a record this emulator could
+//! > open none for publishes as its `ApiGatewayDomainName`, there being no address to hand out, and
+//! > such a record is answered at this emulator's own front door for a client that states the
+//! > record's name there.
 //!
 //! The rows span what the composition generalises over: the address the creating request stated it
 //! reached this emulator at (a loopback address, the loopback name, a bracketed IPv6 literal, a
@@ -26,16 +27,16 @@
 //! process is served at an address of its own at all, the Region the record lives in (one carrying
 //! a digit, one spelled in capitals) and the endpoint id the store minted for it.
 //!
-//! The SERVED path — the record of an assembled emulator, whose published name stands for the
-//! socket that record is answered on — is pinned by `custom_domain_published_host_is_served.rs`
+//! The SERVED path — the record of an assembled emulator, which publishes the address of the socket
+//! it is served on — is pinned by `custom_domain_published_host_is_served.rs`
 //! and `custom_domain_published_address_is_dialled_as_published.rs` beside this file; what this
-//! suite holds is the SHAPE every value of the member has, whichever address the creating request
-//! arrived at.
+//! suite holds is the SHAPE of the name every record's endpoint is known by, whichever address the
+//! creating request arrived at.
 
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::published_regional_endpoint_host;
 use service_common::regional_custom_domain_host::endpoint_host_reached_at;
 
-use crate::api_lifecycle::publishes_an_endpoint_host;
+use crate::api_lifecycle::names_an_endpoint_host;
 
 /// The label API Gateway writes an endpoint host under, in front of the Region — the crate's own
 /// constant, so this suite reads the same spelling the handlers publish.
@@ -135,9 +136,10 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE: every host a custom domain name publishes is the record's own `d-<id>.execute-api.<region>`
-/// name written over the zone this emulator may announce a name of its own in — a portless,
-/// multi-label DNS name — whatever the creating request reached this emulator at.
+/// RULE: every host a custom domain name's endpoint is known by — and so every value a record with
+/// no socket of its own publishes — is the record's own `d-<id>.execute-api.<region>`
+/// name written over the zone this emulator may announce a name of its own in: a portless,
+/// multi-label DNS name, whatever the creating request reached this emulator at.
 #[test]
 fn every_published_endpoint_host_is_a_portless_name_of_the_records_own_endpoint() {
     for row in ROWS {
@@ -153,7 +155,7 @@ fn every_published_endpoint_host_is_a_portless_name_of_the_records_own_endpoint(
         // DNS name a `CNAME` or an alias target may carry, it names the record's own endpoint, and
         // it is no host of AWS's own.
         assert!(
-            publishes_an_endpoint_host(&published),
+            names_an_endpoint_host(&published),
             "case {case:?}: expected a portless DNS host of the record's own endpoint, got \
              {published:?}"
         );

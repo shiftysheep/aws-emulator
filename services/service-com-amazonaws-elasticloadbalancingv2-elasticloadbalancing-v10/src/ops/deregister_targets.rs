@@ -10,7 +10,8 @@
 //! this emulator settles its own transitions in — which is the state machine in
 //! [`crate::state::target_health`] and what
 //! `DescribeTargetHealth` reports in the meantime. A registration nothing is sending
-//! traffic to has no connections to drain, so it leaves the group at once.
+//! traffic to has no connections to drain, so it leaves the group at once — which is every
+//! registration of a target group no load balancer forwards to.
 //!
 //! The model documents the operation as idempotent — "if the specified target does not
 //! exist, the action returns successfully" — so a target the group does not hold is

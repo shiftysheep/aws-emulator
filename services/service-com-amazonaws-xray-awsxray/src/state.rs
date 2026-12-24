@@ -4039,45 +4039,6 @@ pub fn validate_window(start: f64, end: f64, now: f64) -> Result<(), WindowError
     Ok(())
 }
 
-/// How far back an insight read's window may begin, in days.
-///
-/// Published by the service on the members themselves:
-/// `GetInsightSummariesRequest$StartTime` is documented "the start time can't be
-/// more than 30 days old"
-/// (`smithy_query(query="shape",shape="GetInsightSummariesRequest")`), so a
-/// window beginning further back than this names an interval the service does
-/// not report insights over and is refused rather than answered empty.
-pub const MAX_INSIGHT_LOOKBACK_DAYS: u32 = 30;
-
-/// [`MAX_INSIGHT_LOOKBACK_DAYS`] as the seconds every window bound is counted in.
-pub const MAX_INSIGHT_LOOKBACK_SECONDS: f64 = (MAX_INSIGHT_LOOKBACK_DAYS * 86_400) as f64;
-
-/// What X-Ray tells a caller whose insight window begins further back than
-/// [`MAX_INSIGHT_LOOKBACK_DAYS`].
-///
-/// FIXED text naming the member and the published horizon — the horizon being
-/// the service's own limit and not a value of the request, so neither bound the
-/// request asked about appears in it and the same words answer the same mistake
-/// whatever window was sent.
-#[must_use]
-pub fn insight_lookback_message() -> String {
-    format!("StartTime parameter cannot be earlier than {MAX_INSIGHT_LOOKBACK_DAYS} days ago")
-}
-
-/// Refuse an insight window that begins further back than the service reports
-/// insights over.
-///
-/// Only the START is judged: `EndTime` is never before `StartTime` on a window
-/// that passed [`validate_window_order`], so a window whose start is inside the
-/// horizon has its end inside it too. `Ok` is a window the read may answer over,
-/// empty or not.
-pub fn validate_insight_lookback(start: f64, now: f64) -> Result<(), String> {
-    if start < now - MAX_INSIGHT_LOOKBACK_SECONDS {
-        return Err(insight_lookback_message());
-    }
-    Ok(())
-}
-
 /// When X-Ray became generally available, in seconds of epoch time
 /// (2017-04-19T00:00:00Z).
 ///

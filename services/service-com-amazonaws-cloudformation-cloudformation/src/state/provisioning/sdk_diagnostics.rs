@@ -563,6 +563,24 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "Eks",
         SdkDiagnostic::Attempts,
     ),
+    // Amazon ElastiCache's SDK names it `ElastiCache` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model: `sdkId: "ElastiCache"`,
+    // `cloudFormationName: ElastiCache`), which is also the middle segment of the type names
+    // of its resources. The shape is the ATTEMPT-counting one, as the recorded
+    // `ResourceStatusReason` of an `AWS::ElastiCache::CacheCluster` declaring a snapshot
+    // setting its Memcached engine takes none of carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__elasticache.deploy-memcached-\
+    // cachecluster-configuration-endpoint-snapshot-retention-rejected`, whose reason reads
+    // `Resource handler returned message: "<the service's sentence> (Service: ElastiCache,
+    // Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …,
+    // HandlerErrorCode: InvalidRequest)`). The four resource types this emulator provisions
+    // over this signing name are all that service's ([`provisioner::elasticache_caches`] and
+    // the arms beside it).
+    (
+        crate::state::provisioner::elasticache_caches::ELASTICACHE_SIGNING_NAME,
+        "ElastiCache",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS Elastic Beanstalk's SDK names it `ElasticBeanstalk` — that model's own
     // `awsService.cloudFormationName`, which is its `sdkId` (`Elastic Beanstalk`,
     // `smithy_query(query="service_info")` on that service's model) with the space closed up,
@@ -713,6 +731,20 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // this signing name are that service's ([`provisioner::gamelift_resources`]).
     ("gamelift", "GameLift", SdkDiagnostic::Attempts),
     ("iam", "Iam", SdkDiagnostic::Attempts),
+    // AWS IoT SiteWise's SDK names it `IoTSiteWise` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` its resource types are spelled with, so the name is neither its
+    // signing name (`iotsitewise`) nor that name initial-capped. The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::IoTSiteWise::AssetModel` whose attribute default value contradicts its declared data
+    // type carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__iotsitewise.cfn-iotsitewise-asset-model-invalid-attribute-default-value-\
+    // rejected`, whose reason reads `Resource handler returned message: "<the service's sentence>
+    // (Service: IoTSiteWise, Status Code: 400, Request ID: …) (SDK Attempt Count: …)"
+    // (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The one resource type this emulator
+    // provisions over this signing name is that service's
+    // ([`provisioner::iotsitewise_asset_models`]).
+    ("iotsitewise", "IoTSiteWise", SdkDiagnostic::Attempts),
     // Amazon MSK's SDK names it `Kafka` — that model's own `sdkId` (`Kafka`,
     // `smithy_query(query="service_info")` on that service's model), which is the signing name
     // with its initial capitalised rather than the `MSK` its resource types are spelled with.
@@ -824,7 +856,9 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // for the class, which is what a client of it branches on
     // ([`in_process_calls::call_query_compatible_json_rpc`]). Every type this emulator
     // provisions over this signing name is that service's (the two alarm types, the dashboard
-    // and the metric stream).
+    // and the metric stream), and the METRIC ALARM's own provider words another shape under
+    // another name, which is recorded per provider ([`SDK_PROVIDER_SHAPES`],
+    // [`SDK_PROVIDER_SERVICE_NAMES`]).
     (
         crate::state::provisioner::CLOUDWATCH_SIGNING_NAME,
         "AmazonCloudWatch",
@@ -2267,6 +2301,27 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     ),
     ("xray", "ListResourcePolicies", SdkDiagnostic::Attempts),
     ("xray", "DeleteResourcePolicy", SdkDiagnostic::Attempts),
+    // The `AWS::CloudWatch::Alarm` type's provider holds a client of a later generation than the
+    // rest of that service's providers: it words the comma-separated ATTEMPT-counting shape and
+    // names the service by that model's own `sdkId` ([`SDK_PROVIDER_SERVICE_NAMES`]), where that
+    // service's entry above carries the semicolon-separated PROXIED shape and the legacy client
+    // name its COMPOSITE ALARM provider words. Read from the recorded `ResourceStatusReason` of
+    // an `AWS::CloudWatch::Alarm` whose declared `Period` is outside the cadences that service
+    // admits for an alarm evaluated over a wall-clock window (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__cloudwatch.deploy-cloudwatch-alarm-\
+    // wall-clock-window-invalid-period-rejected-rollback`, whose reason reads `Resource handler
+    // returned message: "<the service's sentence> (Service: CloudWatch, Status Code: 400, Request
+    // ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode:
+    // GeneralServiceException)`). The put is the one call of that provider this crate can name
+    // here — it is both the create and the in-place update of an alarm's configuration — because
+    // the reads, the delete and the tag calls it makes are operations that service's OTHER
+    // providers make too, and a row is keyed by the operation alone; those take their service's
+    // own shape until a recording tells the providers apart.
+    (
+        crate::state::provisioner::CLOUDWATCH_SIGNING_NAME,
+        CLOUDWATCH_PUT_METRIC_ALARM,
+        SdkDiagnostic::Attempts,
+    ),
     // The `AWS::BedrockAgentCore::ResourcePolicy` provider — the one that PUTS a policy
     // document on another AgentCore resource — reports the control plane through a client of
     // another generation than the rest of that estate's providers: it words the
@@ -2820,7 +2875,26 @@ const SDK_PROVIDER_SERVICE_NAMES: &[(&str, &str, &str)] = &[
         "DescribeCapacityProviders",
         ECS_SDK_ID_NAME,
     ),
+    // The `AWS::CloudWatch::Alarm` type's provider reports Amazon CloudWatch by that model's own
+    // `sdkId` (`CloudWatch`, `smithy_query(query="service_info")` on that service's model) —
+    // where that service's entry names it by the client of its query-era surface for the
+    // COMPOSITE ALARM provider its own reason was read from. Read from the same recorded reason
+    // its row of [`SDK_PROVIDER_SHAPES`] cites, and keyed by the same call.
+    (
+        crate::state::provisioner::CLOUDWATCH_SIGNING_NAME,
+        CLOUDWATCH_PUT_METRIC_ALARM,
+        CLOUDWATCH_SDK_ID_NAME,
+    ),
 ];
+
+/// The one call of the metric-alarm provider this crate can key a row on, as Amazon CloudWatch's
+/// own model names it ([`SDK_PROVIDER_SHAPES`]).
+const CLOUDWATCH_PUT_METRIC_ALARM: &str =
+    crate::state::provisioner::cloudwatch_alarms::PUT_METRIC_ALARM;
+
+/// See [`SDK_PROVIDER_SERVICE_NAMES`]: Amazon CloudWatch's own `sdkId`, which is the name the
+/// generation of SDK client the metric-alarm provider holds reports that service under.
+const CLOUDWATCH_SDK_ID_NAME: &str = "CloudWatch";
 
 /// See [`SDK_PROVIDER_SERVICE_NAMES`]: Amazon ECS's `sdkId` as the capacity provider's own SDK
 /// client spells it.
@@ -3515,15 +3589,18 @@ pub(in crate::state) fn invalid_request_exception(label: &str, refusal: Refusal)
 ///
 /// A type CloudFormation provisions ITSELF has no provider answer to quote, and its failure is
 /// therefore reported in CloudFormation's own words with no envelope around them
-/// ([`own_failure_reason`]).
+/// ([`own_failure_reason`]) — and so is a refusal a type's provider MAPS NONE of, which is that
+/// service's own exception raised through the provider rather than the provider's answer
+/// ([`Owner::reports_a_refusal_through_a_provider`]).
 ///
 /// One refusal is wrapped a second time inside the envelope: the denial of a handler's TAGGING
 /// call, which the plugin states its own guidance about around the answer it was handed
 /// ([`tagging_denial`]).
 pub(in crate::state) fn handler_failure_reason(owner: Option<Owner>, refusal: &Refusal, identifier: &str) -> String {
-    // A type CloudFormation provisions itself: no provider answered for the resource, so there
-    // is nothing to quote and the refusal stands as it reads.
-    if owner.is_some_and(|owner| !owner.reported_by_a_resource_provider()) {
+    // A type CloudFormation provisions itself, and a refusal the type's provider maps none of:
+    // no provider answered for the resource, so there is nothing to quote and the refusal stands
+    // as it reads.
+    if owner.is_some_and(|owner| !owner.reports_a_refusal_through_a_provider(&refusal.code)) {
         return own_failure_reason(refusal);
     }
     let message = stated_message(refusal);
@@ -3854,6 +3931,140 @@ mod tests {
                 !request_id.is_empty(),
                 "case {signing_name:?}/{code:?}: expected the diagnostic to carry a request \
                  id, got {reported:?}"
+            );
+        }
+    }
+
+    /// A provider that LOGS what the called service answered states that answer's OWN body
+    /// between the service's sentence and the SDK's diagnostic: the fixed lead, the members
+    /// that provider writes out in its own order — each one the answer did not carry written
+    /// as JSON `null` — and then the diagnostic shape that provider words, with no further
+    /// segment. A call whose provider logs no body carries the sentence and the diagnostic
+    /// alone, whatever the answer held: the segment is the PROVIDER's, not the answer's.
+    ///
+    /// The rows differ along what the rule generalises over: which of the logged members the
+    /// refused answer carried, whether it carried one the provider does not log, and the status
+    /// and error code of the refusal — which the diagnostic's own frame states. The values are
+    /// this test's own: what is pinned is the FRAME, which is fixed text, and the places the
+    /// answer's own values are read into. The request id is per call, so it is checked for
+    /// presence rather than for a value.
+    #[test]
+    fn a_provider_that_logs_the_answer_states_its_body_before_its_diagnostic() {
+        // The call whose provider logs the body ([`SDK_RESPONSE_BODY_CALLS`]), read off the
+        // table so the rows cannot pin a call it does not carry.
+        const SIGNING_NAME: &str = "backup";
+        const LOGGED_CALL: &str = "CreateLegalHold";
+        assert!(
+            SDK_RESPONSE_BODY_CALLS.contains(&(SIGNING_NAME, LOGGED_CALL)),
+            "expected the table to carry {SIGNING_NAME:?}/{LOGGED_CALL:?}, it carries \
+             {SDK_RESPONSE_BODY_CALLS:?}"
+        );
+        let sentence = "the service's own sentence.";
+        // (the case, the refusal as the called service answered it, the status, the code, the
+        // body the provider logs for that answer).
+        let cases: Vec<(&str, Value, u16, &str, &str)> = vec![
+            (
+                "an answer carrying every member the provider logs",
+                ::serde_json::json!({
+                    "Code": "ERROR_9001",
+                    "Context": "the declared window",
+                    "Type": "USER",
+                }),
+                400,
+                "InvalidParameterValueException",
+                r#"{"Code":"ERROR_9001","Context":"the declared window","Type":"USER"}"#,
+            ),
+            (
+                "an answer carrying only the error's own code",
+                ::serde_json::json!({ "Code": "ERROR_9001" }),
+                400,
+                "InvalidParameterValueException",
+                r#"{"Code":"ERROR_9001","Context":null,"Type":null}"#,
+            ),
+            (
+                "an answer carrying none of them",
+                ::serde_json::json!({}),
+                400,
+                "InvalidParameterValueException",
+                r#"{"Code":null,"Context":null,"Type":null}"#,
+            ),
+            (
+                "an answer carrying a member the provider does not log",
+                ::serde_json::json!({
+                    "Code": "ERROR_9001",
+                    "Context": "the declared window",
+                    "Type": null,
+                    "Message": "the service's own sentence.",
+                }),
+                400,
+                "InvalidParameterValueException",
+                r#"{"Code":"ERROR_9001","Context":"the declared window","Type":null}"#,
+            ),
+            (
+                "a refusal of another status and class",
+                ::serde_json::json!({ "Code": "ERROR_2103", "Context": "the named hold" }),
+                404,
+                "ResourceNotFoundException",
+                r#"{"Code":"ERROR_2103","Context":"the named hold","Type":null}"#,
+            ),
+        ];
+        for (case, document, status, code, body) in &cases {
+            let reported = sdk_message_with_body(
+                SIGNING_NAME,
+                Some(LOGGED_CALL),
+                None,
+                *status,
+                code,
+                sentence,
+                document,
+            );
+            let opening = format!(
+                "{sentence} {RESPONSE_BODY_LEAD}{body} (Service: Backup; Operation: \
+                 {LOGGED_CALL}; Status Code: {status}; Error Code: {code}; Request ID: "
+            );
+            assert!(
+                reported.starts_with(&opening),
+                "case {case:?}: expected the report to open {opening:?}, got {reported:?}"
+            );
+            let request_id = reported
+                .strip_prefix(opening.as_str())
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap_or_default();
+            assert!(
+                !request_id.is_empty() && !request_id.contains(' '),
+                "case {case:?}: expected the frame to close on this call's own request id, got \
+                 {reported:?}"
+            );
+            assert!(
+                !reported.contains("SDK Attempt Count"),
+                "case {case:?}: expected no attempt count on this provider's shape, got \
+                 {reported:?}"
+            );
+        }
+        // The same answer, on calls whose provider logs no body at all: one more call of the
+        // same provider's shape, and one wording the shape that service's own entry carries.
+        for (case, operation) in [
+            ("another call of the same provider's shape", "GetLegalHold"),
+            ("a call wording the service's own shape", "CreateBackupPlan"),
+        ] {
+            let reported = sdk_message_with_body(
+                SIGNING_NAME,
+                Some(operation),
+                None,
+                400,
+                "InvalidParameterValueException",
+                sentence,
+                &cases[0].1,
+            );
+            assert!(
+                !reported.contains(RESPONSE_BODY_LEAD),
+                "case {case:?}: expected no logged body for a call whose provider states none, \
+                 got {reported:?}"
+            );
+            let opening = format!("{sentence} (Service: Backup");
+            assert!(
+                reported.starts_with(&opening),
+                "case {case:?}: expected the sentence and the diagnostic alone, got {reported:?}"
             );
         }
     }

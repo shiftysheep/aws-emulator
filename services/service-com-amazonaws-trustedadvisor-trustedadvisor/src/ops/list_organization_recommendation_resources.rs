@@ -116,6 +116,11 @@ use super::types::*;
 // operation — rather than spelled out again here.
 use crate::service::validation;
 
+/// The crate's one home for the refusal this handler answers when the
+/// identifier names nothing in the store, worded from the stored entry's own
+/// noun.
+use crate::state::{missing_resource, OrganizationRecommendationEntry};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -268,11 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(entry) = state.organization_recommendations.get(identifier) else {
             return Err(
                 ListOrganizationRecommendationResourcesErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: format!(
-                            "no organization recommendation with the identifier {identifier}"
-                        ),
-                    },
+                    missing_resource::<OrganizationRecommendationEntry>(identifier),
                 )
                 .into(),
             );

@@ -55,11 +55,12 @@ fn under_namespace(parameter_name: &str) -> String {
 /// Every published PAIR of public parameter names the catalog carries: `(the name an image's
 /// member reports, the other name the same AMI is published under)`.
 ///
-/// Two tables, read as one, because the reason a pair exists is the same either way — AWS
+/// Three tables, read as one, because the reason a pair exists is the same either way — AWS
 /// publishes one AMI under more than one public name: Amazon's own families under a
 /// kernel-pinned name beside the version-independent one ([`super::PUBLIC_SSM_PARAMETER_ALIASES`]),
-/// and Canonical's Ubuntu releases under the release's codename beside its number
-/// ([`super::UBUNTU_PUBLIC_SSM_PARAMETER_ALIASES`]). Every reader of the pairs — which name the
+/// Canonical's Ubuntu releases under the release's codename beside its number
+/// ([`super::UBUNTU_PUBLIC_SSM_PARAMETER_ALIASES`]), and Debian's releases the same way
+/// ([`super::DEBIAN_PUBLIC_SSM_PARAMETER_ALIASES`]). Every reader of the pairs — which name the
 /// member reports, which names a describe's filter selects on, and which names Parameter Store
 /// resolves — walks this one iterator, so no catalog can publish a pair one of them does not
 /// know about.
@@ -68,6 +69,7 @@ pub(super) fn published_parameter_pairs(
     super::PUBLIC_SSM_PARAMETER_ALIASES
         .iter()
         .chain(super::UBUNTU_PUBLIC_SSM_PARAMETER_ALIASES)
+        .chain(super::DEBIAN_PUBLIC_SSM_PARAMETER_ALIASES)
 }
 
 /// Of the public parameters that resolve to ONE AMI, the name that pins no version: the

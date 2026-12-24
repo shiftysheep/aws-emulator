@@ -182,7 +182,7 @@ pub use ai_recommendation_job::{
     ai_recommendation_admissible_metrics, ai_recommendation_compute_spec_refusal,
     ai_recommendation_job_not_deletable,
     ai_recommendation_job_not_found, ai_recommendation_job_not_running,
-    ai_recommendation_performance_target_refusal, AIRecommendationJob,
+    ai_recommendation_performance_target_refusal, AIRecommendationJob, NumericTargetsUnavailable,
     AI_RECOMMENDATION_JOB_ENDS_AFTER, AI_RECOMMENDATION_JOB_ENTITY, AI_RECOMMENDATION_JOB_KIND,
     AI_RECOMMENDATION_JOB_QUOTA, AI_RECOMMENDATION_JOB_STOPS_AFTER,
     AI_RECOMMENDATION_OPTIMIZE_MODEL_DEFAULT, AI_RECOMMENDATION_RANKING_ONLY_METRICS,
@@ -1332,6 +1332,11 @@ pub use inference_router::*;
 pub mod model_monitor;
 pub use model_monitor::*;
 
+/// The EXECUTION slice of a model monitor configuration: the runs its schedule makes due, as
+/// `ListModelMonitorExecutions` reports them. See `state/model_monitor_execution.rs`.
+pub mod model_monitor_execution;
+pub use model_monitor_execution::*;
+
 /// The compute-allocation slice: see `state/compute_quota.rs`.
 pub mod compute_quota;
 pub use compute_quota::*;
@@ -1547,6 +1552,11 @@ pub use lineage_properties::*;
 /// join: see `state/lineage_vertex.rs`.
 pub mod lineage_vertex;
 pub use lineage_vertex::*;
+
+/// The lineage a DEPLOYMENT auto-tracks — the entities and edges a model deployed to an
+/// endpoint produces by itself: see `state/deployment_lineage.rs`.
+pub mod deployment_lineage;
+pub use deployment_lineage::*;
 
 /// Every lineage slice under one name, the way `state/lineage.rs` gathers them.
 pub mod lineage;
@@ -4124,6 +4134,11 @@ pub fn materialise_container_mode(container: &mut ContainerDefinition) {
 /// reduced to the resource portion after its final `/`. A value that is not an ARN is
 /// already a name and is returned unchanged.
 ///
+/// This reduction says nothing about WHETHER the ARN form is one of the kind the member
+/// addresses: the shapes whose own pattern leaves the resource-type segment open are held to
+/// their kind's ARN grammar before anything is looked up, by the reading stated beside this
+/// one ([`arn_or_name`]).
+///
 /// KNOWN ASYMMETRY, recorded here rather than fixed in one operation: this reduction does
 /// NOT check the ARN's partition, Region or account, so an ARN naming another Region or
 /// account still resolves the locally stored resource of the same name, and an ARN this
@@ -4140,6 +4155,11 @@ pub fn name_from_arn_or_name(value: &str) -> &str {
         None => value,
     }
 }
+
+/// The ARN GRAMMAR a value a name-or-ARN member carries in ARN FORM has to satisfy, beside the
+/// reduction above that takes the NAME out of it.
+pub mod arn_or_name;
+pub use arn_or_name::*;
 
 /// The fixed text SageMaker refuses a value it cannot build an ARN from with; the value the
 /// request carried follows it ([`unconstructable_arn_refusal`]).

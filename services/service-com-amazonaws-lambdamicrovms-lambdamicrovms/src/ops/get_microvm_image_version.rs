@@ -10,10 +10,9 @@
 //! holding no such version — is the modelled 404 carrying this read's own not-found
 //! sentence for the address the request gave
 //! ([`crate::state::version_address_image_not_found_message`]). The `imageVersion` LABEL
-//! itself is answered for before that lookup: a version is named `major.minor`
-//! ([`crate::state::is_addressable_image_version`]), so a label in any other form names no
-//! generation of any image and is refused as a bad request naming it
-//! ([`crate::state::invalid_image_version_message`]).
+//! itself is not judged on its form: every value the member's own modelled constraints admit
+//! is an address this read looks up, so a label in no `major.minor` form is a generation
+//! nothing is held under rather than a bad request.
 //!
 //! ## Shape of an operation
 //!
@@ -253,24 +252,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // The VERSION half of the address is answered for next, on the label alone and
-        // before anything is looked up under it: a version of a MicroVM image is NAMED
-        // `major.minor` ([`crate::state::is_addressable_image_version`]), so a label in
-        // any other form names no generation of any image and can never succeed — a bad
-        // REQUEST (400), as against a label in that form that no image holds, which is
-        // the modelled 404 below. Its own length is not the question: a `major.minor`
-        // whose components run to any width is a label this read addresses and simply
-        // finds nothing under.
-        if !crate::state::is_addressable_image_version(&input.image_version) {
-            return Err(GetMicrovmImageVersionErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(crate::state::invalid_image_version_message(
-                        &input.image_version,
-                    )),
-                },
-            )
-            .into());
-        }
+        // The VERSION half of the address is NOT judged on its form here: a label the
+        // member's own modelled constraints admit (non-blank, no whitespace, inside its
+        // `@length`) is an ADDRESS like any other, so a label no image holds a generation
+        // under — whatever shape it is written in — is the modelled 404 below, naming the
+        // whole address the request carried. A label those constraints themselves rule out
+        // never reaches this handler: the request boundary refuses it.
 
         let Some(image) = image else {
             // This read is addressed at a version, so its refusal names the whole address

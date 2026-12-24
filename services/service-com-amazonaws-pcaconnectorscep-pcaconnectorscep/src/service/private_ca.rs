@@ -8,8 +8,9 @@
 //! names exists at all and whether that service reports it in service
 //! ([`resolve`], which `CreateConnector` resolves its `CertificateAuthorityArn` through
 //! before admitting a connector, for a CA its own partition, Region and account place within
-//! that connector's reach — a CA that service does not hold refuses the call, and a status it
-//! cannot be used from is reported on the connector), and the certificate it holds
+//! that connector's reach — a CA that service does not hold refuses the call as not found, and
+//! one it holds in a status other than `ACTIVE` refuses it as a precondition the request does
+//! not meet), and the certificate it holds
 //! (`GetCertificateAuthorityCertificate`, which the SCEP data plane answers `GetCACert`
 //! from).
 //!
@@ -40,8 +41,7 @@ pub enum Resolved {
     Absent,
     /// Resolved to a CA that service HOLDS but reports in a status other than `ACTIVE`: a CA on
     /// its way into service, or one taken out of it, is not a CA a connector can broker
-    /// through, so the connector's creation lands in its failure status carrying
-    /// [`crate::state::REASON_PRIVATECA_INVALID_STATE`].
+    /// through, so a create naming it is refused for a precondition it does not meet.
     NotActive,
     /// That service holds a CA it reports `ACTIVE` — and equally, the answer when the
     /// question could not be put at all, because absence and status are established by the
@@ -51,14 +51,16 @@ pub enum Resolved {
 
 impl Resolved {
     /// Whether Private CA reports it holds no certificate authority under the ARN asked
-    /// about, which is the one outcome that refuses a `CreateConnector` call outright: a
-    /// reference that resolves to nothing leaves no connector to report an outcome on.
+    /// about, which is one of the two outcomes that refuses a `CreateConnector` call outright:
+    /// a reference that resolves to nothing leaves no connector to report an outcome on.
     pub fn is_absent(self) -> bool {
         self == Self::Absent
     }
 
-    /// Whether Private CA reports the CA in a status other than `ACTIVE`, which is reported
-    /// on the connector the call creates rather than refused at the call.
+    /// Whether Private CA reports the CA in a status other than `ACTIVE`, the other outcome
+    /// that refuses a `CreateConnector` call outright: a connector exists to have certificates
+    /// issued from that CA, so one that is not in service is a precondition the call does not
+    /// meet.
     pub fn is_not_active(self) -> bool {
         self == Self::NotActive
     }

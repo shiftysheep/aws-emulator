@@ -1653,10 +1653,11 @@ pub struct Slot {
     pub multiple_values_setting: Option<MultipleValuesSetting>,
     pub sub_slot_setting: Option<SubSlotSetting>,
     pub creation_date_time: SystemTime,
-    /// When this slot's definition was last written — the instant it was created at until an
-    /// update replaces it, the way every other resource of this service carries one: the
-    /// member is "the timestamp of the last date and time that the slot was updated", and a
-    /// created slot reports the instant its definition was written.
+    /// When this slot's definition was last WRITTEN: the instant of its last update, and the
+    /// instant it was created at while no update has replaced it. A create is the first write
+    /// of the definition, so the instant it happened at is the last one the definition
+    /// changed, which is what this member reports — every resource of this service carries it
+    /// from the moment it is created, and a read of one never omits it.
     pub last_updated_date_time: SystemTime,
 }
 
@@ -1700,8 +1701,10 @@ impl Slot {
         }
     }
 
-    /// When this slot's definition last CHANGED, which is the instant of its last write.
-    /// What the listing orders by when the request sorts on that attribute.
+    /// When this slot's definition last CHANGED, which is the instant of its last write:
+    /// its last update, or the instant it was created at while no update has replaced it.
+    /// What the listing orders by when the request sorts on that attribute, so the order
+    /// stays total over slots that have never been updated.
     pub fn last_changed(&self) -> SystemTime {
         self.last_updated_date_time
     }

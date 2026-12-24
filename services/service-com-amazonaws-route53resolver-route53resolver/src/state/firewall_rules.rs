@@ -1348,6 +1348,7 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
                     AutoAllowlistListCreate {
                         firewall_rule_group_id: request.firewall_rule_group_id,
                         firewall_threat_protection_id: threat_protection_id,
+                        creator_request_id: request.creator_request_id,
                         rule_name: request.name,
                         import_from_firewall_domain_list_id: config
                             .import_from_firewall_domain_list_id
@@ -1397,18 +1398,20 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
             creator_request_id: Some(request.creator_request_id.to_string()),
             creation_time: Some(timestamp.clone()),
             modification_time: Some(timestamp),
-            // The redirection action applies to the redirection chain of a
-            // domain the rule matched in its domain list, so it is reported —
-            // with its documented default when the request names none — for a
-            // domain-list rule alone.
-            firewall_domain_redirection_action: request
-                .firewall_domain_redirection_action
-                .map(str::to_string)
-                .or_else(|| {
-                    request
-                        .firewall_domain_list_id
-                        .map(|_| FIREWALL_DOMAIN_REDIRECTION_INSPECT.to_string())
-                }),
+            // "INSPECT_REDIRECTION_DOMAIN: (Default) inspects all domains in the
+            // redirection chain" — the member has a documented default, so a
+            // rule a request named no value on is STORED holding that default
+            // and every projection of the rule reports it, whichever source the
+            // rule matches on. The default is a property of the member and not
+            // of the match source, so a rule matching a detector, a managed
+            // category or its own allowlist carries it exactly as a rule
+            // matching a domain list does.
+            firewall_domain_redirection_action: Some(
+                request
+                    .firewall_domain_redirection_action
+                    .unwrap_or(FIREWALL_DOMAIN_REDIRECTION_INSPECT)
+                    .to_string(),
+            ),
             qtype: request.qtype.map(str::to_string),
             dns_threat_protection: request.dns_threat_protection.map(str::to_string),
             confidence_threshold: request.confidence_threshold.map(str::to_string),
@@ -1584,9 +1587,13 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
                 .block_override_dns_type
                 .or(stored.block_override_dns_type.as_deref()),
             block_override_ttl: request.block_override_ttl.or(stored.block_override_ttl),
-            firewall_domain_redirection_action: request
-                .firewall_domain_redirection_action
-                .or(stored.firewall_domain_redirection_action.as_deref()),
+            // The redirection action this update is checked on is the one the
+            // REQUEST states: a stored value is one the create already admitted,
+            // and the guard that refuses the member on a rule which decides it
+            // for itself ([`firewall_rule_settings_fault`]) is about SETTING it
+            // — such a rule holds the documented default, so merging the stored
+            // value in would refuse every update of one.
+            firewall_domain_redirection_action: request.firewall_domain_redirection_action,
             firewall_domain_list_id: stored.firewall_domain_list_id.as_deref(),
             dns_threat_protection: stored.dns_threat_protection.as_deref(),
             confidence_threshold: request

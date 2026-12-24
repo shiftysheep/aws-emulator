@@ -216,7 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             })?;
 
-        let mut matching = environment
+        let matching = environment
             .hosts
             .iter()
             .filter(|(host_name, _)| {
@@ -225,15 +225,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|cursor| host_name.as_str() >= cursor)
             })
             .map(|(_, host)| host);
-        let environment_hosts: Vec<Host> = matching
-            .by_ref()
-            .take(page_size)
-            .map(crate::state::StoredHost::to_wire)
-            .collect();
-        // The next page starts at the first host this one did not report.
-        let next_token = matching
-            .next()
-            .map(|host| crate::state::encode_page_token(&page_token_key, &scope, &host.host_name));
+        // The page, and the token for the next one, by the one closing step every
+        // paginated operation of this service shares ([`crate::state::page_of`]): all
+        // this listing brings is the key its hosts are ordered by, which is the host name
+        // the records are keyed by.
+        let (environment_hosts, next_token): (Vec<Host>, _) = crate::state::page_of(
+            matching,
+            page_size,
+            &page_token_key,
+            &scope,
+            crate::state::StoredHost::to_wire,
+            |host| &host.host_name,
+        );
 
         Ok(ListEnvironmentHostsOutput {
             next_token,

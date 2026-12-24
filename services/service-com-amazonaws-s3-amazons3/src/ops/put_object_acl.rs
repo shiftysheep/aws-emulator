@@ -276,18 +276,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         // body, which this handler never sees — the boundary has already parsed that body
         // into `AccessControlPolicy` — so they are left where `PutBucketAcl` leaves them.
 
-        // The canned ACL this write names has to be one the `ACL` member publishes. The
-        // value is judged HERE rather than at the boundary because the refusal carries
-        // members of its own — see [`crate::service::wire::rejected_canned_acl`], which is
-        // where the request's own header is read, and
-        // `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the envelope S3
-        // answers it with.
-        if let Some(value) = crate::service::wire::rejected_canned_acl(
+        // The canned ACL this write names has to be one the `ACL` member publishes — but
+        // whether its VALUE is one is a statement about the ACL, which a bucket taking no ACLs
+        // at all has nothing to say about, so the judgement is held and raised after that gate
+        // below, exactly as `PutBucketAcl` holds it. The value is judged in this handler rather
+        // than at the boundary because the refusal carries members of its own — see
+        // [`crate::service::wire::rejected_canned_acl`], which is where the request's own header
+        // is read, and `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is the
+        // envelope S3 answers it with.
+        let rejected_canned_acl = crate::service::wire::rejected_canned_acl(
             ctx.parts(),
             super::types::PUT_OBJECT_ACL_INPUT_SCHEMA,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
-        }
+        )
+        .map(str::to_string);
 
         // "If the account ID that you provide does not match the actual owner of the
         // bucket, the request fails with the HTTP status code 403 Forbidden (access
@@ -350,8 +351,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         // Both the ACL the request names and the published rules it is judged against are
         // decided BEFORE anything is written, so a refused put leaves the object's current
         // ACL exactly as it was.
-        let grants = requested_grants(&input)?;
-        crate::state::validate_acl_grants(&grants, &region).map_err(refusal)?;
+        //
+        // The refusal each of those rules earns is raised in the order `PutBucketAcl` raises
+        // them in, for the reason stated there: a refusal about what the REQUEST ITSELF states
+        // is answered as the request is read, and every other one is about WHO the ACL names,
+        // which is held until after the bucket's Object Ownership gate below.
+        let judged = requested_grants(&input).and_then(|grants| {
+            crate::state::validate_acl_grants(&grants, &region).map_err(refusal)?;
+            Ok(grants)
+        });
+        let requested = match rejected_canned_acl.as_deref() {
+            Some(value) => Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value)),
+            None => match judged {
+                Err(stated)
+                    if crate::service::object_write::is_acl_statement_refusal(&stated) =>
+                {
+                    return Err(stated)
+                }
+                judged => judged,
+            },
+        };
 
         // Block Public Access: with `BlockPublicAcls` on, S3 "causes the following
         // behavior: PUT Bucket ACL and PUT Object ACL calls fail if the specified ACL is
@@ -362,26 +381,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         // shares ([`crate::service::object_write::public_acl_refusal`]), and the refusal names
         // the principal, the action, the resource and the setting that prevented it. The
         // stored ACL is left exactly as it was.
-        if let Some(refusal) = crate::service::object_write::public_acl_refusal(
-            in_force,
-            None,
-            Some(&grants),
-            || {
-                crate::state::block_public_acls_denial(
-                    &caller.arn,
-                    PUT_OBJECT_ACL_ACTION,
-                    &crate::state::object_arn(&input.bucket, &input.key),
-                )
-            },
-        ) {
-            return Err(refusal);
+        if let Ok(grants) = requested.as_ref() {
+            if let Some(refusal) = crate::service::object_write::public_acl_refusal(
+                in_force,
+                None,
+                Some(grants),
+                || {
+                    crate::state::block_public_acls_denial(
+                        &caller.arn,
+                        PUT_OBJECT_ACL_ACTION,
+                        &crate::state::object_arn(&input.bucket, &input.key),
+                    )
+                },
+            ) {
+                return Err(refusal);
+            }
         }
 
         // "If your bucket uses the bucket owner enforced setting for S3 Object Ownership,
         // ACLs are disabled and no longer affect permissions. … Requests to set ACLs or
         // update ACLs fail and return the AccessControlListNotSupported error code" (this
         // operation's own documentation) — a precondition of the BUCKET, so it is judged
-        // before anything about the object itself, exactly as `PutBucketAcl` judges it.
+        // before anything about the object itself and before the ACL the request names,
+        // exactly as `PutBucketAcl` judges it.
         if acls_disabled {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::ACL_NOT_SUPPORTED_CODE,
@@ -389,7 +411,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
                 crate::state::ACL_NOT_SUPPORTED_MESSAGE,
             ));
         }
-
+        let grants = requested?;
         let Some(bucket) = store.bucket(&input.bucket) else {
             return Err(PutObjectAclErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
         };
@@ -528,25 +550,20 @@ fn requested_grants(
             crate::state::MALFORMED_ACL_MESSAGE,
         ));
     }
-    // The five explicit-grant headers, each with the ONE `Permission` it stands for, in
-    // the model's own member order (`smithy_query(query="operation",
-    // operation="PutObjectAcl")`: GrantFullControl, GrantRead, GrantReadACP, GrantWrite,
-    // GrantWriteACP) — which is the order the grants they name are applied in.
+    // The five explicit-grant headers, each with the ONE `Permission` it stands for, in the
+    // order S3 states those permissions: the read, the write, the read ACP and the write ACP
+    // grant — `GrantFullControl` enumerates them as "the read, write, read ACP, and write ACP
+    // permissions" — and the full-control grant LAST, where this operation's own list of the
+    // headers names it ("the x-amz-grant-read, x-amz-grant-read-acp, x-amz-grant-write-acp,
+    // and x-amz-grant-full-control headers"). That is the order the grants they name are
+    // applied in, and so the order a read of the ACL reports them in: the same order
+    // [`crate::service::object_write::grants_from_headers`] states for the writes that do not
+    // word a per-header refusal, which this table does.
     let grant_headers: [(&str, Option<&str>, &str); 5] = [
-        (
-            "x-amz-grant-full-control",
-            input.grant_full_control.as_deref(),
-            crate::state::PERMISSION_FULL_CONTROL,
-        ),
         (
             "x-amz-grant-read",
             input.grant_read.as_deref(),
             crate::state::PERMISSION_READ,
-        ),
-        (
-            "x-amz-grant-read-acp",
-            input.grant_read_acp.as_deref(),
-            crate::state::PERMISSION_READ_ACP,
         ),
         (
             "x-amz-grant-write",
@@ -554,9 +571,19 @@ fn requested_grants(
             crate::state::PERMISSION_WRITE,
         ),
         (
+            "x-amz-grant-read-acp",
+            input.grant_read_acp.as_deref(),
+            crate::state::PERMISSION_READ_ACP,
+        ),
+        (
             "x-amz-grant-write-acp",
             input.grant_write_acp.as_deref(),
             crate::state::PERMISSION_WRITE_ACP,
+        ),
+        (
+            "x-amz-grant-full-control",
+            input.grant_full_control.as_deref(),
+            crate::state::PERMISSION_FULL_CONTROL,
         ),
     ];
     let headers_name_an_acl = grant_headers.iter().any(|(_, value, _)| value.is_some());

@@ -338,8 +338,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The membership is written through the record's own single writer, so
         // the set's `LastUpdateTime` moves to the instant its membership changed
-        // and stays put when a call changed nothing — re-associating a resource
-        // the set already holds is the same association
+        // and its `UpdateToken` rotates with it, and both stay put when a call
+        // changed nothing — re-associating a resource the set already holds is
+        // the same association
         // ([`crate::state::ResourceSetRecord::set_resources`]), reached through
         // the shared writer so the write cannot be dropped silently.
         crate::state::write_resource_set_resources(&mut store, &id, membership, now)

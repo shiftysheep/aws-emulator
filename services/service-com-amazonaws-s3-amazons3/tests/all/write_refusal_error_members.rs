@@ -31,7 +31,7 @@
 //! document and not about which code path writes it: the operations whose model binds the
 //! declared digest as an input member and compare it in their own handlers (`PutObject`,
 //! `UploadPart`, `PutObjectAnnotation`) and the ones whose value is compared by the seam in
-//! front of them (`PutObjectTagging`, `PutBucketTagging`).
+//! front of them (`PutObjectTagging`, `PutBucketTagging`, `PutBucketEncryption`).
 //!
 //! Every expected digest is DERIVED here from the bytes, through the MD5 crate, rather than
 //! read back out of the code under test.
@@ -78,15 +78,19 @@ enum Write {
     ObjectTagging,
     /// `PutBucketTagging`, the same.
     BucketTagging,
+    /// `PutBucketEncryption`, the same — a bucket subresource whose document is another
+    /// shape, so the rule is asked of a second one of them.
+    BucketEncryption,
 }
 
 /// Every write the tables below are asked of.
-const WRITES: [Write; 5] = [
+const WRITES: [Write; 6] = [
     Write::Object,
     Write::Part,
     Write::Annotation,
     Write::ObjectTagging,
     Write::BucketTagging,
+    Write::BucketEncryption,
 ];
 
 impl Write {
@@ -98,6 +102,7 @@ impl Write {
             Self::Annotation => "PutObjectAnnotation",
             Self::ObjectTagging => "PutObjectTagging",
             Self::BucketTagging => "PutBucketTagging",
+            Self::BucketEncryption => "PutBucketEncryption",
         }
     }
 
@@ -193,6 +198,16 @@ async fn declaring(
                 router,
                 "PUT",
                 &format!("/{}?tagging", target.bucket),
+                &[("content-type", "application/xml"), ("content-md5", declared)],
+                payload,
+            )
+            .await
+        }
+        Write::BucketEncryption => {
+            send_bytes(
+                router,
+                "PUT",
+                &format!("/{}?encryption", target.bucket),
                 &[("content-type", "application/xml"), ("content-md5", declared)],
                 payload,
             )

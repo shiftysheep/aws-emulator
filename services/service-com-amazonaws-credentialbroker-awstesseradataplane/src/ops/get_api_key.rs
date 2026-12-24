@@ -152,31 +152,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(internal_server_error(
-                "the credential broker store is unavailable on this engine",
-            ));
-        };
-
-        // `@readonly`, and "retrieves the API key held by an API key credential provider":
-        // the key is READ out of the registry and nothing is written — not even the clock's
-        // own settling, which no value reported here depends on.
-        let store = state.lock();
-        let Some(provider) = store.provider(&input.credential_provider_arn) else {
+        // `@readonly`, and "retrieves the API key held by an API key credential provider": the
+        // provider is READ off the plane that owns it and the key out of the secret that
+        // provider was configured with, and nothing of this plane's own is written.
+        let now = ::std::time::SystemTime::now();
+        let Some(provider) = crate::state::provider_registry::resolved_provider(
+            &*self.engine,
+            &input.credential_provider_arn,
+            now,
+        ) else {
             return Err(provider_not_found(&input.credential_provider_arn));
         };
         // "The API key held by an API key credential provider": the key is read off a provider
-        // of that KIND, which is what the registry records, rather than inferred from whether
-        // some key happens to be stored.
+        // of that KIND, which is what the provider's own record states, rather than inferred
+        // from whether some secret happens to be named.
         let held = (provider.kind == crate::state::ProviderKind::ApiKey)
             .then(|| provider.api_key.clone())
             .flatten();
-        let Some(api_key) = held else {
+        let Some(secret) = held else {
             // The provider exists but holds no API key — it is a provider of another kind — so
             // there is no key to retrieve for it.
             return Err(api_key_not_found(&input.credential_provider_arn));
         };
-        drop(store);
+
+        // "The broker reads the key from the AWS Secrets Manager secret the provider was
+        // configured with and returns it": the value answered is the one that secret holds at
+        // this instant, read from the service that holds it.
+        let region = crate::state::request_region(ctx.parts());
+        let api_key =
+            match crate::state::provider_registry::api_key_held_in(ctx, &region, &secret).await {
+                Ok(api_key) => api_key,
+                Err(problem) => {
+                    return Err(internal_server_error(&format!(
+                        "the API key of a credential provider could not be read: {problem:?}"
+                    )));
+                }
+            };
 
         // The access record for a call that vends a secret: who asked and which provider's
         // key was read, never the key. The ARN goes in with `?`, so it is quoted and cannot

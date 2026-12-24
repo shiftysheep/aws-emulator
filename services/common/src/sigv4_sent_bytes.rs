@@ -36,7 +36,8 @@
 //! inability is the defect this answers). It is the tree's ONE construction of that layout:
 //! `service-com-amazonaws-s3-amazons3`, which had the first copy of it, now reads it from here
 //! ([`canonical_value`], [`canonical_headers`], [`canonical_uri`], [`canonical_query`],
-//! [`sha256_hex`], [`authorization_field`], [`published_secret`], [`signature_over`] and the
+//! [`canonical_query_as_sent`], [`sha256_hex`], [`authorization_field`], [`published_secret`],
+//! [`signature_over`] and the
 //! note above), keeping only what is ITS endpoint's: which path encoding its endpoint rules
 //! select ([`PathEncoding`]), the bounds its own refusal DIAGNOSTICS are cut to, where it reads
 //! the host of a rewritten request from, which payload hash its family signs, and the documents
@@ -531,6 +532,42 @@ pub fn percent_decoded(text: &str) -> String {
         .into_owned()
 }
 
+/// The canonical form of a request's query string over the parameters exactly AS SENT: each
+/// name and value kept as the request spelled it, sorted by name and then by value, and joined
+/// with `&` — a parameter with no value keeping its `=`, an EMPTY parameter keeping the `=`
+/// that is all it is, and the SIGNATURE parameter of a presigned presentation left out for the
+/// reason [`canonical_query`] leaves it out.
+///
+/// ONE of the two readings a signer takes of the query it sends: this one is a sender that
+/// splits the query it is about to put in the URI on `&`, splits each item at its first `=` and
+/// writes the two back with one between them, so the string it signs is the string it sends;
+/// [`canonical_query`] is the other, a sender that decodes each parameter and encodes it again.
+/// The two agree for every query whose parameters are already written the way SigV4 encodes one
+/// — which is every query a client builds from values needing no escape — and differ for a
+/// query carrying a character it left unencoded (a `+`, a `*`, a `/` inside a value), an escape
+/// written in another spelling (lower-case hexadecimal), an escape of a character that needs
+/// none, or an empty item (a `&` beside another, at the start or at the end). For those, each
+/// reading is a canonicalisation of the same request and the signature is its sender's over one
+/// of them, so a verifier that compares against a single reading refuses requests whose
+/// signature is sound.
+#[must_use]
+pub fn canonical_query_as_sent(query: &str) -> String {
+    if query.is_empty() {
+        return String::new();
+    }
+    let mut pairs: Vec<(&str, &str)> = query
+        .split('&')
+        .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+        .filter(|(name, _)| *name != PRESIGNED_SIGNATURE)
+        .collect();
+    pairs.sort_unstable();
+    pairs
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<String>>()
+        .join("&")
+}
+
 /// `text` percent-encoded the way SigV4 encodes a query parameter.
 #[must_use]
 pub fn query_encoded(text: &str) -> String {
@@ -601,7 +638,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        canonical_query, canonical_uri, canonical_value, remember, sent_header_value,
+        canonical_query, canonical_query_as_sent, canonical_uri, canonical_value, remember,
+        sent_header_value,
         uri_authority, PathEncoding,
     };
 
@@ -772,6 +810,57 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The canonical query over the parameters AS SENT, which is the string a SENDER signs.
+    ///
+    /// The rows differ along what the rule generalises over: a query whose parameters are
+    /// already written the way SigV4 encodes one (where the two readings are one string), and
+    /// each way a query can differ from its decoded-and-re-encoded form — a character its
+    /// sender left unencoded, an escape written in lower case, an escape of a character that
+    /// needs none, and an empty item. Each row states both readings, so what the test pins is
+    /// WHERE they part and not merely one of them.
+    #[test]
+    fn a_query_canonicalises_as_the_request_sent_it() {
+        // (case, the query as sent, its canonical form as sent, its decoded-and-re-encoded one)
+        let rows: [(&str, &str, &str, &str); 8] = [
+            ("no query", "", "", ""),
+            ("one parameter", "max-keys=1", "max-keys=1", "max-keys=1"),
+            (
+                "two parameters out of order",
+                "max-keys=1&list-type=2",
+                "list-type=2&max-keys=1",
+                "list-type=2&max-keys=1",
+            ),
+            ("a parameter with no value", "max-keys", "max-keys=", "max-keys="),
+            // The four the two readings part on.
+            ("a raw plus", "max-keys=1+1", "max-keys=1+1", "max-keys=1%2B1"),
+            (
+                "an escape in lower case",
+                "max-keys=%2f1",
+                "max-keys=%2f1",
+                "max-keys=%2F1",
+            ),
+            (
+                "an escape of an unreserved character",
+                "max-keys=%311",
+                "max-keys=%311",
+                "max-keys=11",
+            ),
+            ("an empty item", "list-type=2&&max-keys=1", "=&list-type=2&max-keys=1", "list-type=2&max-keys=1"),
+        ];
+        for (case, sent, as_sent, reencoded) in rows {
+            let actual = canonical_query_as_sent(sent);
+            assert_eq!(
+                actual, as_sent,
+                "case {case:?} as sent: expected {as_sent:?}, got {actual:?}"
+            );
+            let actual = canonical_query(sent);
+            assert_eq!(
+                actual, reencoded,
+                "case {case:?} re-encoded: expected {reencoded:?}, got {actual:?}"
             );
         }
     }

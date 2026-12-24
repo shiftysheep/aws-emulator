@@ -23,11 +23,18 @@
 //!
 //! A record per STAGE is a record per stage the execution HANDS A BATCH TO — the enrichment
 //! and the target ([`Execution::stage_started`]) — and it is named FOR THAT STAGE and what
-//! became of it (`EnrichmentStageEntered`, `TargetStageSucceeded`, and their siblings
-//! [`stage_entered`], [`stage_succeeded`], [`stage_failed`]), the same naming the pipe's own
-//! per-stage counters carry ([`super::super::metrics::TARGET_STAGE_FAILED_METRIC`]), so one
-//! stage is never called two things. What the SOURCE poll took is the [`EXECUTION_STARTED`]
-//! record's own payload rather than a stage record of its own, because that record is what the
+//! became of it (`ENRICHMENT_STAGE_ENTERED`, `TARGET_STAGE_SUCCEEDED`, and their siblings
+//! [`stage_entered`], [`stage_succeeded`], [`stage_failed`]), so one stage is never called two
+//! things. The same outcome is counted under that stage's own metric
+//! ([`super::super::metrics::TARGET_STAGE_FAILED_METRIC`]), which is a CloudWatch metric name
+//! and not a record's: the two name one stage in each surface's own spelling. Inside a stage
+//! is the CALL it makes, which is finer
+//! still: that the invocation was made and that it was answered are records of their own
+//! ([`Execution::invocation_started`], [`Execution::invocation_succeeded`]) and they are the
+//! records [`Level::Trace`] adds over [`Level::Info`] — a pipe logging at `INFO` reports the
+//! stages its execution reached without the calls inside them.
+//! What the SOURCE poll took is the [`EXECUTION_STARTED`] record's own payload rather than a
+//! stage record of its own, because that record is what the
 //! execution beginning IS; a stage that failed the execution is named by its failure record
 //! ([`Execution::verdict`]) whichever stage it was.
 //!
@@ -136,6 +143,12 @@ const REQUEST_ID_FIELD: &str = "requestId";
 const MESSAGE_FIELD: &str = "message";
 
 /// The kinds of record an execution writes.
+///
+/// The names are the ones EventBridge Pipes publishes for the STEPS of an execution, as its
+/// own log records carry them, so a reader filtering a destination for a step finds it under
+/// the name the service writes. Each is the step's name in the service's own PascalCase
+/// event vocabulary — the text a record's `messageType` carries verbatim — and not a
+/// rendering of this module's own spelling of the step.
 const EXECUTION_STARTED: &str = "ExecutionStarted";
 /// See [`EXECUTION_STARTED`].
 const EXECUTION_SUCCEEDED: &str = "ExecutionSucceeded";
@@ -146,10 +159,10 @@ const EXECUTION_FAILED: &str = "ExecutionFailed";
 /// became of it: the stage was entered, it took what it was handed, or it failed.
 ///
 /// One set per stage a pipe hands a batch to ([`stage_entered`], [`stage_succeeded`],
-/// [`stage_failed`]) — the naming the pipe's own per-stage counters already carry
+/// [`stage_failed`]). The same outcome is counted under that stage's own metric
 /// ([`super::super::metrics::ENRICHMENT_STAGE_FAILED_METRIC`],
-/// [`super::super::metrics::TARGET_STAGE_FAILED_METRIC`]), so one stage is never called two
-/// things.
+/// [`super::super::metrics::TARGET_STAGE_FAILED_METRIC`]) — a CloudWatch metric name rather
+/// than a record's, so the two name one stage in each surface's own spelling.
 const ENRICHMENT_STAGE_ENTERED: &str = "EnrichmentStageEntered";
 /// See [`ENRICHMENT_STAGE_ENTERED`].
 const ENRICHMENT_STAGE_SUCCEEDED: &str = "EnrichmentStageSucceeded";
@@ -161,6 +174,20 @@ const TARGET_STAGE_ENTERED: &str = "TargetStageEntered";
 const TARGET_STAGE_SUCCEEDED: &str = "TargetStageSucceeded";
 /// See [`ENRICHMENT_STAGE_ENTERED`].
 const TARGET_STAGE_FAILED: &str = "TargetStageFailed";
+
+/// The kinds of record the INVOCATION one stage makes writes: the call itself was made, and
+/// the called service answered it.
+///
+/// A stage's invocation is the finest thing an execution does — the stage was entered, and
+/// inside it one call was made — so these are written at [`Level::Trace`] and a pipe logging
+/// at [`Level::Info`] carries the stage records without them.
+const ENRICHMENT_INVOCATION_STARTED: &str = "EnrichmentInvocationStarted";
+/// See [`ENRICHMENT_INVOCATION_STARTED`].
+const ENRICHMENT_INVOCATION_SUCCEEDED: &str = "EnrichmentInvocationSucceeded";
+/// See [`ENRICHMENT_INVOCATION_STARTED`].
+const TARGET_INVOCATION_STARTED: &str = "TargetInvocationStarted";
+/// See [`ENRICHMENT_INVOCATION_STARTED`].
+const TARGET_INVOCATION_SUCCEEDED: &str = "TargetInvocationSucceeded";
 
 /// The kind of record the INVOCATION a stage made being refused is reported by, one per
 /// stage that makes one: the enrichment's and the target's
@@ -443,6 +470,26 @@ impl<'a> Execution<'a> {
             return;
         };
         self.record(Level::Info, message_type, Some(stage), answered, None);
+    }
+
+    /// The INVOCATION `stage` makes was MADE, carrying what that call was handed: the finest
+    /// step an execution writes, which a pipe logging at [`Level::Trace`] carries and one
+    /// logging at [`Level::Info`] does not.
+    pub(super) fn invocation_started(&mut self, stage: Stage, payload: &[Value]) {
+        let Some(message_type) = invocation_started(stage) else {
+            return;
+        };
+        self.record(Level::Trace, message_type, Some(stage), Some(payload), None);
+    }
+
+    /// The INVOCATION `stage` made was ANSWERED by the service it was made to, carrying what
+    /// that service answered where it answered the caller at all. See
+    /// [`Execution::invocation_started`].
+    pub(super) fn invocation_succeeded(&mut self, stage: Stage, answered: Option<&[Value]>) {
+        let Some(message_type) = invocation_succeeded(stage) else {
+            return;
+        };
+        self.record(Level::Trace, message_type, Some(stage), answered, None);
     }
 
     /// The INVOCATION `stage` made was REFUSED by the service it was made to: the record
@@ -728,6 +775,28 @@ fn stage_failed(stage: Stage) -> Option<&'static str> {
     }
 }
 
+/// The kind of record the CALL `stage` makes being made is reported by, as [`stage_entered`]
+/// is for entering the stage.
+///
+/// `None` for a stage that makes no invocation of its own — the source POLL is the execution
+/// beginning rather than a call the pipe hands a batch to.
+fn invocation_started(stage: Stage) -> Option<&'static str> {
+    match stage {
+        Stage::Source => None,
+        Stage::Enrichment => Some(ENRICHMENT_INVOCATION_STARTED),
+        Stage::Target => Some(TARGET_INVOCATION_STARTED),
+    }
+}
+
+/// The kind of record that call being ANSWERED is reported by. See [`invocation_started`].
+fn invocation_succeeded(stage: Stage) -> Option<&'static str> {
+    match stage {
+        Stage::Source => None,
+        Stage::Enrichment => Some(ENRICHMENT_INVOCATION_SUCCEEDED),
+        Stage::Target => Some(TARGET_INVOCATION_SUCCEEDED),
+    }
+}
+
 /// How a refused invocation of `stage` is reported: the kind of record it is, and how that
 /// record's message opens.
 ///
@@ -819,12 +888,146 @@ fn logged_payload(payload: &[Value]) -> Option<Value> {
 mod tests {
     use super::super::test_support::kinesis_run;
     use super::{
-        logged_payload, object_destination, resolve, Level, Logging, MAX_LOGGED_PAYLOAD_BYTES,
-        PAYLOAD_FIELD, RECORDS_MEMBER,
+        invocation_failure, invocation_started, invocation_succeeded, logged_payload,
+        object_destination, resolve, stage_entered, stage_failed, stage_succeeded, Level, Logging,
+        Stage, ENRICHMENT_INVOCATION_FAILED, ENRICHMENT_INVOCATION_STARTED,
+        ENRICHMENT_INVOCATION_SUCCEEDED, ENRICHMENT_STAGE_ENTERED, ENRICHMENT_STAGE_FAILED,
+        ENRICHMENT_STAGE_SUCCEEDED, EXECUTION_FAILED, EXECUTION_STARTED, EXECUTION_SUCCEEDED,
+        MAX_LOGGED_PAYLOAD_BYTES, MESSAGE_TYPE_FIELD, PAYLOAD_FIELD, RECORDS_MEMBER,
+        TARGET_INVOCATION_FAILED, TARGET_INVOCATION_STARTED, TARGET_INVOCATION_SUCCEEDED,
+        TARGET_STAGE_ENTERED, TARGET_STAGE_FAILED, TARGET_STAGE_SUCCEEDED,
     };
     use crate::ops::types::{
         CloudwatchLogsLogDestination, PipeLogConfiguration, S3LogDestination,
     };
+
+    /// RULE: the `messageType` a record carries is the name of the STEP that wrote it — the
+    /// stage the record is about and what became of that stage, or of the call inside it — so
+    /// one step is never reported under another step's name, and a stage the execution hands
+    /// no batch to is reported under no name of its own.
+    ///
+    /// The rows are every step the dispatch answers for: for each of the three stages, the
+    /// entry, the success and the failure of the stage and the start, the answer and the
+    /// refusal of the call inside it. The SOURCE rows are the poll, which the execution's own
+    /// records report ([`EXECUTION_STARTED`], [`EXECUTION_FAILED`]) rather than a stage record
+    /// of its own.
+    #[test]
+    fn a_record_is_named_for_the_step_that_wrote_it() {
+        // (case, the name the dispatch answers with, the step's own name)
+        let rows: [(&str, Option<&'static str>, Option<&'static str>); 18] = [
+            (
+                "the enrichment stage was entered",
+                stage_entered(Stage::Enrichment),
+                Some(ENRICHMENT_STAGE_ENTERED),
+            ),
+            (
+                "the enrichment stage took what it was handed",
+                stage_succeeded(Stage::Enrichment),
+                Some(ENRICHMENT_STAGE_SUCCEEDED),
+            ),
+            (
+                "the enrichment stage failed",
+                stage_failed(Stage::Enrichment),
+                Some(ENRICHMENT_STAGE_FAILED),
+            ),
+            (
+                "the enrichment call was made",
+                invocation_started(Stage::Enrichment),
+                Some(ENRICHMENT_INVOCATION_STARTED),
+            ),
+            (
+                "the enrichment call was answered",
+                invocation_succeeded(Stage::Enrichment),
+                Some(ENRICHMENT_INVOCATION_SUCCEEDED),
+            ),
+            (
+                "the enrichment call was refused",
+                invocation_failure(Stage::Enrichment).map(|(kind, _)| kind),
+                Some(ENRICHMENT_INVOCATION_FAILED),
+            ),
+            (
+                "the target stage was entered",
+                stage_entered(Stage::Target),
+                Some(TARGET_STAGE_ENTERED),
+            ),
+            (
+                "the target stage took what it was handed",
+                stage_succeeded(Stage::Target),
+                Some(TARGET_STAGE_SUCCEEDED),
+            ),
+            (
+                "the target stage failed",
+                stage_failed(Stage::Target),
+                Some(TARGET_STAGE_FAILED),
+            ),
+            (
+                "the target call was made",
+                invocation_started(Stage::Target),
+                Some(TARGET_INVOCATION_STARTED),
+            ),
+            (
+                "the target call was answered",
+                invocation_succeeded(Stage::Target),
+                Some(TARGET_INVOCATION_SUCCEEDED),
+            ),
+            (
+                "the target call was refused",
+                invocation_failure(Stage::Target).map(|(kind, _)| kind),
+                Some(TARGET_INVOCATION_FAILED),
+            ),
+            (
+                "the source poll is no stage entry",
+                stage_entered(Stage::Source),
+                None,
+            ),
+            (
+                "the source poll is no stage success",
+                stage_succeeded(Stage::Source),
+                None,
+            ),
+            (
+                "the source poll is no stage failure",
+                stage_failed(Stage::Source),
+                None,
+            ),
+            (
+                "the source poll makes no call",
+                invocation_started(Stage::Source),
+                None,
+            ),
+            (
+                "the source poll answers no call",
+                invocation_succeeded(Stage::Source),
+                None,
+            ),
+            (
+                "the source poll has no refusal of its own",
+                invocation_failure(Stage::Source).map(|(kind, _)| kind),
+                None,
+            ),
+        ];
+        let mut seen = ::std::collections::BTreeSet::new();
+        for (case, written, step) in rows {
+            assert_eq!(
+                written, step,
+                "case {case:?}: expected the {MESSAGE_TYPE_FIELD} {step:?}, got {written:?}"
+            );
+            // ... and no two steps answer with ONE name, so a reader selecting a step reads
+            // that step and never another one reported under its name.
+            if let Some(name) = written {
+                assert!(
+                    seen.insert(name),
+                    "case {case:?}: {name:?} already names another step"
+                );
+            }
+        }
+        // The execution's own records are the ones that report a poll, which is why no SOURCE
+        // row above names one.
+        assert!(
+            !seen.contains(EXECUTION_STARTED) && !seen.contains(EXECUTION_FAILED),
+            "no stage writes the execution's own records, got {seen:?}"
+        );
+    }
 
     /// RULE: the resource the execution-log write is authorized on is the ARN of the STREAM
     /// the records go into, inside the group the destination resolves to, whichever published
@@ -1211,5 +1414,87 @@ mod tests {
             "a pipe configuring no logging asks for no execution data, got {:?}",
             run.logging
         );
+    }
+
+    /// RULE: a record names ITSELF by the service's own event name — one PascalCase word per
+    /// step, as the pipe-log record documentation writes the `messageType` of each step — and
+    /// never by a rendering of this module's own spelling of that step.
+    ///
+    /// The rows are the WHOLE vocabulary this plane writes, so every step an execution, a
+    /// stage or an invocation reports is pinned, not only the ones a report cited: the
+    /// execution's own three, each stage's three, and the call each stage makes.
+    #[test]
+    fn every_record_kind_is_the_services_own_event_name() {
+        // (case, the constant the records carry, the event name the service publishes)
+        let rows: [(&str, &str, &str); 15] = [
+            ("the execution started", EXECUTION_STARTED, "ExecutionStarted"),
+            ("the execution succeeded", EXECUTION_SUCCEEDED, "ExecutionSucceeded"),
+            ("the execution failed", EXECUTION_FAILED, "ExecutionFailed"),
+            (
+                "the enrichment stage entered",
+                ENRICHMENT_STAGE_ENTERED,
+                "EnrichmentStageEntered",
+            ),
+            (
+                "the enrichment stage succeeded",
+                ENRICHMENT_STAGE_SUCCEEDED,
+                "EnrichmentStageSucceeded",
+            ),
+            (
+                "the enrichment stage failed",
+                ENRICHMENT_STAGE_FAILED,
+                "EnrichmentStageFailed",
+            ),
+            ("the target stage entered", TARGET_STAGE_ENTERED, "TargetStageEntered"),
+            (
+                "the target stage succeeded",
+                TARGET_STAGE_SUCCEEDED,
+                "TargetStageSucceeded",
+            ),
+            ("the target stage failed", TARGET_STAGE_FAILED, "TargetStageFailed"),
+            (
+                "the enrichment invocation started",
+                ENRICHMENT_INVOCATION_STARTED,
+                "EnrichmentInvocationStarted",
+            ),
+            (
+                "the enrichment invocation succeeded",
+                ENRICHMENT_INVOCATION_SUCCEEDED,
+                "EnrichmentInvocationSucceeded",
+            ),
+            (
+                "the enrichment invocation failed",
+                ENRICHMENT_INVOCATION_FAILED,
+                "EnrichmentInvocationFailed",
+            ),
+            (
+                "the target invocation started",
+                TARGET_INVOCATION_STARTED,
+                "TargetInvocationStarted",
+            ),
+            (
+                "the target invocation succeeded",
+                TARGET_INVOCATION_SUCCEEDED,
+                "TargetInvocationSucceeded",
+            ),
+            (
+                "the target invocation failed",
+                TARGET_INVOCATION_FAILED,
+                "TargetInvocationFailed",
+            ),
+        ];
+        for (case, written, expected) in rows {
+            assert_eq!(
+                written, expected,
+                "case {case:?}: expected the record to name itself {expected:?}, got {written:?}"
+            );
+            // ... and the SHAPE of every one of them, so a name added later is written the
+            // same way: one word, opening in upper case, carrying no separator at all.
+            assert!(
+                written.starts_with(|letter: char| letter.is_ascii_uppercase())
+                    && written.chars().all(|letter| letter.is_ascii_alphanumeric()),
+                "case {case:?}: expected a single PascalCase word, got {written:?}"
+            );
+        }
     }
 }

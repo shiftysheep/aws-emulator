@@ -33,8 +33,8 @@ use service_com_amazonaws_billingconductor_awsbillingconductor::state as billing
 
 use super::{
     arn_account_id, billing_view_arn, instant_from_millis, is_account_id, BillingView,
-    ComAmazonawsBillingAwsbillingState, BILLING_VIEW_STATUS_HEALTHY,
-    BILLING_VIEW_TYPE_BILLING_GROUP,
+    BillingViewSegment, ComAmazonawsBillingAwsbillingState, BILLING_DOMAIN_PRO_FORMA,
+    BILLING_VIEW_STATUS_HEALTHY, BILLING_VIEW_TYPE_BILLING_GROUP,
 };
 
 /// The first half of the resource id of a billing group's billing view: the
@@ -167,6 +167,57 @@ fn billing_group_view_name(group: &billing_conductor::BillingGroupRecord) -> Str
         "{BILLING_GROUP_VIEW_ID_PREFIX}{}",
         billing_group_id(&group.arn).unwrap_or_default()
     )
+}
+
+/// The segment timeline of every `BILLING_GROUP` billing view this account has,
+/// keyed and ordered by [`BillingViewSegment::key`]: one record per billing
+/// group Billing Conductor holds for it.
+///
+/// Projected off the group record for the same reason the view itself is: the
+/// view is the billing-view face of a billing group, so the timeline of the
+/// view is the group's own, read where the group lives rather than copied here.
+///
+/// A segment is "a time range during which the billing domain and account
+/// relationships for a billing view remained unchanged", and for this view both
+/// are the GROUP's. Its data is the group's pro forma costs — "BILLING_GROUP
+/// billing views representing pro forma costs associated with each created
+/// billing group", and `PRO_FORMA` is "data shaped by Billing Conductor" — so
+/// that is the domain over the whole timeline, and the group's own primary
+/// account is the `billingGroupPrimaryAccountId` the segment reports "for
+/// billing group members", whether or not the caller's account is a member of
+/// that group or of any other ([`BillingViewSegment::states_billing_group`]).
+/// The period opens at the instant the group was created, which is the first
+/// instant the view exists over (the one `activeTimeRange` selects on), and is
+/// still in effect, so a read reports whatever part of it the requested period
+/// covers.
+///
+/// Empty on an engine where Billing Conductor is not mounted at all, and for an
+/// account that uses no billing group, exactly as [`billing_group_views`] is.
+///
+/// `engine` is the handler's own `&*self.engine`; the other store is read under
+/// its own guard and released before this answers, so a caller holds none of it
+/// while it locks its own.
+pub fn billing_group_view_segments<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> BTreeMap<String, BillingViewSegment> {
+    let Some(billing_conductor) = billing_conductor::service_state(engine) else {
+        return BTreeMap::new();
+    };
+    let billing_conductor = billing_conductor.lock();
+    billing_conductor
+        .billing_groups
+        .values()
+        .filter_map(|group| {
+            let arn = billing_group_view_arn(&group.arn)?;
+            let segment = BillingViewSegment {
+                begin_date_inclusive: Some(instant_from_millis(group.creation_time_millis)),
+                billing_group_primary_account_id: group.primary_account_id.clone(),
+                states_billing_group: true,
+                ..BillingViewSegment::in_effect(&arn, BILLING_DOMAIN_PRO_FORMA)
+            };
+            Some((segment.key(), segment))
+        })
+        .collect()
 }
 
 /// Every billing view a read of this plane answers from, keyed and ordered by

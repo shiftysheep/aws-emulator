@@ -113,6 +113,15 @@ pub struct Guardrail {
     pub arn: String,
     pub name: String,
     pub kms_key_arn: Option<String>,
+    /// The KMS grants this guardrail holds on [`Self::kms_key_arn`]
+    /// ([`crate::state::kms_grant`]), as AWS KMS minted them.
+    ///
+    /// Empty for a guardrail encrypted under a key AWS manages, which is no key of this account
+    /// to hold an authorization on. They are held on the record because the authorization is
+    /// the guardrail's: pointing the guardrail at another key retires them and takes new ones on
+    /// that key, and deleting the guardrail retires them, so nothing is left holding permission
+    /// on a key for a guardrail that no longer uses it.
+    pub kms_grants: Vec<KeyGrant>,
     pub tags: Vec<Tag>,
     pub created_at: SystemTime,
     pub draft: GuardrailRevision,

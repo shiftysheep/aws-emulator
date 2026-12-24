@@ -178,6 +178,52 @@ pub(crate) async fn call_query_compatible_json_rpc(
     target: &str,
     request: &Value,
 ) -> Result<Value, Refusal> {
+    query_compatible_json_rpc(ctx, signing_name, region, content_type, target, None, request).await
+}
+
+/// [`call_query_compatible_json_rpc`] for a caller that states WHICH operation of that service
+/// it is calling, exactly as [`call_json_rpc_named`] does on the plain awsJson wire: that is
+/// what says which of the service's resource PROVIDERS made the call, and so which name and
+/// which diagnostic shape the exception its own SDK client raised carries
+/// ([`super::sdk_diagnostics::SDK_PROVIDER_SHAPES`],
+/// [`super::sdk_diagnostics::SDK_PROVIDER_SERVICE_NAMES`]).
+///
+/// Stated by the arm that knows it is needed rather than read back off the target, for the
+/// reason [`call_json_rpc_named`] records: a target ends with the operation's name, so reading
+/// it there would state one for every call this crate makes over this wire, including the
+/// providers whose recorded diagnostics name none.
+pub(crate) async fn call_query_compatible_json_rpc_named(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    signing_name: &str,
+    region: &str,
+    content_type: &str,
+    target: &str,
+    operation: &str,
+    request: &Value,
+) -> Result<Value, Refusal> {
+    query_compatible_json_rpc(
+        ctx,
+        signing_name,
+        region,
+        content_type,
+        target,
+        Some(operation),
+        request,
+    )
+    .await
+}
+
+/// The ONE body behind the two query-compatible callers above, so a call that names its
+/// operation and one that does not cannot sign, route or read an answer differently.
+async fn query_compatible_json_rpc(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    signing_name: &str,
+    region: &str,
+    content_type: &str,
+    target: &str,
+    operation: Option<&str>,
+    request: &Value,
+) -> Result<Value, Refusal> {
     // Under the stack's service role, exactly as [`call_json_rpc`] is.
     if let Some(denied) = denied_by_the_service_role(signing_name, target.rsplit('.').next()) {
         return Err(denied);
@@ -215,7 +261,7 @@ pub(crate) async fn call_query_compatible_json_rpc(
         .and_then(|report| reported_query_code(report));
     Err(refusal_naming(
         signing_name,
-        None,
+        operation,
         None,
         status,
         &document,
@@ -1639,8 +1685,20 @@ async fn dispatched(
         parts,
         ::aws_smithy_types::body::SdkBody::from(::bytes::Bytes::from(body)),
     );
-    let request = ::aws_smithy_runtime_api::http::Request::try_from(request)
+    let mut request = ::aws_smithy_runtime_api::http::Request::try_from(request)
         .map_err(|error| error.to_string())?;
+    // WHO is making this call, and as WHOSE identity, for the record the CALLED service
+    // writes of it: a call this service made while carrying out a caller's own stack
+    // operation is recorded with `invokedBy` naming this service, under the identity the
+    // deployment acts as — a session of the stack's service role where it names one, and the
+    // caller's own principal where it does not (`::service_common::invoking_service`). Stated
+    // on every wire a resource provider reaches an owning service over, because it is the
+    // same fact on each.
+    ::service_common::invoking_service::stamp(
+        &mut request,
+        crate::service::management_events::EVENT_SOURCE,
+        crate::state::service_role::acting_session(),
+    );
     // The connector is a cloneable handle to the router, so the task owns everything it
     // needs and borrows nothing of this request's context. It is taken from the CALLBACK, so
     // the chain's recursion depth is stamped on the request exactly as it is for a call made

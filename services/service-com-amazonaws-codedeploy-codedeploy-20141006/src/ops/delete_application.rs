@@ -155,29 +155,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         // Deleting an application that is not there is a success in CodeDeploy, so the
-        // only thing this reports is the state-store failure. The application record
-        // OWNS its deployment groups, so dropping it drops them with it; the
-        // deployments it ran are history and are deliberately kept.
+        // only thing this reports is the state-store failure. The delete CASCADES over
+        // everything the application owns — its deployment groups and the deployment
+        // records that ran under it — which is one reading, in
+        // [`crate::state::application_deletion`].
         let name = input.application_name;
         let installed_hooks = crate::state::with_state(&*self.engine, |state| {
-            let removed = state.applications.remove(&name);
-            state.application_order.retain(|stored| stored != &name);
-            // Every managed hook the groups this application owned had installed:
-            // the groups are gone with the application, so the hooks they kept on
-            // their Auto Scaling groups go with them too
-            // ([`crate::state::managed_hooks`]).
-            removed
-                .into_iter()
-                .flat_map(|application| application.deployment_groups.into_values())
-                .flat_map(|group| {
-                    let mut hooks =
-                        crate::state::managed_hooks::hook_pairs(&group.auto_scaling_launch_hooks);
-                    hooks.extend(crate::state::managed_hooks::hook_pairs(
-                        &group.auto_scaling_termination_hooks,
-                    ));
-                    hooks
-                })
-                .collect::<Vec<(String, String)>>()
+            state.delete_application(&name)
         })
         .ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)

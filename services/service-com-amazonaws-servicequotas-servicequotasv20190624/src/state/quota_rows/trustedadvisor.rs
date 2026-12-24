@@ -7,13 +7,11 @@ use super::*;
 /// The `AWS/Usage` display name CloudWatch publishes AWS Trusted Advisor's call counts
 /// under, which is the `Service` dimension of every metered row of this catalog.
 ///
-/// The recorded default-quota listing of `trustedadvisor` states that its rate rows ARE
-/// metered by their operation's `AWS/Usage` call count, but no source available here states
-/// the display name that series is published under, so the catalog publishes the service's
-/// own display name — the value a `GetMetricData` query would name it by. That is a choice
-/// of this catalog rather than a published fact, marked here, and it is replaced the moment
-/// the dimension value can be sourced.
-const TRUSTED_ADVISOR_USAGE_SERVICE: &str = "AWS Trusted Advisor";
+/// SOURCE: the recorded default-quota listing of `trustedadvisor`, which states this
+/// dimension value on its rate rows — the service's name with no space and no `AWS`
+/// prefix, which is the value a `GetMetricData` query has to name the series by rather than
+/// the display name the service catalog reports for the code.
+const TRUSTED_ADVISOR_USAGE_SERVICE: &str = "TrustedAdvisor";
 
 /// One AWS Trusted Advisor API REQUEST-RATE quota: `Rate of <api> API requests`, the most
 /// requests to that one operation the service serves per second.
@@ -23,24 +21,19 @@ const TRUSTED_ADVISOR_USAGE_SERVICE: &str = "AWS Trusted Advisor";
 /// the `QuotaName` names the operation whose requests the rate throttles, the limit is
 /// counted in the countable `None` unit, the window is one second, AWS publishes the row as
 /// NOT adjustable, the usage metric is that operation's `AWS/Usage` `CallCount`
-/// ([`call_count_metric`]), and the `Description` is the sentence this name form is
-/// published with ([`api_rate_description`], the one construction of that sentence in this
-/// catalog). Those are the quota's PUBLISHED members, so one constructor fills them and two
-/// rows of the class cannot drift apart.
-///
-/// The sentence and the metric's `Service` dimension are the two members of the row no
-/// source available here states: the row carries the sentence of its own CLASS as the
-/// services that publish this name form word it, and the service's own display name for the
-/// dimension ([`TRUSTED_ADVISOR_USAGE_SERVICE`]), each marked where it is built and each
-/// replaced the moment the row's own can be sourced.
+/// ([`call_count_metric`]) under the service's `AWS/Usage` display name
+/// ([`TRUSTED_ADVISOR_USAGE_SERVICE`]), and the `Description` is the sentence the class is
+/// published with ([`trusted_advisor_rate_description`]). Those are the quota's PUBLISHED
+/// members, so one constructor fills them and two rows of the class cannot drift apart.
 ///
 /// The per-second LIMIT is not a fact of the class: it belongs to the one operation the
 /// row is published for, so it is passed per row and a row whose own limit no source
-/// available here states is left unpublished rather than filled in from a neighbour's.
+/// available here states carries the figure of its own class, marked where it is built.
 ///
 /// SOURCE: the recorded default-quota listing of `trustedadvisor`, which states this name
-/// form, this one-second window, this adjustability, the call count the row is metered by
-/// and the row below's own rate.
+/// form, this one-second window, this adjustability, the call count the row is metered by,
+/// the dimension value that count is published under, the sentence of the class and the own
+/// rate of the rows below.
 fn trusted_advisor_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
     quota(
         format!("Rate of {api_name} API requests"),
@@ -49,8 +42,33 @@ fn trusted_advisor_request_rate(api_name: &str, requests_per_second: f64) -> Quo
     .fixed()
     .period(1, "SECOND")
     .metric(call_count_metric(TRUSTED_ADVISOR_USAGE_SERVICE, api_name))
-    .describe(&api_rate_description(api_name))
+    .describe(&trusted_advisor_rate_description(api_name))
 }
+
+/// The sentence AWS Trusted Advisor publishes for a row of its rate class: the operation
+/// whose requests the rate throttles, and the account-and-Region plane they are counted on.
+///
+/// SOURCE: the recorded default-quota listing of `trustedadvisor`, which states exactly this
+/// sentence for the organization-recommendation listing (`L-49DFB93E`). It is the wording of
+/// THIS service's class, not the shorter sentence other services word the same fact with
+/// ([`super::api_rate_description`]).
+fn trusted_advisor_rate_description(api_name: &str) -> String {
+    format!(
+        "The maximum number of {api_name} API requests per second that you can perform in \
+         this account in the current Region."
+    )
+}
+
+/// The requests per second AWS Trusted Advisor publishes the rate of an
+/// ORGANIZATION-RECOMMENDATION operation at.
+///
+/// SOURCE: the recorded default-quota listing of `trustedadvisor`, which states this rate
+/// for the two rows of that plane whose own figure it states — the recommendation listing
+/// (`L-49DFB93E`) and the recommendation-resource listing (`L-851C195A`). It is the figure
+/// that plane is published at rather than one row's own limit, so a row of it whose own
+/// figure that evidence does not state carries it, marked where it is built, and is replaced
+/// the moment its own figure can be sourced.
+const ORGANIZATION_RECOMMENDATION_REQUEST_RATE: f64 = 10.0;
 
 /// AWS Trusted Advisor's published default-quota catalog.
 ///
@@ -67,7 +85,29 @@ fn trusted_advisor_request_rate(api_name: &str, requests_per_second: f64) -> Quo
 pub(in crate::state) fn trusted_advisor_quotas() -> Vec<QuotaRow> {
     vec![
         // The ORGANIZATION-RECOMMENDATION listing, published under the code the recorded
-        // listing states the operation, the one-second window and the rate of.
-        trusted_advisor_request_rate("ListOrganizationRecommendations", 10.0).code("L-49DFB93E"),
+        // listing states the operation, the one-second window, the rate, the metered call
+        // count and the class's sentence of.
+        trusted_advisor_request_rate(
+            "ListOrganizationRecommendations",
+            ORGANIZATION_RECOMMENDATION_REQUEST_RATE,
+        )
+        .code("L-49DFB93E"),
+        // The RESOURCES of an organization recommendation, published under the code that
+        // listing states the operation, the window, the adjustability and its own rate of.
+        trusted_advisor_request_rate(
+            "ListOrganizationRecommendationResources",
+            ORGANIZATION_RECOMMENDATION_REQUEST_RATE,
+        )
+        .code("L-851C195A"),
+        // The LIFECYCLE update of an organization recommendation, published under the code
+        // that listing states the operation of. It states no figure of its own for the row,
+        // so the row carries the rate of its own plane
+        // ([`ORGANIZATION_RECOMMENDATION_REQUEST_RATE`]) rather than a number chosen here,
+        // and is replaced the moment this code's own figure can be sourced.
+        trusted_advisor_request_rate(
+            "UpdateOrganizationRecommendationLifecycle",
+            ORGANIZATION_RECOMMENDATION_REQUEST_RATE,
+        )
+        .code("L-F3925B4D"),
     ]
 }

@@ -424,27 +424,29 @@ async fn a_backup_is_creating_until_the_clock_makes_it_available() {
     simple_table(&router, "Transient").await;
 
     // "the backup is created asynchronously" (the `CreateBackup` doc), so the span is
-    // non-zero: a caller listing straight after the create still sees `CREATING`, and the
-    // same record reads `AVAILABLE` once the span has elapsed. Nothing else about it
-    // changes.
+    // non-zero: the create's own answer and a caller listing straight after it still see
+    // `CREATING`, and the same record reads `AVAILABLE` once the span has elapsed. Nothing
+    // else about it changes.
     let details = take_backup(&router, "Transient", "Settling").await;
     let arn = details["BackupArn"].as_str().unwrap_or_default().to_string();
 
     let at_once = ok(&router, "ListBackups", json!({"TableName": "Transient"})).await;
-    let described_at_once = ok(&router, "DescribeBackup", json!({"BackupArn": arn})).await;
     assert_eq!(
         (
+            details["BackupStatus"].clone(),
             summaries(&at_once).first().map(|s| s["BackupStatus"].clone()),
-            described_at_once["BackupDescription"]["BackupDetails"]["BackupStatus"].clone(),
         ),
-        (Some(json!("CREATING")), json!("CREATING")),
+        (json!("CREATING"), Some(json!("CREATING"))),
         "case straight after the create: the transient status is observable, got \
-         {at_once} and {described_at_once}"
+         {details} and {at_once}"
     );
 
-    settle().await;
-    let later = ok(&router, "ListBackups", json!({"TableName": "Transient"})).await;
+    // The POLL a client runs before restoring is answered once that span has elapsed:
+    // `DescribeBackup` settles the transition the clock owes (see that handler), so this
+    // suite waits out no span of its own, and the listing then reports the same settled
+    // record under the instant the backup was requested.
     let described_later = ok(&router, "DescribeBackup", json!({"BackupArn": arn})).await;
+    let later = ok(&router, "ListBackups", json!({"TableName": "Transient"})).await;
     assert_eq!(
         (
             summaries(&later).first().map(|s| s["BackupStatus"].clone()),

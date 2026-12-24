@@ -31,6 +31,10 @@ service-common = { path = "../common" }
 # `sts:GetCallerIdentity` answers from — so what a caller OWNS in a domain is decided for the
 # identity the caller reads as itself (`state::requesters`).
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The identity-based policies in force on that principal, and the permissions boundary that
+# caps them, read through IAM's own accessors: what decides whether IAM lets a request perform
+# the `datazone:<OperationName>` action it asks for (`service::authorization`).
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # Escapes the stored strings written into the data portal page this service serves.
 html-escape = "0.2"
 
@@ -43,10 +47,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-# The account's own IAM records, mounted beside DataZone on one engine in
-# `tests/all/domain_execution_role.rs`: a domain create resolves the roles it names against
-# them, so the suite that drives that resolution has to serve IAM too.
-service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# `quick-xml`: the session a suite assumes a role for is read off the token service's own
+# answer, which is an awsQuery XML document (`tests/all/identity_policy_authorization.rs`).
+quick-xml = "0.41"
 
 [lints]
 workspace = true

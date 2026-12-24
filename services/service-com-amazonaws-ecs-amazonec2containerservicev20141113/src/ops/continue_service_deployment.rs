@@ -257,7 +257,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // form is the id of no hook at all and is refused for what it IS, naming the form a
         // hookId takes ([`crate::state::invalid_lifecycle_hook_id_message`]) — told apart from
         // an id of that form naming no hook this rollout holds, exactly as a mis-assembled ARN
-        // is told from a rollout that is not there. Nothing is written for either.
+        // is told from a rollout that is not there. What that spelling asks of the identifier
+        // segment is the characters and the width one has and not the GROUPING a minted id
+        // carries ([`crate::state::is_lifecycle_hook_id`], where the recorded refusals that
+        // separate the two sentences are cited): an id altered inside its own width is of this
+        // form and is answered about the hook it names none of. Nothing is written for either.
         if !crate::state::is_lifecycle_hook_id(&hook_id) {
             return Err(
                 ContinueServiceDeploymentErrorModeled::InvalidParameterException(

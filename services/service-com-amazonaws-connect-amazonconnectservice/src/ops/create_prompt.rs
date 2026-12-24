@@ -261,16 +261,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             // The store is bounded: a prompt is kept for the life of the process, so a
-            // create that would grow this instance's prompt map past the quota is refused.
+            // create that would grow this instance's prompt map past the quota is refused, in
+            // this service's one sentence for an exceeded limit.
             if instance.prompts.len() >= crate::state::PROMPTS_PER_INSTANCE_QUOTA {
                 return Err(CreatePromptErrorModeled::LimitExceededException(
-                    LimitExceededException {
-                        message: Some(format!(
-                            "The maximum number of prompts ({}) for this instance has been \
-                             reached; delete a prompt before creating another",
-                            crate::state::PROMPTS_PER_INSTANCE_QUOTA
-                        )),
-                    },
+                    crate::state::limit_exceeded(),
                 )
                 .into());
             }

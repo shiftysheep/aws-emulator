@@ -414,19 +414,12 @@ async fn the_create_and_the_update_apply_one_configuration_the_same_way() {
     }
 }
 
-/// A complete custom EBS snapshot configuration: the three members such a policy
-/// is built from, with every member the service materializes left out.
-fn snapshot_details() -> Value {
-    json!({
-        "PolicyType": "EBS_SNAPSHOT_MANAGEMENT",
-        "ResourceTypes": ["VOLUME"],
-        "TargetTags": [{"Key": "backup", "Value": "daily"}],
-        "Schedules": [{
-            "Name": "daily",
-            "CreateRule": {"Interval": 24, "IntervalUnit": "HOURS"},
-            "RetainRule": {"Count": 7},
-        }],
-    })
+/// The replacement configuration a policy of the MultiAvailabilityZone class may
+/// hold: such a policy is built from no member a CUSTOM policy alone is
+/// configured from and may state none of them, so the structure carries only
+/// what a row states inside it.
+fn class_details() -> Value {
+    json!({})
 }
 
 /// The cross-Region copy settings a MultiAvailabilityZone policy states instead
@@ -507,7 +500,7 @@ async fn the_multi_availability_zone_member_takes_the_same_path() {
         subject.status, subject.body
     );
     let updated_id = subject.policy_id();
-    let mut replacement = snapshot_details();
+    let mut replacement = class_details();
     replacement["CrossRegionCopyConfiguration"] = configuration.clone();
     let patched = update(
         &router,
@@ -540,7 +533,7 @@ async fn the_multi_availability_zone_member_takes_the_same_path() {
         &router,
         created_in,
         &created_id,
-        json!({"PolicyDetails": snapshot_details()}),
+        json!({"PolicyDetails": class_details()}),
     )
     .await;
     assert_eq!(

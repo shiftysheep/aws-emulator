@@ -195,6 +195,19 @@ impl Emulator {
     }
 }
 
+/// The `CommandNamespace` a command created without one is PUT IN.
+///
+/// `CommandNamespace` admits `AWS-IoT` and `AWS-IoT-FleetWise`
+/// (`smithy_query(query="shape",shape="CommandNamespace")`), and `CreateCommand$roleArn` is
+/// "the IAM role that you must provide when using the AWS-IoT-FleetWise namespace […] not
+/// supported when you use the AWS-IoT namespace" — so the namespace that admits a command
+/// carrying no role is the one a create without a namespace puts it in. Written out here
+/// independently of the code that resolves it.
+const BASE_NAMESPACE: &str = "AWS-IoT";
+
+/// The other `CommandNamespace`, whose commands build their payload through an IAM role.
+const FLEETWISE_NAMESPACE: &str = "AWS-IoT-FleetWise";
+
 /// The ARN a command created in `region` must carry.
 fn expected_arn(region: &str, command_id: &str) -> String {
     format!("arn:aws:iot:{region}:{ACCOUNT_ID}:command/{command_id}")
@@ -415,9 +428,11 @@ async fn a_created_command_round_trips_through_get_command() {
             "case {label:?}: the read must report the minted ARN, got {read:?}"
         );
         // Every member the create carried is reported back exactly as supplied, and
-        // every member it did not carry is reported by nobody.
+        // every member it did not carry is reported by nobody — apart from `namespace`,
+        // which the create RESOLVES and which therefore has a value on every command
+        // (asserted below, and by
+        // `a_command_is_created_in_a_namespace_every_reader_reports`).
         for member in [
-            "namespace",
             "displayName",
             "description",
             "payload",
@@ -433,6 +448,18 @@ async fn a_created_command_round_trips_through_get_command() {
                 case.body.get(member)
             );
         }
+        // The namespace the create PUT the command in: the one the request named, or the
+        // base namespace for a request that named none.
+        let namespace = case
+            .body
+            .get("namespace")
+            .cloned()
+            .unwrap_or_else(|| json!(BASE_NAMESPACE));
+        assert_eq!(
+            read.member("namespace"),
+            Some(&namespace),
+            "case {label:?}: expected namespace {namespace:?}, got {read:?}"
+        );
         // A created command is neither deprecated nor being deleted: both flags are
         // part of the record, not of the request.
         assert_eq!(
@@ -465,6 +492,98 @@ async fn a_created_command_round_trips_through_get_command() {
             (created_at - 1.0..=created_at + 1.0).contains(&last_updated_at),
             "case {label:?}: expected lastUpdatedAt to be the create instant {created_at}, \
              got {last_updated_at} in {read:?}"
+        );
+    }
+}
+
+/// RULE: a command belongs to exactly ONE command plane, so the create RESOLVES the
+/// namespace it puts the command in — the one the request names, or the base namespace for a
+/// request that names none — and every reader reports that namespace rather than an absent
+/// member.
+///
+/// The rows span the namespace the request names: each value `CommandNamespace` admits
+/// (`smithy_query(query="shape",shape="CommandNamespace")`: `AWS-IoT`, `AWS-IoT-FleetWise`,
+/// the second with the `roleArn` that namespace requires) and a request that names none, over
+/// command ids of different forms.
+#[tokio::test]
+async fn a_command_is_created_in_a_namespace_every_reader_reports() {
+    // (case, commandId, the namespace the request names, the roleArn it carries, the
+    //  namespace the command is then in)
+    type NamespaceRow = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+        &'static str,
+    );
+    let rows: [NamespaceRow; 4] = [
+        (
+            "a request that names no namespace",
+            "namespace-absent",
+            None,
+            None,
+            BASE_NAMESPACE,
+        ),
+        (
+            "a request naming the base namespace",
+            "namespace_named-01",
+            Some(BASE_NAMESPACE),
+            None,
+            BASE_NAMESPACE,
+        ),
+        (
+            "a request naming the FleetWise namespace with the role it requires",
+            "namespace-fleetwise",
+            Some(FLEETWISE_NAMESPACE),
+            Some("arn:aws:iam::000000000000:role/fleetwise-command-role"),
+            FLEETWISE_NAMESPACE,
+        ),
+        (
+            "the shortest legal id, in no named namespace",
+            "n",
+            None,
+            None,
+            BASE_NAMESPACE,
+        ),
+    ];
+    let emulator = Emulator::new();
+
+    for (case, command_id, named, role_arn, expected) in rows {
+        let mut body = serde_json::Map::new();
+        if let Some(namespace) = named {
+            body.insert("namespace".to_string(), json!(namespace));
+        }
+        if let Some(role) = role_arn {
+            body.insert("roleArn".to_string(), json!(role));
+        }
+        let created = emulator
+            .create_command(command_id, &Value::Object(body))
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreateCommand must succeed, got {created:?}"
+        );
+
+        // The reader reports the namespace the command was put in, present on every
+        // command — an absent member would leave a client unable to tell which plane the
+        // command lives in.
+        let read = emulator.get_command(command_id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: GetCommand must find the created command, got {read:?}"
+        );
+        assert_eq!(
+            read.member("namespace"),
+            Some(&json!(expected)),
+            "case {case:?}: expected namespace {expected:?}, got {read:?}"
+        );
+
+        // It is a property of the RECORD, so a second read reports the same namespace.
+        let again = emulator.get_command(command_id).await;
+        assert_eq!(
+            again.member("namespace"),
+            read.member("namespace"),
+            "case {case:?}: two reads of one command must report one namespace, got {again:?}"
         );
     }
 }

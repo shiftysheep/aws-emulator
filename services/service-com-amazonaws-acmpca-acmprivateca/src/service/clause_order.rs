@@ -8,54 +8,58 @@
 //! one counted envelope ([`super`] owns the words, this module owns only their order). Which
 //! of the two comes FIRST is not derivable from the constraint classes, nor from the shape the
 //! member targets, nor from the order that shape declares its constraints in: this front door
-//! states a subject attribute's EXPRESSION ahead of the `@length` ceiling the same value broke
-//! (`country`, whose target declares `@length 2..2` with a `@pattern`), and the audit report's
-//! identifier the other way round (`auditReportId`, whose target declares `@length 36..36`
-//! with a `@pattern`, `smithy_query(query="shape",shape="com.amazonaws.acmpca#CountryCodeString,
-//! com.amazonaws.acmpca#AuditReportId")`) — the same two constraint classes, declared in the
-//! same order, on two members of one service. So the member a clause names is the key, held
-//! here as data ([`LENGTH_BOUNDS_STATED_BEFORE_THE_EXPRESSION`]) with the expression-first
-//! order as what every member not listed keeps; a member is listed only where its OWN refusals
-//! are stated that way, nothing is inferred from a neighbouring member, and a key that
-//! explained both orders from the model would replace this table rather than extend it.
+//! states a CA ARN's EXPRESSION ahead of the `@length` floor the same value fell under
+//! (`certificateAuthorityArn`), and the audit report's identifier the other way round — its
+//! floor ahead of its expression (`auditReportId`, whose target declares `@length 36..36` with
+//! a `@pattern`, `smithy_query(query="shape",shape="com.amazonaws.acmpca#AuditReportId")`).
+//! The CEILING is not a member property at all: EVERY member of this door, the listed ones
+//! included, states its expression ahead of the length ceiling a value passed — a subject
+//! attribute's `country` (`@length 2..2` with a `@pattern`) and `auditReportId` alike. So the
+//! member a clause names is the key for the FLOOR alone, held here as data
+//! ([`LENGTH_FLOOR_STATED_BEFORE_THE_EXPRESSION`]) with the expression-first order as what
+//! every member not listed keeps; a member is listed only where its OWN refusals are stated
+//! that way, nothing is inferred from a neighbouring member, and a key that explained both
+//! orders from the model would replace this table rather than extend it.
 //!
 //! What is NOT decided here: the clauses themselves, their member paths and their
 //! requirements, which stay exactly as the framework's walk collected them and [`super`]
 //! restates them; and the two orders a member's clauses are stated in, which are the fleet's
 //! own (`service_common::validation_message::in_pattern_first_order` and
-//! `in_length_bounds_first_order`). Only WHICH members state their length bounds ahead of
+//! `in_length_floor_first_order`). Only WHICH members state their length floor ahead of
 //! their expression is decided here, so a listed member cannot be worded differently from an
 //! unlisted one, and the MEMBERS of one message stay in the order the walk found them.
 
 use smithy_server_runtime::Violation;
 
-/// The members whose refusals state the `@length` clause BEFORE the `@pattern` clause the
-/// same value broke, by the member a clause names the value at.
+/// The members whose refusals state the `@length` FLOOR clause BEFORE the `@pattern` clause
+/// the same value broke, by the member a clause names the value at.
 ///
 /// `auditReportId`, the identifier of a certificate authority's audit report, is stated with
-/// the bound it broke first and the expression behind it. Every other member keeps the
-/// expression-first order this front door's other refusals carry.
-const LENGTH_BOUNDS_STATED_BEFORE_THE_EXPRESSION: &[&str] = &["auditReportId"];
+/// the floor it fell under first and the expression behind it. Every other member keeps the
+/// expression-first order this front door's other refusals carry, and so does this member's
+/// own length CEILING: a value past a ceiling is stated as the wrong shape first, at every
+/// member of this door.
+const LENGTH_FLOOR_STATED_BEFORE_THE_EXPRESSION: &[&str] = &["auditReportId"];
 
 /// Whether the clauses about the value at `path` are stated with that member's `@length`
-/// clause first.
+/// floor first.
 ///
 /// The member is read as the validation path's LAST segment, so one member is stated the same
 /// way wherever a request carries it — at the top level, inside a nested structure, or at a
 /// list element's own index.
-fn states_the_length_bound_first(path: &str) -> bool {
+fn states_the_length_floor_first(path: &str) -> bool {
     let member = path.rsplit('.').next().unwrap_or(path);
-    LENGTH_BOUNDS_STATED_BEFORE_THE_EXPRESSION.contains(&member)
+    LENGTH_FLOOR_STATED_BEFORE_THE_EXPRESSION.contains(&member)
 }
 
 /// `violations` in the order one refusal of this front door states them: the clauses about a
-/// member of [`LENGTH_BOUNDS_STATED_BEFORE_THE_EXPRESSION`] stated length-bound-first, those
+/// member of [`LENGTH_FLOOR_STATED_BEFORE_THE_EXPRESSION`] stated length-floor-first, those
 /// about every other member expression-first, and each member where the walk first reported
 /// it.
 ///
 /// Neither order is written here — both are the fleet's own
 /// (`service_common::validation_message::in_pattern_first_order`,
-/// `in_length_bounds_first_order`), each applied to the WHOLE refusal and then read for the
+/// `in_length_floor_first_order`), each applied to the WHOLE refusal and then read for the
 /// member it is to state, which makes this a GATE on those orders rather than a second copy of
 /// either. A message with no clause about a listed member is handed back in the
 /// expression-first order alone, which is nearly every refusal.
@@ -67,21 +71,21 @@ fn states_the_length_bound_first(path: &str) -> bool {
 #[must_use]
 pub(super) fn in_stated_clause_order(violations: &[Violation]) -> Vec<&Violation> {
     use ::service_common::validation_message::{
-        in_length_bounds_first_order, in_pattern_first_order,
+        in_length_floor_first_order, in_pattern_first_order,
     };
 
     let expression_first = in_pattern_first_order(violations);
     if !violations
         .iter()
-        .any(|violation| states_the_length_bound_first(&violation.path))
+        .any(|violation| states_the_length_floor_first(&violation.path))
     {
         return expression_first;
     }
-    let bounds_first = in_length_bounds_first_order(violations);
+    let floor_first = in_length_floor_first_order(violations);
     let mut stated: Vec<&Violation> = Vec::with_capacity(violations.len());
     let mut grouped: Vec<&str> = Vec::new();
     for violation in expression_first {
-        if !states_the_length_bound_first(&violation.path) {
+        if !states_the_length_floor_first(&violation.path) {
             stated.push(violation);
             continue;
         }
@@ -92,7 +96,7 @@ pub(super) fn in_stated_clause_order(violations: &[Violation]) -> Vec<&Violation
         }
         grouped.push(violation.path.as_str());
         stated.extend(
-            bounds_first
+            floor_first
                 .iter()
                 .copied()
                 .filter(|clause| clause.path == violation.path),
@@ -154,33 +158,33 @@ mod tests {
     /// their constraint classes in the order stated.
     type Row = (&'static str, Vec<Violation>, Vec<(&'static str, bool)>);
 
-    /// RULE: a listed member's `@length` clause is stated first — whichever bound the value
-    /// broke — every other member keeps the expression-first order, and the members themselves
-    /// stay where the walk reported them.
+    /// RULE: a listed member's `@length` FLOOR is stated first, every member states its
+    /// expression ahead of its length CEILING, and the members themselves stay where the walk
+    /// reported them.
     #[test]
-    fn only_a_listed_member_states_its_length_clause_first() {
+    fn only_a_listed_members_length_floor_is_stated_first() {
         // (case, the clauses as collected, the paths and classes as stated)
         let rows: Vec<Row> = vec![
             (
-                "a listed member over its length maximum: the bound leads",
-                vec![expression("auditReportId"), ceiling("auditReportId")],
-                vec![("auditReportId", false), ("auditReportId", true)],
-            ),
-            (
-                "the same member under its length minimum: the bound leads too",
+                "a listed member under its length minimum: the bound leads",
                 vec![expression("auditReportId"), floor("auditReportId")],
                 vec![("auditReportId", false), ("auditReportId", true)],
             ),
             (
-                "the clauses already collected bound-first: unchanged",
-                vec![ceiling("auditReportId"), expression("auditReportId")],
+                "the same clauses collected bound-first: unchanged",
+                vec![floor("auditReportId"), expression("auditReportId")],
                 vec![("auditReportId", false), ("auditReportId", true)],
+            ),
+            (
+                "the same member over its length maximum: the expression leads",
+                vec![ceiling("auditReportId"), expression("auditReportId")],
+                vec![("auditReportId", true), ("auditReportId", false)],
             ),
             (
                 "a listed member nested in a structure: stated by the member, not the depth",
                 vec![
                     expression("report.auditReportId"),
-                    ceiling("report.auditReportId"),
+                    floor("report.auditReportId"),
                 ],
                 vec![
                     ("report.auditReportId", false),
@@ -199,8 +203,11 @@ mod tests {
                 ],
             ),
             (
-                "an unlisted member under its minimum: the expression leads too",
-                vec![floor("certificateAuthorityArn"), expression("certificateAuthorityArn")],
+                "an unlisted member under its minimum: the expression leads there too",
+                vec![
+                    floor("certificateAuthorityArn"),
+                    expression("certificateAuthorityArn"),
+                ],
                 vec![
                     ("certificateAuthorityArn", true),
                     ("certificateAuthorityArn", false),
@@ -212,7 +219,7 @@ mod tests {
                     floor("certificateAuthorityArn"),
                     expression("certificateAuthorityArn"),
                     expression("auditReportId"),
-                    ceiling("auditReportId"),
+                    floor("auditReportId"),
                 ],
                 vec![
                     ("certificateAuthorityArn", true),
@@ -223,7 +230,7 @@ mod tests {
             ),
             (
                 "one clause about a listed member: nothing to order",
-                vec![ceiling("auditReportId"), floor("certificateAuthorityArn")],
+                vec![floor("auditReportId"), floor("certificateAuthorityArn")],
                 vec![("auditReportId", false), ("certificateAuthorityArn", false)],
             ),
         ];

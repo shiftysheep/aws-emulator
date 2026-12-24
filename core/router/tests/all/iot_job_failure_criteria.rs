@@ -30,7 +30,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // The router and its runtime, and the two signed calls this suite drives, are the ones the
 // sibling IoT suites already have.
 use crate::iot_command_execution_over_reserved_mqtt_topics::{control, jobs_data, ACCOUNT_ID, REGION};
-use crate::iot_shadow_reserved_topic_push::on_the_emulator;
+use crate::iot_shadow_reserved_topic_push::{
+    account_the_job_rollout, on_the_emulator, on_the_emulator_with_engine,
+};
 
 /// `POST /things/{thingName}` — the devices a job targets have to be things of the account.
 async fn create_thing(router: &MultiServiceRouter, case: &str, thing_name: &str) {
@@ -268,7 +270,7 @@ const ABORT_ROWS: &[AbortRow] = &[
 /// still queued for it; one they do not satisfy keeps rolling out.
 #[test]
 fn a_jobs_abort_criteria_cancel_the_job_and_the_executions_still_queued() {
-    on_the_emulator("iot-job-abort-criteria", |router, runtime| {
+    on_the_emulator_with_engine("iot-job-abort-criteria", |router, engine, runtime| {
         runtime.block_on(async {
             for row in ABORT_ROWS {
                 let case = row.case;
@@ -300,6 +302,9 @@ fn a_jobs_abort_criteria_cancel_the_job_and_the_executions_still_queued() {
                 }
                 report_accepted(&router, case, &reporting, row.job_id, row.reported).await;
 
+                // The job's counters report the rollout its ACCOUNTING has reached, so the
+                // accounting is brought forward rather than waited for.
+                account_the_job_rollout(&engine, row.job_id);
                 let job = describe_job(&router, case, row.job_id).await;
                 let details = job.get("jobProcessDetails").cloned().unwrap_or(Value::Null);
                 let sibling = describe_execution(&router, case, &waiting, row.job_id).await;

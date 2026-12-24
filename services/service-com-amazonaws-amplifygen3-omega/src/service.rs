@@ -42,8 +42,9 @@
 //!
 //! How this service words a request a modelled input constraint refused is
 //! [`stated_refusals`]'s — the value a clause quotes, the collection it quotes at a
-//! collection member, where a constraint broken by a collection's elements is stated, and
-//! how a `@pattern` requirement quotes its expression. Everything else about such a refusal —
+//! collection member, where a constraint broken by a collection's elements is stated, how a
+//! `@pattern` requirement quotes its expression, and the order an enumerated type's value set
+//! is listed in ([`enum_value_sets`]). Everything else about such a refusal —
 //! the envelope, the clause, the member paths, every requirement sentence — stays the
 //! framework's and the fleet's, so a refusal cannot drift from them.
 //!
@@ -96,6 +97,7 @@
 //! document with the code and the status that error class carries — not this service's own
 //! restJson1 envelope, which belongs to its modelled operations.
 
+pub mod enum_value_sets;
 pub mod refused_requests;
 pub mod required_query_route;
 pub(crate) mod source_upload_zip;

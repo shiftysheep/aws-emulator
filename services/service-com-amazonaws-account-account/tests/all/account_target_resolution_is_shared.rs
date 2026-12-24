@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ONE resolution of an account-id member, over operations whose member is
-//! optional and operations whose member is required.
+//! The ONE resolution of an account-id member, over the operations that carry
+//! one.
 //!
 //! The rule under test: an account-id member is resolved the same way whatever
 //! operation carries it and whether the model makes it optional or required —
@@ -15,10 +15,12 @@
 //! (`smithy_query(query="doc", shape="GetPrimaryEmailRequest",
 //! member="AccountId")`).
 //!
-//! The rows span both sides of the optional/required split that used to decide
-//! which code answered: `GetPrimaryEmail`, `StartPrimaryEmailUpdate` and
-//! `AcceptPrimaryEmailUpdate` (required), against `GetPrimaryEmailUpdateStatus`
-//! and `GetAccountInformation` (optional). Every case goes through the router,
+//! The rows span both sides of the split that used to decide which code
+//! answered: `GetPrimaryEmail`, `StartPrimaryEmailUpdate` and
+//! `AcceptPrimaryEmailUpdate` (whose standalone call the model admits only for a
+//! management account that has multi-party approval enabled), against
+//! `GetPrimaryEmailUpdateStatus` and `GetAccountInformation` (whose standalone
+//! call is unconditional). Every case goes through the router,
 //! so it exercises routing, deserialization, the handler and the persisted
 //! store.
 
@@ -131,8 +133,8 @@ fn proposed_email(account_id: &str) -> String {
 /// the row names.
 type Row = (&'static str, &'static str, fn(&str) -> Value);
 
-/// Operations whose account-id member the model makes REQUIRED — the three that
-/// used to decide the self-target rule in their own code.
+/// The three primary-email operations — the ones that used to decide the
+/// self-target rule in their own code — each naming its account explicitly.
 fn required_member_rows() -> Vec<Row> {
     vec![
         ("GetPrimaryEmail", "/getPrimaryEmail", |id| {
@@ -155,9 +157,9 @@ fn required_member_rows() -> Vec<Row> {
     ]
 }
 
-/// Operations whose account-id member the model makes OPTIONAL, which have
-/// always resolved it through the shared path: the reference the required-member
-/// rows are compared against.
+/// Operations whose account-id member the model makes optional with no
+/// condition attached, which have always resolved it through the shared path:
+/// the reference the primary-email rows are compared against.
 fn optional_member_rows() -> Vec<Row> {
     vec![
         (
@@ -172,8 +174,8 @@ fn optional_member_rows() -> Vec<Row> {
 }
 
 /// Naming the caller's own account earns the SAME answer — status, error code
-/// and message — from an operation whose member is required as from one whose
-/// member is optional: one rule, stated once.
+/// and message — from a primary-email operation as from one whose standalone
+/// call is unconditional: one rule, stated once.
 #[tokio::test]
 async fn the_self_target_refusal_is_one_payload_for_required_and_optional_members() {
     let router = emulator();
@@ -181,10 +183,10 @@ async fn the_self_target_refusal_is_one_payload_for_required_and_optional_member
 
     let mut rows: Vec<(String, &str, Value)> = Vec::new();
     for (label, uri, body) in optional_member_rows() {
-        rows.push((format!("{label} (optional member)"), uri, body(&own)));
+        rows.push((format!("{label} (unconditional standalone call)"), uri, body(&own)));
     }
     for (label, uri, body) in required_member_rows() {
-        rows.push((format!("{label} (required member)"), uri, body(&own)));
+        rows.push((format!("{label} (primary-email operation)"), uri, body(&own)));
     }
 
     let mut reference: Option<(String, (u16, String, String))> = None;
@@ -213,7 +215,7 @@ async fn the_self_target_refusal_is_one_payload_for_required_and_optional_member
     }
 }
 
-/// The resolution lands a required-member operation on the account the member
+/// The resolution lands a primary-email operation on the account the member
 /// NAMES, not on the caller's own: the update a start records is the named
 /// account's, the acceptance finds that account's pending update, the read
 /// reports that account's address, and the caller's own account is left with no

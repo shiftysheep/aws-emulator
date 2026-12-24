@@ -1,73 +1,61 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The protected-header TEMPLATE a `RegisterClient` secret ends in, read off the one the
-//! service's own model records for such a secret.
+//! What the TAIL of a `RegisterClient` secret is, and what the claims ahead of it carry.
 //!
-//! RULE: a registration's `clientSecret` is secret material the service draws for that
-//! registration followed by the base64url of its compact-JWS protected header, and that
-//! header is the recorded template BYTE FOR BYTE — a JSON object carrying `kid` then
-//! `alg`, in that order, with the `alg` the MAC the secret was authenticated under. Only
-//! the material and the epoch second the `kid` names its key by vary from one issued
-//! secret to the next.
+//! RULE: a registration's `clientSecret` is vended in the compact serialization of a JWS
+//! (RFC 7515 §7.1), so its LAST segment is the base64url of the authenticator the protected
+//! header names — the whole digest width of that MAC, untruncated — and the segment between
+//! the two is the base64url of the claims the authenticator covers: the registration the
+//! credential was issued for, the window the same response reports for it, and an
+//! identifier of the credential itself, so two credentials issued for one registration are
+//! two different values. None of the metadata the registration request carried reaches
+//! either segment.
 //!
-//! The suite beside this one (`registration_credential_form.rs`) asserts the FORMS of the
-//! pair — that a `clientSecret` carries such a header at all, parsed as an object, that
-//! its `alg` is the service's, that one emulator names one key, and that no other value
-//! the service hands out wears either member's form — over a table of Regions. What is
-//! asserted HERE is the one thing a parsed object cannot carry: the exact bytes of the
-//! tail, so the member order, the member names and the algorithm are compared against the
-//! recorded header rather than against this emulator's own idea of one. The template is
-//! read off the recording first
-//! ([`the_recorded_example_secret_ends_in_the_protected_header_template`]), which is what
-//! makes every case below a comparison with the model and not with the implementation.
-//! Everything else about the pair — that each secret is drawn for one registration only,
-//! and that the reported pair goes on authenticating the registration it was issued for —
-//! belongs to those sibling suites and is not restated here.
+//! `HS384` is HMAC with SHA-384 (RFC 7518 §3.2), whose digest is 384 bits, which is what
+//! fixes the width asserted below; the claim names are the registered ones of RFC 7519
+//! §4.1 (`sub`, `iat`, `exp`, `jti`), and the two instants are compared against the
+//! `clientIdIssuedAt` and `clientSecretExpiresAt` the same 200 reports rather than against
+//! any clock this suite reads. `ClientSecret` is a bare `@sensitive` string with no
+//! `@length` and no `@pattern` (`smithy_query(query="shape",shape="ClientSecret")`), so the
+//! model states no width to pin beyond the one the MAC has.
+//!
+//! The suite beside this one (`registration_secret_recorded_header.rs`) asserts the FIRST
+//! segment — the protected header, read off the model file, and the place it sits in — and
+//! `registration_credential_form.rs` asserts the forms of the two members over a table of
+//! Regions. Everything else about the pair — that each secret is drawn for one registration
+//! only, that no part of it authenticates on its own, and that the reported pair goes on
+//! authenticating the registration it was issued for — belongs to those sibling suites and
+//! is not restated here.
 //!
 //! Every case drives the service through the router the production emulator serves, using
 //! the harness the device-flow suite beside this file builds.
 
+use std::collections::{BTreeSet, HashSet};
+
 use serde_json::{json, Value};
 
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
-use service_common::jwt::encode_base64url;
-use ssooidc::state::{client_secret_protected_header, CLIENT_SECRET_ALGORITHM};
+use service_common::jwt::decode_base64url;
+use ssooidc::state::{client_secret_claims, client_secret_segments};
 
 use crate::device_authorization_flow::{text, Emulator, REGION};
 
-/// The `clientSecret` of the `RegisterClient`-issued pair this service's own model carries
-/// in its `CreateToken` examples
-/// (`smithy_query(query="operation",operation="CreateToken")`, `smithy.api#examples`): the
-/// example's stand-in for the secret material, then the base64url of the protected header
-/// such a secret ends in. The ONE recorded row of this suite — the template is read off
-/// it, and the value itself is expected of no response, because the material and the key's
-/// creation instant are what the service draws per registration.
-const MODEL_EXAMPLE_CLIENT_SECRET: &str =
-    "VERYLONGSECRETeyJraWQiOiJrZXktMTU2NDAyODA5OSIsImFsZyI6IkhTMzg0In0";
+/// How many bytes the authenticator of a client secret is: the digest width of the MAC the
+/// protected header names. `HS384` is "HMAC using SHA-384" (RFC 7518 §3.2) and SHA-384's
+/// digest is 384 bits, so a MAC carried whole is this many bytes.
+const AUTHENTICATOR_BYTES: usize = 384 / 8;
 
-/// The `kid` the recorded protected header names its key by: the key-naming prefix and the
-/// epoch second that key was created, which is the varying part of the template.
-const MODEL_EXAMPLE_KEY_ID: &str = "key-1564028099";
-
-/// A credential nobody can guess is not a handful of characters, and the material ahead of
-/// the header is what carries that unguessability. The FLOOR is asserted and not this
-/// emulator's own width: `ClientSecret` is a plain string with no `@length` and no
-/// `@pattern` (`smithy_query(query="shape",shape="ClientSecret")`), so the model states no
-/// width to pin.
-const MINIMUM_MATERIAL_WIDTH: usize = 32;
-
-/// The tail a secret authenticated under the key `kid` ends in: the base64url of the
-/// protected header, written out member by member in the recorded ORDER — the `kid` first,
-/// the `alg` behind it — because the order is part of the value a reader decodes.
-fn protected_header_tail(kid: &str) -> String {
-    encode_base64url(format!(r#"{{"kid":"{kid}","alg":"{CLIENT_SECRET_ALGORITHM}"}}"#).as_bytes())
-}
+/// The claims a client secret carries, and the only ones it may carry: the registration it
+/// was issued for (`sub`), the window the registration response reports for it (`iat` and
+/// `exp`) and the identifier of the credential itself (`jti`) — the registered claim names
+/// of RFC 7519 §4.1. Written out as the SET to compare against.
+const CLAIM_MEMBERS: [&str; 4] = ["sub", "iat", "exp", "jti"];
 
 /// The registration metadata the table spans: what the rule generalises over is the
-/// metadata a registration carries, and none of it may reach the tail — the required
-/// members alone, a grant list with scopes, a name far longer than any of them, and a name
-/// outside ASCII (`ClientName` is a plain string the model puts no length or pattern
-/// constraint on).
+/// metadata a registration carries, and none of it may reach the claims or the
+/// authenticator — the required members alone, a grant list with scopes, a name far longer
+/// than any of them, and a name outside ASCII (`ClientName` is a plain string the model
+/// puts no length or pattern constraint on).
 fn registrations() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -94,29 +82,11 @@ fn registrations() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// RULE (above): the recorded secret of the model's own example ends in exactly that
-/// template — material, then the base64url of a `{"kid":…,"alg":…}` header in that member
-/// order — so every case below is checked against the recording rather than against the
-/// implementation, the algorithm the template names included.
-#[test]
-fn the_recorded_example_secret_ends_in_the_protected_header_template() {
-    let case = "the model's own CreateToken example";
-    let tail = protected_header_tail(MODEL_EXAMPLE_KEY_ID);
-    assert!(
-        MODEL_EXAMPLE_CLIENT_SECRET.ends_with(&tail),
-        "case {case:?}: the recorded secret does not end in the template this suite asserts: {MODEL_EXAMPLE_CLIENT_SECRET:?} against {tail:?}"
-    );
-    assert!(
-        MODEL_EXAMPLE_CLIENT_SECRET.len() > tail.len(),
-        "case {case:?}: the recorded secret carries no material ahead of its header"
-    );
-}
-
-/// RULE (above): every registration is answered with a secret whose tail is that recorded
-/// template byte for byte, with secret material ahead of it — whatever metadata the
-/// request carried.
+/// RULE (above): every registration is answered with a credential whose last segment is the
+/// whole-width authenticator of the MAC its header names, whatever metadata the request
+/// carried.
 #[tokio::test]
-async fn every_registration_secret_ends_in_the_recorded_protected_header_template() {
+async fn every_registration_secret_ends_in_the_whole_width_authenticator() {
     let emulator = Emulator::new();
 
     for (case, body) in registrations() {
@@ -126,30 +96,102 @@ async fn every_registration_secret_ends_in_the_recorded_protected_header_templat
             "case {case:?}: expected HTTP 200, got {status} with {response}"
         );
         let client_secret = text(&response, "clientSecret");
-
-        // The key the secret names is read with the service's own reader of the form, so
-        // this suite keeps no second locator of the header.
-        let header = client_secret_protected_header(&client_secret).unwrap_or_else(|| {
-            panic!("case {case:?}: the clientSecret carries no protected header")
-        });
-        let key_id = header["kid"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: no kid in the protected header {header}"))
-            .to_string();
-
-        // The tail is the RECORDED header byte for byte — member order, member names and
-        // algorithm together — and what stands ahead of it is the secret material.
-        let tail = protected_header_tail(&key_id);
-        let material = client_secret.strip_suffix(&tail).unwrap_or_else(|| {
+        let [_, _, authenticator] = client_secret_segments(&client_secret).unwrap_or_else(|| {
             panic!(
-                "case {case:?}: the clientSecret does not end in the base64url of the recorded \
-                 {{kid, alg}} header template: {client_secret:?} against {tail:?}"
+                "case {case:?}: the clientSecret is not the compact serialization of a JWS: \
+                 {client_secret:?}"
             )
         });
+
         assert!(
-            material.len() >= MINIMUM_MATERIAL_WIDTH,
-            "case {case:?}: expected at least {MINIMUM_MATERIAL_WIDTH} characters of material ahead of the header, got {} in {client_secret:?}",
-            material.len()
+            client_secret.ends_with(authenticator),
+            "case {case:?}: the authenticator is not the last segment of {client_secret:?}"
+        );
+        let decoded = decode_base64url(authenticator).unwrap_or_else(|| {
+            panic!("case {case:?}: the authenticator {authenticator:?} is no base64url")
+        });
+        assert_eq!(
+            decoded.len(),
+            AUTHENTICATOR_BYTES,
+            "case {case:?}: expected the MAC carried whole, got {} bytes in {authenticator:?}",
+            decoded.len()
+        );
+        assert!(
+            ::serde_json::from_slice::<Value>(&decoded).is_err(),
+            "case {case:?}: the last segment states something rather than authenticating: \
+             {authenticator:?}"
+        );
+    }
+}
+
+/// RULE (above): the claims between the header and the authenticator name the registration
+/// and the window the same response reports for it, carry an identifier of their own
+/// credential, and carry nothing of the metadata the request named.
+#[tokio::test]
+async fn every_registration_secret_carries_the_claims_of_its_own_registration() {
+    let emulator = Emulator::new();
+    let mut identifiers: HashSet<String> = HashSet::new();
+
+    for (case, body) in registrations() {
+        let (status, response) = emulator.post("/client/register", REGION, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {response}"
+        );
+        let client_id = text(&response, "clientId");
+        let client_secret = text(&response, "clientSecret");
+
+        // The claims are read with the service's own reader of the form, so this suite
+        // keeps no second locator of the segment they sit in.
+        let claims = client_secret_claims(&client_secret).unwrap_or_else(|| {
+            panic!("case {case:?}: the clientSecret carries no claims: {client_secret:?}")
+        });
+        let members: BTreeSet<&str> = claims
+            .as_object()
+            .unwrap_or_else(|| panic!("case {case:?}: the claims are no object: {claims}"))
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            members,
+            CLAIM_MEMBERS.into_iter().collect::<BTreeSet<&str>>(),
+            "case {case:?}: expected claims of exactly {CLAIM_MEMBERS:?}, got {claims}"
+        );
+
+        assert_eq!(
+            claims["sub"].as_str(),
+            Some(client_id.as_str()),
+            "case {case:?}: the claims name another registration than the one answered: {claims}"
+        );
+        for (claim, reported) in [("iat", "clientIdIssuedAt"), ("exp", "clientSecretExpiresAt")] {
+            assert_eq!(
+                claims[claim].as_i64(),
+                response[reported].as_i64(),
+                "case {case:?}: the {claim} claim is not the {reported} the same response \
+                 reports: {claims} against {response}"
+            );
+        }
+        let identifier = claims["jti"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the jti claim is no string: {claims}"))
+            .to_string();
+        assert!(
+            identifiers.insert(identifier.clone()),
+            "case {case:?}: another credential was already issued the identifier \
+             {identifier:?}"
+        );
+
+        // Nothing of the registration's metadata travels in the credential: the name a row
+        // registered under is the one thing every row varies, and no part of the value
+        // spells it.
+        let client_name = body["clientName"].as_str().unwrap_or_default();
+        assert!(
+            !client_name.is_empty(),
+            "case {case:?}: the row registered no name, so the case asserts nothing"
+        );
+        assert!(
+            !claims.to_string().contains(client_name),
+            "case {case:?}: the claims carry the registration's own name: {claims}"
         );
     }
 }

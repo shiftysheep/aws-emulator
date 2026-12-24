@@ -158,7 +158,7 @@ struct SummaryDataPoint {
 }
 
 /// `opentelemetry.proto.metrics.v1.DoubleSummaryDataPoint` of the 0.7 release: string labels,
-/// and a variable-width count.
+/// and a fixed-width count, as in the 1.0 release.
 #[derive(Clone, PartialEq, Message)]
 struct DoubleSummaryDataPoint {
     #[prost(message, repeated, tag = "1")]
@@ -167,7 +167,7 @@ struct DoubleSummaryDataPoint {
     start_time_unix_nano: u64,
     #[prost(fixed64, tag = "3")]
     time_unix_nano: u64,
-    #[prost(uint64, tag = "4")]
+    #[prost(fixed64, tag = "4")]
     count: u64,
     #[prost(double, tag = "5")]
     sum: f64,

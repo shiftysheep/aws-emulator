@@ -368,7 +368,7 @@ fn rows() -> Vec<Row> {
             ),
             period: None,
             metric: None,
-            resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
+            resource_plane: Some(("AWS::WAFv2::WebACL", "PER_RESOURCE")),
         },
         Row {
             service_code: "wafv2",
@@ -384,7 +384,7 @@ fn rows() -> Vec<Row> {
             ),
             period: None,
             metric: None,
-            resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
+            resource_plane: Some(("AWS::WAFv2::WebACL", "PER_RESOURCE")),
         },
         Row {
             service_code: "wafv2",
@@ -400,7 +400,7 @@ fn rows() -> Vec<Row> {
             ),
             period: None,
             metric: None,
-            resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
+            resource_plane: Some(("AWS::WAFv2::WebACL", "PER_RESOURCE")),
         },
         Row {
             service_code: "wafv2",
@@ -414,7 +414,7 @@ fn rows() -> Vec<Row> {
             ),
             period: None,
             metric: None,
-            resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
+            resource_plane: Some(("AWS::WAFv2::WebACL", "PER_RESOURCE")),
         },
         Row {
             service_code: "wafv2",

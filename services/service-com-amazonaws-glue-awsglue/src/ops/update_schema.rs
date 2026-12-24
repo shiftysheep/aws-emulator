@@ -219,11 +219,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::Reference::Elsewhere(_) => return Err(schema_not_found()),
         };
 
-        // "If the value for the VersionNumber (checkpoint) is provided, Compatibility is
-        // optional, and this can be used to set/reset a checkpoint for the schema": one of
-        // the two has to say what the update is of, so a request carrying neither asks for
-        // nothing and is refused rather than answered with an unchanged schema set.
-        if input.compatibility.is_none() && input.schema_version_number.is_none() {
+        // "Updates the description, compatibility setting, or version checkpoint for a
+        // schema set": the three things this operation can change are the three members it
+        // can carry, and each of them is optional on its own — the only cross-member
+        // precondition the operation states is the other direction, "if the value for
+        // Compatibility is provided, the VersionNumber (a checkpoint) is also required",
+        // which is answered further down. So what is refused here is only a request that
+        // carries NONE of the three and therefore asks for no change at all, rather than one
+        // that asks for a change this gate does not happen to name.
+        if input.compatibility.is_none()
+            && input.schema_version_number.is_none()
+            && input.description.is_none()
+        {
             return Err(invalid_input(
                 crate::state::SCHEMA_UPDATE_REQUIRES_ONE.to_string(),
             ));

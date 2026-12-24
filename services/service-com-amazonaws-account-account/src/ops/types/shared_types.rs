@@ -90,16 +90,32 @@ pub const ALTERNATE_CONTACT_TYPE_VALUES: &[&str] = &["BILLING", "OPERATIONS", "S
 pub const AWS_ACCOUNT_STATE_VALUES: &[&str] = &["ACTIVE", "CLOSED", "PENDING_ACTIVATION", "SUSPENDED"];
 
 
+/// The values `Operation` accepts on the wire.
+pub const OPERATION_VALUES: &[&str] = &["DeleteMpaConfiguration", "PutMpaConfiguration"];
+
+
 /// The values `PhoneNumberVerificationStatus` accepts on the wire.
 pub const PHONE_NUMBER_VERIFICATION_STATUS_VALUES: &[&str] = &["NOT_SUPPORTED", "PENDING", "UNVERIFIED", "VERIFIED"];
 
 
+/// The values `PrimaryEmailMpaSessionStatus` accepts on the wire.
+pub const PRIMARY_EMAIL_MPA_SESSION_STATUS_VALUES: &[&str] = &["APPROVED", "CANCELLED", "FAILED", "PENDING_APPROVAL"];
+
+
 /// The values `PrimaryEmailUpdateStatus` accepts on the wire.
-pub const PRIMARY_EMAIL_UPDATE_STATUS_VALUES: &[&str] = &["ACCEPTED", "COMPLETED", "FAILED", "PENDING"];
+pub const PRIMARY_EMAIL_UPDATE_STATUS_VALUES: &[&str] = &["ACCEPTED", "COMPLETED", "FAILED", "PENDING", "PENDING_APPROVAL"];
+
+
+/// The values `ProtectedActionsVersion` accepts on the wire.
+pub const PROTECTED_ACTIONS_VERSION_VALUES: &[&str] = &["V1"];
 
 
 /// The values `RegionOptStatus` accepts on the wire.
 pub const REGION_OPT_STATUS_VALUES: &[&str] = &["DISABLED", "DISABLING", "ENABLED", "ENABLED_BY_DEFAULT", "ENABLING"];
+
+
+/// The values `RequestStatus` accepts on the wire.
+pub const REQUEST_STATUS_VALUES: &[&str] = &["APPROVED", "CANCELLED", "FAILED", "PENDING"];
 
 
 /// The values `ValidationExceptionReason` accepts on the wire.

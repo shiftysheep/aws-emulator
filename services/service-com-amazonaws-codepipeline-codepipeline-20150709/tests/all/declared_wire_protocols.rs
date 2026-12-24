@@ -622,7 +622,7 @@ async fn a_refusal_is_rendered_in_the_envelope_of_the_calls_own_protocol() {
              Member must not be null",
         ),
         (
-            "a value below its length floor, which its pattern refuses too",
+            "a value carrying no characters, reported against the expression and its floor",
             json!({"name": ""}),
             cbor_body(
                 GET_PIPELINE_INPUT_SCHEMA,

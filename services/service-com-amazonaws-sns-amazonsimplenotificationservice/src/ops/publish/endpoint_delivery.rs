@@ -220,7 +220,22 @@ impl EndpointDelivery {
         let dead_letter = state::dead_letter_target_arn(&subscription.attributes)
             .as_deref()
             .and_then(QueueLocation::of_queue_arn)
-            .map(|queue| (queue, Arc::clone(&message)));
+            .map(|queue| {
+                // What is HELD is read off that queue rather than POSTed to this endpoint, so
+                // it is addressed to the consumer that polls for it
+                // ([`super::parked_notification`]); a raw subscriber's copy is the bare body,
+                // which carries no address at all.
+                let held: Arc<str> = match raw {
+                    true => Arc::clone(&message),
+                    false => Arc::from(super::parked_notification(
+                        published,
+                        protocol_body,
+                        &subscription.arn,
+                        signer,
+                    )),
+                };
+                (queue, held)
+            });
         Some(Self {
             subscription_arn: subscription.arn.clone(),
             topic_arn: published.topic_arn.clone(),
@@ -283,8 +298,9 @@ impl EndpointDelivery {
     /// What a redrive holds is "undeliverable messages"
     /// (`SetSubscriptionAttributesInput$AttributeName`) in the form this subscription renders
     /// the message — the notification envelope, or the raw body a subscription asking for raw
-    /// delivery receives — which for this endpoint kind is exactly the bytes the POST carried,
-    /// since a URL's delivery adds no framing of its own around the message.
+    /// delivery receives — since a URL's delivery adds no framing of its own around the
+    /// message. The enveloped form is addressed to the CONSUMER of the dead-letter queue, which
+    /// is who reads a held copy ([`super::parked_notification`]).
     pub(super) fn dead_letter_copy(&self) -> Option<QueueDelivery> {
         let (dead_letter, body) = self.dead_letter.clone()?;
         Some(QueueDelivery {

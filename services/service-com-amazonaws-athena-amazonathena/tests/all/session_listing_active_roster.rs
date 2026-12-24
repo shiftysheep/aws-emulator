@@ -57,6 +57,13 @@ const OUTPUT_LOCATION: &str = "s3://athena-results/active-roster/";
 /// here depends on how fast the host runs.
 const WELL_PAST_ANY_RUN: Duration = Duration::from_secs(3_600);
 
+/// How long ago a calculation whose run has reported NOTHING is seeded as submitted: past the
+/// span a calculation is CREATED for ([`state::CALCULATION_CREATED`]) and far inside the span a
+/// run of it could still report ([`state::CALCULATION_RUN_REPORT_CEILING`]), so the record is
+/// work in flight for as long as any test run takes.
+const SUBMITTED_WHILE_IN_FLIGHT: Duration =
+    state::CALCULATION_CREATED.saturating_add(Duration::from_millis(500));
+
 /// The shortest idle window a start may ask for: the floor of the modelled `@range` (1 to 480)
 /// on `StartSessionRequest$SessionIdleTimeoutInMinutes`, which is what a row that needs the
 /// window to have run out long ago configures.
@@ -190,15 +197,16 @@ async fn given_notebook(router: &MultiServiceRouter, name: &str) -> String {
 
 /// Seed one calculation of `session_id` that is still processing.
 ///
-/// A calculation that has reported no outcome has not reached a terminal state however long ago
-/// it was submitted, so the session it was submitted into is occupied for the whole run.
+/// A calculation that has reported no outcome has not reached a terminal state while a run of
+/// it could still report ([`SUBMITTED_WHILE_IN_FLIGHT`]), so the session it was submitted into
+/// is occupied for the whole run.
 fn given_calculation_in_flight(
     engine: &engine::InMemoryEngine,
     work_group: &str,
     session_id: &str,
 ) {
     let submitted_at = SystemTime::now()
-        .checked_sub(WELL_PAST_ANY_RUN)
+        .checked_sub(SUBMITTED_WHILE_IN_FLIGHT)
         .expect("an instant this far back exists");
     let record = CalculationRecord::submitted(
         state::new_calculation_execution_id(),

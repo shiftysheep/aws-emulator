@@ -572,6 +572,206 @@ fn encode(value: &str) -> String {
     crate::wire::encode_label(value)
 }
 
+// ---------------------------------------------------------------------------
+// RULE: the published catalogue is complete per CAPABILITY — a capability Amazon
+// EKS publishes in more than one variant (an admin and a non-admin variant, or a
+// namespace-scoped and a cluster-scoped one) is served with EVERY variant, each
+// reported once with the ARN its own name determines and each associable, so a
+// caller that discovers one variant also discovers the sibling it needs.
+// ---------------------------------------------------------------------------
+
+/// Capabilities Amazon EKS publishes through MORE THAN ONE managed access policy,
+/// each row naming every variant the source lists for that capability.
+///
+/// Source: the EKS "Access policy permissions" reference's table of Amazon EKS
+/// access policies — the same table the catalogue in `crate::state` cites. Rows
+/// cover capabilities the recording's gap never named (the Auto Mode capability
+/// controllers, Argo CD, AWS Batch, the secret and `admin` pairs) as well as the
+/// SageMaker HyperPod compute configuration, whose two variants are exactly the
+/// kind of sibling pair a half-seeded catalogue drops.
+const PUBLISHED_VARIANTS: &[(&str, &[&str])] = &[
+    (
+        "SageMaker HyperPod compute configuration: admin and non-admin",
+        &[
+            "AmazonSagemakerHyperpodComputeConfigurationAdminPolicy",
+            "AmazonSagemakerHyperpodComputeConfigurationPolicy",
+        ],
+    ),
+    (
+        "EKS block storage: namespace- and cluster-scoped",
+        &[
+            "AmazonEKSBlockStoragePolicy",
+            "AmazonEKSBlockStorageClusterPolicy",
+        ],
+    ),
+    (
+        "EKS compute: namespace- and cluster-scoped",
+        &["AmazonEKSComputePolicy", "AmazonEKSComputeClusterPolicy"],
+    ),
+    (
+        "EKS load balancing: namespace- and cluster-scoped",
+        &[
+            "AmazonEKSLoadBalancingPolicy",
+            "AmazonEKSLoadBalancingClusterPolicy",
+        ],
+    ),
+    (
+        "EKS networking: namespace- and cluster-scoped",
+        &[
+            "AmazonEKSNetworkingPolicy",
+            "AmazonEKSNetworkingClusterPolicy",
+        ],
+    ),
+    (
+        "Argo CD: namespace- and cluster-scoped",
+        &["AmazonEKSArgoCDPolicy", "AmazonEKSArgoCDClusterPolicy"],
+    ),
+    (
+        "AWS Batch: cluster- and namespace-scoped",
+        &["AWSBatchClusterPolicy", "AWSBatchNamespacePolicy"],
+    ),
+    (
+        "Kubernetes secrets: read/write and read-only",
+        &["AmazonEKSSecretAdminPolicy", "AmazonEKSSecretReaderPolicy"],
+    ),
+    (
+        "the `admin` role and its read-only mirror",
+        &["AmazonEKSAdminPolicy", "AmazonEKSAdminViewPolicy"],
+    ),
+    (
+        "Amazon EMR on EKS: the virtual-cluster controller and a job run",
+        &["AmazonEMRClusterPolicy", "AmazonEMRJobPolicy"],
+    ),
+];
+
+/// A cluster whose `authenticationMode` serves the access-entry API, plus one
+/// access entry on it, so a discovered policy ARN can be associated. Answers the
+/// entry's principal ARN.
+async fn cluster_with_access_entry(router: &MultiServiceRouter, cluster: &str) -> String {
+    let principal = format!("arn:aws:iam::000000000000:role/{cluster}-role");
+    let created = call(
+        router,
+        REGION,
+        "POST",
+        "/clusters",
+        &serde_json::json!({
+            "name": cluster,
+            "roleArn": "arn:aws:iam::000000000000:role/eksClusterRole",
+            "resourcesVpcConfig": { "subnetIds": ["subnet-aaaa1111", "subnet-bbbb2222"] },
+            "accessConfig": { "authenticationMode": "API_AND_CONFIG_MAP" },
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "setup create cluster {cluster:?}: got {created:?}"
+    );
+    let entry = call(
+        router,
+        REGION,
+        "POST",
+        &format!("/clusters/{cluster}/access-entries"),
+        &serde_json::json!({ "principalArn": principal }).to_string(),
+    )
+    .await;
+    assert_eq!(
+        entry.status, 200,
+        "setup create access entry on {cluster:?}: got {entry:?}"
+    );
+    principal
+}
+
+#[tokio::test]
+async fn every_variant_of_a_published_capability_is_served_and_associable() {
+    let router = emulator();
+    let cluster = "published-variants";
+    let principal = cluster_with_access_entry(&router, cluster).await;
+
+    // What the API itself publishes, read through the same discovery call a client
+    // makes before associating — the assertions below check the table against the
+    // listing, not against a second copy of the handler's data.
+    let discovered: std::collections::BTreeMap<String, String> =
+        entries_of(&list(&router, "").await).into_iter().collect();
+
+    for (capability, variants) in PUBLISHED_VARIANTS {
+        for name in *variants {
+            let arn = discovered.get(*name);
+            assert_eq!(
+                arn.map(String::as_str),
+                Some(format!("{EXPECTED_ARN_PREFIX}{name}").as_str()),
+                "case {capability}, variant {name:?}: the catalogue must publish this variant \
+                 with the ARN its name determines, got {arn:?}"
+            );
+            let associated = call(
+                &router,
+                REGION,
+                "POST",
+                &format!(
+                    "/clusters/{cluster}/access-entries/{}/access-policies",
+                    encode(&principal)
+                ),
+                &serde_json::json!({
+                    "policyArn": format!("{EXPECTED_ARN_PREFIX}{name}"),
+                    "accessScope": { "type": "cluster" },
+                })
+                .to_string(),
+            )
+            .await;
+            assert_eq!(
+                associated.status, 200,
+                "case {capability}, variant {name:?}: a published variant must associate, got \
+                 {associated:?}"
+            );
+            assert_eq!(
+                associated.body["associatedAccessPolicy"]["policyArn"].as_str(),
+                Some(format!("{EXPECTED_ARN_PREFIX}{name}").as_str()),
+                "case {capability}, variant {name:?}: the association must report the ARN it was \
+                 given, got {associated:?}"
+            );
+        }
+    }
+
+    // A name NOT in the published catalogue is not served by the listing and is not
+    // accepted by the association either: the two agree on one catalogue, so the
+    // completeness the rows above assert cannot be met by accepting anything.
+    for unpublished in [
+        "AmazonSagemakerHyperpodComputeConfigurationViewPolicy",
+        "AmazonEKSBlockStorageNamespacePolicy",
+    ] {
+        assert!(
+            !discovered.contains_key(unpublished),
+            "case unpublished {unpublished:?}: the catalogue must not invent rows, got \
+             {discovered:?}"
+        );
+        let refused = call(
+            &router,
+            REGION,
+            "POST",
+            &format!(
+                "/clusters/{cluster}/access-entries/{}/access-policies",
+                encode(&principal)
+            ),
+            &serde_json::json!({
+                "policyArn": format!("{EXPECTED_ARN_PREFIX}{unpublished}"),
+                "accessScope": { "type": "cluster" },
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(
+            refused.status, 400,
+            "case unpublished {unpublished:?}: an ARN the catalogue does not publish must be \
+             refused, got {refused:?}"
+        );
+        assert_eq!(
+            refused.error_type.as_deref(),
+            Some("InvalidParameterException"),
+            "case unpublished {unpublished:?}: expected InvalidParameterException, got {refused:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn max_results_is_held_to_its_modelled_range() {
     let router = emulator();

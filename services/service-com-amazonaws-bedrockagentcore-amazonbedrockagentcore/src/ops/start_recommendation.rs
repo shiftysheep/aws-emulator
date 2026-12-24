@@ -164,6 +164,30 @@ impl From<StartRecommendationErrorModeled> for StartRecommendationError {
     }
 }
 
+/// Refuse a start whose `kmsKeyArn` names a key this job may not be started under, naming that
+/// member both in the message and in the `fieldList` a client reads programmatically.
+///
+/// ONE class for every way the key cannot be used — a key in a state that admits no
+/// cryptographic operation, and a key the authorities in force on it do not let this job's
+/// configuration be encrypted under: what failed is the `kmsKeyArn` the request carried, which is
+/// the member a caller has to correct, so both are the invalid parameter this operation reports
+/// as `ValidationException` ([`crate::state::KeyUnusable`]).
+///
+/// `reason` is `ValidationExceptionReason`'s `FieldValidationFailed` (source: smithy_query
+/// query="shape" shape="ValidationExceptionReason"), which is the member-level failure this is.
+fn key_refusal(unusable: &crate::state::KeyUnusable) -> StartRecommendationError {
+    let message = unusable.message().to_string();
+    StartRecommendationErrorModeled::ValidationException(ValidationException {
+        message: message.clone(),
+        reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: "kmsKeyArn".to_string(),
+            message,
+        }]),
+    })
+    .into()
+}
+
 /// A stored recommendation job as this operation reports it, as of `now`: the identity this
 /// call minted, the configuration it was started with and the status the clock implies for a
 /// job started at that instant.
@@ -229,37 +253,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let mut store = state.lock();
         // `clientToken` is an `@idempotencyToken`, which identifies ONE request: a token
         // that comes back beside the SAME payload is a replay, answered with the job that
         // token already started so no second job is started; the same token beside any
         // other payload is a second request, which cannot be answered with that job and is
         // the modelled `ConflictException`.
+        //
+        // The store is read inside a block of its own: the key this job would be encrypted
+        // under is resolved against the service that owns it, so no guard of this plane's
+        // store is held while that one is read.
         if let Some(token) = input.client_token.as_deref() {
-            if let Some(started) = store.recommendation_for_token(token) {
-                if !started.was_started_with(
-                    &input.name,
-                    input.description.as_deref(),
-                    &input.r#type,
-                    &input.recommendation_config,
-                    input.kms_key_arn.as_deref(),
-                    input.tags.as_ref(),
-                ) {
-                    return Err(StartRecommendationErrorModeled::ConflictException(
-                        ConflictException {
-                            message: Some(
-                                crate::state::RECOMMENDATION_CLIENT_TOKEN_PAYLOAD_DIFFERS_MESSAGE
-                                    .to_string(),
-                            ),
-                        },
-                    )
-                    .into());
-                }
-                return Ok(started_output(started, ::std::time::SystemTime::now()));
+            let replayed = {
+                let store = state.lock();
+                store.recommendation_for_token(token).map(|started| {
+                    if started.was_started_with(
+                        &input.name,
+                        input.description.as_deref(),
+                        &input.r#type,
+                        &input.recommendation_config,
+                        input.kms_key_arn.as_deref(),
+                        input.tags.as_ref(),
+                    ) {
+                        Ok(started_output(started, ::std::time::SystemTime::now()))
+                    } else {
+                        Err(StartRecommendationErrorModeled::ConflictException(
+                            ConflictException {
+                                message: Some(
+                                    crate::state::RECOMMENDATION_CLIENT_TOKEN_PAYLOAD_DIFFERS_MESSAGE
+                                        .to_string(),
+                                ),
+                            },
+                        ))
+                    }
+                })
+            };
+            if let Some(answered) = replayed {
+                return answered.map_err(Into::into);
             }
         }
 
-        let seq = store.next_seq();
+        let seq = {
+            let mut store = state.lock();
+            store.next_seq()
+        };
         let created_at = ::std::time::SystemTime::now();
         let record = crate::state::RecommendationRecord::started(
             seq,
@@ -272,10 +308,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.tags.clone(),
             created_at,
         );
+        // The customer managed key this job would encrypt its configuration under is judged
+        // BEFORE the job is stored, by the service that owns the key: the data key is drawn for
+        // THIS recommendation, under an encryption context naming it, and a key that admits no
+        // cryptographic operation or whose authorities do not reach that operation is refused
+        // rather than started as a job whose configuration could never be encrypted
+        // ([`crate::state::data_key_for`]). The data key itself is this service's own: it is
+        // drawn for the job and dropped with this call.
+        if let Some(kms_key_arn) = input
+            .kms_key_arn
+            .as_deref()
+            .filter(|named| !named.is_empty())
+        {
+            if let Err(unusable) = crate::state::data_key_for(
+                &*self.engine,
+                ctx,
+                &region,
+                kms_key_arn,
+                crate::state::RECOMMENDATION_ARN_CONTEXT_KEY,
+                &record.recommendation_arn,
+            )
+            .await
+            {
+                return Err(key_refusal(&unusable));
+            }
+        }
+
         // Built from what is about to be stored, so the response and the store cannot
         // disagree.
         let output = started_output(&record, created_at);
-        store.insert_recommendation(record, input.client_token);
+        state.lock().insert_recommendation(record, input.client_token);
 
         Ok(output)
     }

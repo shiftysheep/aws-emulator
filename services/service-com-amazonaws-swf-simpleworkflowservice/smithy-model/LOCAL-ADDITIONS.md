@@ -90,17 +90,19 @@ therefore left as they are by a model refresh.
 
 - **What AWS does**: a long poll that finds nothing assignable answers the documented
   EMPTY result — "an ActivityTask is returned, but ... the value of taskToken is an empty
-  string" — and that answer carries no task: `startedEventId` is the modelled `0` and the
-  members that identify a task are not present at all.
-- **What the snapshot declares**: `ActivityTask` with `activityId`, `activityType` and
-  `workflowExecution` `@required`, and `DecisionTask` with `workflowExecution` and
-  `workflowType` `@required`. Each of those is built from members constrained to
-  `@length(min: 1)`, so the zero-length value a `@required` field would be filled with is
+  string" — and that answer carries no task: the event ids are the modelled `0` and every
+  member that says WHICH task it is, `taskToken` and the history page included, is not
+  present at all.
+- **What the snapshot declares**: `ActivityTask` with `taskToken`, `activityId`,
+  `activityType` and `workflowExecution` `@required`, and `DecisionTask` with `taskToken`,
+  `events`, `workflowExecution` and `workflowType` `@required`. `taskToken` and `activityId`
+  are constrained to `@length(min: 1)`, and the three structure members are built from
+  members that are, so the zero-length value a `@required` field would be filled with is
   not a value the member may legally carry.
 - **Where they are declared**: `src/ops/types/poll_for_activity_task_types/overlay.rs` and
   `src/ops/types/poll_for_decision_task_types/overlay.rs`. Every other member, target and
   constraint trait is restated exactly as the snapshot spells it, `@required` included, so
-  only those five members become optional.
+  only those eight members become optional.
 - **What the members carry**: the task the poll handed over, filled in by the handler
   (`src/ops/poll_for_activity_task.rs`, `src/ops/poll_for_decision_task.rs`) from the run's
   own stored history; an answer that handed nothing over leaves each of them unset, and

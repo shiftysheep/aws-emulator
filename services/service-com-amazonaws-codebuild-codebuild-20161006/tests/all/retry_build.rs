@@ -420,6 +420,13 @@ async fn a_retry_starts_a_new_linked_build_from_the_retried_builds_settings() {
             }
         };
 
+        // The record the retry carries its settings FROM: the retried build as it stands
+        // when the retry arrives. A build whose run has finished holds one member more than
+        // its start reported — the `customEntrypoint` CodeBuild adds to a provisioned
+        // environment — and the retry carries it with the rest of that environment. Read
+        // before the retry, so what is compared is the record the retry was taken from.
+        let retried = stored_build(&router, &original_id).await;
+
         let retry = retry_build(&router, json!({"id": original_id.clone()})).await;
         let retry_id = retry["id"]
             .as_str()
@@ -516,11 +523,23 @@ async fn a_retry_starts_a_new_linked_build_from_the_retried_builds_settings() {
         // which carries no settings at all.
         for name in CARRIED_MEMBERS {
             assert_eq!(
-                retry[name], original[name],
+                retry[name], retried[name],
                 "case {:?}: {name} must be carried over from the retried build, got {retry}",
                 case.name
             );
         }
+        // The one member of that environment a RUN adds to it, stated explicitly: a retry of
+        // a build whose environment was provisioned reports it, and a retry of one that never
+        // got an environment reports none.
+        let expected_entrypoint = match case.before {
+            Before::Settled => json!(true),
+            Before::InProgress | Before::Stopped => json!(null),
+        };
+        assert_eq!(
+            retry["environment"]["customEntrypoint"], expected_entrypoint,
+            "case {:?}: expected environment.customEntrypoint {expected_entrypoint}, got {retry}",
+            case.name
+        );
 
         // The log DELIVERY is one of those settings and is carried over; the STREAM is the
         // retry's OWN, because a build's stream is named after the build that wrote it (see

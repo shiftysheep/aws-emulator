@@ -181,6 +181,40 @@ pub fn policy_arn_names_another_region(policy_arn: &str, region: &str) -> bool {
 /// its own operations give such an ARN.
 pub const PARTITION_READ_RESOURCE_TYPES: &[&str] = &[AUTOMATED_REASONING_POLICY_RESOURCE_TYPE];
 
+/// The AWS partition this endpoint serves: the partition an ARN this emulator MINTS carries,
+/// read off a minted ARN rather than from a spelling written out here, so nothing in this
+/// crate can disagree with the ARNs it hands out about which partition that is.
+///
+/// `None` only if an ARN this emulator minted itself did not parse as one, which is no
+/// partition to compare a caller's ARN against: a reading that cannot say which partition this
+/// endpoint serves declines rather than reporting every ARN as another partition's.
+#[must_use]
+pub fn served_partition() -> Option<String> {
+    let minted = ::engine::emulator_arn(ARN_NAMESPACE, "", "partition-probe");
+    ::service_common::arn::parse(&minted).map(|arn| arn.partition.to_string())
+}
+
+/// Whether `value` is an ARN of this service's own namespace, naming a resource of
+/// `resource_type`, whose PARTITION is not the one this endpoint serves
+/// ([`served_partition`]).
+///
+/// The ONE reading of an ARN's partition this service does:
+/// [`arn_names_another_partition`] applies it ahead of every handler to the resource types the
+/// corpus records this service reading that way ([`PARTITION_READ_RESOURCE_TYPES`]), and an
+/// operation whose own member documents the requirement — a
+/// `TrustedAccessProgramIdentifier`, which states "An ARN must use this request's AWS
+/// partition" — applies it to that member's resource type. The parse is
+/// `service_common::arn`'s one parse, so no two services disagree about what an ARN is or
+/// which one is theirs.
+#[must_use]
+pub fn arn_of_type_names_another_partition(value: &str, resource_type: &str) -> bool {
+    let Some(arn) = ::service_common::arn::parse_of(value, ARN_NAMESPACE) else {
+        return false;
+    };
+    arn.resource_type() == resource_type
+        && served_partition().is_some_and(|served| served != arn.partition)
+}
+
 /// Whether `value` is an ARN of this service's own namespace, of a resource type whose
 /// partition this service reads ([`PARTITION_READ_RESOURCE_TYPES`]), naming a partition other
 /// than the one this endpoint mints its own ARNs in.
@@ -197,8 +231,7 @@ pub fn arn_names_another_partition(value: &str) -> bool {
     if !PARTITION_READ_RESOURCE_TYPES.contains(&arn.resource_type()) {
         return false;
     }
-    let minted = ::engine::emulator_arn(ARN_NAMESPACE, "", "partition-probe");
-    ::service_common::arn::parse(&minted).is_some_and(|served| served.partition != arn.partition)
+    served_partition().is_some_and(|served| served != arn.partition)
 }
 
 #[cfg(test)]

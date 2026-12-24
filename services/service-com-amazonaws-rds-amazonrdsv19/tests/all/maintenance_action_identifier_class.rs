@@ -3,16 +3,16 @@
 //! Which error CLASS `ApplyPendingMaintenanceAction` answers an unresolvable
 //! `ResourceIdentifier` with, driven end to end over the awsQuery wire.
 //!
-//! RULE: an unresolvable `ResourceIdentifier` is reported by what the value ADDRESSES: an ARN
-//! whose resource type is a DB CLUSTER's (`cluster`) and that names a cluster this endpoint does
-//! not hold is reported as that absent resource (HTTP 404, the modelled `ResourceNotFoundFault`
-//! and `Resource not found: ` followed by the cluster identifier —
+//! RULE: an unresolvable `ResourceIdentifier` is reported by what the value ADDRESSES: an ARN of
+//! this service naming a resource this endpoint does not hold is reported as that absent resource
+//! (HTTP 404, the modelled `ResourceNotFoundFault`
+//! and `Resource not found: ` followed by the resource identifier the ARN carries —
 //! `smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists that fault
 //! at httpError 404 with awsQueryError code `ResourceNotFoundFault`), while every other value is
 //! judged as a PARAMETER VALUE: HTTP 400 with the Query API's `InvalidParameterValue` and the
 //! fixed text `Unknown resource: ` followed by the value the member carried, WHOLE. So an ARN
-//! whose resource type is a DB instance's (`db`) reads exactly as an ARN of a type that carries no
-//! maintenance action, another vendor's ARN or a value that is no ARN at all.
+//! whose resource type is a DB instance's (`db`) reads exactly as one whose type is a DB cluster's,
+//! while another vendor's ARN and a value that is no ARN at all read as the value they are.
 //!
 //! The rows differ along what the rule generalises over: the ARN resource type (`db`, `cluster`
 //! and the types that carry no maintenance action), the partition, region and account the ARN

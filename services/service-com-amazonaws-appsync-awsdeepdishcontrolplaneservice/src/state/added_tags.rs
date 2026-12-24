@@ -42,7 +42,7 @@ use std::collections::HashMap;
 
 use ::aws_smithy_schema_server::constraints::ViolationKind;
 
-use super::{TAG_KEY_MAX_LEN, TAG_KEY_MIN_LEN};
+use super::{TagKeyOrigin, TAG_KEY_MAX_LEN, TAG_KEY_MIN_LEN};
 
 /// The member AppSync states a create's tag map in: the tags the call ADDS, which is the map
 /// its tagging judgement is made over rather than the request member they arrived on.
@@ -70,7 +70,8 @@ fn tag_key_length_admitted(key: &str) -> bool {
 /// clause without its value half rather than growing the answer with the request.
 ///
 /// Every OTHER ground a key can be refused on — a character tags may not hold, the prefix
-/// AWS reserves — takes the tagging surface's own sentence for it
+/// AWS reserves where the request is a CALLER's ([`super::TagKeyOrigin`]) — takes the tagging
+/// surface's own sentence for it
 /// ([`super::tag_key_refusal`]), and is stated after the report: a key the length rule
 /// already refuses is not diagnosed twice. The keys are weighed in KEY order, so a map
 /// getting two of them wrong is refused the same way on every call.
@@ -79,7 +80,10 @@ fn tag_key_length_admitted(key: &str) -> bool {
 /// the one sentence that states that alphabet ([`super::tag_value_refusal`]) — the same
 /// sentence an out-of-alphabet key takes, because a tag's grammar is one rule however the
 /// offending text reached the service.
-pub fn added_tags_refusal(tags: Option<&HashMap<String, String>>) -> Option<String> {
+pub fn added_tags_refusal(
+    tags: Option<&HashMap<String, String>>,
+    origin: TagKeyOrigin,
+) -> Option<String> {
     let tags = tags?;
     if let Some(report) = added_tags_length_report(tags) {
         return Some(report);
@@ -91,7 +95,7 @@ pub fn added_tags_refusal(tags: Option<&HashMap<String, String>>) -> Option<Stri
     entries.sort_unstable();
     if let Some(refusal) = entries
         .iter()
-        .find_map(|(key, _)| super::tag_key_refusal(key))
+        .find_map(|(key, _)| super::tag_key_refusal(key, origin))
     {
         return Some(refusal);
     }
@@ -220,7 +224,7 @@ mod tests {
             ),
         ];
         for (case, pairs, quoted) in rows {
-            let refusal = added_tags_refusal(Some(&tags(pairs)));
+            let refusal = added_tags_refusal(Some(&tags(pairs)), TagKeyOrigin::Caller);
             assert_eq!(
                 refusal.as_deref(),
                 Some(expected(quoted).as_str()),
@@ -246,7 +250,7 @@ mod tests {
             ),
         ];
         for (case, tags) in rows {
-            let refusal = added_tags_refusal(tags.as_ref());
+            let refusal = added_tags_refusal(tags.as_ref(), TagKeyOrigin::Caller);
             assert!(
                 refusal.is_none(),
                 "case {case:?}: expected no refusal, got {refusal:?}"
@@ -279,11 +283,70 @@ mod tests {
             ),
         ];
         for (case, pairs) in rows {
-            let refusal = added_tags_refusal(Some(&tags(pairs)));
+            let refusal = added_tags_refusal(Some(&tags(pairs)), TagKeyOrigin::Caller);
             assert_eq!(
                 refusal.as_deref(),
                 Some(crate::state::INVALID_TAG_VALUE_MESSAGE),
                 "case {case:?}: expected the tag grammar, got {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE: a key under the prefix AWS reserves is refused to a CALLER's create and travels on
+    /// the in-process provisioning path — where it is still held to everything else a key has to
+    /// be.
+    ///
+    /// The rows differ along which reserved key the map carries (each of the three records
+    /// CloudFormation keeps, and a reserved key of another namespace), and how many keys sit
+    /// beside it; the last check is the other end of the rule — a reserved key that is no tag key
+    /// at all is refused whatever path it arrives on.
+    #[test]
+    fn a_reserved_key_is_refused_to_a_caller_and_travels_on_the_service_path() {
+        let rows: &[(&str, Vec<(&str, &str)>)] = &[
+            (
+                "the stack name CloudFormation records",
+                vec![("aws:cloudformation:stack-name", "a-stack")],
+            ),
+            (
+                "the stack id CloudFormation records",
+                vec![("aws:cloudformation:stack-id", "arn:aws:cloudformation:::stack/a")],
+            ),
+            (
+                "the logical id CloudFormation records, beside a declared key",
+                vec![("owner", "team"), ("aws:cloudformation:logical-id", "Api")],
+            ),
+            (
+                "a reserved key of another namespace",
+                vec![("aws:created-by", "someone")],
+            ),
+        ];
+        for (case, pairs) in rows {
+            let refusal = added_tags_refusal(Some(&tags(pairs)), TagKeyOrigin::Caller);
+            assert_eq!(
+                refusal.as_deref(),
+                Some(crate::state::RESERVED_TAG_KEY_MESSAGE),
+                "case {case:?}: expected a caller's reserved key to be refused, got {refusal:?}"
+            );
+            let on_the_service_path =
+                added_tags_refusal(Some(&tags(pairs)), TagKeyOrigin::Service);
+            assert!(
+                on_the_service_path.is_none(),
+                "case {case:?}: expected the in-process path to admit the key, got \
+                 {on_the_service_path:?}"
+            );
+        }
+
+        // ...and a reserved key that breaks another rule is refused on BOTH paths, by that rule.
+        let past_the_length = format!("aws:{}", "k".repeat(TAG_KEY_MAX_LEN));
+        for origin in [TagKeyOrigin::Caller, TagKeyOrigin::Service] {
+            let refusal = added_tags_refusal(
+                Some(&tags(&[(past_the_length.as_str(), "v")])),
+                origin,
+            );
+            assert!(
+                refusal.is_some(),
+                "expected a key past the declared length to be refused on {origin:?}, got \
+                 {refusal:?}"
             );
         }
     }

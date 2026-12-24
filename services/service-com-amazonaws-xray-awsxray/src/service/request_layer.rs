@@ -542,22 +542,31 @@ fn probe<O: Operation>(
 /// recorded, and a list of STRUCTURES has no such leaves at the list's own
 /// position — so a `@length` clause about one keeps the `<n> items` summary,
 /// which is not a value any caller sent. The walk that renders a composite
-/// answers it (`service_common::validation::with_submitted_echoes`, over the
-/// same built input and the same schema), and the restoring rule itself is
-/// `service_common`'s (`quoting_the_submitted_collection`, which touches ONLY a
-/// length clause whose stored value is a size summary), so this layer chooses
+/// answers it (`service_common::validation::with_submitted_echoes_over_printing_instants`,
+/// over the same built input and the same schema), and the restoring rule itself
+/// is `service_common`'s (`quoting_the_submitted_collection`, which touches ONLY
+/// a length clause whose stored value is a size summary), so this layer chooses
 /// nothing about the rendering, the bounds or the wording.
+///
+/// The one fact it does state is how an INSTANT inside such a structure is
+/// printed: the validating layer in front of this service prints a
+/// `Date`-valued member as the calendar date
+/// (`service_common::validation::printed_instant`, `Mon Dec 01 00:00:00 UTC
+/// 2025`) and not in the modelled wire form, which is a fact about that layer
+/// rather than about the model — and a service states the renderings its own
+/// refusals carry ([`in_this_services_entry_order`] is the same kind of fact).
 fn quoting_submitted_collections(
     restored: Vec<Violation>,
     violations: Vec<Violation>,
     input: &dyn aws_smithy_schema::serde::SerializableStruct,
     schema: &'static Schema,
 ) -> Vec<Violation> {
-    let echoed = service_common::validation::with_submitted_echoes_over(
+    let echoed = service_common::validation::with_submitted_echoes_over_printing_instants(
         violations,
         input,
         schema,
         RECORDED_POSITIONS,
+        service_common::validation::printed_instant,
     );
     restored
         .into_iter()

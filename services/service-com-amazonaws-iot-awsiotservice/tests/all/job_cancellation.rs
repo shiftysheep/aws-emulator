@@ -420,7 +420,11 @@ async fn a_cancel_moves_the_job_and_the_executions_its_force_flag_reaches() {
             canceled.body
         );
 
-        // The JOB is cancelled, and says so with what the cancel stated about it.
+        // The JOB is cancelled, and says so with what the cancel stated about it. The
+        // per-status counters report the ACCOUNTED rollout (`crate::job_rollout_accounting`,
+        // the suite for that rule), so the accounting is brought forward rather than waited
+        // for.
+        crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, case.job_id);
         let read = emulator.describe_job(case.job_id).await;
         assert_eq!(
             (read.status, read.text("/job/status")),

@@ -17,8 +17,11 @@
 //! answers for — it reports the resources using a certificate and refuses to delete or
 //! revoke one while any of them does. So it is written where that service can read it: the
 //! ONE shared directory of which resources reference a certificate
-//! ([`certificate_association_directory`]), keyed by the ARN of the EMAIL IDENTITY holding
-//! the association, which is the resource of this service that signs with the certificate.
+//! ([`certificate_association_directory`]), keyed by the ARN of the EMAIL IDENTITY
+//! RESOURCE holding the association, which is the resource of this service that signs with
+//! the certificate — the identity resource's own opaque id
+//! ([`super::EmailIdentityRecord::resource_arn`]), not the address or domain the identity
+//! was created for, since the holder names a resource and not a mailbox.
 //!
 //! LOCK ORDER: take [`super::service_state`] first and this one second, which is the
 //! order every other reader of another service's store takes.
@@ -217,20 +220,25 @@ pub fn record_certificate_consumer<Eng: Send + Sync + 'static>(
 ) {
     record_certificate_consumer_set(
         engine,
-        region,
-        &record.name,
+        &record.resource_arn(region),
         record.signing_certificate_arns(),
         now,
     );
 }
 
-/// The one write behind it: the identity's ARN is the resource the directory is keyed by,
-/// since the resource of this service that signs with the certificate is the identity
-/// ([`super::identity_arn`]).
+/// The one write behind it: the ARN of the identity RESOURCE is what the directory is
+/// keyed by, since the resource of this service that signs with the certificate is the
+/// identity resource ([`super::EmailIdentityRecord::resource_arn`]).
+///
+/// A holder is named by its RESOURCE and not by what the request that created it spelled:
+/// the service that reports the resources using a certificate hands that key back
+/// verbatim, so the key is the identity resource's own ARN — the opaque id SES minted for
+/// the identity — and never the address-spelled ARN a policy names the identity by
+/// ([`super::identity_arn`]), which would disclose the mailbox and resolve to no identity
+/// resource.
 fn record_certificate_consumer_set<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    region: &str,
-    identity: &str,
+    identity_resource_arn: &str,
     certificate_arns: Vec<String>,
     now: SystemTime,
 ) {
@@ -238,7 +246,7 @@ fn record_certificate_consumer_set<Eng: Send + Sync + 'static>(
         return;
     };
     directory.lock().record_resource(
-        &super::identity_arn(region, identity),
+        identity_resource_arn,
         certificate_arns,
         now,
         Duration::ZERO,

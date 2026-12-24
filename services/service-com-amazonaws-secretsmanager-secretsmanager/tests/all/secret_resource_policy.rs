@@ -1117,12 +1117,12 @@ async fn an_attach_refuses_the_documents_a_validation_refuses() {
         (
             "a statement naming no principal",
             document(current(), None),
-            Some(MISSING_ELEMENT_MESSAGE),
+            Some(SYNTAX_ERROR_MESSAGE),
         ),
         (
             "a principal element naming nobody",
             document(current(), Some(("Principal", json!({})))),
-            Some(MISSING_ELEMENT_MESSAGE),
+            Some(SYNTAX_ERROR_MESSAGE),
         ),
         (
             "a statement naming its principals under NotPrincipal",
@@ -1155,33 +1155,33 @@ async fn an_attach_refuses_the_documents_a_validation_refuses() {
             None,
         ),
         (
-            "a bare role name, which the language reads as no principal",
+            "a bare role name, which names no principal of any account",
             document(current(), Some(("Principal", json!({"AWS": "app-reader"})))),
-            Some(SYNTAX_ERROR_MESSAGE),
+            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
             "a number too short to be an account id",
             document(current(), Some(("Principal", json!({"AWS": "12345"})))),
-            Some(SYNTAX_ERROR_MESSAGE),
+            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
             "a half-written ARN",
             document(current(), Some(("Principal", json!({"AWS": "arn:aws:iam::"})))),
-            Some(SYNTAX_ERROR_MESSAGE),
+            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
             "an identifier that is no principal beside one that is",
             document(current(), Some(("Principal", json!({"AWS": [&root, "app-reader"]})))),
-            Some(SYNTAX_ERROR_MESSAGE),
+            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
             "an identifier that is no principal under NotPrincipal",
             document(current(), Some(("NotPrincipal", json!({"AWS": "app-reader"})))),
-            Some(SYNTAX_ERROR_MESSAGE),
+            Some(UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
-            // An ARN the language READS, naming something that is no identity: the
-            // unsupported-principal sentence is this one's, not the syntax one.
+            // An ARN the language READS, naming something that is no identity: the same
+            // unsupported-principal sentence.
             "an ARN of this account that names no identity",
             document(
                 current(),

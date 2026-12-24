@@ -188,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
         Ok(DescribeRoutingProfileOutput {
-            routing_profile: Some(routing_profile.to_routing_profile(&instance.id)),
+            routing_profile: Some(routing_profile.to_routing_profile(instance)),
         })
     }
 }

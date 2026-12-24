@@ -55,12 +55,22 @@ pub struct NetworkMigrationDeployerJob {
     /// The instant this job's work is due to have finished: until then the job is running,
     /// from then on it has succeeded.
     pub completes_at: SystemTime,
+    /// The CloudFormation stacks this run stood up, one per segment of the execution it
+    /// deployed, recorded once CloudFormation has answered that it created them — so a stack
+    /// this service reports is one the service that OWNS stacks holds
+    /// (`super::network_migration_deployed_stacks`). Empty for a run that deployed none: a
+    /// definition with no source configuration has no segment to deploy, and a stack
+    /// CloudFormation did not take is not recorded.
+    pub stacks: Vec<NetworkMigrationDeployedStackRecord>,
 }
 
 impl NetworkMigrationDeployerJob {
     /// The job a deployment start records: minted for `execution_id` under `definition_id`
     /// in `account_id`, running from `at` and due to have finished one
     /// [`DEPLOYER_JOB_DURATION`] later.
+    ///
+    /// It deploys no stack yet: the stacks are recorded once CloudFormation has answered that
+    /// it created them ([`ComAmazonawsMgnApplicationmigrationserviceState::record_network_migration_deployed_stacks`]).
     pub fn started(
         job_id: String,
         definition_id: &str,
@@ -75,6 +85,7 @@ impl NetworkMigrationDeployerJob {
             account_id: account_id.to_string(),
             created_at: at,
             completes_at: at + DEPLOYER_JOB_DURATION,
+            stacks: Vec::new(),
         }
     }
 

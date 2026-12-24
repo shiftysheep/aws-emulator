@@ -91,7 +91,8 @@ struct Addressed {
 ///
 /// The sentence belongs to the error class AS THAT CALL raises it: the batch read
 /// of an application's deployment groups resolves the account's applications and
-/// reports that account ([`crate::state::batch_applications_not_found`]), where
+/// reports that account for a name the account has no record of
+/// ([`crate::state::batch_application_refusal`]), where
 /// every other reader of this service names the application it could not find
 /// ([`crate::state::application_not_found`]) — which is the sentence recorded for
 /// each of them, `BatchGetApplicationRevisions` included, so this is a table of
@@ -304,7 +305,7 @@ impl<Eng: Send + Sync + 'static> ApplicationPrecedence<Eng> {
             return None;
         }
         let message = if addressed.reports_the_account {
-            crate::state::batch_applications_not_found()
+            crate::state::batch_application_refusal(self.has_held_application(name), name)
         } else {
             crate::state::application_not_found(name)
         };
@@ -328,6 +329,22 @@ impl<Eng: Send + Sync + 'static> ApplicationPrecedence<Eng> {
     fn holds_application(&self, name: &str) -> bool {
         crate::state::with_state(&*self.engine, |state| state.applications.contains_key(name))
             .unwrap_or(true)
+    }
+
+    /// Whether this account has a record of HOLDING an application of this name
+    /// (`crate::state::ComAmazonawsCodedeployCodedeploy20141006State::has_held_application_name`),
+    /// which is what picks the sentence a BATCH read refuses it with
+    /// ([`crate::state::batch_application_refusal`]). Read the same way, and nothing
+    /// here writes.
+    ///
+    /// A store this engine cannot answer for has no record of the name, which is the
+    /// account-scoped sentence — the one this layer answered before it could tell the
+    /// two apart.
+    fn has_held_application(&self, name: &str) -> bool {
+        crate::state::with_state(&*self.engine, |state| {
+            state.has_held_application_name(name)
+        })
+        .unwrap_or(false)
     }
 }
 

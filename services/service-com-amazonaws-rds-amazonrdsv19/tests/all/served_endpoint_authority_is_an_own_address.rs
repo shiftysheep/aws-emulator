@@ -296,22 +296,26 @@ async fn every_served_resource_publishes_the_address_its_own_listener_answers_on
         ),
     ] {
         let settled = available_cluster(&router, case, identifier).await;
-        let host = text(&settled, "Endpoint");
-        let port = cluster_port(case, &settled);
+        let published = text(&settled, "Endpoint");
+        let reported_port = cluster_port(case, &settled);
         // The create published the very same pair the describe reports: one address per
         // resource, whichever call a client read it from.
         assert_eq!(
             (text(created, "Endpoint"), text(created, "Port")),
-            (host.clone(), port.to_string()),
+            (published.clone(), reported_port.to_string()),
             "case {case:?}: the create and the describe must publish one address"
         );
         // And so does the endpoint report, for the cluster class it "only applies to".
         let reported = reported_endpoint(&router, case, identifier, "WRITER").await;
         assert_eq!(
-            reported, host,
+            reported, published,
             "case {case:?}: the WRITER entry of the endpoint report must publish the cluster's \
-             connection endpoint {host:?}, got {reported:?}"
+             connection endpoint {published:?}, got {reported:?}"
         );
+        // The pair a client DIALS: the member's own authority where it carries one — the write
+        // path's socket is not the one the cluster's configured `Port` names — else that `Port`
+        // beside it.
+        let (host, port) = crate::db_clusters::dialable_endpoint(&published, reported_port);
         rows.push(Published {
             case: case.to_string(),
             member: "DBCluster$Endpoint",

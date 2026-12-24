@@ -21,17 +21,20 @@
 //! ([`RECORDED_NOT_FOUND_STATUS`]) rather than on the one the model annotates.
 //!
 //! The assertions span SETS of inputs: three release pairs and three forms of
-//! `ScheduleAt` on the deploying side, and on the refused side a domain as
-//! `CreateDomain` left it, one already deploying, one whose update has just landed, a
+//! `ScheduleAt` on the deploying side, and on the refused side a domain already on the
+//! newest published build, one already deploying, one whose update has just landed, a
 //! second call on a domain whose update is in flight, a domain that does not exist and
 //! one that was deleted, plus every way a `DesiredStartTime` can fail to belong with
 //! the `ScheduleAt` it was sent with.
 //!
-//! A release only becomes available to a domain once a deployment has landed leaving
-//! one behind, so most rows write that precondition into the store directly (through
-//! [`super::domain_lifecycle::Emulator::store`], as the sibling rollback suite does).
-//! One case reaches it entirely over the wire instead: a landed rollback leaves the
-//! release it came off available, and that is the release a start then deploys.
+//! Which release a domain has available is the catalog's answer
+//! (`crate::state::available_service_software_release`, asserted over the wire by
+//! [`super::service_software_eligibility`]), so the rows here write the release PAIR they
+//! are about into the store directly (through
+//! [`super::domain_lifecycle::Emulator::store`], as the sibling rollback suite does) rather
+//! than depending on which build the catalog currently publishes. One case reaches its
+//! precondition entirely over the wire instead: a landed rollback leaves the release it
+//! came off available, and that is the release a start then deploys.
 
 use std::time::{Duration, SystemTime};
 
@@ -459,12 +462,20 @@ async fn an_off_peak_window_start_schedules_the_available_release() {
 async fn a_domain_with_nothing_to_deploy_is_refused_and_keeps_its_record() {
     let emulator = Emulator::new();
 
-    // One row per way a domain's record can have nothing to deploy: as `CreateDomain`
-    // left it, with a deployment already in flight, with an update already scheduled for
-    // a later instant, with a landed update behind it and nothing further available, and
-    // with a landed rollback that left no release available either.
+    // One row per way a domain's record can have nothing to deploy: already on the newest
+    // build the service has published (what a domain created on that release carries, which
+    // [`super::service_software_eligibility`] reaches over the wire), with a deployment
+    // already in flight, with an update already scheduled for a later instant, with a landed
+    // update behind it and nothing further available, and with a landed rollback that left
+    // no release available either.
     let rows: Vec<(&str, Option<ServiceSoftware>)> = vec![
-        ("no-update", None),
+        (
+            "no-update",
+            Some(ServiceSoftware {
+                available_version: None,
+                ..with_update_available(BASELINE_SERVICE_SOFTWARE, "R20250601")
+            }),
+        ),
         (
             "already-deploying",
             Some(ServiceSoftware {
@@ -541,8 +552,8 @@ async fn a_domain_with_nothing_to_deploy_is_refused_and_keeps_its_record() {
         );
     }
 
-    // And the record a fresh domain carries, which the first row was refused on: it
-    // runs the current release with nothing available to move onto.
+    // And the record the first row was refused on: it runs a release with nothing available
+    // to move onto.
     let fresh = reported_software(&emulator, "no-update").await;
     assert_eq!(
         software_summary(&fresh),

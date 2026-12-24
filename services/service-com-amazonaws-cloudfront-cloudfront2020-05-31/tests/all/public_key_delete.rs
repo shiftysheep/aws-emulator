@@ -728,10 +728,10 @@ async fn an_id_no_key_holds_is_refused() {
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
     // Each row: the case, the `Id` submitted, and the sentence it is refused with — every value
     // written in no form another kind has an identifier issued in is the STORE's to answer for and
-    // is the key reported ABSENT, while a value written exactly as an identifier CloudFront issues
-    // for another of this service's kinds — under that kind's namespace letter, or as the UUID the
-    // kinds keyed outside the letter mint carry theirs in — is the identifier this route reports it
-    // cannot read.
+    // is the key reported ABSENT, the UUID the kinds keyed outside the letter mint carry theirs in
+    // among them, while a value written exactly as an identifier CloudFront issues
+    // for another of this service's kinds, under that kind's namespace letter, is the identifier
+    // this route reports it cannot read.
     let absent: [(&str, String, &str); 7] = [
         (
             "a public key id never minted",
@@ -766,7 +766,7 @@ async fn an_id_no_key_holds_is_refused() {
         (
             "a key group id of the issued form this account holds no group under",
             "4fbc5e5c-1ee4-4f3b-9e9f-4a2a3b3b7c11".to_string(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
+            NO_SUCH_PUBLIC_KEY_MESSAGE,
         ),
     ];
 

@@ -8,8 +8,9 @@
 //! the caller's `ResourceARN` for `ResourceNotFound`. For those, a fixed sentence would tell
 //! a client nothing about WHICH of the resources it named was missing, so these tables
 //! assert the per-operation template over a span of identifiers rather than over one
-//! recorded id. The data repository family (task, association) and the snapshot family are
-//! the exceptions FSx words as one fixed sentence per error class, which the tables below
+//! recorded id. The data repository family (task, association), the snapshot family and the
+//! ONTAP peer and policy families (cluster peer, SnapMirror policy, snapshot policy) are the
+//! exceptions FSx words as one fixed sentence per error class, which the tables below
 //! assert over a span of identifiers for the same reason: the id must never reach the
 //! Message.
 //!
@@ -431,6 +432,184 @@ async fn a_snapshot_not_found_message_is_one_fixed_sentence() {
             "case {operation:?}: expected one fixed Message over {answered} absent ids, got \
              {distinct:?}"
         );
+    }
+}
+
+/// The hex payloads the absent ONTAP peer and policy ids below are built from.
+///
+/// Each of these id shapes fixes the hex run at exactly 17 characters — `ClusterPeerId`
+/// `^(clusterpeer-[0-9a-f]{17})$`, `SnapmirrorPolicyId` `^(snapmirrorpol-[0-9a-f]{17})$`,
+/// `SnapshotPolicyId` `^snapshotpol-[0-9a-f]{17}$` with `length 29..29` (from
+/// `smithy_query(query="operation", operation="DescribeClusterPeers,DeleteClusterPeer,UpdateClusterPeer,DescribeSnapmirrorPolicies,DeleteSnapmirrorPolicy,UpdateSnapmirrorPolicy,DescribeSnapshotPolicies,DeleteSnapshotPolicy,UpdateSnapshotPolicy", model_path="services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/smithy-model/com-amazonaws-fsx-awssimbaapiservice-v20180301.json")`)
+/// — so what a row varies is the payload itself, over the whole hex alphabet.
+const ABSENT_ONTAP_HEX_PAYLOADS: &[&str] = &[
+    "00000000deadbeef0",
+    "0123456789abcdef0",
+    "fffffffffffffffff",
+    "a0b1c2d3e4f506789",
+];
+
+/// How long an id's hex run is in every one of these modelled shapes.
+const ONTAP_HEX_PAYLOAD_LEN: usize = 17;
+
+/// One ONTAP peer or policy family, as the three operations addressed by its id see it:
+/// `(id prefix, modelled error shape, the resource as AWS words it inside a sentence,
+/// the describe and its ids member, the delete and its id member, the update and its id
+/// member)`.
+///
+/// One row per family the service holds these resources for — cluster peers, SnapMirror
+/// policies and snapshot policies — each with every implemented operation that looks one up.
+type OntapFamily = (
+    &'static str,
+    &'static str,
+    &'static str,
+    (&'static str, &'static str),
+    (&'static str, &'static str),
+    (&'static str, &'static str),
+);
+
+/// See [`OntapFamily`].
+const ONTAP_FAMILIES: &[OntapFamily] = &[
+    (
+        "clusterpeer",
+        "ClusterPeerNotFound",
+        "cluster peer",
+        ("DescribeClusterPeers", "ClusterPeerIds"),
+        ("DeleteClusterPeer", "ClusterPeerId"),
+        ("UpdateClusterPeer", "ClusterPeerId"),
+    ),
+    (
+        "snapmirrorpol",
+        "SnapmirrorPolicyNotFound",
+        // AWS writes the product name with its capital M wherever it appears.
+        "SnapMirror policy",
+        ("DescribeSnapmirrorPolicies", "SnapmirrorPolicyIds"),
+        ("DeleteSnapmirrorPolicy", "SnapmirrorPolicyId"),
+        ("UpdateSnapmirrorPolicy", "SnapmirrorPolicyId"),
+    ),
+    (
+        "snapshotpol",
+        "SnapshotPolicyNotFound",
+        "snapshot policy",
+        ("DescribeSnapshotPolicies", "SnapshotPolicyIds"),
+        ("DeleteSnapshotPolicy", "SnapshotPolicyId"),
+        ("UpdateSnapshotPolicy", "SnapshotPolicyId"),
+    ),
+];
+
+/// A one-member request body, built so the member name comes from the family table.
+fn request_naming(member: &str, value: Value) -> Value {
+    let mut body = serde_json::Map::new();
+    body.insert(member.to_string(), value);
+    Value::Object(body)
+}
+
+/// RULE: the not-found class of FSx's ONTAP peer and policy resources is ONE FIXED sentence
+/// per operation — `Unable to <verb> <resource> because the <resource> is not found` —
+/// carrying no variable part at all, so the requested id is never echoed into it, unlike the
+/// resource-naming templates above. It is worded like the snapshot family beside it
+/// (`Unable to describe snapshot because the snapshot is not found`).
+///
+/// The table spans what the rule generalises over: all three families that hold one of these
+/// resources, every implemented operation that looks one up (the paginated read naming a LIST
+/// of ids, the delete and the update addressing one), how many ids the read names, and the
+/// modelled id shape of each family — whose hex payload is what varies, since every one of
+/// them fixes the run at [`ONTAP_HEX_PAYLOAD_LEN`] characters.
+#[tokio::test]
+async fn an_ontap_peer_or_policy_not_found_message_is_one_fixed_sentence() {
+    let router = emulator().await;
+
+    for family in ONTAP_FAMILIES {
+        let (prefix, expected_code, resource, describe, delete, update) = *family;
+        let (describe_operation, ids_member) = describe;
+        // One sentence per operation, whatever id was asked about.
+        let describe_states =
+            format!("Unable to describe {resource} because the {resource} is not found");
+        let delete_states =
+            format!("Unable to delete {resource} because the {resource} is not found");
+        let update_states =
+            format!("Unable to update {resource} because the {resource} is not found");
+
+        let mut stated: Vec<(&str, String)> = Vec::new();
+        for payload in ABSENT_ONTAP_HEX_PAYLOADS {
+            assert_eq!(
+                payload.len(),
+                ONTAP_HEX_PAYLOAD_LEN,
+                "case {payload:?}: these id shapes hold {ONTAP_HEX_PAYLOAD_LEN} hex \
+                 characters, got {}",
+                payload.len()
+            );
+            let id = format!("{prefix}-{payload}");
+            let other = format!("{prefix}-0aaaaaaaaaaaaaaaa");
+
+            // (case, operation, a request naming absent resources, the sentence it states)
+            let requests: Vec<(String, &str, Value, &String)> = vec![
+                (
+                    format!("a read naming only {id}"),
+                    describe_operation,
+                    request_naming(ids_member, json!([id])),
+                    &describe_states,
+                ),
+                (
+                    format!("a read naming {id} beside another absent id"),
+                    describe_operation,
+                    request_naming(ids_member, json!([id, other])),
+                    &describe_states,
+                ),
+                (
+                    format!("a delete of {id}"),
+                    delete.0,
+                    request_naming(delete.1, json!(id)),
+                    &delete_states,
+                ),
+                (
+                    format!("an update of {id}"),
+                    update.0,
+                    request_naming(update.1, json!(id)),
+                    &update_states,
+                ),
+            ];
+
+            for (case, operation, request, expected) in &requests {
+                let (status, code, message) = error_of(&router, operation, request).await;
+                assert_eq!(
+                    (status, code.as_str()),
+                    (400, expected_code),
+                    "case {case:?}: expected 400 {expected_code}, got {status} {code} with \
+                     {message:?}"
+                );
+                assert!(
+                    !message.contains(&id),
+                    "case {case:?}: this class states no id, so {id:?} must not appear in \
+                     {message:?}"
+                );
+                assert_eq!(
+                    message, **expected,
+                    "case {case:?}: expected Message {expected:?}, got {message:?}"
+                );
+                assert_message_length(case, &message);
+                stated.push((operation, message));
+            }
+        }
+
+        // The Message holds no request-derived part, so every absent id of one family
+        // produces exactly the same sentence from one operation.
+        for operation in [describe_operation, delete.0, update.0] {
+            let mut distinct: Vec<&str> = stated
+                .iter()
+                .filter(|(asked, _)| *asked == operation)
+                .map(|(_, message)| message.as_str())
+                .collect();
+            let answered = distinct.len();
+            distinct.sort_unstable();
+            distinct.dedup();
+            assert_eq!(
+                distinct.len(),
+                1,
+                "case {operation:?}: expected one fixed Message over {answered} absent ids, \
+                 got {distinct:?}"
+            );
+        }
     }
 }
 

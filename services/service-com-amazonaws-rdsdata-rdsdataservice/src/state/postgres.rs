@@ -2,10 +2,11 @@
 
 //! The PostgreSQL front end of this service's data plane.
 //!
-//! The Data API runs its statements against Aurora, and the engine this emulator
-//! answers for is Aurora PostgreSQL, so a statement is PARSED AS POSTGRESQL
-//! (`sqlparser`'s PostgreSQL dialect) before the SQL engine behind it is asked to
-//! run anything. The parse decides four things:
+//! The Data API runs its statements against Aurora, and a statement is PARSED IN THE
+//! GRAMMAR OF THE ENGINE THE ADDRESSED CLUSTER RUNS (`sqlparser`'s dialect for that
+//! engine) before the SQL engine behind it is asked to run anything; its results are
+//! described as the engine this front end answers for, Aurora PostgreSQL, describes them.
+//! The parse decides four things:
 //!
 //! * the statement the engine runs — the same statement, rewritten into the form
 //!   the engine's own grammar accepts. `value::type` is PostgreSQL's spelling of
@@ -19,21 +20,23 @@
 //! * whether the statement changes rows, which is what `numberOfRecordsUpdated`
 //!   counts.
 //!
-//! Nothing here inspects SQL text: the only input to every decision is the parsed
-//! statement, and the statement the engine runs is this module's rendering of that
-//! same parse.
+//! Nothing here inspects SQL text: the only input to every decision is what the READER
+//! answered — the statement the parse read, and the TOKENS the tokenizer read it from,
+//! each of which carries where in the statement it is written — and the statement the
+//! engine runs is this module's rendering of that same parse.
 //!
 //! ## The dialect a statement is written in
 //!
-//! The Data API serves Aurora MySQL DB clusters as well as Aurora PostgreSQL ones, so a
-//! statement reaching it may be written in MySQL's dialect. So a statement is READ as
-//! PostgreSQL first and as MySQL second ([`read`]), which is what lets a form only MySQL
-//! spells (an `AUTO_INCREMENT` column definition) run as the statement it is; and where
-//! the two dialects spell ONE statement differently, the rewrite below renders it as the
-//! statement the engine runs: MySQL's upsert (`INSERT … ON DUPLICATE KEY UPDATE`) is the
-//! engine's own `INSERT … ON CONFLICT (<key>) DO UPDATE SET` ([`plan_upsert`]), with the
-//! key the conflict is on named from the table's own declaration — which only the
-//! database holds, so the caller of [`plan`] supplies it.
+//! The Data API is an HTTP front end over the engine the ADDRESSED cluster RUNS, so a
+//! statement is read in THAT engine's grammar and in no other ([`read`]): a statement on
+//! an Aurora MySQL cluster is parsed by MySQL's grammar and one on an Aurora PostgreSQL
+//! cluster by PostgreSQL's, and a form only the other family spells is a statement the
+//! engine that was asked to read it cannot parse — refused in that engine's own words,
+//! with nothing of it run. Where the two dialects spell ONE statement differently, the
+//! rewrite below renders it as the statement the engine runs: MySQL's upsert (`INSERT …
+//! ON DUPLICATE KEY UPDATE`) is the engine's own `INSERT … ON CONFLICT (<key>) DO UPDATE
+//! SET` ([`plan_upsert`]), with the key the conflict is on named from the table's own
+//! declaration — which only the database holds, so the caller of [`plan`] supplies it.
 //!
 //! ## The databases a cluster holds
 //!
@@ -364,29 +367,38 @@ pub(super) fn lock_timeout() -> String {
 /// A parser answer that names no such token keeps the parser's own text: there is nothing
 /// to state PostgreSQL's sentence from.
 pub(super) fn syntax_error(sql: &str, parser_message: &str) -> String {
-    let Some((token, place)) = parser_message
+    let Some((token, _)) = parser_message
         .split_once(PARSER_FOUND)
         .and_then(|(_, rest)| rest.split_once(PARSER_AT_LINE))
     else {
         return parser_message.to_string();
     };
-    let Some((line, column)) = place.split_once(PARSER_COLUMN) else {
-        return parser_message.to_string();
-    };
-    let (Ok(line), Ok(column)) = (
-        line.trim().trim_end_matches(',').parse::<usize>(),
-        column.trim().parse::<usize>(),
-    ) else {
+    let Some((_, position)) = stopped_at(sql, parser_message) else {
         return parser_message.to_string();
     };
     postgresql_error(
         &format!(
-            "syntax error at or near \"{}\"; Position: {}",
+            "syntax error at or near \"{}\"; Position: {position}",
             token.trim(),
-            character_position(sql, line, column)
         ),
         SQLSTATE_SYNTAX_ERROR,
     )
+}
+
+/// WHERE the reader stopped reading the statement: the LINE of it, and the 1-based
+/// CHARACTER POSITION in the whole statement — read off the reader's own answer, which
+/// names the line and the column it stopped at. `None` for an answer that places nothing.
+///
+/// Both engines report that place, each in its own terms — PostgreSQL as the `Position` of
+/// the token it stopped on, MySQL as the line it stopped on and the statement text from
+/// there ([`super::mysql::parse_error`]) — so the one reading of the reader's answer serves
+/// both, and nothing reads the caller's SQL to decide what is wrong with it.
+pub(super) fn stopped_at(sql: &str, parser_message: &str) -> Option<(usize, usize)> {
+    let (_, place) = parser_message.rsplit_once(PARSER_AT_LINE)?;
+    let (line, column) = place.split_once(PARSER_COLUMN)?;
+    let line = line.trim().trim_end_matches(',').parse::<usize>().ok()?;
+    let column = column.trim().parse::<usize>().ok()?;
+    Some((line, character_position(sql, line, column)))
 }
 
 /// How the parser's own answer introduces the token it stopped on and the place it found
@@ -1061,7 +1073,7 @@ pub struct ColumnOrigin {
 /// why it lives in [`read_as`], between the tokenize and the parse, where EVERY path
 /// that parses caller SQL inherits it.
 pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
-    let (tokens, mut statements) = read(sql)?;
+    let (tokens, mut statements) = read(sql, catalog.engine)?;
     if statements.len() != 1 {
         // "Multistatements aren't supported." — a call runs ONE statement (`sql` is "The
         // SQL statement"), and this is the sentence the service refuses a string carrying
@@ -2262,30 +2274,191 @@ pub struct Catalog<'a> {
     pub backend: i64,
 }
 
-/// Tokenize and parse one statement as the dialect it is WRITTEN IN.
+/// Tokenize and parse one statement in the GRAMMAR OF THE ENGINE THE ADDRESSED CLUSTER
+/// RUNS.
 ///
-/// The Data API serves Aurora PostgreSQL and Aurora MySQL DB clusters, and its `sql`
-/// member is "The SQL statement" of whichever engine the caller addresses, so a
-/// statement is read as PostgreSQL first — the engine this front end describes its
-/// results as — and as MySQL second, which is what lets a statement only MySQL spells
-/// (an `AUTO_INCREMENT` column definition, a backtick-delimited name) run as that
-/// statement instead of being refused for a syntax error neither engine has.
+/// The Data API is an HTTP front end over that engine, and its `sql` member is "The SQL
+/// statement" that engine is asked to run, so the grammar a statement is read by is the
+/// one of the family the cluster runs ([`super::EngineFamily`]) and no other: a form only
+/// the OTHER family spells (PostgreSQL's `::` cast on MySQL, an `AUTO_INCREMENT` column
+/// attribute on PostgreSQL) is a statement that engine cannot parse, and that is what it
+/// answers for it.
 ///
-/// A statement NEITHER dialect reads is reported with PostgreSQL's own diagnostic for
-/// the token it stopped on, because that is the engine whose words every other error
-/// here is in. A statement past the LEVEL BOUND is refused as that, without the second
-/// dialect being tried: the bound is about how much tree one call may ask for, which is
-/// the same question whichever grammar reads it.
-fn read(sql: &str) -> Result<(Vec<TokenWithSpan>, Vec<Statement>), SqlError> {
-    let refusal = match read_as(&PostgreSqlDialect {}, sql) {
-        Ok(read) => return Ok(read),
+/// A statement the grammar cannot read is reported as the ENGINE words a statement it
+/// could not parse — PostgreSQL's "syntax error at or near" the token it stopped on under
+/// its syntax-error SQLSTATE ([`syntax_error`]), MySQL's `ER_PARSE_ERROR` under its own
+/// error number and SQLSTATE ([`super::mysql::parse_error`]) — and nothing of the
+/// statement runs, so nothing of it is written. A statement past the LEVEL BOUND is
+/// refused as that instead: the bound is about how much tree one call may ask for, which
+/// is the same question whichever grammar reads it.
+fn read(
+    sql: &str,
+    engine: super::EngineFamily,
+) -> Result<(Vec<TokenWithSpan>, Vec<Statement>), SqlError> {
+    let (tokens, statements) = match read_as(grammar_of(engine).as_ref(), sql) {
+        Ok(read) => read,
         Err(Refused::Bound(bound)) => return Err(bound),
-        Err(Refused::Unreadable(message)) => message,
+        Err(Refused::Unreadable(message)) => {
+            return Err(SqlError::Engine(cannot_parse(engine, sql, &message)));
+        }
     };
-    match read_as(&MySqlDialect {}, sql) {
-        Ok(read) => Ok(read),
-        Err(Refused::Bound(bound)) => Err(bound),
-        Err(Refused::Unreadable(_)) => Err(SqlError::Engine(syntax_error(sql, &refusal))),
+    // A FORM the other family owns is a statement this engine cannot parse either, wherever
+    // in the statement it is written ([`foreign_form`]).
+    if let Some(foreign) = foreign_form(engine, &tokens, &statements) {
+        return Err(SqlError::Engine(cannot_read_form(engine, sql, foreign)));
+    }
+    Ok((tokens, statements))
+}
+
+/// The GRAMMAR one engine family reads a statement by: `sqlparser`'s dialect for that
+/// engine, which is what decides the forms the statement may be written in.
+fn grammar_of(engine: super::EngineFamily) -> Box<dyn Dialect> {
+    match engine {
+        super::EngineFamily::PostgreSql => Box::new(PostgreSqlDialect {}),
+        super::EngineFamily::MySql => Box::new(MySqlDialect {}),
+    }
+}
+
+/// The grammar THIS MODULE'S OWN RENDERING of a statement is in: the statements it hands
+/// the engine, and so the declarations the engine stores and hands back, are written the
+/// way the engine this front end describes its results as writes them — whichever dialect
+/// the caller wrote the statement in.
+const ENGINE_RENDERING_GRAMMAR: super::EngineFamily = super::EngineFamily::PostgreSql;
+
+/// The form of `tokens` whose GRAMMAR the family `engine` does not define, as the token it
+/// is written at — and `None` for a statement written in forms that engine reads.
+///
+/// The two engines are not one generic SQL front end: an operator, an attribute or a
+/// clause of one family is that family's own, and the other family has no reading for it.
+/// The reader above reads a statement by the grammar of the cluster's own engine, and this
+/// is the rest of that one rule — the forms the reader admits that the engine itself does
+/// not define, each stated against that engine's own documented operators, object names
+/// and clauses. A form BOTH families document (MySQL's `->` and `->>` over a JSON
+/// document, which PostgreSQL documents too) is not one of these and is read as the
+/// statement it is.
+fn foreign_form<'a>(
+    engine: super::EngineFamily,
+    tokens: &'a [TokenWithSpan],
+    statements: &[Statement],
+) -> Option<&'a TokenWithSpan> {
+    match engine {
+        // PostgreSQL's own operators, which MySQL documents none of: the cast operator
+        // (`value::type`, which MySQL writes as `CAST(value AS type)`), dollar quoting of
+        // a string, and the containment operators `@>` and `<@`.
+        super::EngineFamily::MySql => tokens.iter().find(|token| {
+            matches!(
+                &token.token,
+                Token::DoubleColon
+                    | Token::DollarQuotedString(_)
+                    | Token::AtArrow
+                    | Token::ArrowAt
+            )
+        }),
+        super::EngineFamily::PostgreSql => mysqls_own_form(tokens, statements),
+    }
+}
+
+/// The form MySQL owns that a statement PostgreSQL's grammar read anyway carries, as the
+/// token it is written at: MySQL's UPSERT clause and its identity-column attribute, which
+/// PostgreSQL spells `ON CONFLICT (<key>) DO UPDATE SET` and its own `serial` family
+/// instead. MySQL's other own forms — the backtick it delimits an object name with among
+/// them — PostgreSQL's own grammar refuses by itself.
+///
+/// Read from the PARSE: the clause and the attribute are what the statement was read AS,
+/// and the tokens say where each is written, which is where the diagnostic reports.
+fn mysqls_own_form<'a>(
+    tokens: &'a [TokenWithSpan],
+    statements: &[Statement],
+) -> Option<&'a TokenWithSpan> {
+    if statements.iter().any(updates_on_duplicate_key) {
+        return written_word(tokens, MYSQL_DUPLICATE_KEY);
+    }
+    if statements
+        .iter()
+        .any(|statement| declares_a_generated_key(tokens, statement))
+    {
+        return written_word(tokens, MYSQL_GENERATED_KEY);
+    }
+    None
+}
+
+/// Whether one statement is an insert carrying MySQL's `ON DUPLICATE KEY UPDATE` clause.
+fn updates_on_duplicate_key(statement: &Statement) -> bool {
+    matches!(
+        statement,
+        Statement::Insert(insert) if matches!(insert.on, Some(OnInsert::DuplicateKeyUpdate(_)))
+    )
+}
+
+/// Whether one statement declares a column with MySQL's identity ATTRIBUTE.
+///
+/// Read from the parse where the reader keeps the attribute (as a column option —
+/// [`is_generated_key_attribute`]), and otherwise from the attribute's own WORD in the
+/// statement's tokens: a reader whose dialect has no option for the attribute drops it, so
+/// the parse of such a declaration carries no trace of what the statement asked for. A
+/// statement writing that word as a NAME — the table's or a column's, both of which the
+/// parse DOES carry — declares no attribute and is the statement it is.
+fn declares_a_generated_key(tokens: &[TokenWithSpan], statement: &Statement) -> bool {
+    let Statement::CreateTable(create) = statement else {
+        return false;
+    };
+    if create.columns.iter().any(|column| {
+        column
+            .options
+            .iter()
+            .any(|option| is_generated_key_attribute(&option.option))
+    }) {
+        return true;
+    }
+    let names_the_word = create
+        .columns
+        .iter()
+        .any(|column| column.name.value.eq_ignore_ascii_case(MYSQL_GENERATED_KEY))
+        || bare_name(&create.name)
+            .is_some_and(|name| name.eq_ignore_ascii_case(MYSQL_GENERATED_KEY));
+    !names_the_word && written_word(tokens, MYSQL_GENERATED_KEY).is_some()
+}
+
+/// The word MySQL's upsert clause names the condition it fires on by.
+const MYSQL_DUPLICATE_KEY: &str = "DUPLICATE";
+
+/// The token at which the statement writes the word `word`, and `None` where it writes it
+/// nowhere. Only an UNQUOTED word is one: a quoted name and a string are the text they are.
+fn written_word<'a>(tokens: &'a [TokenWithSpan], word: &str) -> Option<&'a TokenWithSpan> {
+    tokens.iter().find(|token| {
+        matches!(
+            &token.token,
+            Token::Word(found)
+                if found.quote_style.is_none() && found.value.eq_ignore_ascii_case(word)
+        )
+    })
+}
+
+/// What the engine `engine` tells a client whose statement it could not parse, over the
+/// reader's own answer about where it stopped.
+fn cannot_parse(engine: super::EngineFamily, sql: &str, parser_message: &str) -> String {
+    match engine {
+        super::EngineFamily::PostgreSql => syntax_error(sql, parser_message),
+        super::EngineFamily::MySql => super::mysql::parse_error(sql, parser_message),
+    }
+}
+
+/// And what it tells one whose statement carries a form its grammar does not define
+/// ([`foreign_form`]): the same parse error, placed where that form is WRITTEN — which the
+/// token itself carries.
+fn cannot_read_form(engine: super::EngineFamily, sql: &str, token: &TokenWithSpan) -> String {
+    let line = usize::try_from(token.span.start.line).unwrap_or(1);
+    let column = usize::try_from(token.span.start.column).unwrap_or(1);
+    let position = character_position(sql, line, column);
+    match engine {
+        super::EngineFamily::PostgreSql => postgresql_error(
+            &format!(
+                "syntax error at or near \"{}\"; Position: {position}",
+                token.token
+            ),
+            SQLSTATE_SYNTAX_ERROR,
+        ),
+        super::EngineFamily::MySql => super::mysql::parse_error_at(sql, line, position),
     }
 }
 
@@ -2366,7 +2539,8 @@ pub enum NamespaceStatement {
 /// cluster, while in PostgreSQL a schema is a namespace INSIDE one database and the statement
 /// belongs to that database ([`plan_schema`]).
 ///
-/// `Err` is what that reader answers for a statement NEITHER dialect reads and for one
+/// `Err` is what that reader answers for a statement the cluster's own engine does not
+/// read and for one
 /// past that bound. Such a statement is not one of these either, so a caller may read
 /// the error as "not a namespace statement" and hand the statement to [`plan`], which
 /// refuses it in exactly these words — on the path where a refusal also ends the
@@ -2375,7 +2549,7 @@ pub fn namespace_statement(
     sql: &str,
     engine: super::EngineFamily,
 ) -> Result<Option<NamespaceStatement>, SqlError> {
-    let (_, statements) = read(sql)?;
+    let (_, statements) = read(sql, engine)?;
     let [statement] = statements.as_slice() else {
         return Ok(None);
     };
@@ -2670,11 +2844,12 @@ fn require_defined_schema(statement: &Statement, catalog: &Catalog<'_>) -> Resul
 /// an object private to its own session.
 ///
 /// Read from the PARSE, like every other decision in this module, and through the same
-/// bounded reader [`plan`] uses. A statement NEITHER dialect reads, and one past that
+/// bounded reader [`plan`] uses. A statement the cluster's own engine does not read, and
+/// one past that
 /// bound, defines nothing — it never reaches the engine at all, because [`plan`] refuses
 /// it in the words that reader answers with.
-pub fn defines_data(sql: &str) -> bool {
-    let Ok((_, statements)) = read(sql) else {
+pub fn defines_data(sql: &str, engine: super::EngineFamily) -> bool {
+    let Ok((_, statements)) = read(sql, engine) else {
         return false;
     };
     let [statement] = statements.as_slice() else {
@@ -2797,9 +2972,37 @@ fn rendered(statement: &Statement) -> (String, Vec<String>) {
 /// keeps the name it wrote and the engine refuses it as the undefined thing it is on this
 /// cluster's engine.
 ///
+/// Walk every expression of `statement` and hand each to `read`, which decides whether the
+/// walk goes on.
+///
+/// The ONE immutable expression walk of this module. `sqlparser`'s own `visit_expressions` is
+/// generic over the closure it is handed, so every place that called it with a closure of its
+/// own compiled another copy of the walk over every node type a statement tree holds. Handing
+/// the closure over as a trait object leaves one copy of that walk for all of them, and what
+/// each caller decides per expression is unchanged — same expressions, same order, same
+/// short-circuit.
+///
+/// DEPTH: the walk descends the statement tree, which [`cast_values`] states is bounded
+/// before a tree exists at all.
+fn for_each_expression(
+    statement: &Statement,
+    read: &mut dyn FnMut(&Expr) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    visit_expressions(statement, |expr| read(expr))
+}
+
+/// [`for_each_expression`] for a walk that REWRITES what it reaches, kept to one copy for the
+/// same reason.
+fn for_each_expression_mut(
+    statement: &mut Statement,
+    rewrite: &mut dyn FnMut(&mut Expr) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    visit_expressions_mut(statement, |expr| rewrite(expr))
+}
+
 /// DEPTH: bounded before the tree exists, exactly as [`cast_values`] states.
 fn plan_session_values(statement: &mut Statement, catalog: &Catalog<'_>) {
-    let _ = visit_expressions_mut(statement, |expr| {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
         let substituted = match &*expr {
             // The keyword forms, which the parse reads as a bare identifier.
             Expr::Identifier(name) if name.quote_style.is_none() => {
@@ -2912,7 +3115,7 @@ const MYSQL_ANY_HOST: &str = "%";
 ///
 /// DEPTH: bounded before the tree exists, exactly as [`cast_values`] states.
 fn plan_type_of_and_json_reads(statement: &mut Statement, catalog: &Catalog<'_>) {
-    let _ = visit_expressions_mut(statement, |expr| {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
         if let Some(named) = type_of_argument(expr) {
             if let Some(pg) = operand_type(&named, catalog) {
                 if let Some(built) = parse_expression(&format!("'{}'", pg.worded_name())) {
@@ -2996,7 +3199,7 @@ fn normalise(statement: &mut Statement) {
     if let Statement::Query(query) = statement {
         query.locks.clear();
     }
-    let _ = visit_expressions_mut(statement, |expr| {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
         match expr {
             Expr::Cast {
                 kind,
@@ -3188,7 +3391,7 @@ fn waiting_builtin(engine: super::EngineFamily) -> &'static str {
 /// reads it — and so does one carrying more than the single statement a call runs.
 #[must_use]
 pub fn waits_in(sql: &str, engine: super::EngineFamily) -> Vec<Wait> {
-    let Ok((_, mut statements)) = read(sql) else {
+    let Ok((_, mut statements)) = read(sql, engine) else {
         return Vec::new();
     };
     let [statement] = statements.as_mut_slice() else {
@@ -3215,7 +3418,7 @@ pub enum Wait {
 fn plan_waits(statement: &mut Statement, engine: super::EngineFamily) -> Vec<Wait> {
     let waiting = waiting_builtin(engine);
     let mut waits = Vec::new();
-    let _ = visit_expressions_mut(statement, |expr| {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
         if let Expr::Function(function) = expr {
             let called = function
                 .name
@@ -3285,7 +3488,7 @@ fn sole_wait_argument(args: &FunctionArguments) -> Option<(Wait, String)> {
 /// ([`operand_type`]), so this runs where the catalog is at hand and before [`normalise`]
 /// rewrites the cast itself.
 fn plan_array_output(statement: &mut Statement, catalog: &Catalog<'_>) {
-    let _ = visit_expressions_mut(statement, |expr| {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
         if let Expr::Cast {
             expr: value,
             data_type,
@@ -3393,10 +3596,13 @@ fn plan_upsert(statement: &mut Statement, key_columns: &dyn Fn(&str) -> Vec<Stri
 /// spells an upsert with one conflict target.
 ///
 /// Read through the same bounded reader every other statement here goes through, so
-/// this path reaches the parser only for a declaration inside the level bound.
+/// this path reaches the parser only for a declaration inside the level bound. The
+/// declaration is the one the ENGINE stored — this front end's own rendering of the
+/// definition — so it is read in the grammar that rendering is in, whatever dialect the
+/// caller wrote the definition in.
 #[must_use]
 pub fn unique_key_columns(declaration: &str) -> Vec<String> {
-    let Ok((_, statements)) = read(declaration) else {
+    let Ok((_, statements)) = read(declaration, ENGINE_RENDERING_GRAMMAR) else {
         return Vec::new();
     };
     let [Statement::CreateTable(create)] = statements.as_slice() else {
@@ -3752,7 +3958,7 @@ fn is_arithmetic(op: &BinaryOperator) -> bool {
 /// this module, carries a depth a request chose.
 fn cast_values(statement: &Statement) -> Vec<(String, PgType)> {
     let mut cast = Vec::new();
-    let _ = visit_expressions(statement, |expr| {
+    let _ = for_each_expression(statement, &mut |expr| {
         if let Expr::Cast {
             expr: value,
             data_type,
@@ -3780,7 +3986,7 @@ fn cast_values(statement: &Statement) -> Vec<(String, PgType)> {
 /// DEPTH: bounded before the tree exists, exactly as [`cast_values`] above states.
 fn require_valid_literals(statement: &Statement) -> Result<(), SqlError> {
     let mut refusal = None;
-    let _ = visit_expressions(statement, |expr| {
+    let _ = for_each_expression(statement, &mut |expr| {
         if let Some(message) = invalid_literal(expr) {
             refusal = Some(message);
             return ControlFlow::Break(());
@@ -4241,4 +4447,223 @@ pub fn outside_long_range(value: &str) -> String {
 /// they were laid out.
 fn collapse_whitespace(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What one statement is to the two engines this API serves.
+    struct Grammar {
+        case: &'static str,
+        sql: &'static str,
+        /// What an Aurora MySQL cluster answers: `None` where MySQL's grammar reads the
+        /// statement, else the sentence that engine refuses it with.
+        on_mysql: Option<&'static str>,
+        /// And what an Aurora PostgreSQL one answers, the same way.
+        on_postgresql: Option<&'static str>,
+    }
+
+    /// RULE: a statement is read in the GRAMMAR OF THE ENGINE THE ADDRESSED CLUSTER RUNS
+    /// and in no other, so a form only the other family spells is a statement that engine
+    /// cannot parse — refused in that engine's own words for a statement it could not
+    /// read, with its own vendor error code and SQLSTATE, and never planned or run.
+    ///
+    /// The rows differ along which family spells the form (one only PostgreSQL has, one
+    /// only MySQL has, one both have and one neither has), along the clause the form is
+    /// written in, and along the engine the cluster runs.
+    #[test]
+    fn a_statement_is_read_in_the_grammar_of_the_engine_the_cluster_runs() {
+        let rows: &[Grammar] = &[
+            // PostgreSQL's cast operator, which MySQL's grammar has no operator for: the
+            // MySQL server quotes the statement from where it stopped reading it.
+            Grammar {
+                case: "PostgreSQL's cast operator in an inserted value",
+                sql: "INSERT INTO items (v) VALUES ('5'::int)",
+                on_mysql: Some(
+                    "You have an error in your SQL syntax; check the manual that corresponds \
+                     to your MySQL server version for the right syntax to use near '::int)' at \
+                     line 1; Error code: 1064; SQLState: 42000",
+                ),
+                on_postgresql: None,
+            },
+            Grammar {
+                case: "PostgreSQL's cast operator in a projection",
+                sql: "SELECT v::text FROM items",
+                on_mysql: Some(
+                    "You have an error in your SQL syntax; check the manual that corresponds \
+                     to your MySQL server version for the right syntax to use near '::text FROM \
+                     items' at line 1; Error code: 1064; SQLState: 42000",
+                ),
+                on_postgresql: None,
+            },
+            // PostgreSQL's containment operator, which MySQL documents no operator for.
+            Grammar {
+                case: "PostgreSQL's containment operator in a condition",
+                sql: "SELECT id FROM items WHERE tags @> '{red}'",
+                on_mysql: Some(
+                    "You have an error in your SQL syntax; check the manual that corresponds \
+                     to your MySQL server version for the right syntax to use near '@> '{red}'' \
+                     at line 1; Error code: 1064; SQLState: 42000",
+                ),
+                on_postgresql: None,
+            },
+            // MySQL's identity attribute and its upsert, which PostgreSQL's grammar has no
+            // reading for: PostgreSQL names the token it stopped on and where it is written.
+            Grammar {
+                case: "MySQL's identity column attribute",
+                sql: "CREATE TABLE items (id INT AUTO_INCREMENT, v INT NOT NULL)",
+                on_mysql: None,
+                on_postgresql: Some(
+                    "ERROR: syntax error at or near \"AUTO_INCREMENT\"; Position: 28; \
+                     SQLState: 42601",
+                ),
+            },
+            Grammar {
+                case: "MySQL's upsert",
+                sql: "INSERT INTO items (id, v) VALUES (1, 2) ON DUPLICATE KEY UPDATE v = 3",
+                on_mysql: None,
+                on_postgresql: Some(
+                    "ERROR: syntax error at or near \"DUPLICATE\"; Position: 44; SQLState: 42601",
+                ),
+            },
+            // MySQL's own delimiter for an object name, which PostgreSQL has none of.
+            Grammar {
+                case: "MySQL's backtick-delimited name",
+                sql: "SELECT `v` FROM items",
+                on_mysql: None,
+                on_postgresql: Some(
+                    "ERROR: syntax error at or near \"`\"; Position: 8; SQLState: 42601",
+                ),
+            },
+            // A statement both families spell runs on either cluster, which is what keeps
+            // every statement that is not one family's own answered by the engine.
+            Grammar {
+                case: "a query both families spell",
+                sql: "SELECT v FROM items WHERE v > 1 ORDER BY v",
+                on_mysql: None,
+                on_postgresql: None,
+            },
+            Grammar {
+                case: "a definition both families spell",
+                sql: "CREATE TABLE items (id INT PRIMARY KEY, v INT NOT NULL)",
+                on_mysql: None,
+                on_postgresql: None,
+            },
+            // A name that merely SPELLS one family's attribute is the name it is, on either
+            // cluster: the statement declares no such attribute.
+            Grammar {
+                case: "a column named as MySQL's identity attribute",
+                sql: "CREATE TABLE items (auto_increment INT PRIMARY KEY)",
+                on_mysql: None,
+                on_postgresql: None,
+            },
+            // A JSON extraction operator BOTH families document is not one family's own, so
+            // it is read as the statement it is on either cluster.
+            Grammar {
+                case: "the JSON extraction operator both families document",
+                sql: "SELECT doc -> 'a' FROM items",
+                on_mysql: None,
+                on_postgresql: None,
+            },
+            // And a verb NEITHER family has is each engine's own parse error.
+            Grammar {
+                case: "a verb no engine has",
+                sql: "SELEKT 1",
+                on_mysql: Some(
+                    "You have an error in your SQL syntax; check the manual that corresponds \
+                     to your MySQL server version for the right syntax to use near 'SELEKT 1' \
+                     at line 1; Error code: 1064; SQLState: 42000",
+                ),
+                on_postgresql: Some(
+                    "ERROR: syntax error at or near \"SELEKT\"; Position: 1; SQLState: 42601",
+                ),
+            },
+        ];
+
+        let mut answered_otherwise: Vec<String> = Vec::new();
+        for row in rows {
+            for (engine, expected) in [
+                (super::super::EngineFamily::MySql, row.on_mysql),
+                (super::super::EngineFamily::PostgreSql, row.on_postgresql),
+            ] {
+                let read = read(row.sql, engine);
+                let answered = match &read {
+                    Ok(_) => None,
+                    Err(SqlError::Engine(message)) => Some(message.as_str()),
+                    Err(other) => {
+                        answered_otherwise.push(format!(
+                            "case {:?} on {engine:?}: expected {expected:?}, got {other:?}",
+                            row.case
+                        ));
+                        continue;
+                    }
+                };
+                if answered != expected {
+                    answered_otherwise.push(format!(
+                        "case {:?} on {engine:?}: expected {expected:?}, got {answered:?}",
+                        row.case
+                    ));
+                }
+            }
+        }
+        assert!(
+            answered_otherwise.is_empty(),
+            "the grammar of the cluster's engine must decide every statement: \
+             {answered_otherwise:#?}"
+        );
+    }
+
+    /// RULE: the parse error MySQL words quotes the statement from where the server
+    /// stopped reading it and no more than its own limit of that text, and names the LINE
+    /// it stopped on — so a statement that goes wrong on its second line is reported on
+    /// that line.
+    ///
+    /// The rows differ along where in the statement the grammar stops (its first line, a
+    /// later line, and past text longer than the quote the server echoes).
+    #[test]
+    fn the_mysql_parse_error_quotes_the_statement_from_where_it_stopped() {
+        let quote_chars = super::super::mysql::parse_error_quote_chars();
+        let long_name = "x".repeat(quote_chars * 2);
+        // (case, the statement, the text the sentence quotes, the line it names)
+        let rows: Vec<(&str, String, String, usize)> = vec![
+            (
+                "a statement that stops on its first line",
+                "SELECT FROM items".to_string(),
+                "items".to_string(),
+                1,
+            ),
+            (
+                "a statement that stops on its second line",
+                "SELECT 1,\nFROM items".to_string(),
+                "items".to_string(),
+                2,
+            ),
+            (
+                "a statement whose remainder is longer than the quote",
+                format!("SELECT FROM {long_name}"),
+                long_name[..quote_chars].to_string(),
+                1,
+            ),
+        ];
+        let mut answered_otherwise: Vec<String> = Vec::new();
+        for (case, sql, quoted, line) in rows {
+            let expected = format!(
+                "You have an error in your SQL syntax; check the manual that corresponds to \
+                 your MySQL server version for the right syntax to use near '{quoted}' at line \
+                 {line}; Error code: 1064; SQLState: 42000"
+            );
+            match read(&sql, super::super::EngineFamily::MySql) {
+                Err(SqlError::Engine(message)) if message == expected => {}
+                other => answered_otherwise.push(format!(
+                    "case {case:?}: expected {expected:?}, got {other:?}"
+                )),
+            }
+        }
+        assert!(
+            answered_otherwise.is_empty(),
+            "the parse error must quote the statement from where the server stopped: \
+             {answered_otherwise:#?}"
+        );
+    }
 }

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator, REGION};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Answer, Emulator, REGION};
 
 /// An account id other than the emulator's own, for a grant to somebody else.
 ///
@@ -1510,23 +1510,17 @@ async fn a_read_pages_under_the_documented_max_records_window() {
         "case the cursor walk: expected every seeded endpoint exactly once in order"
     );
 
-    // A cursor this service did not hand out names a position past the end of
-    // the sequence rather than a mid-page offset: the read is SERVED with that
-    // empty last page.
+    // A cursor this service did not hand out names no position in the sequence
+    // at all: the read is REFUSED with the service's own invalid-marker sentence.
     let forged = emulator
         .call("DescribeEndpointAccess", &[("Marker", "7.deadbeef")])
         .await;
     assert_eq!(
-        (forged.status, forged.text("Marker")),
-        (200, None),
-        "case a forged Marker: expected an empty last page, got {} / {:?} with body {}",
+        (forged.status, forged.text("Message")),
+        (400, Some(invalid_marker_message("7.deadbeef"))),
+        "case a forged Marker: expected the invalid-marker refusal, got {} / {:?} with body {}",
         forged.status,
         forged.error_code(),
         forged.body
-    );
-    assert!(
-        listed_endpoints(&forged).is_empty(),
-        "case a forged Marker: expected no endpoint in the page, got {:?}",
-        listed_endpoints(&forged)
     );
 }

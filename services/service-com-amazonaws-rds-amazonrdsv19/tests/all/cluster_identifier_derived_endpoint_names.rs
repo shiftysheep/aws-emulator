@@ -266,17 +266,21 @@ fn assert_published_pair(row: &Row, which: &str, cluster: &str) -> (String, Stri
             assert_endpoint_name_pair(&case, row.stored, REGION, suffix, &writer, &reader);
         }
     }
-    // The WRITER's socket is the one `Port` names, so its member leaves the port to `Port`;
-    // the read path's own socket is not, so its member carries that socket's port rather than
-    // the writer's.
-    assert!(
-        !writer.ends_with(&format!(":{port}")) && !writer.contains(':'),
-        "case {case:?}: <Endpoint> leaves the port to <Port>, got {writer:?}"
-    );
-    assert!(
-        !reader.ends_with(&format!(":{port}")),
-        "case {case:?}: <ReaderEndpoint> never names the writer's port, got {reader:?}"
-    );
+    // Neither member carries the CONFIGURED port `Port` reports: each names the socket its own
+    // path is answered on, which for a cluster served on listeners of its own is a port the core
+    // assigned, and a minted name carries no port at all.
+    for (member, value) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
+        assert!(
+            !value.ends_with(&format!(":{port}")),
+            "case {case:?}: <{member}> leaves the configured port to <Port>, got {value:?}"
+        );
+    }
+    if row.minted_suffix.is_some() {
+        assert!(
+            !writer.contains(':') && !reader.contains(':'),
+            "case {case:?}: a minted name carries no port, got {writer:?} and {reader:?}"
+        );
+    }
     // The zone the names live in is reported beside them rather than glued onto either.
     let zone = text(cluster, "HostedZoneId");
     assert!(
@@ -404,9 +408,9 @@ async fn a_published_endpoint_leads_to_the_plane_it_addresses() {
             );
         }
 
-        // And the WRITER pair a client composes — the published member with the published
-        // `Port` — is an address a session really opens on: the master user is admitted and the
-        // row the session writes is the row it reads back.
+        // And the WRITER member a client dials — the authority it carries, or the published
+        // `Port` beside a member that carries none — is an address a session really opens on:
+        // the master user is admitted and the row the session writes is the row it reads back.
         let mut session = wire_login(row.case, wire, &writer, port, DATABASE).await;
         session
             .run(

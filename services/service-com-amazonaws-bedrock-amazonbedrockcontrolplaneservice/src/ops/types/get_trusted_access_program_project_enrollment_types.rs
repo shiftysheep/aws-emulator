@@ -18,10 +18,25 @@ pub struct GetTrustedAccessProgramProjectEnrollmentInput {
     pub project_identifier: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrock#GetTrustedAccessProgramProjectEnrollmentResponse")]
+/// `GetTrustedAccessProgramProjectEnrollmentResponse`. Its schema and codec come from
+/// [`bedrock_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `updatedAt` carries `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape",
+/// shape="GetTrustedAccessProgramProjectEnrollmentResponse")`), which the derive does not
+/// put on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone, Default)]
 pub struct GetTrustedAccessProgramProjectEnrollmentOutput {
     pub opt_in: String,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
+
+bedrock_schema_and_codec!(
+    GetTrustedAccessProgramProjectEnrollmentOutput,
+    GET_TRUSTED_ACCESS_PROGRAM_PROJECT_ENROLLMENT_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrock#GetTrustedAccessProgramProjectEnrollmentResponse",
+    "com.amazonaws.bedrock",
+    "GetTrustedAccessProgramProjectEnrollmentResponse",
+    (M_OPT_IN, opt_in, "optIn", 0, req, string),
+    (M_UPDATED_AT, updated_at, "updatedAt", 1, opt, date_time),
+);
 

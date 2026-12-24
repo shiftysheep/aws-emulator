@@ -309,13 +309,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // And that rule read the other way: the members a CUSTOM policy alone is
         // configured from may be stated only for a custom policy, so an update
-        // addressing a DEFAULT policy may state none of them inside its
-        // replacement configuration. Also after the lookup (the policy's kind
-        // decides it) and before the first write, so a refused update leaves the
-        // stored policy exactly as it was and no record holds a configuration of
-        // a kind it is not.
+        // addressing a policy of any other kind — a DEFAULT policy, or one
+        // carrying the MultiAvailabilityZone class, which is built from none of
+        // those members at all
+        // ([`crate::state::omitted_configuration_members`]) — may state none of
+        // them inside its replacement configuration. Judged on the kind the
+        // addressed policy holds, which this update cannot change, after the
+        // lookup (the policy's kind decides it) and before the first write, so a
+        // refused update leaves the stored policy exactly as it was and no record
+        // holds a configuration of a kind it is not.
         if let Some(refusal) = crate::state::custom_policy_only_violation(
             policy.default_policy,
+            policy.multi_availability_zone(),
             input.policy_details.as_ref(),
         ) {
             return Err(

@@ -9,10 +9,11 @@
 //! read reports the same value: the input's id and ARN
 //! ([`crate::state::router_resource_id`]), its `InputType` and `StreamDetails` (which follow
 //! from the configuration union member — [`crate::state::router_input_type`]), its
-//! `MaintenanceType`, the transit encryption and content-quality-analysis configuration a
-//! request that named none gets
-//! ([`crate::state::default_router_input_transit_encryption`]), and its Region and
-//! Availability Zone.
+//! `MaintenanceType`, the transit encryption a request that named none gets
+//! ([`crate::state::default_router_input_transit_encryption`]), the content-quality-analysis
+//! features it did not configure
+//! ([`crate::state::resolved_router_content_quality_analysis_configuration`]), and its Region
+//! and Availability Zone.
 //!
 //! ## Shape of an operation
 //!
@@ -403,11 +404,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 maintenance_configuration: input.maintenance_configuration.clone().unwrap_or(
                     MaintenanceConfiguration::Default(DefaultMaintenanceConfiguration {}),
                 ),
-                content_quality_analysis_configuration: input
-                    .content_quality_analysis_configuration
-                    .clone()
-                    .unwrap_or_else(
-                        crate::state::default_router_content_quality_analysis_configuration,
+                // `ContentQualityAnalysisConfiguration` is optional on the request and
+                // reported for every input: the features the request did not configure are
+                // the ones the service resolved itself, stored here so the create response
+                // and every later read report the same analysis settings
+                // (`crate::state::resolved_router_content_quality_analysis_configuration`).
+                content_quality_analysis_configuration:
+                    crate::state::resolved_router_content_quality_analysis_configuration(
+                        input.content_quality_analysis_configuration.clone(),
                     ),
                 tags,
                 ip_address,

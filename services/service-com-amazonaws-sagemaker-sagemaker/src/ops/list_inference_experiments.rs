@@ -213,19 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The one write a reporting call makes: every status the clock already owed each
-        // experiment's schedule. Each was due at its stored instant whether or not anybody
+        // The one write a reporting call makes: whatever the clock already owed each
+        // experiment — the endpoint-runtime lookup its creation waits on and every status its
+        // schedule had reached. Each was due at its stored instant whether or not anybody
         // listed the experiments, so this listing reports the status a
         // `DescribeInferenceExperiment` at this same instant reports — which is what makes
         // `StatusEquals` and a `Status` sort agree with the reader instead of selecting on
         // a status the experiment has already left.
         let now = ::std::time::SystemTime::now();
-        let mut settled: Vec<String> = Vec::new();
-        for experiment in store.inference_experiments.values_mut() {
-            if experiment.settle_status(now) {
-                settled.push(experiment.arn.clone());
-            }
-        }
+        let settled = store.settle_inference_experiments(now);
 
         let mut matching: Vec<&crate::state::InferenceExperiment> = store
             .inference_experiments

@@ -6,15 +6,15 @@
 //! The rule these cases assert, one level above the recorded case (ONE record carrying one
 //! configuration, read back once through `GetDomainName`):
 //!
-//! > `DomainNameConfiguration$ApiGatewayDomainName` is the endpoint a caller points its own DNS
-//! > record at, and it belongs to the DOMAIN NAME rather than to one entry of its
+//! > `DomainNameConfiguration$ApiGatewayDomainName` is the endpoint a caller REACHES the record at,
+//! > and it belongs to the DOMAIN NAME rather than to one entry of its
 //! > configuration list — so every reader of the record reports, on EVERY entry of that list, the
-//! > one portless DNS host of the endpoint this emulator serves the record at, registered as a
-//! > name it answers at. The value is settled when the record is minted, and no
-//! > later write of the configurations moves it. An authority carrying a port is no value of the
-//! > member, and neither is a host AWS publishes its own endpoints at.
+//! > one address of the endpoint this emulator serves the record at, registered as an address it
+//! > answers at. The value is settled when the record is minted, and no
+//! > later write of the configurations moves it. A host AWS publishes its own endpoints at is no
+//! > value of the member, and neither is a name nothing on this machine resolves.
 //!
-//! The address that name stands for, and the connection a client then makes to it, are pinned by
+//! The connection a client then makes to that address is pinned by
 //! `custom_domain_published_host_is_served` and
 //! `custom_domain_published_address_is_dialled_as_published`; what these rows add is the SHAPE of
 //! the configuration list the value is reported on. They span what the rule generalises over: how
@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::api_lifecycle::{
-    as_str, call, emulator_with_engine, publishes_an_endpoint_host, read_until,
+    as_str, call, emulator_with_engine, publishes_an_endpoint_address, read_until,
     served_domain_name_authority,
 };
 use crate::domain_name_lifecycle::{certificate_arn, configurations};
@@ -116,7 +116,7 @@ fn published_addresses(case: &str, record: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Assert every entry of `record` publishes `published_host` — the one DNS host of the endpoint
+/// Assert every entry of `record` publishes `published_host` — the one ADDRESS of the endpoint
 /// this emulator serves the record at — and that `entries` of them were reported.
 fn assert_every_entry_publishes(case: &str, record: &Value, entries: usize, published_host: &str) {
     let published = published_addresses(case, record);
@@ -127,13 +127,13 @@ fn assert_every_entry_publishes(case: &str, record: &Value, entries: usize, publ
     );
     for (index, address) in published.iter().enumerate() {
         assert!(
-            publishes_an_endpoint_host(address),
+            publishes_an_endpoint_address(address),
             "case {case:?}: expected configuration {index} to publish the endpoint's own \
-             DNS host, got {address:?}"
+             dialable address, got {address:?}"
         );
         assert_eq!(
             address, published_host,
-            "case {case:?}: expected configuration {index} to publish the one host of the \
+            "case {case:?}: expected configuration {index} to publish the one address of the \
              endpoint this emulator serves the record at ({published_host:?}), got {address:?}"
         );
     }
@@ -159,8 +159,9 @@ async fn created(emulator: &MultiServiceRouter, row: &Row) -> Value {
     created
 }
 
-/// RULE: every entry of a record's configuration list publishes the one host of the endpoint this
-/// emulator serves that record at, through the create's own answer and through `GetDomainName`.
+/// RULE: every entry of a record's configuration list publishes the one address of the endpoint
+/// this emulator serves that record at, through the create's own answer and through
+/// `GetDomainName`.
 #[tokio::test]
 async fn every_configuration_entry_publishes_the_served_endpoint() {
     let (emulator, engine) = emulator_with_engine();
@@ -170,24 +171,23 @@ async fn every_configuration_entry_publishes_the_served_endpoint() {
         let created = created(&emulator, row).await;
         let published = published_addresses(case, &created)[0].clone();
         assert_every_entry_publishes(case, &created, row.entries, &published);
-        // The name stands for the socket this emulator opened for the record, which carries the
-        // port the name does not.
+        // The published value IS the socket this emulator opened for the record, port and all.
         let served_at = served_domain_name_authority(&engine, row.domain);
-        assert_ne!(
+        assert_eq!(
             published, served_at,
-            "case {case:?}: expected the published host to be a name rather than the address it \
-             stands for, got {published:?}"
+            "case {case:?}: expected the published value to be the address this emulator serves \
+             the record at, got {published:?}"
         );
 
-        // The NAME is REGISTERED as one this emulator answers at, which is where a resolver reads
-        // the address a record pointed at the published value resolves to.
+        // The ADDRESS is REGISTERED as one this emulator answers at, which is what routes a client
+        // in this process that was handed the published value.
         let answering = ::service_common::published_data_planes::PublishedPlanes::of(&*engine)
             .expect("the engine vends the register of announced names")
             .answering_service(&published);
         assert_eq!(
             answering.as_deref(),
             Some(SERVED_BY),
-            "case {case:?}: expected {published:?} to be registered as a name this emulator \
+            "case {case:?}: expected {published:?} to be registered as an address this emulator \
              answers at, got {answering:?}"
         );
 
@@ -210,7 +210,7 @@ async fn every_configuration_entry_publishes_the_served_endpoint() {
 
 /// RULE (the other half): the value is settled when the record is minted, so a patch of the
 /// configuration list — one that replaces it with MORE entries, and one that names no
-/// configurations at all — leaves every entry publishing the host the create settled on.
+/// configurations at all — leaves every entry publishing the address the create settled on.
 #[tokio::test]
 async fn a_patch_of_the_configurations_leaves_the_published_endpoint_where_the_create_put_it() {
     let (emulator, engine) = emulator_with_engine();
@@ -280,15 +280,15 @@ async fn a_patch_of_the_configurations_leaves_the_published_endpoint_where_the_c
     assert_eq!(
         answering.as_deref(),
         Some(SERVED_BY),
-        "case {:?}: expected {settled:?} to still be registered as a name this emulator \
+        "case {:?}: expected {settled:?} to still be registered as an address this emulator \
          answers at, got {answering:?}",
         row.case
     );
     assert_eq!(
         served_at,
         served_domain_name_authority(&engine, domain),
-        "case {:?}: expected the record to still be served at the address its published host \
-         stands for, got {served_at:?}",
+        "case {:?}: expected the record to still be served at the address it publishes, got \
+         {served_at:?}",
         row.case
     );
 }

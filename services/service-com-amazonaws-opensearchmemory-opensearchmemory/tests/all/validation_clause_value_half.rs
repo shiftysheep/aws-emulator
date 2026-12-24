@@ -6,7 +6,8 @@
 //! The rule under test: a refusal of a request the framework rejected before any handler
 //! ran is HTTP 400 `ValidationException` carrying `N validation error(s) detected: ` over
 //! one clause per broken constraint, each clause naming the member path and the requirement;
-//! the clause quotes the submitted value — whole, however long, and a list as its bracketed
+//! the clause quotes the NUMBER the request submitted wherever a `@range` bound was broken,
+//! and quotes a submitted TEXT value — whole, however long, and a list as its bracketed
 //! elements in request order — for the members of this service's resource-tagging and
 //! pagination surface, and quotes nothing at all for every other member. Neither of the
 //! framework's own stand-ins for a value (a collection rendered as a count of its items, a
@@ -14,7 +15,8 @@
 //! emits, so no clause may carry one.
 //!
 //! Each row of each table below is one input the rule covers; the recorded cases are the
-//! over-long tag value, the over-long listing cursor and the over-long id rows.
+//! over-long tag value, the over-long listing cursor, the over-long id and the
+//! past-its-ceiling extraction-trigger rows.
 
 use std::sync::Arc;
 
@@ -286,6 +288,159 @@ async fn a_tag_key_list_is_refused_quoting_its_elements() {
                 "case {case:?}: expected no {stand_in:?} stand-in, got {stated:?}"
             );
         }
+    }
+}
+
+/// The requirement a `@range` MAXIMUM states, as the framework words it.
+fn value_at_most(max: i64) -> String {
+    format!("Member must have value less than or equal to {max}")
+}
+
+/// The requirement a `@range` MINIMUM states, as the framework words it.
+fn value_at_least(min: i64) -> String {
+    format!("Member must have value greater than or equal to {min}")
+}
+
+/// A NUMERIC member is refused quoting the number the request carried — whichever member it
+/// is, and at either end of its range.
+///
+/// The bounds below are the model's (`smithy_query` on `CreateSpace`, `ListSpaces`,
+/// `ListEvents` and `MemoryStrategyConfiguration`): `eventExpiryDays` 1..365,
+/// `memoryExpiryDays` 0..3650, `extractEveryNMessages` 1..1000, `idleTimeoutSeconds`
+/// 1..86400, `extractionSeedTopK` 0..20 and `maxResults` 1..100. Every published bound is
+/// exercised by a case one past it, and the at-limit control below shows each bound itself
+/// is admitted.
+#[tokio::test]
+async fn a_numeric_member_is_refused_quoting_the_number_it_was_given() {
+    let emulator = Emulator::new();
+    let space = "sp-0123456789ab";
+    let rows: [(&str, &str, Value, String); 8] = [
+        (
+            "an event expiry window one past its ceiling",
+            "CreateSpace",
+            json!({"name": "a-space", "eventExpiryDays": 366}),
+            quoting("eventExpiryDays", "366", &value_at_most(365)),
+        ),
+        (
+            "an event expiry window one under its floor",
+            "CreateSpace",
+            json!({"name": "a-space", "eventExpiryDays": 0}),
+            quoting("eventExpiryDays", "0", &value_at_least(1)),
+        ),
+        (
+            "a memory expiry window one past its ceiling",
+            "UpdateSpace",
+            json!({"spaceId": space, "memoryExpiryDays": 3651}),
+            quoting("memoryExpiryDays", "3651", &value_at_most(3650)),
+        ),
+        (
+            "a memory expiry window one under its floor",
+            "CreateSpace",
+            json!({"name": "a-space", "memoryExpiryDays": -1}),
+            quoting("memoryExpiryDays", "-1", &value_at_least(0)),
+        ),
+        (
+            "an extraction trigger one past its ceiling",
+            "CreateSpace",
+            json!({
+                "name": "a-space",
+                "memoryStrategies": [
+                    {"type": "SEMANTIC", "configuration": {"extractEveryNMessages": 1001}},
+                ],
+            }),
+            quoting(
+                "memoryStrategies.1.member.configuration.extractEveryNMessages",
+                "1001",
+                &value_at_most(1000),
+            ),
+        ),
+        (
+            "an idle timeout one past its ceiling, on the SECOND strategy",
+            "CreateSpace",
+            json!({
+                "name": "a-space",
+                "memoryStrategies": [
+                    {"type": "SEMANTIC"},
+                    {"type": "SUMMARY", "configuration": {"idleTimeoutSeconds": 86401}},
+                ],
+            }),
+            quoting(
+                "memoryStrategies.2.member.configuration.idleTimeoutSeconds",
+                "86401",
+                &value_at_most(86400),
+            ),
+        ),
+        (
+            "a seed count one under its floor",
+            "CreateSpace",
+            json!({
+                "name": "a-space",
+                "memoryStrategies": [
+                    {"type": "SEMANTIC", "configuration": {"extractionSeedTopK": -1}},
+                ],
+            }),
+            quoting(
+                "memoryStrategies.1.member.configuration.extractionSeedTopK",
+                "-1",
+                &value_at_least(0),
+            ),
+        ),
+        (
+            "a listing page size one past its ceiling",
+            "ListEvents",
+            json!({
+                "spaceId": space,
+                "actorId": "actor-1",
+                "sessionId": "session-1",
+                "maxResults": 101,
+            }),
+            quoting("maxResults", "101", &value_at_most(100)),
+        ),
+    ];
+    for (case, operation, body, expected) in rows {
+        let stated = emulator.refusal(case, operation, body).await;
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+    }
+}
+
+/// A number ON each published bound is admitted: the refusals above are about the values one
+/// past a bound, not about the bound itself.
+#[tokio::test]
+async fn a_number_on_its_bound_is_admitted() {
+    let emulator = Emulator::new();
+    let rows: [(&str, Value); 3] = [
+        (
+            "the greatest admitted event expiry window",
+            json!({"name": "ceiling space", "eventExpiryDays": 365}),
+        ),
+        (
+            "the least admitted event expiry window, with the least memory window",
+            json!({"name": "floor space", "eventExpiryDays": 1, "memoryExpiryDays": 0}),
+        ),
+        (
+            "the extraction settings on their own bounds",
+            json!({
+                "name": "bounded strategy space",
+                "memoryStrategies": [{
+                    "type": "SEMANTIC",
+                    "configuration": {
+                        "extractEveryNMessages": 1000,
+                        "idleTimeoutSeconds": 86400,
+                        "extractionSeedTopK": 20,
+                    },
+                }],
+            }),
+        ),
+    ];
+    for (case, body) in rows {
+        let (status, answered) = emulator.call("CreateSpace", body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {answered:?}"
+        );
     }
 }
 

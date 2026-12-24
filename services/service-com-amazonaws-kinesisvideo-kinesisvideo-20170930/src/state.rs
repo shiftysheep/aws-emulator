@@ -33,7 +33,7 @@ mod remint_rule;
 
 pub use announced_channel_endpoint::announced_channel_endpoint_authority;
 pub use page_token::{
-    page_bound, untruncated_listing_start, NotThisListingsToken, PageTokenCodec,
+    page_bound, untruncated_listing_start, NotThisListingsToken, Page, PageTokenCodec,
 };
 pub use data_endpoint::{
     data_plane_of, endpoint_serves_stream, ensure_data_endpoint, published_endpoint,
@@ -657,6 +657,21 @@ impl Stream {
     /// reads the status one way.
     pub fn is_active(&self) -> bool {
         self.status == STATUS_ACTIVE
+    }
+
+    /// Whether this record's deletion has already been ACCEPTED: its status is
+    /// [`STATUS_DELETING`], the status `DeleteStream` writes when it marks the stream for
+    /// deletion and the clock owes the record's removal ([`Self::deletes_at`]).
+    ///
+    /// A delete "marks the stream for deletion, and makes the data in the stream
+    /// inaccessible immediately" (`DeleteStream`), so the mark is what every reader of
+    /// this record asks about rather than the instant the removal falls due: the record is
+    /// still reported by the control plane's own readers, while the stream it names serves
+    /// no media from the moment the delete was accepted. Stated once here so the delete's
+    /// own state gate and the data planes that resolve a stream through this registry read
+    /// the one status the one way.
+    pub fn marked_for_deletion(&self) -> bool {
+        self.status == STATUS_DELETING
     }
 
     /// Whether this stream persists its media at all, i.e. whether it retains data for a

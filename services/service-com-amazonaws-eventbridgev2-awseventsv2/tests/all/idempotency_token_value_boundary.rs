@@ -58,20 +58,12 @@ const CLIENT_TOKEN_PATH: &str = "clientToken";
 /// The shortest value the member can carry: its `@length` minimum.
 const CLIENT_TOKEN_MIN: usize = 1;
 
-/// The whole `Message` the refusal of a request stating the member NOT AT ALL carries: fixed
-/// text naming the member, with no value of the request in it. Written out here rather than
-/// read from the crate, so a wrong sentence in `src/` cannot make this suite pass.
-const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
-
 /// What one row expects of the answer.
 #[derive(Debug, Clone)]
 enum Answer {
     /// The call is served: the request states a value that sits inside every constraint the
-    /// member declares.
+    /// member declares, or states the member not at all.
     Served,
-    /// The member is NOT STATED at all, which this service requires
-    /// (`crate::an_idempotency_token_is_required`).
-    Missing,
     /// The value is NOT VALID: AWS's constraint envelope over the clauses it broke.
     NotValid(Vec<String>),
 }
@@ -93,12 +85,12 @@ fn rows() -> Vec<Row> {
     let grammar = must_match(CLIENT_TOKEN_PATTERN);
     vec![
         Row {
-            // The member stated not at all: there is no value for its constraints to hold,
-            // and this service requires the member, so the call is refused for the member
-            // itself rather than for a value (`crate::an_idempotency_token_is_required`).
+            // The member stated not at all: there is no value for its constraints to hold, and
+            // the model does not require the member, so the call is served — idempotent on no
+            // token (`crate::a_call_omitting_the_idempotency_token_is_served`).
             case: "the member omitted",
             token: None,
-            answer: Answer::Missing,
+            answer: Answer::Served,
         },
         Row {
             // A stated value of zero length breaks BOTH constraints the member declares, so
@@ -173,17 +165,6 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
                 rendered(body)
             );
             true
-        }
-        Answer::Missing => {
-            assert_refused(
-                case,
-                status,
-                body,
-                INVALID_INPUT_STATUS,
-                INVALID_INPUT_EXCEPTION,
-                Some(CLIENT_TOKEN_REQUIRED),
-            );
-            false
         }
         Answer::NotValid(clauses) => {
             assert_refused(

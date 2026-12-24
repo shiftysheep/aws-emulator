@@ -480,12 +480,6 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
             .filter(|tenant| tenant.id != tenant_id && tenant.holds_domain(domain))
             .map(|tenant| tenant.id.clone())
             .collect();
-        let released_distributions: Vec<String> = self
-            .distributions
-            .values()
-            .filter(|distribution| distribution.declares_alias(domain))
-            .map(|distribution| distribution.id.clone())
-            .collect();
         for id in released_tenants {
             let etag = self.next_etag();
             if let Some(tenant) = self.distribution_tenants.get_mut(&id) {
@@ -496,7 +490,43 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
                 tenant.deployed_due = now + PROPAGATION_DELAY;
             }
         }
-        for id in released_distributions {
+        self.release_domain_from_distributions(domain, None, now);
+    }
+
+    /// Release `domain` from the alternate domain names of every distribution of this
+    /// account that declares it, apart from the one `except_distribution_id` names.
+    ///
+    /// The distribution half of a domain MOVE: a domain routes to at most one CloudFront
+    /// resource ([`Self::domain_in_use`]), so giving it to one resource is taking it off the
+    /// others. `except_distribution_id` is the distribution the move is giving it TO, whose
+    /// own declaration of the name is no conflict with itself.
+    ///
+    /// Each record this changes is versioned exactly as any other change to it is — a freshly
+    /// minted token, `LastModifiedTime` of `now`, and the non-terminal status again, since
+    /// the configuration it now runs under has to reach the edge locations — so the token a
+    /// caller holding the released distribution matched on no longer satisfies an `If-Match`
+    /// against it. The propagation deadline is not restarted, for the reason
+    /// [`Self::apply_config`] states.
+    ///
+    /// The records to change are named BEFORE any of them is written, so the walk is over
+    /// the store as it stood when the move began and no version token is minted for a record
+    /// the move does not touch.
+    pub fn release_domain_from_distributions(
+        &mut self,
+        domain: &str,
+        except_distribution_id: Option<&str>,
+        now: SystemTime,
+    ) {
+        let released: Vec<String> = self
+            .distributions
+            .values()
+            .filter(|distribution| {
+                Some(distribution.id.as_str()) != except_distribution_id
+                    && distribution.declares_alias(domain)
+            })
+            .map(|distribution| distribution.id.clone())
+            .collect();
+        for id in released {
             let etag = self.next_etag();
             if let Some(distribution) = self.distributions.get_mut(&id) {
                 distribution.release_alias(domain);
@@ -506,6 +536,43 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
                 distribution.deployed_due = distribution.deployed_due.max(now);
             }
         }
+    }
+
+    /// Associate `domain` with the distribution `target_id` names as one of its alternate
+    /// domain names, moving it off every other distribution of this account that declares
+    /// it, and report the target record as it now stands.
+    ///
+    /// This is the MOVE `AssociateAlias` performs: an alias "that's already used for a
+    /// standard distribution" is moved "to a different standard distribution", which
+    /// "prevents the downtime that could occur if you first remove the alias from one
+    /// standard distribution and then separately add the alias to another" — so the name is
+    /// declared by the target and released from every other distribution in the one call
+    /// ([`Self::release_domain_from_distributions`]), and never by two at once.
+    ///
+    /// The target's `Aliases` are left stating the names it now declares — "the number of
+    /// CNAME aliases, if any, that you want to associate with this distribution" is a
+    /// property of the list rather than of the request that last rewrote it — and a name the
+    /// target already declares is declared once, so repeating the call adds nothing. The
+    /// configuration is written through the one path every other configuration change goes
+    /// through ([`Self::apply_config`]): fresh version token, `LastModifiedTime` of `now`,
+    /// and the propagation the new configuration is owed.
+    ///
+    /// `None` when the store holds no such distribution, checked before anything is written.
+    pub fn associate_alias(
+        &mut self,
+        domain: &str,
+        target_id: &str,
+        now: SystemTime,
+    ) -> Option<&StoredDistribution> {
+        let mut config = self.distribution(target_id)?.config.clone();
+        let aliases = config.aliases.get_or_insert_with(Aliases::default);
+        let items = aliases.items.get_or_insert_with(Vec::new);
+        if !items.iter().any(|held| same_domain(held, domain)) {
+            items.push(domain.to_string());
+        }
+        aliases.quantity = i32::try_from(items.len()).unwrap_or(i32::MAX);
+        self.release_domain_from_distributions(domain, Some(target_id), now);
+        self.apply_config(target_id, config, now)
     }
 
     /// Whether `tenant`'s `domain` is ACTIVE: whether a viewer asking for it reaches the
@@ -656,6 +723,38 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         conflicts.sort_by_key(conflict_order);
         conflicts.dedup_by_key(|conflict| conflict_order(conflict));
         conflicts
+    }
+
+    /// Whether this account has shown CONTROL of the alias `alias` through the standard
+    /// distribution `distribution_id` — what a listing of conflicting aliases is served for.
+    ///
+    /// "To list conflicting aliases, specify the alias to search and the ID of a standard
+    /// distribution in your account that has an attached TLS certificate that includes the
+    /// provided alias": the conflicts of an alias name the resources of OTHER accounts that hold
+    /// it, so CloudFront reports them only to a caller that has shown the alias is its own to
+    /// ask about. Two things in this store show it, and nothing else does:
+    ///
+    /// * the named distribution's own alternate domain names cover the alias
+    ///   ([`certificate_covers`]) — a distribution may carry an alternate domain name only under
+    ///   a certificate that covers it, so the names it holds are the ones this service can READ
+    ///   as covered by the certificate attached to it; the certificate itself is a resource of
+    ///   another service, whose remaining names this service holds no record of, so an attached
+    ///   one is never taken to cover a name the distribution does not hold;
+    /// * this account already holds a domain association that overlaps the alias
+    ///   ([`Self::domain_conflicts`]) — an alias associated with a resource of this account is
+    ///   one the account has already been admitted to.
+    ///
+    /// The first reading is SUBSUMED by the second — the named distribution is one of the
+    /// distributions the conflicts are read over, and overlapping ([`domains_conflict`]) is
+    /// weaker than covering — so it decides no answer of its own; it stands because it is the
+    /// half of the rule the operation's own documentation states, and because the second half
+    /// holds only while every resource this emulator serves belongs to one account.
+    ///
+    /// Reading either writes nothing.
+    pub fn alias_control_is_shown(&self, distribution_id: &str, alias: &str) -> bool {
+        self.distribution(distribution_id).is_some_and(|distribution| {
+            certificate_covers(distribution.aliases().iter().map(String::as_str), alias)
+        }) || !self.domain_conflicts(alias).is_empty()
     }
 
     /// The CloudFront endpoint the DNS name `name` resolves to, or `None` when this

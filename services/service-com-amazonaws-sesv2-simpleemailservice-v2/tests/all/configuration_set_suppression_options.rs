@@ -504,8 +504,10 @@ async fn the_preferences_belong_to_the_set_the_path_names() {
 }
 
 /// One row of the refusal table: the name a write names, the payload it carries, the
-/// status and error code the refusal must carry, and whether the account is to hold a set
-/// by that name first (and have it deleted again).
+/// status and error code the refusal must carry, whether the refusal's sentence NAMES the
+/// set it was asked for (the length refusal states the ceiling instead, and no value of the
+/// request), and whether the account is to hold a set by that name first (and have it
+/// deleted again).
 struct RefusalCase {
     case: &'static str,
     name: String,
@@ -513,12 +515,14 @@ struct RefusalCase {
     created_then_deleted: bool,
     status: u16,
     error_code: &'static str,
+    names_the_set: bool,
 }
 
 /// The rows of the refusal table: a name the account never held, a name whose set was
-/// deleted, names outside the documented character-and-length rule (one character past
-/// the published bound, and characters the rule does not admit), and a value outside the
-/// modelled value set of each enum this request carries.
+/// deleted, names outside the documented rule — one past the published length bound
+/// (refused for the length, in the sentence naming that ceiling) and characters the rule
+/// does not admit — and a value outside the modelled value set of each enum this request
+/// carries.
 fn refusal_cases() -> Vec<RefusalCase> {
     let past_the_bound = "n".repeat(MAX_CONFIGURATION_SET_NAME_LEN + 1);
     let reasons = json!({"SuppressedReasons": ["BOUNCE"]});
@@ -530,6 +534,7 @@ fn refusal_cases() -> Vec<RefusalCase> {
             created_then_deleted: false,
             status: 404,
             error_code: "NotFoundException",
+            names_the_set: true,
         },
         RefusalCase {
             case: "a name whose set was deleted",
@@ -538,6 +543,7 @@ fn refusal_cases() -> Vec<RefusalCase> {
             created_then_deleted: true,
             status: 404,
             error_code: "NotFoundException",
+            names_the_set: true,
         },
         RefusalCase {
             case: "one character past the published length bound",
@@ -546,6 +552,7 @@ fn refusal_cases() -> Vec<RefusalCase> {
             created_then_deleted: false,
             status: 400,
             error_code: "BadRequestException",
+            names_the_set: false,
         },
         RefusalCase {
             case: "a dot is not a character the rule admits",
@@ -554,6 +561,7 @@ fn refusal_cases() -> Vec<RefusalCase> {
             created_then_deleted: false,
             status: 400,
             error_code: "BadRequestException",
+            names_the_set: true,
         },
         RefusalCase {
             case: "a tilde is not a character the rule admits",
@@ -562,6 +570,7 @@ fn refusal_cases() -> Vec<RefusalCase> {
             created_then_deleted: false,
             status: 400,
             error_code: "BadRequestException",
+            names_the_set: true,
         },
     ]
 }
@@ -614,8 +623,20 @@ async fn a_write_the_service_cannot_serve_is_refused_and_stores_nothing() {
             written.message()
         );
         assert!(
-            written.message().contains(&case.name),
+            !case.names_the_set || written.message().contains(&case.name),
             "case {:?}: the refusal must name the configuration set it was asked for, got {:?}",
+            case.case,
+            written.message()
+        );
+        assert!(
+            case.names_the_set
+                || written.message()
+                    == format!(
+                        "Configuration set name cannot exceed \
+                         {MAX_CONFIGURATION_SET_NAME_LEN} characters."
+                    ),
+            "case {:?}: the length refusal must state the ceiling and no value of the request, \
+             got {:?}",
             case.case,
             written.message()
         );

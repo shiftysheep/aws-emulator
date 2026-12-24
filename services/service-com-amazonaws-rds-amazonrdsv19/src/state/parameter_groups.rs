@@ -65,16 +65,51 @@ pub fn too_many_parameters_in_one_reset_message(named: usize) -> String {
     )
 }
 
-/// How Amazon RDS reports that the name a DB CLUSTER parameter group would be created or
-/// copied onto is already held: the sentence names the KIND of group that is held — a
-/// cluster parameter group — so a client cannot read a cluster-group collision as a
-/// DB-group one. The DB (instance) parameter group's own sentence is the same text without
-/// that leading word (`crate::ops::copy_db_parameter_group`).
+/// How a request is told the parameter-group name it asked for is already held: the one
+/// sentence every DB (instance) parameter group carries, at either level of the control
+/// planes that do not qualify it ([`cluster_parameter_group_already_exists_message`]).
+///
+/// The one variable part is the identifier the request asked for, in the lowercase spelling
+/// the member documents a parameter group's name is stored under.
+pub fn parameter_group_already_exists_message(named: &str) -> String {
+    format!("Parameter group {named} already exists")
+}
+
+/// How the name a DB CLUSTER parameter group would be copied onto is reported as already
+/// held, in the wording of the control plane the held group belongs to.
+///
+/// This one front door serves three control planes (`crate::service`), and they do not word
+/// this collision alike. Amazon RDS names the KIND of group that is held — a cluster
+/// parameter group — so a client cannot read a cluster-group collision as a DB-group one,
+/// where the graph control plane answers the same sentence for both of its levels, the one a
+/// DB (instance) parameter group carries everywhere
+/// ([`parameter_group_already_exists_message`]). What settles which is the FAMILY the held
+/// group is of: a family names its engine
+/// ([`crate::ops::describe_engine_default_parameters::family_engine`]) and the engine names
+/// the control plane whose resource the group is, so the refusal is worded by the service
+/// that owns the group rather than by the operation that collided with it.
 ///
 /// The one variable part is the identifier the request asked for, in the lowercase spelling
 /// the member documents it is stored under.
-pub fn cluster_parameter_group_already_exists_message(named: &str) -> String {
+pub fn cluster_parameter_group_already_exists_message(named: &str, family: &str) -> String {
+    if parameter_group_collision_is_unqualified_for_family(family) {
+        return parameter_group_already_exists_message(named);
+    }
     format!("Cluster Parameter group {named} already exists")
+}
+
+/// Whether the control plane the parameter groups of `family` belong to words a name
+/// collision the SAME WAY at both levels, rather than qualifying the cluster-level one with
+/// the kind of group held.
+///
+/// The graph control plane this front door also serves does: a copy onto a held name is
+/// refused with the DB-parameter-group sentence whether the group is a cluster one or an
+/// instance one. A family whose engine this door cannot name is none of that plane's, so it
+/// keeps this front door's own wording — the answer rests on positive evidence that the
+/// family is the graph engine's, never on the absence of evidence.
+fn parameter_group_collision_is_unqualified_for_family(family: &str) -> bool {
+    crate::ops::describe_engine_default_parameters::family_engine(family)
+        .is_some_and(|engine| engine == NEPTUNE_ENGINE)
 }
 
 /// How Amazon RDS words the DB-cluster-parameter-group not-found fault: the `<type> not

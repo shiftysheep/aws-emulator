@@ -30,14 +30,15 @@
 //!
 //! Three rules in all: the address a document advertises and what it serves (the table above),
 //! that each api of one account is advertised at an address of its own, and that DELETING the api
-//! closes the address its documents advertised.
+//! stops that address serving the api while the address itself keeps ANSWERING — the `execute-api`
+//! endpoint space's own `404` `{"message":"Not Found"}` for an api id this account no longer holds
+//! (`deleted_api_published_endpoint`, which pins that answer over every path and method).
 
 use serde_json::Value;
 use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 
 use crate::api_export_published_server::{export_text, OAS30};
 use crate::api_lifecycle::{as_str, call_at_host};
-use crate::custom_domain_mapping_invoke::ANSWER_DEADLINE;
 use crate::published_endpoint_documented_host::{
     emulator_served_on_a_port, host_of, minted, published_parts, rows, MintedBy, Row,
     EMULATOR_HOST, LOCAL_MARKER, NAMED_STAGE, ROUTE_PATH, SERVED, UPSTREAM,
@@ -331,11 +332,14 @@ async fn each_api_of_one_account_is_advertised_at_an_address_of_its_own() {
     );
 }
 
-/// RULE: deleting the api closes the address its exported documents advertised, and withdraws the
-/// engine-wide record that said which service answers there — a document a client is still holding
-/// stops reaching anything, rather than reaching whatever the port is reused for.
+/// RULE: deleting the api stops the address its exported documents advertised from serving that
+/// api — and the address itself keeps ANSWERING, with the `execute-api` endpoint space's own `404`
+/// `{"message":"Not Found"}` for an api id this account no longer holds. A document a client is
+/// still holding therefore reads the endpoint's answer rather than a refused connection, and the
+/// engine-wide record keeps naming this service as what answers there, because this emulator still
+/// holds that port — so it can never be handed to anything else while a document still names it.
 #[tokio::test(flavor = "multi_thread")]
-async fn deleting_the_api_closes_the_address_its_document_advertised() {
+async fn deleting_the_api_leaves_its_advertised_address_answering_not_found() {
     let case = "an api exported and then deleted";
     let (emulator, engine) = served_emulator_with_its_engine();
     let region = rows()[0].region;
@@ -377,30 +381,33 @@ async fn deleting_the_api_closes_the_address_its_document_advertised() {
         "case {case:?}: DeleteApi must answer 204, got {status} {deleted}"
     );
 
-    // The record goes with the port: nothing may name a closed address as a plane of this
-    // service, because the port the operating system hands out next belongs to whoever gets it.
+    // The record STAYS with the port: this emulator still holds that address, and what answers
+    // there is this service's endpoint space, so the register names it truthfully — and the port
+    // cannot be handed to anything else while a document a client holds still names it.
     assert_eq!(
-        answering_service(&engine, &authority),
-        None,
-        "case {case:?}: expected the record of {authority:?} withdrawn with the api's socket, \
+        answering_service(&engine, &authority).as_deref(),
+        Some("apigateway"),
+        "case {case:?}: expected {authority:?} still recorded as a plane this emulator answers, \
          got {:?}",
         answering_service(&engine, &authority)
     );
-    // The port the document advertised is closed, so a client holding that document is refused
-    // the connection. A port the operating system has not yet released may still accept one, and
-    // the connection may then be severed as the listener goes; what must never happen is that
-    // the route is SERVED there, so whatever comes back is read tolerantly and held to that.
-    match crate::websocket_transport_data_plane::dial_loopback(case, &authority).await {
-        Err(_refused) => {}
-        Ok(stream) => {
-            let answered = read_tolerantly(stream, &authority, ROUTE_PATH).await;
-            assert!(
-                !answered.contains(&SERVED.to_string()) && !answered.contains(UPSTREAM),
-                "case {case:?}: a deleted api's address must reach no route of it, got \
-                 {answered:?}"
-            );
-        }
-    }
+    // And the address keeps answering: the endpoint space's own refusal for an api id this
+    // account no longer holds, with nothing of the gone api's route reached.
+    let answered = request(case, &authority, "GET", ROUTE_PATH, &authority, &[]).await;
+    assert_eq!(
+        (answered.status, answered.message().as_str()),
+        (NOT_FOUND, NOT_FOUND_MESSAGE),
+        "case {case:?}: a deleted api's advertised address must answer the endpoint space's own \
+         refusal, got {answered:?}"
+    );
+    assert_ne!(
+        answered.status, SERVED,
+        "case {case:?}: a deleted api's address must reach no route of it, got {answered:?}"
+    );
+    assert!(
+        !answered.body.contains(UPSTREAM),
+        "case {case:?}: nothing of the gone api's integration may answer there, got {answered:?}"
+    );
 }
 
 /// One emulator served on a port — which is what makes an api get a socket of its own — with the
@@ -431,29 +438,6 @@ fn served_emulator_with_its_engine() -> (MultiServiceRouter, std::sync::Arc<engi
 fn answering_service(engine: &engine::InMemoryEngine, authority: &str) -> Option<String> {
     ::service_common::published_data_planes::PublishedPlanes::of(engine)
         .and_then(|planes| planes.answering_service(authority))
-}
-
-/// Write one plain `GET path` on a connection already opened to `authority` and answer whatever
-/// comes back, as text — tolerating a far end that closed or reset the connection instead of
-/// answering.
-///
-/// The suites that assert on an ANSWER read it with the one raw client this crate's socket suites
-/// share (`published_invoke_socket_front_door::request`, which panics on a severed connection,
-/// because for them a severed connection is the defect). Here the assertion is that nothing SERVES
-/// the route at a deleted api's address, and a connection severed as its listener goes is the
-/// strongest form of that rather than a failure.
-async fn read_tolerantly(stream: tokio::net::TcpStream, authority: &str, path: &str) -> String {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let mut stream = stream;
-    let wire = format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
-    let written = tokio::time::timeout(ANSWER_DEADLINE, stream.write_all(wire.as_bytes())).await;
-    if written.is_err() || written.is_ok_and(|written| written.is_err()) {
-        return String::new();
-    }
-    let mut raw = Vec::new();
-    let _ = tokio::time::timeout(ANSWER_DEADLINE, stream.read_to_end(&mut raw)).await;
-    String::from_utf8_lossy(&raw).to_string()
 }
 
 /// The authority the document exported for `api_id` advertises, for a case that asserts nothing

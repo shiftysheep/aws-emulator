@@ -10,9 +10,10 @@
 //! exactly like the neighbouring [`Product::entitlement_refusal`], and neither the lookup
 //! nor the sentence it carries can be changed in one handler alone.
 //!
-//! A request that named NO code at all never reaches the lookup: it is refused as the
-//! member that named nothing ([`crate::service::required_members`]), so there is no
-//! codeless form of this refusal.
+//! A request that named no code at all is no special case: `ProductCode` targets a shape
+//! whose constraints admit the empty string, and a batch that leaves the member out carries
+//! the `""` the model defaults it to, so such a request reaches this lookup like any other and
+//! is answered in the same sentence over the code it named.
 //!
 //! The class has a second sentence, for the OTHER thing that can be wrong with a product
 //! code — that the caller named one at all, for usage it reports under agreements
@@ -53,9 +54,9 @@ impl MeteringState {
 ///
 /// The one wording for the whole service, so the three operations that resolve a product
 /// code cannot word their `InvalidProductCodeException` differently: the member that named
-/// the product, the code it carried, and the verdict. A request that named no code at all is
-/// refused before any lookup, as the request-level refusal it is, so there is no codeless
-/// form of this sentence.
+/// the product, the code it carried, and the verdict — including the EMPTY code, which the
+/// member's shape admits and which names no published product like any other code this
+/// catalog does not hold.
 #[must_use]
 pub fn invalid_product_code_message(product_code: &str) -> String {
     format!("ProductCode: {product_code} is invalid")

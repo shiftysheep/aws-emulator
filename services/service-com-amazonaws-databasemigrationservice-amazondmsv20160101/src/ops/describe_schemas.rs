@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeSchemas
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeSchemas`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeSchemas::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the schema names the endpoint the request names holds, as the
+//! refresh that read them found them, paged by `MaxRecords` and `Marker`. An ARN naming no
+//! endpoint of the account and an endpoint nobody has refreshed yet are each answered with
+//! the modelled refusal that names what is missing. The notes below are the scaffold's,
+//! kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +144,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeSchemas` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeSchemasErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeSchemas"))
+        // Every value this report answers with comes from the request and the store: the
+        // schemas are the ones the endpoint's own refresh read, so `ctx` carries nothing it
+        // needs.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(invalid_state(
+                "the dms emulator is mounted on an engine that holds no state for it"
+                    .to_string(),
+            ));
+        };
+
+        // `EndpointArn` is documented as the ARN of a resource and targeted at a bare
+        // `String`, so the ARN FORM is read here: text that is not written as an ARN of this
+        // service names nothing the store could be searched for.
+        crate::state::check_arn_member("EndpointArn", &input.endpoint_arn)?;
+        // "Default: 100 Constraints: Minimum 20, maximum 100", which the model's plain
+        // `IntegerOptional` does not express.
+        let size = crate::state::page_size(input.max_records)?;
+
+        let mut store = state.lock();
+        store.settle(::std::time::SystemTime::now());
+
+        // Three different answers, in the order the facts they are about are established:
+        // the account may hold no endpoint under that ARN at all; the endpoint may hold no
+        // reading of its schemas yet, which `RefreshSchemas` is what produces; or it holds
+        // one, and the schemas it found are what this report pages through.
+        if !store.endpoints.contains_key(&input.endpoint_arn) {
+            return Err(not_found(
+                crate::state::refresh_endpoint_not_found_message(&input.endpoint_arn),
+            ));
+        }
+        let Some(record) = store.refresh_schemas.get(&input.endpoint_arn) else {
+            return Err(invalid_state(
+                crate::state::schemas_never_refreshed_message(&input.endpoint_arn),
+            ));
+        };
+
+        // A schema's name is its own handle at the endpoint, so it is also what a page
+        // resumes at: the list is the one the refresh read, in the order it read them.
+        let (page, marker) =
+            crate::state::paginate(&record.schemas, input.marker.as_ref(), size, |schema| {
+                schema.as_str()
+            })
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        Ok(DescribeSchemasOutput {
+            schemas: Some(record.schemas[page].to_vec()),
+            marker,
+        })
     }
+}
+
+/// An endpoint the request named that the account does not hold — which is also the answer
+/// for an endpoint it has deleted.
+fn not_found(message: String) -> DescribeSchemasError {
+    DescribeSchemasErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// An endpoint whose schemas cannot be reported in the state it is in: one nobody has
+/// refreshed yet. The unreachable "no store" branch answers with it too rather than a 501,
+/// which would claim the operation is unimplemented.
+fn invalid_state(message: String) -> DescribeSchemasError {
+    DescribeSchemasErrorModeled::InvalidResourceStateFault(InvalidResourceStateFault {
+        message: Some(message),
+    })
+    .into()
 }

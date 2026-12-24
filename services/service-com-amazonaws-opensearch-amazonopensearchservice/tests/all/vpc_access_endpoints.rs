@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for WHERE a domain publishes the hosts it is reachable on:
+//! End-to-end tests for WHERE a domain publishes the addresses it is reachable on:
 //! `DomainStatus$Endpoint` — "the domain-specific endpoint used to submit index,
 //! search, and data upload requests" — for a domain reached on a public endpoint, and
 //! `DomainStatus$Endpoints` — "the key-value pair that exists if the OpenSearch
@@ -17,13 +17,17 @@
 //!   `VPCOptions` and by its `IPAddressType`, over a table spanning both axes and
 //!   differing in how many subnets and security groups a VPC domain names — a public
 //!   domain reports its IPv4 `Endpoint`, and `EndpointV2` beside it exactly when it is
-//!   `dualstack`, while a VPC one reports its hosts in the `Endpoints` map instead;
-//! * the hosts are per-domain and stable: two VPC domains publish different ones, and
+//!   `dualstack`, while a VPC one reports its addresses in the `Endpoints` map instead;
+//! * what each of those members carries is an ADDRESS this emulator answers THAT endpoint of
+//!   the domain at: the listener it opened for the domain for the endpoint reached over IPv4,
+//!   and its own endpoint with the dual-stack endpoint's own host in the reserved path for the
+//!   one beside it — so each endpoint is a distinct value a client opens a connection to;
+//! * the addresses are per-domain and stable: two VPC domains publish different ones, and
 //!   repeated reads — before and after the provisioning span settles — publish the
 //!   same ones;
 //! * the rule follows the domain rather than the call that created it: an update that
 //!   moves a public domain into a VPC flips which members it publishes, a dry run of
-//!   the same update flips nothing, and a later unrelated update leaves the hosts it
+//!   the same update flips nothing, and a later unrelated update leaves the addresses it
 //!   published untouched.
 
 use serde_json::{json, Value};
@@ -33,21 +37,8 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 
 use super::domain_lifecycle::{settled_domain, Emulator};
 
-/// The Region every request of this suite is signed for, and so the one the hosts a
-/// domain publishes name.
-const REGION: &str = "us-east-1";
-
-/// The tail an IPv4 host of this service carries: the Region and the service's
-/// endpoint prefix.
-const IPV4_SUFFIX: &str = ".us-east-1.es.amazonaws.com";
-
-/// The tail a dual-stack host of this service carries, from
-/// `DomainStatus$Endpoints`'s own `vpcv2` example
-/// (`vpc-endpoint-<opaque-id>.aos.<region>.on.aws`).
-const DUALSTACK_SUFFIX: &str = ".aos.us-east-1.on.aws";
-
 /// `IPAddressType`'s `dualstack` value, the setting that gives a domain a second,
-/// dual-stack host beside its IPv4 one.
+/// dual-stack endpoint beside its IPv4 one.
 const DUALSTACK: &str = "dualstack";
 
 /// One domain to create: how it is reached, and the `Endpoints` keys the rule says it
@@ -167,10 +158,10 @@ fn create_body(name: &str, row: &Row) -> Value {
 }
 
 /// The `Endpoints` map of a `DomainStatus`, as the keys it carries paired with their
-/// hosts — empty when the member is absent, which is what a public domain reports.
+/// addresses — empty when the member is absent, which is what a public domain reports.
 ///
 /// The pairs come back ordered by key, because `Endpoints` is a MAP: the document a
-/// client reads states which host each key is reached on and nothing about the order
+/// client reads states which address each key is reached on and nothing about the order
 /// the members travel in, so two reads are compared by their entries rather than by
 /// the order one serialization happened to emit them in.
 fn endpoints(status: &Value, case: &str) -> Vec<(String, String)> {
@@ -178,11 +169,11 @@ fn endpoints(status: &Value, case: &str) -> Vec<(String, String)> {
         Value::Null => Vec::new(),
         Value::Object(map) => map
             .iter()
-            .map(|(key, host)| {
-                let host = host.as_str().unwrap_or_else(|| {
-                    panic!("case {case:?}: expected a host string under Endpoints[{key:?}], got {host:?}")
+            .map(|(key, address)| {
+                let address = address.as_str().unwrap_or_else(|| {
+                    panic!("case {case:?}: expected an address string under Endpoints[{key:?}], got {address:?}")
                 });
-                (key.clone(), host.to_owned())
+                (key.clone(), address.to_owned())
             })
             .collect::<Vec<(String, String)>>(),
         other => panic!("case {case:?}: expected an Endpoints map or none at all, got {other:?}"),
@@ -191,27 +182,11 @@ fn endpoints(status: &Value, case: &str) -> Vec<(String, String)> {
     entries
 }
 
-/// One host's opaque per-domain id, with the tail the rule gives that host checked
-/// first: `vpc-endpoint-<opaque-id>` under the Region's IPv4 or dual-stack suffix.
-fn host_id(host: &str, tail: &str, case: &str) -> String {
-    let id = host
-        .strip_prefix("vpc-endpoint-")
-        .and_then(|rest| rest.strip_suffix(tail))
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected vpc-endpoint-<id>{tail}, got {host:?}")
-        });
-    assert!(
-        !id.is_empty() && id.chars().all(|character| character.is_ascii_alphanumeric()),
-        "case {case:?}: expected an opaque alphanumeric host id, got {id:?} in {host:?}"
-    );
-    id.to_owned()
-}
-
 /// Assert `status` publishes exactly what the rule says for `row`, and answer with the
-/// hosts it published so a caller can compare two reads or two domains.
+/// addresses it published so a caller can compare two reads or two domains.
 ///
 /// `Endpoints` is a MAP, so the order its members arrive in is no part of the answer —
-/// the same reason the key-set assertion below sorts. The hosts are answered in key
+/// the same reason the key-set assertion below sorts. The addresses are answered in key
 /// order so a caller comparing two reads compares their CONTENTS and not the order one
 /// serialization happened to put them in.
 fn assert_rule(
@@ -248,17 +223,30 @@ fn assert_rule(
         // "If IPAddressType [is] set to dualstack, a version 2 domain endpoint is
         // provisioned. This endpoint functions like a normal endpoint, except that it
         // works with both IPv4 and IPv6 IP addresses" (`DomainStatus$EndpointV2`): so a
-        // dual-stack public domain publishes that host — the label AWS names the domain's
-        // endpoint by, under the service's dual-stack domain — and an IPv4 one publishes
-        // none.
+        // dual-stack public domain publishes that endpoint, and an IPv4 one publishes none.
+        // What it publishes is an address of its OWN — this emulator's endpoint with that
+        // endpoint's host in the reserved path — because a second endpoint of the cluster is a
+        // second address a client can open a connection to, never the first one repeated.
         let dual_stack = status["EndpointV2"].as_str();
         if row.ip_address_type == Some(DUALSTACK) {
-            assert!(
-                dual_stack.is_some_and(|host| {
-                    host.starts_with(&format!("search-{name}-")) && host.ends_with(DUALSTACK_SUFFIX)
-                }),
-                "case {case:?}: expected the dual-stack host search-{name}-<suffix>\
-                 {DUALSTACK_SUFFIX}, got {dual_stack:?}"
+            assert_eq!(
+                dual_stack,
+                Some(
+                    super::published_domain_address::served_endpoint_address(
+                        emulator,
+                        name,
+                        "EndpointV2"
+                    )
+                    .as_str()
+                ),
+                "case {case:?}: expected the address this emulator answers the version 2 \
+                 endpoint at, got {dual_stack:?} beside {endpoint:?}"
+            );
+            assert_ne!(
+                dual_stack,
+                Some(endpoint),
+                "case {case:?}: the version 2 endpoint is an address of its own, got \
+                 {dual_stack:?}"
             );
         } else {
             assert_eq!(
@@ -268,8 +256,8 @@ fn assert_rule(
             );
         }
     } else {
-        // A VPC-access domain has no public host: the map is the only place its
-        // reachable hosts are published.
+        // A VPC-access domain has no public endpoint: the map is the only place its
+        // reachable addresses are published.
         assert!(
             status["Endpoint"].is_null(),
             "case {case:?}: a VPC-access domain has no public Endpoint, got {:?}",
@@ -278,32 +266,33 @@ fn assert_rule(
         let ipv4 = published
             .iter()
             .find(|(key, _)| key == ENDPOINTS_KEY_VPC)
-            .map(|(_, host)| host.clone())
-            .unwrap_or_else(|| panic!("case {case:?}: expected a {ENDPOINTS_KEY_VPC} host"));
-        let id = host_id(&ipv4, IPV4_SUFFIX, case);
-        assert!(
-            !ipv4.contains(name),
-            "case {case:?}: the host inside a VPC names the endpoint, not the domain, got {ipv4:?}"
-        );
+            .map(|(_, address)| address.clone())
+            .unwrap_or_else(|| panic!("case {case:?}: expected a {ENDPOINTS_KEY_VPC} address"));
         if let Some((_, dualstack)) = published
             .iter()
             .find(|(key, _)| key == ENDPOINTS_KEY_VPC_DUALSTACK)
         {
-            // The dual-stack host is the SAME endpoint reached over IPv6 as well as
-            // IPv4, so it carries the same opaque id under the dual-stack domain.
-            assert_eq!(
-                host_id(dualstack, DUALSTACK_SUFFIX, case),
-                id,
-                "case {case:?}: expected the dual-stack host to carry the IPv4 host's id, \
-                 got {dualstack:?} beside {ipv4:?}"
+            // The dual-stack endpoint is a SECOND endpoint of the same cluster, reached over
+            // IPv6 as well as IPv4, so it is an address of its own.
+            assert_ne!(
+                dualstack, &ipv4,
+                "case {case:?}: the dual-stack endpoint is an address of its own, got \
+                 {dualstack:?} beside {ipv4:?}"
             );
         }
     }
-    // Whatever it publishes, the host names the Region the request was signed for.
-    for (key, host) in &published {
-        assert!(
-            host.contains(REGION),
-            "case {case:?}: expected the {key} host in {REGION}, got {host:?}"
+    // Whatever it publishes, every entry is an address this emulator answers THAT endpoint of
+    // this domain at — the value a client opens a connection to.
+    for (key, address) in &published {
+        assert_eq!(
+            address,
+            &super::published_domain_address::served_endpoint_address(
+                emulator,
+                name,
+                &format!("Endpoints.{key}")
+            ),
+            "case {case:?}: expected the {key} entry to carry the address this emulator \
+             answers that endpoint at, got {address:?}"
         );
     }
     published
@@ -323,9 +312,9 @@ fn assert_no_published_address(status: &Value, case: &str) {
 }
 
 #[tokio::test]
-async fn a_domain_publishes_the_hosts_its_access_mode_gives_it() {
+async fn a_domain_publishes_the_addresses_its_access_mode_gives_it() {
     let emulator = Emulator::new();
-    let mut ipv4_hosts: Vec<(String, String)> = Vec::new();
+    let mut ipv4_addresses: Vec<(String, String)> = Vec::new();
 
     for (index, row) in rows().iter().enumerate() {
         let name = format!("access-{index}");
@@ -338,7 +327,8 @@ async fn a_domain_publishes_the_hosts_its_access_mode_gives_it() {
             created.status, created.body
         );
         // A domain is still being provisioned when the create answers, so it publishes no
-        // address yet; the hosts its access mode gives it appear once it is up, which is the
+        // address yet; the addresses its access mode gives it appear once it is up, which is
+        // the
         // CONDITION this waits for rather than a span.
         assert_no_published_address(&created.body["DomainStatus"], case);
         settled_domain(&emulator, &name).await;
@@ -351,37 +341,37 @@ async fn a_domain_publishes_the_hosts_its_access_mode_gives_it() {
         );
         let minted = assert_rule(&emulator, &read.body["DomainStatus"], row, &name, case);
 
-        // A read does not change what the next caller sees: the hosts a domain publishes
+        // A read does not change what the next caller sees: the addresses a domain publishes
         // are the same on every later read.
         let settled = emulator.describe(&name).await;
         let settled = assert_rule(&emulator, &settled.body["DomainStatus"], row, &name, case);
         assert_eq!(
             settled, minted,
-            "case {case:?}: the hosts a domain publishes are stable across reads: {minted:?} \
-             then {settled:?}"
+            "case {case:?}: the addresses a domain publishes are stable across reads: \
+             {minted:?} then {settled:?}"
         );
-        if let Some((_, host)) = minted
+        if let Some((_, address)) = minted
             .iter()
             .find(|(key, _)| key == ENDPOINTS_KEY_VPC)
         {
-            ipv4_hosts.push((name.clone(), host.clone()));
+            ipv4_addresses.push((name.clone(), address.clone()));
         }
     }
 
-    // The host is per-domain: no two VPC-access domains are reached on one.
-    for (left_index, (left_name, left_host)) in ipv4_hosts.iter().enumerate() {
-        for (right_name, right_host) in ipv4_hosts.iter().skip(left_index + 1) {
+    // The address is per-domain: no two VPC-access domains are reached on one.
+    for (left_index, (left_name, left_address)) in ipv4_addresses.iter().enumerate() {
+        for (right_name, right_address) in ipv4_addresses.iter().skip(left_index + 1) {
             assert_ne!(
-                left_host, right_host,
-                "case two VPC domains: {left_name} and {right_name} must not share the host \
-                 {left_host:?}"
+                left_address, right_address,
+                "case two VPC domains: {left_name} and {right_name} must not share the address \
+                 {left_address:?}"
             );
         }
     }
 }
 
 #[tokio::test]
-async fn moving_a_domain_into_a_vpc_moves_where_its_hosts_are_published() {
+async fn moving_a_domain_into_a_vpc_moves_where_its_addresses_are_published() {
     let emulator = Emulator::new();
     let public = Row {
         case: "public before the update",
@@ -451,8 +441,8 @@ async fn moving_a_domain_into_a_vpc_moves_where_its_hosts_are_published() {
     // through.
     settled_domain(&emulator, name).await;
 
-    // A later change to something else leaves the hosts the domain published where
-    // they were: the id is minted once for the domain, not per call.
+    // A later change to something else leaves the addresses the domain published where
+    // they were: the listener is opened once for the domain, not per call.
     let unrelated = emulator
         .update_config(name, json!({ "SnapshotOptions": { "AutomatedSnapshotStartHour": 4 } }))
         .await;
@@ -471,6 +461,6 @@ async fn moving_a_domain_into_a_vpc_moves_where_its_hosts_are_published() {
     );
     assert_eq!(
         still, moved,
-        "case unrelated update: expected the hosts {moved:?} to be unchanged, got {still:?}"
+        "case unrelated update: expected the addresses {moved:?} to be unchanged, got {still:?}"
     );
 }

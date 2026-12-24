@@ -20,9 +20,9 @@
 //! question an SDK client asks: "I uploaded this; does the update install it?" The
 //! rows differ along what the rule generalises over: the bytes, the key, the bucket,
 //! whether the bucket is versioning-enabled, which version the reference names, and
-//! what S3 did to the object between two updates. The same path over the wire with
-//! both services mounted is in the router's own suite
-//! (`core/router/tests/all/workmailmessageflow_resolves_an_s3_object.rs`).
+//! what S3 did to the object between two updates. This crate's own test binary is where
+//! the rule is read: the router's one integration-test target links every service crate of
+//! the workspace, so a suite that needs this service and Amazon S3 belongs here.
 
 use service_com_amazonaws_workmailmessageflow_giraffemessageintransitservice::state::S3Ref;
 

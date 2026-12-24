@@ -30,7 +30,8 @@
 //!
 //! The rows differ along what the rule generalises over: the level configured (every value
 //! `LogLevel` declares), whether all logs are disabled, the event each entry is about (connect,
-//! subscribe, publish in, publish out, disconnect), how the account identifies the session's
+//! subscribe, publish in, publish out, disconnect), how MANY entries one session owes at once (one
+//! packet exchange, and a burst of publications), how the account identifies the session's
 //! device (a certificate attached to the thing the client id names, a certificate the account's
 //! own policy authorizes for that client id, and a client id no record identifies a device for),
 //! which half of the published address the device opened the connection with (in the clear, and
@@ -39,6 +40,13 @@
 //! broker), in either order against the configuration. The recorded case is one row of it:
 //! `defaultLogLevel=DEBUG` with `disableAllLogs=false`, then the same configuration with the
 //! flag set.
+//!
+//! WHERE the delivery happens relative to the session it is about is read here too, which is why
+//! every session is driven packet by packet: the broker answers the CONNACK, each SUBACK and each
+//! PUBACK of a session itself, however many entries that session owes, so a delivery made inside
+//! the session rather than beside it stalls a row instead of passing it. And the group the
+//! entries go into is there as soon as the account CONFIGURED logging — before any session has
+//! made an event to log — unless the options disable every log, which turns nothing on.
 //!
 //! A negative leg never waits on a clock: after a suppressed session the suite configures
 //! logging again and runs a SENTINEL session, and the entries of that sentinel arriving is the
@@ -408,6 +416,37 @@ impl Emulator {
         .await
     }
 
+    /// The names of the log groups CloudWatch Logs holds under the prefix `AWSIotLogsV2`, as
+    /// `DescribeLogGroups` reports them — which is how a client asks whether the group IoT
+    /// publishes is there at all, a different question from what that group holds.
+    async fn log_groups(&self) -> Vec<String> {
+        let reply = self
+            .logs(
+                "DescribeLogGroups",
+                &json!({ "logGroupNamePrefix": V2_LOG_GROUP }),
+            )
+            .await;
+        assert_eq!(
+            reply.status,
+            200,
+            "DescribeLogGroups must answer 200, got {} with {}",
+            reply.status,
+            reply.text()
+        );
+        reply
+            .json()
+            .get("logGroups")
+            .and_then(Value::as_array)
+            .map(|groups| {
+                groups
+                    .iter()
+                    .filter_map(|group| group.get("logGroupName").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Every entry the V2 logging group holds, as the JSON document each event's message is —
     /// and an empty list for a group CloudWatch Logs does not hold at all, which is what
     /// "nothing has been delivered" looks like to a client.
@@ -725,6 +764,25 @@ async fn one_session(address: &str, client_id: &str, topic: &str) {
     device.disconnect().await;
 }
 
+/// How many publications one session of the burst leg sends: more than one, so what it asserts is
+/// that EVERY entry a session owes at once is delivered and not only its first.
+const BURST_PUBLICATIONS: usize = 8;
+
+/// Run one session that publishes a BURST: connect, subscribe to the whole burst space, publish
+/// once per topic — reading the broker's own answer to each publication — and hang up.
+///
+/// Every packet of it is answered by the broker itself, so a delivery made INSIDE the session
+/// rather than beside it, or one made for the first publication only, stalls here instead of
+/// passing.
+async fn burst_session(address: &str, client_id: &str, filter: &str, topics: &[String]) {
+    let mut device = Device::connect(address, client_id).await;
+    device.subscribe(filter).await;
+    for topic in topics {
+        device.publish(topic, "{\"temperature\":21}").await;
+    }
+    device.disconnect().await;
+}
+
 /// RULE: with V2 logging configured and enabled, every event the broker serves for a session is
 /// delivered into the service-owned group, naming the session's client id, the topic the event
 /// is about and the outcome.
@@ -835,6 +893,49 @@ async fn a_configured_account_gets_its_brokers_session_events_in_the_service_own
             "case {case:?}: expected no published payload in an entry, got {entry}"
         );
     }
+
+    // HOWEVER MANY entries one session owes at once, every one of them is delivered: a device
+    // that publishes a burst is answered for each publication — `burst_session` reads the
+    // broker's own answer to every one of them — and each publication reaches the group as its
+    // own entry naming its own topic. Each publication is on a topic of its own, so an entry is
+    // told from the others by the topic it names rather than by counting.
+    let burst_client = "v2-logging-burst-device";
+    let burst_topics: Vec<String> = (0..BURST_PUBLICATIONS)
+        .map(|index| format!("v2logging/burst/sensor-{index}/telemetry"))
+        .collect();
+    burst_session(
+        &address,
+        burst_client,
+        "v2logging/burst/#",
+        &burst_topics,
+    )
+    .await;
+    let mut expected_topics = burst_topics.clone();
+    expected_topics.sort();
+    let burst_deadline = SystemTime::now() + DEADLINE;
+    let mut published: Vec<String>;
+    loop {
+        published = emulator
+            .entries_of(burst_client)
+            .await
+            .iter()
+            .filter(|entry| {
+                entry.get("eventType").and_then(Value::as_str) == Some(PUBLISH_IN_EVENT)
+            })
+            .filter_map(|entry| entry.get("topicName").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        published.sort();
+        if published.len() >= expected_topics.len() || SystemTime::now() >= burst_deadline {
+            break;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+    assert_eq!(
+        published, expected_topics,
+        "case \"a session that publishes a burst\": expected one entry per publication of the \
+         burst, got {published:?}"
+    );
 
     // A device that comes BACK is a second session of the same client id, and every event of it
     // is delivered too: an operator watching one device reads every one of its sessions, not
@@ -1059,9 +1160,29 @@ async fn the_configured_level_and_the_disable_flag_decide_what_is_delivered() {
 async fn the_kill_switch_suspends_delivery_and_clearing_it_resumes_it() {
     let emulator = Emulator::new();
     let case = "the account is configured at DEBUG, then the switch is toggled";
+    // CONFIGURING logging is what brings the service-owned group into existence, before any
+    // session has made an event to log: an account that has not configured it holds no such
+    // group, and one that has holds it and holds nothing in it yet.
+    let before = emulator.log_groups().await;
+    assert!(
+        before.is_empty(),
+        "case {case:?}: expected no {V2_LOG_GROUP} before the account configured logging, got \
+         {before:?}"
+    );
     emulator
         .set_v2_logging_options(case, &options("DEBUG", false))
         .await;
+    let held = emulator.log_groups().await;
+    assert!(
+        held.contains(&V2_LOG_GROUP.to_string()),
+        "case {case:?}: expected CloudWatch Logs to hold {V2_LOG_GROUP} as soon as logging is \
+         configured, got {held:?}"
+    );
+    let empty = emulator.delivered_entries().await;
+    assert!(
+        empty.is_empty(),
+        "case {case:?}: expected the group to hold nothing before any session, got {empty:?}"
+    );
     let address = emulator.data_endpoint().await;
 
     // With the switch SET — the same options in every other member — a fresh session's events
@@ -1095,6 +1216,18 @@ async fn the_kill_switch_suspends_delivery_and_clearing_it_resumes_it() {
     assert!(
         delivered.is_empty(),
         "case \"the switch set\": expected no entry delivered, got {delivered:?}"
+    );
+
+    // An account whose FIRST configuration disables every log has turned nothing on, so it holds
+    // no group at all: the group follows logging being on, not the call being made.
+    let disabled = Emulator::new();
+    disabled
+        .set_v2_logging_options("configured with every log disabled", &options("DEBUG", true))
+        .await;
+    let groups = disabled.log_groups().await;
+    assert!(
+        !groups.contains(&V2_LOG_GROUP.to_string()),
+        "case \"configured with every log disabled\": expected no {V2_LOG_GROUP}, got {groups:?}"
     );
 }
 

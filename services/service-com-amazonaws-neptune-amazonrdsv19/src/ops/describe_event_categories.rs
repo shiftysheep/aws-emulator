@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeEventCategories
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeEventCategories`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeEventCategories::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Serves the published EVENT-CATEGORY map: one entry per source type this front door
+//! publishes categories for, read from the shared catalogue of that door
+//! (`crate::state::EVENT_CATEGORIES`) and projected by
+//! `crate::state::event_categories_to_shape`, so this view publishes the same source types, in
+//! the same order, as every other view of it. Reference data: nothing here is written.
 //!
 //! ## Shape of an operation
 //!
@@ -133,18 +130,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeEventCategories` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeEventCategoriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeEventCategories"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state as st;
+
+        // A published catalogue read touches no store, and nothing about it is per-region, so
+        // neither the engine on `self` nor the request's scope decides what it reports.
+        let _ = (ctx, &self.engine);
+
+        // `Filters`: "This parameter is not currently supported." A parameter the API does not
+        // apply is one it ACCEPTS and IGNORES here: this operation declares no error at all,
+        // and recorded behaviour is that a listing carrying a filter is byte for byte the
+        // listing without one — a `source-type` filter beside no `SourceType`, and an
+        // `event-category` filter beside one, are each answered 200 with the same maps — so a
+        // filter is dropped rather than refused. `SourceType` alone narrows what is reported.
+        // The sibling reports of this service refuse the member instead: nothing records this
+        // front door serving a filtered read of THOSE reports, so refusing a filter it cannot
+        // apply is the honest answer there, while here the recorded answer is the unfiltered
+        // listing.
+        let _ignored_filters = input.filters;
+
+        // "Displays a list of categories for all event source types, or, if specified, for a
+        // specified source type." A source type this report publishes no category map for is
+        // refused in the one sentence this front door answers such a `SourceType` with; that
+        // sentence names every source type the door ACCEPTS, a wider set than the ones a map is
+        // published for, which is what its "Feature may be disabled." clause says about a type
+        // named there and still not reported here.
+        let maps = match input.source_type.as_deref() {
+            Some(source_type) => {
+                let categories = st::event_categories_of(source_type).ok_or_else(|| {
+                    Scaffolded::validation(st::invalid_event_source_type_message())
+                })?;
+                vec![st::event_categories_to_shape(source_type, categories)]
+            }
+            None => st::EVENT_CATEGORIES
+                .iter()
+                .map(|(source_type, categories)| {
+                    st::event_categories_to_shape(source_type, categories)
+                })
+                .collect(),
+        };
+
+        Ok(DescribeEventCategoriesOutput {
+            event_categories_map_list: Some(maps),
+        })
     }
 }

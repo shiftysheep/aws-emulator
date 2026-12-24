@@ -707,10 +707,12 @@ mod tests {
                 let (status, parsed) = call(&router, "UpdateHybridAD", body).await;
                 let (code, message) = refusal_of(&parsed);
                 let expected = if *case == "neither update" {
+                    // Fixed text, the placeholder included: see
+                    // [`crate::state::no_update_requested`].
                     (
                         "InvalidParameterException",
-                        "You must provide at least one update to \
-                         HybridAdministratorAccountUpdate or SelfManagedInstancesSettings."
+                        "Unable to update directory %s. Please provide the required Secret ARN \
+                         or instance updates."
                             .to_string(),
                     )
                 } else {

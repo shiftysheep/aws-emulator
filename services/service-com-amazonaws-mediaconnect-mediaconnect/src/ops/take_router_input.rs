@@ -279,6 +279,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // `RouterInput$MaximumRoutedOutputs` is how many router outputs may be routed to one
+        // input at a time, and this call is the one that routes them: a take that would put
+        // an input past that ceiling is refused rather than recorded, so the ceiling every
+        // projection of the input reports is the one the service applies. The refusal is about
+        // the input's CURRENT state — unrouting one of its outputs resolves it — which is the
+        // `ConflictException` the other router operations refuse state on. An output already
+        // routed to that input takes no further room: the `@idempotent` repeat below holds the
+        // association it already holds.
+        if let Some((router_input_arn, _)) = routed_input.as_ref() {
+            let already_routed = store
+                .router_outputs
+                .get(&input.router_output_arn)
+                .is_some_and(|router_output| {
+                    router_output.routed_input_arn.as_deref() == Some(router_input_arn.as_str())
+                });
+            if !already_routed {
+                if let Some(rejection) = store.routed_output_capacity_rejection(router_input_arn) {
+                    return Err(TakeRouterInputErrorModeled::ConflictException(
+                        ConflictException { message: rejection },
+                    )
+                    .into());
+                }
+            }
+        }
+
         let Some(router_output) = store.router_outputs.get_mut(&input.router_output_arn) else {
             return Err(TakeRouterInputErrorModeled::NotFoundException(
                 NotFoundException {

@@ -5,11 +5,12 @@
 //! projections, end to end over HTTP.
 //!
 //! RULE: a published version freezes the configuration it was published from, and that
-//! configuration reports the variables the function HELD when it was published — its
-//! `Variables` being that map — while a version of a function that held no environment
-//! variable carries no `Environment` member at all, whether the configuring call stated no
-//! member or stated one naming no variable. A set of no variable is no environment, so it is
-//! reported as no member rather than as a present structure over an empty map.
+//! configuration reports the environment the function HELD when it was published — its
+//! `Variables` being the map that environment holds, empty for an environment naming no
+//! variable — while a version of a function that held no environment at all carries no
+//! `Environment` member. A create states the whole configuration of the function it makes, so
+//! an `Environment` it states is one the function holds whatever its map names, and only a
+//! create that stated no such member leaves the function holding none.
 //!
 //! The rows differ along what the rule generalises over: how the configuring call states the
 //! structure (not at all, carrying no member, carrying an empty map, carrying one variable,
@@ -142,20 +143,20 @@ async fn read_environments(
 async fn a_published_version_carries_the_environment_it_was_configured_with() {
     // Each row: how the create states `Environment`, and the member every projection of the
     // version must then report — `None` meaning no member at all. What is frozen is the
-    // variables the function HELD, and the structure's only member is the map, so a row
-    // stating no member, a row stating an empty one and a row stating the structure not at
-    // all all freeze the same holding: no environment variable.
+    // environment the function HELD, so a row stating the structure over an empty map and a
+    // row stating it with no member at all freeze a configured environment of no variable,
+    // while the row stating no structure freezes no environment.
     let rows: [(&str, Option<Value>, Option<Value>); 5] = [
         ("no Environment member at all", None, None),
         (
             "an Environment carrying an empty Variables map",
             Some(json!({ VARIABLES: {} })),
-            None,
+            Some(json!({ VARIABLES: {} })),
         ),
         (
             "an Environment carrying no member",
             Some(json!({})),
-            None,
+            Some(json!({ VARIABLES: {} })),
         ),
         (
             "an Environment carrying one variable",

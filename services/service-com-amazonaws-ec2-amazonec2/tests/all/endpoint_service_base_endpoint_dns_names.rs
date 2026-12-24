@@ -12,9 +12,10 @@
 //! reached at for the request being served (`crate::state::announced_endpoint_host`). A name in
 //! the domain Amazon Web Services publishes the service under resolves nowhere near this emulator
 //! or, worse, at genuine infrastructure, and a name this emulator composes UNDER its own address
-//! is resolved by nothing on the machine it runs on — so neither is announced. It is the same
-//! reading the entries an endpoint of this account announces follow (`VpcEndpoint$DnsEntries`,
-//! whose suite is `vpc_endpoint_announced_dns_entries.rs`).
+//! is resolved by nothing on the machine it runs on — so neither is announced. The entries an
+//! endpoint of this account reports are a different reading (`VpcEndpoint$DnsEntries`, whose
+//! suite is `vpc_endpoint_announced_dns_entries.rs`): they name that ENDPOINT rather than the
+//! service a consumer selects through this member.
 //!
 //! WHICH service and WHICH Region a row is for is carried where this API already carries that
 //! identity: the row's own `serviceName`, `serviceId` and `serviceRegion`, and the service's

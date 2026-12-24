@@ -248,8 +248,10 @@ const PUBLISHED_BRIEFS: &[PublishedBrief] = &[
         ),
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
-        catalog_federation: false,
+        // Published for a federated catalog beside the Spark runtime, which is its own
+        // recorded row.
+        compute_environments: &["SPARK", "ATHENA"],
+        catalog_federation: true,
         service_managed_authorization: false,
     },
     PublishedBrief {

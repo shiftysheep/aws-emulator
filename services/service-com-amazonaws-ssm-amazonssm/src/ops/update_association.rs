@@ -555,11 +555,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // parameters this service has, which is what the create is held to as well. What is
         // held to it is the configuration the appended version will carry, so a parameter is
         // checked against the document that version applies whether this call supplied it or
-        // the version in force did.
-        if let Some(why) = crate::state::commands::association_parameter_rejection(
-            &version.parsed,
+        // the version in force did — and a parameter the association supplies through its
+        // TARGETING counts as named, the way the create reads it
+        // ([`crate::state::automation::named_parameters`]): the parameter the targets are bound
+        // to (`AutomationTargetParameterName`, this call's or the one in force) and the keys of
+        // the target maps the appended version will carry.
+        let automation_target_parameter_name =
+            non_empty(input.automation_target_parameter_name.as_deref())
+                .map(str::to_string)
+                .or_else(|| in_force.automation_target_parameter_name.clone());
+        let named = crate::state::automation::named_parameters(
             &parameters,
-        ) {
+            non_empty(automation_target_parameter_name.as_deref()),
+            &target_maps,
+        );
+        if let Some(why) =
+            crate::state::commands::association_parameter_rejection(&version.parsed, &named)
+        {
             return Err(
                 UpdateAssociationErrorModeled::InvalidParameters(InvalidParameters {
                     message: Some(why),

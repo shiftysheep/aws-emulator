@@ -266,6 +266,23 @@ pub fn latest_data_source_run<'a>(
         .rfind(|run| run.data_source_id == data_source_id)
 }
 
+/// The `ResourceNotFoundException` message answered for a DATA SOURCE RUN the request
+/// addresses that the domain holds no record of.
+///
+/// RECORDED behaviour, and fixed text apart from the two substitutions: both are taken
+/// verbatim from the request's PATH — the domain the read is scoped to and the run it
+/// addressed — and nothing else about the request, the caller or the store appears in it.
+/// Distinct from [`super::ResourceKind::not_found_message`], which names the kind alone:
+/// this is the sentence the service words a missing run with, so every handler that
+/// addresses one answers this text and they cannot drift.
+#[must_use]
+pub fn data_source_run_not_found_message(domain_id: &str, data_source_run_id: &str) -> String {
+    format!(
+        "Data Source Run not found with domainId = {domain_id} and dataSourceRunId = \
+         {data_source_run_id}"
+    )
+}
+
 /// A data source's configuration as the run that ran it reports having run with: the
 /// stored `DataSourceConfigurationOutput` rendered as the JSON document the wire would
 /// carry it as.

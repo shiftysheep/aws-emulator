@@ -438,7 +438,8 @@ async fn the_history_is_paged_and_an_unknown_token_is_refused() {
     }
 }
 
-/// RULE 5: a package id this Region does not hold is not found.
+/// RULE 5: a package id this Region does not hold resolves to nothing, so the calls
+/// that name one are refused as invalid input.
 #[tokio::test]
 async fn a_package_the_region_does_not_hold_is_not_found() {
     let router = router();
@@ -467,13 +468,13 @@ async fn a_package_the_region_does_not_hold_is_not_found() {
         )
         .await;
         assert_eq!(
-            read.status, 404,
-            "case {case:?}: the history must be refused with 404, got {} {}",
+            read.status, 400,
+            "case {case:?}: the history must be refused as invalid input, got {} {}",
             read.status, read.body
         );
         assert!(
-            read.error_type.contains("ResourceNotFoundException"),
-            "case {case:?}: the error must be ResourceNotFoundException, got {:?} / {}",
+            read.error_type.contains("ValidationException"),
+            "case {case:?}: the error must be ValidationException, got {:?} / {}",
             read.error_type,
             read.body
         );
@@ -490,13 +491,13 @@ async fn a_package_the_region_does_not_hold_is_not_found() {
         )
         .await;
         assert_eq!(
-            updated.status, 404,
-            "case {case:?}: the update must be refused with 404, got {} {}",
+            updated.status, 400,
+            "case {case:?}: the update must be refused as invalid input, got {} {}",
             updated.status, updated.body
         );
         assert!(
-            updated.error_type.contains("ResourceNotFoundException"),
-            "case {case:?}: the error must be ResourceNotFoundException, got {:?} / {}",
+            updated.error_type.contains("ValidationException"),
+            "case {case:?}: the error must be ValidationException, got {:?} / {}",
             updated.error_type,
             updated.body
         );

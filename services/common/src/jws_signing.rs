@@ -28,13 +28,16 @@ pub const RS256: &str = "RS256";
 /// tokens under.
 pub const RS512: &str = "RS512";
 
+/// ECDSA using P-256 and SHA-256 (RFC 7518 §3.4).
+pub const ES256: &str = "ES256";
+
 /// ECDSA using P-384 and SHA-384 (RFC 7518 §3.4).
 pub const ES384: &str = "ES384";
 
 /// The algorithms a key can be GENERATED for here, lexicographically — the order a key set
 /// and a discovery document list them in, so a published set does not depend on how this
 /// file is written. A service signs under whichever of them its own API documents.
-pub const SIGNABLE_ALGORITHMS: &[&str] = &[ES384, RS256, RS512];
+pub const SIGNABLE_ALGORITHMS: &[&str] = &[ES256, ES384, RS256, RS512];
 
 /// The `kty` of an RSA key, as the published JWK names it (RFC 7518 §6.3).
 const RSA_KEY_TYPE: &str = "RSA";
@@ -42,12 +45,18 @@ const RSA_KEY_TYPE: &str = "RSA";
 /// The `kty` of an elliptic-curve key (RFC 7518 §6.2).
 const EC_KEY_TYPE: &str = "EC";
 
-/// The `crv` of the curve [`ES384`] is defined over.
-const EC_CURVE: &str = "P-384";
+/// The `crv` of the curve [`ES256`] is defined over.
+const EC_CURVE_P256: &str = "P-256";
 
-/// How many bytes each published coordinate of a P-384 point carries: the curve's full
+/// The `crv` of the curve [`ES384`] is defined over.
+const EC_CURVE_P384: &str = "P-384";
+
+/// How many bytes each published coordinate of a P-256 point carries: the curve's full
 /// width, which RFC 7518 §6.2.1.2 requires both `x` and `y` to be padded to.
-const EC_COORDINATE_BYTES: usize = 48;
+const P256_COORDINATE_BYTES: usize = 32;
+
+/// How many bytes each published coordinate of a P-384 point carries, for the same reason.
+const P384_COORDINATE_BYTES: usize = 48;
 
 /// The uncompressed-point prefix a public EC key is encoded with (SEC 1 §2.3.3); the
 /// published JWK carries the two coordinates of that point rather than the point.
@@ -76,7 +85,8 @@ const RSA_KEY_SIZE: ::aws_lc_rs::rsa::KeySize = ::aws_lc_rs::rsa::KeySize::Rsa20
 enum PrivateKey {
     /// The RSA key pair [`RS256`] signs with.
     Rsa(::std::sync::Arc<::aws_lc_rs::signature::RsaKeyPair>),
-    /// The P-384 key pair [`ES384`] signs with.
+    /// The elliptic-curve key pair [`ES256`] and [`ES384`] sign with, one curve per
+    /// algorithm.
     Ecdsa(::std::sync::Arc<::aws_lc_rs::signature::EcdsaKeyPair>),
 }
 
@@ -123,7 +133,8 @@ impl SigningKey {
         match algorithm {
             RS256 => Self::generate_rsa(RS256),
             RS512 => Self::generate_rsa(RS512),
-            ES384 => Self::generate_ecdsa(),
+            ES256 => Self::generate_ecdsa(ES256),
+            ES384 => Self::generate_ecdsa(ES384),
             _ => None,
         }
     }
@@ -152,33 +163,43 @@ impl SigningKey {
         })
     }
 
-    /// The elliptic-curve half of [`Self::generate`].
-    fn generate_ecdsa() -> Option<Self> {
+    /// The elliptic-curve half of [`Self::generate`], for the ECDSA algorithm `algorithm`
+    /// names: one key family over several curves, each with its own digest and its own
+    /// coordinate width, which RFC 7518 §3.4 pairs one to one.
+    fn generate_ecdsa(algorithm: &'static str) -> Option<Self> {
         use ::aws_lc_rs::signature::KeyPair as _;
 
-        let pair = ::aws_lc_rs::signature::EcdsaKeyPair::generate(
-            &::aws_lc_rs::signature::ECDSA_P384_SHA384_FIXED_SIGNING,
-        )
-        .ok()?;
+        let (signing, curve, coordinate_bytes) = match algorithm {
+            ES256 => (
+                &::aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+                EC_CURVE_P256,
+                P256_COORDINATE_BYTES,
+            ),
+            _ => (
+                &::aws_lc_rs::signature::ECDSA_P384_SHA384_FIXED_SIGNING,
+                EC_CURVE_P384,
+                P384_COORDINATE_BYTES,
+            ),
+        };
+        let pair = ::aws_lc_rs::signature::EcdsaKeyPair::generate(signing).ok()?;
         // SEC 1 §2.3.3: the public key is `0x04 || X || Y`, each coordinate the curve's
         // full width, and RFC 7518 §6.2.1 publishes those two coordinates rather than the
         // point.
         let point = pair.public_key().as_ref().to_vec();
         let (prefix, coordinates) = point.split_first()?;
-        if *prefix != EC_UNCOMPRESSED_POINT_PREFIX || coordinates.len() != 2 * EC_COORDINATE_BYTES
-        {
+        if *prefix != EC_UNCOMPRESSED_POINT_PREFIX || coordinates.len() != 2 * coordinate_bytes {
             return None;
         }
-        let (x, y) = coordinates.split_at(EC_COORDINATE_BYTES);
+        let (x, y) = coordinates.split_at(coordinate_bytes);
         // RFC 7638 §3.2: `crv`, `kty`, `x` and `y`, and nothing else.
         let public = ::serde_json::json!({
-            "crv": EC_CURVE,
+            "crv": curve,
             "kty": EC_KEY_TYPE,
             "x": crate::jwt::encode_base64url(x),
             "y": crate::jwt::encode_base64url(y),
         });
         Some(Self {
-            algorithm: ES384,
+            algorithm,
             kid: crate::jwt::jwk_thumbprint(&public)?,
             public,
             private: PrivateKey::Ecdsa(::std::sync::Arc::new(pair)),

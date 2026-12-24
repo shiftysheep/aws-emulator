@@ -197,6 +197,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
+        // And a value the expression admits that is written in no form a run id of this
+        // service takes ([`crate::state::is_data_quality_run_id`]) names no run that could
+        // ever exist, so it is this operation's modelled `InvalidInputException` rather than
+        // the run's absence, decided before the store is read.
+        if !crate::state::is_data_quality_run_id(&input.run_id) {
+            return Err(
+                GetDataQualityRuleRecommendationRunErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::messages::invalid_data_quality_run_id()),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models no store fault of its own, so an unreachable store is

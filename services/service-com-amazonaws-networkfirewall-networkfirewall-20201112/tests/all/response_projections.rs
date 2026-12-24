@@ -235,12 +235,13 @@ async fn every_resource_reports_the_key_that_protects_it_in_both_members() {
     }
 }
 
-/// RULE: a delete answers from the record it removed rather than echoing a
-/// request, so it reports that resource's tag collection as a LIST — empty when
-/// the resource carries no tags — while a create echoes the request's own
-/// optional `Tags` member, which is absent when the request named none.
+/// RULE: a delete answers from the record it removed and releases that
+/// resource's tags with it, so it reports the tag collection as a LIST with no
+/// entries however many tags the resource carried — while a create echoes the
+/// request's own optional `Tags` member, which is absent when the request named
+/// none.
 #[tokio::test]
-async fn a_delete_reports_the_removed_resource_s_tags_as_a_list() {
+async fn a_delete_reports_the_removed_resource_s_tags_as_an_empty_list() {
     let harness = Harness::new();
 
     // Rows differ in how many tags the resource carries, with the empty row the
@@ -255,7 +256,9 @@ async fn a_delete_reports_the_removed_resource_s_tags_as_a_list() {
     for (label, pairs) in cases {
         let tags = tag_list(pairs);
         let requested_tags = (!tags.is_empty()).then(|| json!(tags.clone()));
-        let reported_tags = json!(tags);
+        // Whatever the resource was tagged with, the delete reports none: the
+        // tags were released with the resource.
+        let reported_tags = json!([]);
 
         let policy_name = format!("tag-policy-{label}");
         let mut policy_request = json!({
@@ -308,8 +311,8 @@ async fn a_delete_reports_the_removed_resource_s_tags_as_a_list() {
             "case {label}: expected the create to echo the request's Tags member, got {created:?}"
         );
 
-        // Every delete reports the removed resource's tag collection, the empty
-        // row included.
+        // Every delete reports an empty tag collection, the tagged rows
+        // included: the delete released the tags with the resource.
         let deleted = harness
             .ok(
                 "DeleteRuleGroup",
@@ -319,7 +322,7 @@ async fn a_delete_reports_the_removed_resource_s_tags_as_a_list() {
         assert_eq!(
             deleted["RuleGroupResponse"].get("Tags"),
             Some(&reported_tags),
-            "case {label}: expected the removed rule group's tags as a list, got {deleted:?}"
+            "case {label}: expected the removed rule group's tags released, got {deleted:?}"
         );
 
         let deleted = harness
@@ -328,7 +331,7 @@ async fn a_delete_reports_the_removed_resource_s_tags_as_a_list() {
         assert_eq!(
             deleted["Firewall"].get("Tags"),
             Some(&reported_tags),
-            "case {label}: expected the removed firewall's tags as a list, got {deleted:?}"
+            "case {label}: expected the removed firewall's tags released, got {deleted:?}"
         );
 
         let deleted = harness
@@ -340,7 +343,7 @@ async fn a_delete_reports_the_removed_resource_s_tags_as_a_list() {
         assert_eq!(
             deleted["FirewallPolicyResponse"].get("Tags"),
             Some(&reported_tags),
-            "case {label}: expected the removed policy's tags as a list, got {deleted:?}"
+            "case {label}: expected the removed policy's tags released, got {deleted:?}"
         );
     }
 }

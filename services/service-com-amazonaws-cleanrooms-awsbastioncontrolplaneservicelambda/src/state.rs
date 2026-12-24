@@ -93,7 +93,7 @@ use crate::ops::types::{
     ConfiguredTableAssociationSummary, ConfiguredTableSummary, DataEncryptionMetadata,
     DifferentialPrivacyParameters,
     DifferentialPrivacyTemplateParametersOutput, ErrorMessageConfiguration, IdMappingTable,
-    IntermediateTable, JobComputePaymentConfig,
+    IntermediateTable, IntermediateTableAnalysisRule, JobComputePaymentConfig,
     MLMemberAbilities, MLPaymentConfig,
     MemberChangeSpecification, MemberSpecification, MemberSummary, Membership,
     MembershipJobComputePaymentConfig, MembershipMLPaymentConfig,
@@ -110,7 +110,7 @@ use crate::ops::types::{
     ProtectedQueryOutputConfiguration, ProtectedQueryResultConfiguration,
     ProtectedQueryS3OutputConfiguration, ProtectedQueryStatistics,
     QueryComputePaymentConfig, ResourceNotFoundException, Schema, SchemaStatusDetail,
-    SchemaStatusReason, SchemaTypeProperties, SnowflakeTableSchema, SyntheticDataGenerationPaymentConfig,
+    SchemaStatusReason, SchemaSummary, SchemaTypeProperties, SnowflakeTableSchema, SyntheticDataGenerationPaymentConfig,
     SyntheticDataParameters,
     TableReference, WorkerComputeConfiguration, WorkerComputeConfigurationProperties,
 };
@@ -159,10 +159,20 @@ pub use protected_job_run::*;
 mod protected_job_sql;
 pub use protected_job_sql::*;
 
+/// The analysis log exports a membership started: the export each one is addressed through,
+/// and the log object the clock owes it in the caller's own bucket.
+mod analysis_log_exports;
+pub use analysis_log_exports::*;
+
 /// The intermediate tables a membership holds: the relations a member with the CAN_QUERY
 /// ability creates in it, to populate from an analysis of the collaboration's data.
 mod intermediate_tables;
 pub use intermediate_tables::*;
+
+/// The ANALYSIS RULE an intermediate table holds: the custom policy its owner approves
+/// analyses by, addressed under the table and its analysis rule type.
+mod intermediate_table_analysis_rules;
+pub use intermediate_table_analysis_rules::*;
 
 /// The analysis templates of a COLLABORATION: the stored templates its members created,
 /// projected onto the collaboration-scoped shape and addressed by ARN.
@@ -337,6 +347,11 @@ pub const MEMBERSHIP_STATUS_REMOVED: &str = "REMOVED";
 pub const ABILITY_CAN_QUERY: &str = "CAN_QUERY";
 /// See [`ABILITY_CAN_QUERY`].
 pub const ABILITY_CAN_RUN_JOB: &str = "CAN_RUN_JOB";
+/// See [`ABILITY_CAN_QUERY`]. The ability a member needs to export the Apache Spark logs of
+/// a protected query: "To use this operation, you must have the
+/// CAN_EXPORT_QUERY_ANALYSIS_LOG ability for your membership"
+/// (`StartAnalysisLogExport`).
+pub const ABILITY_CAN_EXPORT_QUERY_ANALYSIS_LOG: &str = "CAN_EXPORT_QUERY_ANALYSIS_LOG";
 
 /// `ChangeRequestStatus` values this slice produces (model shape `ChangeRequestStatus`:
 /// PENDING | APPROVED | CANCELLED | DENIED | COMMITTED).
@@ -1082,6 +1097,22 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// create under one name a conflict rather than a second resource. The display name
     /// identifies a table within its membership, so two of one membership cannot share one.
     pub intermediate_table_by_name: HashMap<(String, String), String>,
+    /// Intermediate table analysis rules by `(intermediate table id, analysis rule type)`.
+    ///
+    /// The modelled `IntermediateTableAnalysisRule` is stored as-is, like the
+    /// [`IntermediateTable`] it belongs to: every one of its members is absolute. The key is the
+    /// pair the analysis-rule operations address a rule by, so a read is a lookup and not a
+    /// scan, and which types a table holds a rule for stays on the table itself, in
+    /// `IntermediateTable$analysisRuleTypes`. See [`intermediate_table_analysis_rules`].
+    pub intermediate_table_analysis_rules:
+        HashMap<(String, String), IntermediateTableAnalysisRule>,
+    /// Analysis log exports by `AnalysisLogExport.analysisLogExportId`. The modelled shape is
+    /// stored as-is, with the write the clock owes it beside it, like every other membership
+    /// sub-resource here. See [`analysis_log_exports`].
+    pub analysis_log_exports: HashMap<String, AnalysisLogExportRecord>,
+    /// Analysis log export ids in creation order — the order a listing pages in, and the
+    /// order their owed writes are performed in.
+    pub analysis_log_export_order: Vec<String>,
 }
 
 /// Shorthand for this service's state struct.

@@ -34,6 +34,11 @@ use super::*;
 /// is left as it is, so a member written as the text the operation types goes through
 /// untouched.
 ///
+/// A member the invoked operation types as a BLOB is carried as the base64 text of its
+/// bytes, wherever in the request it sits ([`blob_paths`]), because a JSON document has no
+/// byte type: the value the state resolved IS those bytes, so this is where they are put in
+/// the form the protocol carries them in.
+///
 /// A member the invoked operation leaves to the CLIENT to generate and the request leaves
 /// unset is filled here, because this is the document the call is made with
 /// ([`generate_idempotency_tokens`]).
@@ -62,6 +67,14 @@ pub(super) fn wire_request(call: &Call, request: &Value) -> Value {
     let mut document = Value::Object(wire);
     for path in call.json_text_at {
         as_json_text(&mut document, path);
+    }
+    // A member the invoked operation types as a BLOB is bytes, and a JSON document carries
+    // bytes as their base64 text ([`blob_paths`]): the value the state resolved is what
+    // those bytes are, so it is rendered into that form here, wherever in the request the
+    // member sits — which is what makes the call one the invoked service's own
+    // deserializer reads rather than a body it refuses.
+    for path in blob_paths(call) {
+        as_base64(&mut document, path);
     }
     document
 }

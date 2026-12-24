@@ -91,6 +91,12 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 # (`state::configuration_key`). Only the generated client is needed — the emulator supplies
 # the transport.
 aws-sdk-kms = { version = "1", default-features = false }
+# The SDK the read AppConfig makes at a `secretsmanager://` configuration source is made with,
+# driven over the in-process callback like every other cross-service call here: `DescribeSecret`
+# answers whether there is a secret value to read at all before a profile pointing at one is
+# recorded (`state::source_retrieval::secret`). Only the generated client is needed — the
+# emulator supplies the transport.
+aws-sdk-secretsmanager = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

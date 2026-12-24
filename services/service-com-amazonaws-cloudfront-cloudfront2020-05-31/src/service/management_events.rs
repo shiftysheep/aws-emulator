@@ -36,7 +36,7 @@
 
 use std::sync::Arc;
 
-use service_common::audited_operation::{AuditedService, AuditedTable};
+use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
 use service_common::management_events::{
     ManagementEventLog, RecordedSession, ServedApiCall, SessionAuditDirectory,
 };
@@ -229,6 +229,30 @@ macro_rules! audited {
     }};
 }
 
+/// Serve one operation of this service audited exactly as [`audited`] does, with the audited
+/// call itself served behind the decimal renderer
+/// ([`super::decimal_floats::rendering_decimals`]) — the rows whose MODELLED OUTPUT can reach
+/// a floating-point member, which AWS's XML wire writes with a fractional part.
+///
+/// The kind is named as the shared table's own [`CallKind`] here rather than as the method
+/// per kind, because the wrapping goes through one entry point
+/// ([`AuditedTable::serve_behind`]) that takes the kind as a value; what a kind MEANS is
+/// still the shared table's and is not restated.
+macro_rules! audited_rendering_decimals {
+    (
+        $table:expr, $engine:expr,
+        $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
+    ) => {{
+        $(
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                CallKind::$kind,
+                super::decimal_floats::rendering_decimals,
+            );
+        )*
+    }};
+}
+
 /// Every modelled operation of this service, each constructed from the shared engine and
 /// served behind the audit recorder.
 ///
@@ -257,7 +281,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         create_cloud_front_origin_access_identity::CreateCloudFrontOriginAccessIdentity => mutates,
         create_connection_function::CreateConnectionFunction => mutates,
         create_connection_group::CreateConnectionGroup => mutates,
-        create_continuous_deployment_policy::CreateContinuousDeploymentPolicy => mutates,
         create_distribution::CreateDistribution => mutates,
         create_distribution_tenant::CreateDistributionTenant => mutates,
         create_distribution_with_tags::CreateDistributionWithTags => mutates,
@@ -274,7 +297,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         create_origin_request_policy::CreateOriginRequestPolicy => mutates,
         create_public_key::CreatePublicKey => mutates,
         create_realtime_log_config::CreateRealtimeLogConfig => mutates,
-        create_response_headers_policy::CreateResponseHeadersPolicy => mutates,
         create_streaming_distribution::CreateStreamingDistribution => mutates,
         create_streaming_distribution_with_tags::CreateStreamingDistributionWithTags => mutates,
         create_trust_store::CreateTrustStore => mutates,
@@ -316,8 +338,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         get_connection_function::GetConnectionFunction => reports,
         get_connection_group::GetConnectionGroup => reports,
         get_connection_group_by_routing_endpoint::GetConnectionGroupByRoutingEndpoint => reports,
-        get_continuous_deployment_policy::GetContinuousDeploymentPolicy => reports,
-        get_continuous_deployment_policy_config::GetContinuousDeploymentPolicyConfig => reports,
         get_distribution::GetDistribution => reports,
         get_distribution_config::GetDistributionConfig => reports,
         get_distribution_tenant::GetDistributionTenant => reports,
@@ -341,8 +361,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         get_public_key_config::GetPublicKeyConfig => reports,
         get_realtime_log_config::GetRealtimeLogConfig => reports,
         get_resource_policy::GetResourcePolicy => reports,
-        get_response_headers_policy::GetResponseHeadersPolicy => reports,
-        get_response_headers_policy_config::GetResponseHeadersPolicyConfig => reports,
         get_streaming_distribution::GetStreamingDistribution => reports,
         get_streaming_distribution_config::GetStreamingDistributionConfig => reports,
         get_trust_store::GetTrustStore => reports,
@@ -353,7 +371,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         list_conflicting_aliases::ListConflictingAliases => reports,
         list_connection_functions::ListConnectionFunctions => reports,
         list_connection_groups::ListConnectionGroups => reports,
-        list_continuous_deployment_policies::ListContinuousDeploymentPolicies => reports,
         list_distribution_tenants::ListDistributionTenants => reports,
         list_distribution_tenants_by_customization::ListDistributionTenantsByCustomization
             => reports,
@@ -387,7 +404,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         list_origin_request_policies::ListOriginRequestPolicies => reports,
         list_public_keys::ListPublicKeys => reports,
         list_realtime_log_configs::ListRealtimeLogConfigs => reports,
-        list_response_headers_policies::ListResponseHeadersPolicies => reports,
         list_streaming_distributions::ListStreamingDistributions => reports,
         list_tags_for_resource::ListTagsForResource => reports,
         list_trust_stores::ListTrustStores => reports,
@@ -404,7 +420,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         update_cloud_front_origin_access_identity::UpdateCloudFrontOriginAccessIdentity => mutates,
         update_connection_function::UpdateConnectionFunction => mutates,
         update_connection_group::UpdateConnectionGroup => mutates,
-        update_continuous_deployment_policy::UpdateContinuousDeploymentPolicy => mutates,
         update_distribution::UpdateDistribution => mutates,
         update_distribution_tenant::UpdateDistributionTenant => mutates,
         update_distribution_with_staging_config::UpdateDistributionWithStagingConfig => mutates,
@@ -418,11 +433,33 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         update_origin_request_policy::UpdateOriginRequestPolicy => mutates,
         update_public_key::UpdatePublicKey => mutates,
         update_realtime_log_config::UpdateRealtimeLogConfig => mutates,
-        update_response_headers_policy::UpdateResponseHeadersPolicy => mutates,
         update_streaming_distribution::UpdateStreamingDistribution => mutates,
         update_trust_store::UpdateTrustStore => mutates,
         update_vpc_origin::UpdateVpcOrigin => mutates,
         verify_dns_configuration::VerifyDnsConfiguration => reports,
+    );
+    // The rows whose modelled output can reach a floating-point member, served behind the
+    // one renderer that writes such a member the way AWS's XML wire writes it
+    // ([`super::decimal_floats`], whose docs name why each row is here). They are audited
+    // exactly as every row above is: the renderer sits INSIDE the recorder's outer layer, so
+    // the record of the call is unchanged by it.
+    audited_rendering_decimals!(
+        table, engine,
+        // Every output that carries a `ResponseHeadersPolicyConfig`, whose
+        // `ServerTimingHeadersConfig$SamplingRate` is a `double`.
+        create_response_headers_policy::CreateResponseHeadersPolicy => Mutating,
+        update_response_headers_policy::UpdateResponseHeadersPolicy => Mutating,
+        get_response_headers_policy::GetResponseHeadersPolicy => Reporting,
+        get_response_headers_policy_config::GetResponseHeadersPolicyConfig => Reporting,
+        list_response_headers_policies::ListResponseHeadersPolicies => Reporting,
+        // Every output that carries a `ContinuousDeploymentPolicyConfig`, whose
+        // `SingleWeightConfig$Weight` is a `float`.
+        create_continuous_deployment_policy::CreateContinuousDeploymentPolicy => Mutating,
+        update_continuous_deployment_policy::UpdateContinuousDeploymentPolicy => Mutating,
+        get_continuous_deployment_policy::GetContinuousDeploymentPolicy => Reporting,
+        get_continuous_deployment_policy_config::GetContinuousDeploymentPolicyConfig
+            => Reporting,
+        list_continuous_deployment_policies::ListContinuousDeploymentPolicies => Reporting,
     );
     table.finish()
 }

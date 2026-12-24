@@ -17,7 +17,9 @@
 //!
 //! Two things the service adds to the filter a request names: the VERSION it assigned (a
 //! create's is the first, and each accepted update advances it), and both forms of the
-//! all-rows predicate for a filter that selects every row.
+//! all-rows predicate for a filter that selects every row. A third it always reports: the
+//! EMPTY `ColumnNames` list of a filter that names its columns by the wildcard instead.
+//! WHICH columns a filter may name is `data_cells_filter_columns.rs`'s rule.
 
 use std::sync::Arc;
 
@@ -113,13 +115,18 @@ const ROW_FILTER_REQUIRED: &str = "Row filter cannot be null";
 
 /// The filter a read reports for a `TableData` stored at `version`.
 ///
-/// Two things the service adds to what the request named: the `VersionId` it assigned (the
-/// version is the service's counter, not a value the request supplies), and — for a filter
+/// Three things the service adds to what the request named: the `VersionId` it assigned (the
+/// version is the service's counter, not a value the request supplies), — for a filter
 /// that selects every row — both forms of that predicate, the all-rows wildcard and the
-/// `TRUE` expression that says the same thing.
+/// `TRUE` expression that says the same thing, and the EMPTY `ColumnNames` list of a filter
+/// that names its columns by the wildcard instead, which the service reports rather than
+/// elides.
 fn reported(table_data: &Value, version: &str) -> Value {
     let mut expected = table_data.clone();
     expected["VersionId"] = json!(version);
+    if expected.get("ColumnNames").is_none() {
+        expected["ColumnNames"] = json!([]);
+    }
     let all_rows = expected.get("RowFilter").is_some_and(|row_filter| {
         row_filter.get("AllRowsWildcard").is_some()
             || row_filter

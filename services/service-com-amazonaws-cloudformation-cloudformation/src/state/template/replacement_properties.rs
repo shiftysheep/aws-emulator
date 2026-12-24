@@ -1126,8 +1126,8 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // declaration naming another firewall type asks for a different entity, which
         // CloudFormation replaces. (Each entity's NAME is in that position through
         // [`name_is_create_only`]: no call of that service renames one. A SCOPE declares no
-        // firewall type at all, so its only create-only property beside its name is the tag
-        // set below.)
+        // firewall type at all; what it has in that position beside its name is its
+        // SPECIALIZED TYPE and the tag set below.)
         //
         // Their `Tags` are here for the same reason a training dataset's are rather than as an
         // exception: that service does change an entity's tags in place, through its own
@@ -1138,7 +1138,10 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         NETWORK_SECURITY_MANAGER_RULE
         | NETWORK_SECURITY_MANAGER_TEMPLATE
         | NETWORK_SECURITY_MANAGER_POLICY => &["FirewallType", "Tags"],
-        NETWORK_SECURITY_MANAGER_SCOPE => &["Tags"],
+        // A SCOPE's SPECIALIZED TYPE is in that same position: "This value is set when the
+        // scope is created and can't be changed", and `UpdateScope` carries no member for it,
+        // so a declaration stating another one asks for a different scope.
+        NETWORK_SECURITY_MANAGER_SCOPE => &["SpecializedScopeType", "Tags"],
         // A Neptune Analytics graph keeps the replicas, the encryption key and the vector
         // index it was made with: each is a member of `CreateGraph` and of no member of
         // `UpdateGraph` (which takes the provisioned memory and the two flags), so a
@@ -1153,6 +1156,26 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `CreateGraphSnapshot`, and that service publishes no call that changes a snapshot at
         // all, so a declaration naming another graph asks for a different snapshot.
         NEPTUNE_GRAPH_GRAPH_SNAPSHOT => &["GraphIdentifier"],
+        // An Amazon CodeGuru Profiler PROFILING GROUP keeps the compute platform it was made
+        // for: `computePlatform` is a member of `CreateProfilingGroup` and of no member of
+        // `UpdateProfilingGroup` (which takes the agent orchestration alone), so a declaration
+        // restating it asks for a group this stack can only make by creating it.
+        //
+        // Its `AgentPermissions`, its `AnomalyDetectionNotificationConfiguration` and its `Tags`
+        // are here for the reason a Network Security Manager entity's tags are rather than as an
+        // exception: that service does change each of them on a group that exists — through its
+        // own `PutPermission`, `AddNotificationChannels`/`RemoveNotificationChannel` and
+        // `TagResource`/`UntagResource` — but no arm of [`crate::state::provisioner`] calls them
+        // on a CHANGE yet, so a changed value is applied by replacing the group, whose create
+        // and its following calls carry all three, rather than reported as applied by nothing.
+        // An in-place arm retires these entries. (Its `ProfilingGroupName` is in this position
+        // through [`name_is_create_only`]: no call of that service renames a group.)
+        CODEGURUPROFILER_PROFILING_GROUP => &[
+            crate::state::provisioner::codeguruprofiler_profiling_groups::COMPUTE_PLATFORM_PROPERTY,
+            "AgentPermissions",
+            "AnomalyDetectionNotificationConfiguration",
+            "Tags",
+        ],
         // An Amazon Redshift Serverless NAMESPACE keeps the first database it was made with and
         // the IAM Identity Center application it was registered against: `dbName` and
         // `redshiftIdcApplicationArn` are members of `CreateNamespace` and of no member of
@@ -1200,6 +1223,15 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `TagResource`, which is where a changed set is applied — and neither is its
         // `FlowStatus`, which `StartFlow` and `StopFlow` move on a flow that exists.)
         crate::state::provisioner::appflow_flows::APPFLOW_FLOW => &["KMSArn"],
+        // An Amazon AppFlow registered CONNECTOR keeps how it is provisioned:
+        // `connectorProvisioningType` is a member of `RegisterConnector` and of no member of
+        // `UpdateConnectorRegistration` (which takes a new description and the whole
+        // `connectorProvisioningConfig`), so a declaration restating it asks for a different
+        // registration. (Its LABEL is create-only through [`name_is_create_only`]: no call of
+        // that service re-labels a registration, and the label is what identifies one.)
+        crate::state::provisioner::appflow_connectors::APPFLOW_CONNECTOR => {
+            &["ConnectorProvisioningType"]
+        }
         // An Amazon AppIntegrations DATA INTEGRATION keeps everything it was created with but
         // its name and its description: `KmsKey`, `SourceURI`, `ScheduleConfig`,
         // `FileConfiguration` and `ObjectConfiguration` are members of
@@ -1505,12 +1537,19 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `DeleteChannelNamespace`, and AppSync publishes no call that moves a namespace to
         // another API — so a declaration naming another API asks for a different namespace,
         // which the deployment creates on that API and then takes away from the old one.
-        APPSYNC_GRAPHQL_SCHEMA
-        | APPSYNC_DATA_SOURCE
+        APPSYNC_DATA_SOURCE
         | APPSYNC_FUNCTION_CONFIGURATION
         | APPSYNC_TYPE
         | APPSYNC_CHANNEL_NAMESPACE
         | APPSYNC_API_KEY => &[APPSYNC_API_ID_PROPERTY],
+        // A SCHEMA is in that same position, and its `Id` is one more: that property is the
+        // type's primary identifier — what the stack publishes the resource as and what a
+        // client addresses it by — and `StartSchemaCreation` takes no new value for it, so a
+        // declaration restating it asks for a different schema.
+        APPSYNC_GRAPHQL_SCHEMA => &[
+            APPSYNC_API_ID_PROPERTY,
+            crate::state::template::APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY,
+        ],
         // The LINK of a source API into a Merged API is the pair of APIs it joins:
         // `MergedApiIdentifier` is the first URI label of every call on an association and the
         // source API travels in the create alone — `UpdateSourceApiAssociation` takes the

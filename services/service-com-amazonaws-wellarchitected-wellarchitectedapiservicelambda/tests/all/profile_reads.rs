@@ -113,8 +113,8 @@ fn rows() -> Vec<(&'static str, Value)> {
                         ],
                     },
                     {
-                        "QuestionId": template_question(3),
-                        "SelectedChoiceIds": [template_choice(3, 3)],
+                        "QuestionId": template_question(4),
+                        "SelectedChoiceIds": [template_choice(4, 3)],
                     },
                     { "QuestionId": template_question(1), "SelectedChoiceIds": [] },
                 ]

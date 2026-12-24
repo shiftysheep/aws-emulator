@@ -233,16 +233,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The store is bounded: a flow is kept for the life of the process, so a create
-        // that would grow this instance's flow map past the quota is refused.
+        // that would grow this instance's flow map past the quota is refused, in this service's
+        // one sentence for an exceeded limit.
         if instance.contact_flows.len() >= crate::state::CONTACT_FLOWS_PER_INSTANCE_QUOTA {
             return Err(CreateContactFlowErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "The maximum number of flows ({}) for this instance has been \
-                         reached; delete a flow before creating another",
-                        crate::state::CONTACT_FLOWS_PER_INSTANCE_QUOTA
-                    )),
-                },
+                crate::state::limit_exceeded(),
             )
             .into());
         }

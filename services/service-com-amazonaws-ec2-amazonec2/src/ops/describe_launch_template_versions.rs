@@ -13,9 +13,11 @@
 //! latest or default version of EVERY template of the account, which is the only thing
 //! `Versions` may ask for then. `MinVersion`/`MaxVersion` bound the version numbers
 //! reported, the documented filters select on the version's own launch parameters, and the
-//! page is cut in (template id, DESCENDING version number) order with a cursor naming the
-//! version the next page starts at — the order the versions of one template are reported in,
-//! the NEWEST version first.
+//! page is cut in (template id, the POSITION the request put the version at) order with a
+//! cursor naming the version the next page starts at: a request that NAMES the versions it
+//! asks for is answered item for item, each version reported at the position its own entry of
+//! `Versions` holds, and a request that names none — enumerating what a template holds — is
+//! answered NEWEST version first.
 //!
 //! A version whose `ImageId` names a Systems Manager parameter instead of an AMI reports that
 //! reference as stored, or the AMI it resolves to when `ResolveAlias` asks for it — the value
@@ -492,20 +494,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // length is bounded however the caller combines them — which is also what bounds
         // how long this read holds the state lock.
         let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
-        let mut selected: Vec<LaunchTemplateVersion> = Vec::new();
+        // Each selected version beside the position it is reported at, as the text its page
+        // token names ([`page_cursor`]).
+        let mut selected: Vec<(String, LaunchTemplateVersion)> = Vec::new();
         'templates: for record in described {
+            // WHERE the request put each version it named: the position of the FIRST entry of
+            // `Versions` that resolves to that number, which is the position the version is
+            // reported at. Two entries naming one version ask for it once, so the earlier of
+            // them is the position it holds. A request that names no version has named no
+            // position, and this map stays empty: those versions are reported newest first.
+            let mut named_at: BTreeMap<i64, usize> = BTreeMap::new();
             // "To describe one or more versions of a specified launch template, valid
             // values are $Latest, $Default, and numbers" (`Versions`); a request that
             // names none describes every version the template holds. A set, so a version
-            // is reported once and in version-number order.
+            // a request named twice is reported once.
             let numbers: BTreeSet<i64> = if requested.is_empty() {
                 record.versions.keys().copied().collect()
             } else {
                 let mut numbers = BTreeSet::new();
-                for version in &requested {
+                for (position, version) in requested.iter().enumerate() {
                     match resolve_launch_template_version(record, version) {
                         Ok(number) => {
                             numbers.insert(number);
+                            named_at.entry(number).or_insert(position);
                         }
                         // A template that cannot answer the alias contributes no version to
                         // an ACCOUNT-WIDE describe: that request named the account's
@@ -561,7 +572,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if matches_every_filter(&selectors, &mut budget, &|name| {
                     filter_values(&view, name)
                 }) {
-                    selected.push(view);
+                    let rank = version_rank(number, &named_at);
+                    selected.push((page_cursor(&view, rank), view));
                 }
             }
         }
@@ -576,27 +588,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // Page in (launch template id, DESCENDING version number) order, which the cursor
-        // below names a position in: the one order every page of one request is cut in,
-        // whichever templates it spans — a template's newest version first.
-        selected.sort_by_key(page_cursor);
+        // Page in (launch template id, the position the request put the version at) order,
+        // which the cursor names a position in: the one order every page of one request is cut
+        // in, whichever templates it spans — the order the request named the versions in, or a
+        // template's newest version first when it named none.
+        selected.sort_by(|left, right| left.0.cmp(&right.0));
         let from = match start_at.as_deref() {
             None => 0,
-            Some(cursor) => {
-                selected.partition_point(|view| page_cursor(view).as_str() < cursor)
-            }
+            Some(cursor) => selected.partition_point(|(key, _)| key.as_str() < cursor),
         };
         let page = selected.get(from..).unwrap_or_default();
 
         // "This value is null when there are no more results to return"
         // (`DescribeLaunchTemplateVersionsResult$NextToken`): a token only when a version
         // follows this page.
-        let next_token = page
-            .get(limit)
-            .map(|view| encode_page_token(&page_cursor(view)));
+        let next_token = page.get(limit).map(|(key, _)| encode_page_token(key));
 
         Ok(DescribeLaunchTemplateVersionsOutput {
-            launch_template_versions: Some(page.iter().take(limit).cloned().collect()),
+            launch_template_versions: Some(
+                page.iter()
+                    .take(limit)
+                    .map(|(_, view)| view.clone())
+                    .collect(),
+            ),
             next_token,
         })
     }
@@ -724,20 +738,40 @@ fn version_bound(
 }
 
 /// The position of `view` in the one order a page of this operation is cut in: its
-/// template's id, then its version number DESCENDING — the order AWS reports a template's
-/// versions in, the NEWEST version first, as the recorded answers of this operation report
-/// (a two-version template answers `versionNumber` 2 and then 1).
-///
-/// A version's position is its own number COMPLEMENTED against the largest a version can
-/// carry and zero-padded, so the text order the cursor is compared in is the descending
-/// numeric order of the versions: a page's token then names the next version of the SAME
-/// order the page was cut in, whichever templates the request spans, and resuming a page
-/// stays one comparison on text.
-fn page_cursor(view: &LaunchTemplateVersion) -> String {
+/// template's id, then the rank [`version_rank`] gives the version, zero-padded so the text
+/// order the cursor is compared in is the numeric order of the ranks. A page's token then
+/// names the next version of the SAME order the page was cut in, whichever templates the
+/// request spans, and resuming a page stays one comparison on text.
+fn page_cursor(view: &LaunchTemplateVersion, rank: i64) -> String {
     format!(
         "{}#{:020}",
         view.launch_template_id.as_deref().unwrap_or_default(),
-        i64::MAX - view.version_number.unwrap_or_default().max(0)
+        rank
+    )
+}
+
+/// Where the version numbered `number` sits among the versions of ITS template that one
+/// response reports, smallest rank first.
+///
+/// A request that names the versions it asks for (`Versions`) is answered item for item: the
+/// version an entry names is reported at that entry's own position, `named_at` carrying the
+/// position of each version the request named. A request that names none enumerates what the
+/// template holds and is answered newest version first, as the recorded answers of such a
+/// request report (a page of a template holding three versions answers `versionNumber` 3 and
+/// then 2) — so the rank of an enumerated version is its own number COMPLEMENTED against the
+/// largest a version can carry, which orders the versions descending while keeping every rank
+/// of an enumeration above every rank a named request gives.
+///
+/// The two halves come from recorded answers of this operation alone: the model documents no
+/// order for `DescribeLaunchTemplateVersionsResult$LaunchTemplateVersions`. A recorded request
+/// that names versions carries them in the order it named them, and one that names none
+/// carries the newest first — so a recording of a named request whose order is NOT the one it
+/// named would narrow this, the evidence for the named half being requests whose entries are
+/// in ascending order.
+fn version_rank(number: i64, named_at: &::std::collections::BTreeMap<i64, usize>) -> i64 {
+    named_at.get(&number).map_or_else(
+        || i64::MAX - number.max(0),
+        |position| i64::try_from(*position).unwrap_or(i64::MAX),
     )
 }
 

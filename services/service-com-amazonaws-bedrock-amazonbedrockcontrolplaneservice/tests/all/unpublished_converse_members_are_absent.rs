@@ -123,9 +123,9 @@ const ENTRY_CASES: &[EntryCase] = &[
         states_a_halt_set: true,
     },
     EntryCase {
-        model_id: "anthropic.claude-sonnet-4-20250514-v1:0",
-        note: "a model of that same line whose entry states neither, published with document \
-               input",
+        model_id: "anthropic.claude-haiku-5-5",
+        note: "a freshly offered model of that same provider whose entry states neither, \
+               published with document input",
         schema: None,
         states_a_halt_set: false,
     },

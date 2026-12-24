@@ -5,7 +5,9 @@
 //! names — the endpoint goes `Updating` and keeps serving the configuration it already
 //! has until the clock owes the deployment complete, then reports the new one — and
 //! refuses an unknown endpoint, an unknown configuration, an endpoint that is not
-//! `InService` and a deployment past the account's hosting quota. This is the ONLY file
+//! `InService` and a deployment past the account's hosting quota. Like the create, it
+//! auto-tracks the lineage of the deployment it starts
+//! (`crate::state::deployment_lineage`). This is the ONLY file
 //! to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -169,6 +171,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         let now = ::std::time::SystemTime::now();
+        // The Region this request signed for, which every ARN this call records names, and
+        // the identity behind it — resolved BEFORE this service's store is reached, since it
+        // is read from other services' records on the same engine. Both belong to the lineage
+        // entities this deployment auto-tracks.
+        let region = crate::state::request_region(ctx);
+        let created_by = crate::state::caller_user_context(&*self.engine, ctx);
         let mut store = state.lock();
 
         // Every refusal of the endpoint this call addresses words the same fact the same
@@ -232,6 +240,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(endpoint_missing)?
             .planned_update(&config, retained, now, &store.models);
 
+        // What this deployment SERVES: the upstream of the lineage auto-tracked below, taken
+        // from the configuration BEING deployed rather than the one still serving.
+        let deployment_sources = crate::state::deployment_sources(&store, planned.variants());
         // The new fleet is stood up while the old one keeps serving, so its instances are
         // taken on top of what the account already hosts. Past a per-instance-type hosting
         // quota the deployment is refused with the limit failure this operation models,
@@ -255,8 +266,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoint.last_deployment_config = input.deployment_config.clone();
         }
         endpoint.begin_update(planned);
+        // Deploying a model to an endpoint produces the deployment's lineage, whichever call
+        // deployed it: this deployment's own action, joined to the artifacts of what it stands
+        // up and to the context of the endpoint it is deploying to.
+        let tracked = store.track_deployment_lineage(
+            &region,
+            &input.endpoint_name,
+            &endpoint_arn,
+            &deployment_sources,
+            &created_by,
+            now,
+        );
         drop(store);
 
+        // Every resource this call brought into being is recorded: each lineage entity
+        // auto-tracking created for this deployment, and the endpoint it changed.
+        for created_arn in &tracked.created_arns {
+            crate::state::record_state_change(Self::NAME, created_arn, ctx);
+        }
         crate::state::record_state_change(Self::NAME, &endpoint_arn, ctx);
         Ok(UpdateEndpointOutput { endpoint_arn })
     }

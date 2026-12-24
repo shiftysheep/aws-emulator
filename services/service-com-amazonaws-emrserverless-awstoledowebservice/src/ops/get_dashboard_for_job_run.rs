@@ -165,26 +165,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The grant is minted FOR the run the route's two labels name, and those labels name
         // ONE run together (`settled_job_run_mut`), so the run reference is resolved as a
-        // whole. WHICH refusal an unresolvable reference takes follows from what is wrong
-        // with it: a `jobRunId` of no form this service's ids take names nothing to mint a
-        // grant for, which is the request's own fault (`crate::state::job_run_id_invalid`),
-        // while a reference of that form naming no stored run — an application holding no
-        // such run, a run owned by another application, an application that does not exist —
-        // is the RUN that is not there (`crate::state::job_run_not_found`), the same refusal
-        // every other read of a run of this API answers that condition with.
-        if !crate::state::is_resource_id_form(&input.job_run_id) {
+        // whole: whether the value is of no form this service's ids take, the application
+        // holds no such run, the run belongs to another application or the application does
+        // not exist at all, what the request got wrong is the run it asked for a grant on, so
+        // this read refuses it as input validation
+        // (`crate::state::job_run_id_invalid`) — the way the sibling grant read refuses an
+        // unresolvable SESSION reference (`crate::state::session_id_invalid`) — rather than
+        // with the not-found every read that REPORTS a run answers that condition with.
+        let Some(job_run) = (match crate::state::is_resource_id_form(&input.job_run_id) {
+            true => store.settled_job_run_mut(&input.application_id, &input.job_run_id, now),
+            false => None,
+        }) else {
             return Err(GetDashboardForJobRunErrorModeled::ValidationException(
                 crate::state::job_run_id_invalid(),
             )
             .into());
-        }
-        let job_run = store
-            .settled_job_run_mut(&input.application_id, &input.job_run_id, now)
-            .ok_or_else(|| {
-                GetDashboardForJobRunErrorModeled::ResourceNotFoundException(
-                    crate::state::job_run_not_found(),
-                )
-            })?;
+        };
 
         // `attempt` is "an optimal parameter that indicates the amount of attempts for
         // the job. If not specified, this value defaults to the attempt of the latest

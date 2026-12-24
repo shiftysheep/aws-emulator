@@ -363,12 +363,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 s3_logs: logs.s3_logs.clone(),
             });
             // The environment the retry was STARTED with, which is the retried build's own
-            // configuration without what the retried build's RUN added to it: no
-            // environment has been provisioned for this build yet.
-            let environment = retried.environment.clone().map(|mut environment| {
-                environment.custom_entrypoint = None;
-                environment
-            });
+            // configuration as that build holds it — the member CodeBuild adds to a
+            // provisioned environment (`customEntrypoint`) included, because a retry's own
+            // recorded answer carries it: what the retry restarts is that build's
+            // environment, not a freshly resolved one (`crate::state::build_queue` is what
+            // sets the member in the first place).
+            let environment = retried.environment.clone();
             // The destinations the retry RUNS WITH, as its own record reports them: the
             // same configured destinations the retried build was started with, projected
             // onto THIS build's id — the location a destination resolves carries the run's

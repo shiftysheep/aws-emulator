@@ -749,6 +749,7 @@ async fn get_user_refuses_a_token_that_names_no_signed_in_user() {
                     origin: "planted-sign-in".to_string(),
                     // The authentication that sign-in proved, which no row reads.
                     authentication: vec!["pwd".to_string()],
+                    authenticated_at: now - Duration::from_secs(60),
                     issued_at: now - Duration::from_secs(60),
                     expires_at,
                     revoked,

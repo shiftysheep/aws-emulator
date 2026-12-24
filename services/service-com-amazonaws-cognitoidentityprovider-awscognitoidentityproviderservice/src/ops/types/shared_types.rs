@@ -390,6 +390,15 @@ pub struct WebAuthnMfaSettingsType {
     pub enabled: bool,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#ManagedLoginBrandingAssociationType")]
+#[derive(Debug, Clone)]
+pub struct ManagedLoginBrandingAssociationType {
+    pub user_pool_id: String,
+    pub managed_login_branding_id: String,
+    pub client_id: String,
+    pub creation_date: ::aws_smithy_types::DateTime,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#ConcurrentModificationException")]
 #[derive(Debug, Clone, Default)]
 pub struct ConcurrentModificationException {
@@ -400,6 +409,15 @@ pub struct ConcurrentModificationException {
 #[derive(Debug, Clone, Default)]
 pub struct ForbiddenException {
     pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#TermsAssociationType")]
+#[derive(Debug, Clone)]
+pub struct TermsAssociationType {
+    pub user_pool_id: String,
+    pub terms_id: String,
+    pub client_id: String,
+    pub creation_date: ::aws_smithy_types::DateTime,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#RestorationType")]
@@ -475,6 +493,7 @@ pub struct AssetType {
 #[derive(Debug, Clone, Default)]
 pub struct ManagedLoginBrandingType {
     pub managed_login_branding_id: Option<String>,
+    pub managed_login_branding_name: Option<String>,
     pub user_pool_id: Option<String>,
     pub use_cognito_provided_values: bool,
     pub settings: Option<::aws_smithy_types::Document>,
@@ -505,7 +524,7 @@ pub struct ResourceServerType {
 pub struct TermsType {
     pub terms_id: String,
     pub user_pool_id: String,
-    pub client_id: String,
+    pub client_id: Option<String>,
     pub terms_name: String,
     pub terms_source: String,
     pub enforcement: String,
@@ -519,12 +538,6 @@ pub struct TermsType {
 pub struct TermsExistsException {
     pub message: Option<String>,
 }
-
-// `UserImportJobType` is declared in `super::user_import_job_wire` instead: AWS
-// answers every read of a user import job with one member this snapshot does not
-// declare, so the shape is generated from this crate's overlay model (see
-// `smithy-model/LOCAL-ADDITIONS.md`). `types/mod.rs` re-exports that declaration
-// like any other, so the name resolves unchanged wherever it is used.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#UserPoolPolicyType")]
 #[derive(Debug, Clone, Default)]
@@ -1013,16 +1026,6 @@ pub struct LimitDefinitionType {
     pub attributes: std::collections::HashMap<String, String>,
 }
 
-// `com.amazonaws.cognitoidentityprovider#LimitType` is NOT declared here: it is declared
-// from this same snapshot in `limit_wire.rs`, which holds the wire concerns of the two
-// account-level limit operations that answer it.
-
-// `com.amazonaws.cognitoidentityprovider#UICustomizationType` is NOT declared here: AWS
-// answers it with a member this snapshot does not declare (`CSSUrl`, the locator of the
-// style sheet the customization has stored), so the shape is declared in
-// `ui_customization_wire.rs` from the overlay model `smithy-model/local-additions.json`
-// (see `smithy-model/LOCAL-ADDITIONS.md`).
-
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#ClientSSOSessionConfigType")]
 #[derive(Debug, Clone, Default)]
 pub struct ClientSSOSessionConfigType {
@@ -1065,6 +1068,10 @@ pub struct UserPoolTokenSessionConfigType {
 
 /// The values `AccountTakeoverEventActionType` accepts on the wire.
 pub const ACCOUNT_TAKEOVER_EVENT_ACTION_TYPE_VALUES: &[&str] = &["BLOCK", "MFA_IF_CONFIGURED", "MFA_REQUIRED", "NO_ACTION"];
+
+
+/// The values `AdminResetUserPasswordMessageActionType` accepts on the wire.
+pub const ADMIN_RESET_USER_PASSWORD_MESSAGE_ACTION_TYPE_VALUES: &[&str] = &["SEND", "SUPPRESS"];
 
 
 /// The values `AdvancedSecurityEnabledModeType` accepts on the wire.
@@ -1179,13 +1186,6 @@ pub const EVENT_SOURCE_NAME_VALUES: &[&str] = &["userAuthEvents", "userNotificat
 pub const EVENT_TYPE_VALUES: &[&str] = &["ForgotPassword", "PasswordChange", "ResendCode", "SignIn", "SignUp"];
 
 
-// The values `ExplicitAuthFlowsType` accepts on the wire are NOT listed here: the
-// service admits one more than this snapshot declares (`ALLOW_CLIENT_TOKEN_AUTH`, the
-// flow `GetClientToken`'s own documentation requires), so the set is declared in
-// `client_auth_flow_wire.rs` beside this crate's overlay model
-// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`).
-
-
 /// The values `FeatureType` accepts on the wire.
 pub const FEATURE_TYPE_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
@@ -1220,14 +1220,6 @@ pub const LOG_LEVEL_VALUES: &[&str] = &["ERROR", "INFO"];
 
 /// The values `MessageActionType` accepts on the wire.
 pub const MESSAGE_ACTION_TYPE_VALUES: &[&str] = &["RESEND", "SUPPRESS"];
-
-
-// The values `OAuthFlowType` accepts on the wire are NOT listed here: the
-// endpoint admits one more grant than this snapshot declares (`jwt_bearer`, the
-// JWT-bearer assertion grant a refusal of an unadmitted value enumerates beside
-// the other three), so the set is declared in `oauth_grant_wire.rs` beside this
-// crate's overlay model (`smithy-model/local-additions.json`, see
-// `smithy-model/LOCAL-ADDITIONS.md`).
 
 
 /// The values `OAuthTokenTypeType` accepts on the wire.

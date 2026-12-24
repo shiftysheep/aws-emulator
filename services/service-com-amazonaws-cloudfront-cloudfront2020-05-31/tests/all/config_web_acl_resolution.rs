@@ -6,8 +6,11 @@
 //! The rule under test: every call that admits a submitted `DistributionConfig` resolves
 //! `WebACLId` against WAF — the service that holds web ACLs — before it stores the
 //! configuration, and a value naming a WAFv2 resource that is no web ACL the account holds
-//! in the namespace CloudFront is protected by is refused `InvalidWebACLId` (HTTP 400) with
-//! CloudFront's fixed sentence, storing nothing. The member reports the protection in front
+//! in the namespace CloudFront is protected by is refused `InvalidWebACLId` (HTTP 400),
+//! storing nothing. WHY the value cannot be used decides the sentence: a value that did not
+//! resolve is refused with CloudFront's fixed sentence, which carries nothing of the request,
+//! and one that names the REGIONAL namespace — readable from the ARN itself — with the scope
+//! rule followed by the ARN submitted. The member reports the protection in front
 //! of the distribution — "a unique identifier that specifies the WAF web ACL, if any, to
 //! associate with this distribution" — so a configuration naming one that resolves to
 //! nothing would tell a client auditing its posture that it is protected when no web ACL is.
@@ -52,6 +55,12 @@ use crate::waf_control_plane::{
 /// nothing of the request appears in it. Spelled out here rather than imported from the
 /// implementation, so a constant edited to some other wording fails these rows.
 const INACCESSIBLE_WEB_ACL: &str = "Web ACL is not accessible by the requester.";
+
+/// The text CloudFront refuses a `WebACLId` naming a web ACL of the REGIONAL namespace with,
+/// ahead of the ARN the request wrote: the namespace is readable from the value itself, so
+/// this refusal states the rule and echoes the ARN rather than reporting no reason. Spelled
+/// out here for the same reason as the sentence above.
+const REGIONAL_WEB_ACL: &str = "Only global scoped ARNs are supported ";
 
 /// A well-formed `wafv2` web ACL ARN of the global namespace in this emulator's own account
 /// that WAF never minted: the layout
@@ -290,9 +299,12 @@ async fn control_web_acl(router: &MultiServiceRouter) -> String {
     .arn
 }
 
-/// Assert `answer` is the refusal the rule states: HTTP 400, `InvalidWebACLId`, CloudFront's
-/// fixed sentence, and nothing of the request inside it.
-fn assert_refused(answer: &Answer, case: &str, operation: &str, named: &str) {
+/// Assert `answer` is the refusal the rule states: HTTP 400, `InvalidWebACLId`, and the
+/// sentence for the condition the value failed on — the fixed one for a value that did not
+/// resolve, which carries nothing of the request, and the scope rule followed by the ARN for
+/// one that names the regional namespace, whose namespace the value itself states.
+fn assert_refused(answer: &Answer, row: &Row, operation: &str, named: &str) {
+    let case = row.case;
     assert_eq!(
         answer.status, 400,
         "case {case} ({operation}): expected HTTP 400 for a WebACLId naming no web ACL the \
@@ -307,6 +319,14 @@ fn assert_refused(answer: &Answer, case: &str, operation: &str, named: &str) {
         answer.raw
     );
     let message = answer.root().find_text("Message").unwrap_or_default();
+    if row.named == Named::Regional {
+        let expected = format!("{REGIONAL_WEB_ACL}{named}");
+        assert_eq!(
+            message, expected,
+            "case {case} ({operation}): expected the message {expected:?}, got {message:?}"
+        );
+        return;
+    }
     assert_eq!(
         message, INACCESSIBLE_WEB_ACL,
         "case {case} ({operation}): expected the message {INACCESSIBLE_WEB_ACL:?}, got \
@@ -374,11 +394,11 @@ async fn a_create_resolves_the_web_acl_its_configuration_names() {
         }
 
         let dead = named.clone().unwrap_or_default();
-        assert_refused(&created, case, "CreateDistribution", &dead);
+        assert_refused(&created, row, "CreateDistribution", &dead);
 
         // The tagging create runs the same admission, so it answers the same refusal.
         let with_tags = create_distribution_with_tags(&router, &template.xml()).await;
-        assert_refused(&with_tags, case, "CreateDistributionWithTags", &dead);
+        assert_refused(&with_tags, row, "CreateDistributionWithTags", &dead);
 
         // And the refusals created nothing at all.
         let listed = list_distributions(&router, "").await;
@@ -475,7 +495,7 @@ async fn an_update_resolves_the_web_acl_its_configuration_names() {
         }
 
         let dead = named.clone().unwrap_or_default();
-        assert_refused(&answer, case, "UpdateDistribution", &dead);
+        assert_refused(&answer, row, "UpdateDistribution", &dead);
 
         // The refused update wrote nothing a later read can see.
         let stored = stored_web_acl(&router, case, &id).await;

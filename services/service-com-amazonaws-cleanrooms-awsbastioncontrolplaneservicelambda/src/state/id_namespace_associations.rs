@@ -2258,24 +2258,7 @@ mod tests {
             status, 200,
             "the association the delete did not name must still be served, got {status}: {kept}"
         );
-        let (status, listing) = emulator
-            .cleanrooms(
-                "GET",
-                &format!("/memberships/{membership_id}/idnamespaceassociations"),
-                None,
-            )
-            .await;
-        assert_eq!(status, 200, "ListIdNamespaceAssociations answered {listing}");
-        let listed_ids: Vec<String> = listing
-            .pointer("/idNamespaceAssociationSummaries")
-            .and_then(Value::as_array)
-            .map(|summaries| {
-                summaries
-                    .iter()
-                    .map(|summary| at(summary, "/id").to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let listed_ids = listed_by_membership(&emulator, &membership_id).await;
         assert_eq!(
             listed_ids,
             vec![kept_id.clone()],
@@ -2417,6 +2400,406 @@ mod tests {
         assert_eq!(
             status, 200,
             "the association the delete did not name must still be served, got {status}: {kept}"
+        );
+    }
+
+    /// `DELETE /memberships/{membershipIdentifier}/idnamespaceassociations/{idNamespaceAssociationIdentifier}`
+    /// — the `DeleteIdNamespaceAssociation` binding
+    /// (`smithy_query(query="operation",operation="DeleteIdNamespaceAssociation")`), whose
+    /// success is HTTP 204 and whose output models no members.
+    async fn delete_association(emulator: &Emulator, membership_id: &str, id: &str) -> (u16, Value) {
+        emulator
+            .cleanrooms(
+                "DELETE",
+                &format!("/memberships/{membership_id}/idnamespaceassociations/{id}"),
+                None,
+            )
+            .await
+    }
+
+    /// The association ids the MEMBERSHIP-scoped listing serves, in the order it pages them.
+    async fn listed_by_membership(emulator: &Emulator, membership_id: &str) -> Vec<String> {
+        let (status, body) = emulator
+            .cleanrooms(
+                "GET",
+                &format!("/memberships/{membership_id}/idnamespaceassociations"),
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "ListIdNamespaceAssociations answered {body}");
+        body.pointer("/idNamespaceAssociationSummaries")
+            .and_then(Value::as_array)
+            .map(|summaries| {
+                summaries
+                    .iter()
+                    .map(|summary| at(summary, "/id").to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// One row of the deletion table: which of the three associations the row deletes, and
+    /// the type of the Entity Resolution namespace they all reference.
+    struct Removal {
+        label: &'static str,
+        /// Index, into the associations seeded in creation order, of the one this row
+        /// deletes.
+        target: usize,
+        namespace_type: &'static str,
+    }
+
+    /// RULE: deleting an ID namespace association removes exactly the resource its path
+    /// addresses — the call answers HTTP 204 with no body, every later read of that resource
+    /// (through its membership and through its collaboration) reports it absent, both
+    /// listings serve it no more while every other association of the membership is served
+    /// unchanged and keeps its place in creation order, and no resource is held at the
+    /// removed association's ARN afterwards.
+    ///
+    /// The rows span what the rule generalises over: WHICH of a membership's associations
+    /// the request addresses (the first, the middle and the last in creation order) and the
+    /// type of the referenced namespace (the whole `IdNamespaceType` catalog,
+    /// [`ALL_ID_NAMESPACE_TYPES`]), so the recorded single-association case is one row
+    /// among several.
+    #[tokio::test]
+    async fn a_delete_removes_exactly_the_association_its_path_addresses() {
+        let emulator = Emulator::new();
+        let names = ["first-link", "second-link", "third-link"];
+        let rows = [
+            Removal {
+                label: "the first of three, referencing a source namespace",
+                target: 0,
+                namespace_type: ALL_ID_NAMESPACE_TYPES[0],
+            },
+            Removal {
+                label: "the middle of three, referencing a target namespace",
+                target: 1,
+                namespace_type: ALL_ID_NAMESPACE_TYPES[1],
+            },
+            Removal {
+                label: "the last of three, referencing a source namespace",
+                target: 2,
+                namespace_type: ALL_ID_NAMESPACE_TYPES[0],
+            },
+        ];
+
+        for (row, case) in rows.into_iter().enumerate() {
+            let label = case.label;
+            // One collaboration (and so one membership) per row: an account holds at most
+            // one membership per collaboration, and an association's name is taken per
+            // membership.
+            let (collaboration_id, membership_id) =
+                collaboration_and_membership(&emulator, &format!("delete-row-{row}")).await;
+            let arn = id_namespace(
+                &emulator,
+                &format!("people-row-{row}"),
+                case.namespace_type,
+                None,
+            )
+            .await;
+
+            let mut ids: Vec<String> = Vec::new();
+            let mut created: Vec<Value> = Vec::new();
+            for name in names {
+                let (id, association) = seed(&emulator, &membership_id, name, &arn).await;
+                ids.push(id);
+                created.push(association);
+            }
+            let target_id = ids[case.target].clone();
+            let target_arn = at(&created[case.target], "/arn").to_string();
+            let survivors: Vec<String> = ids
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != case.target)
+                .map(|(_, id)| id.clone())
+                .collect();
+
+            let (status, answered) = delete_association(&emulator, &membership_id, &target_id).await;
+            assert_eq!(
+                status, 204,
+                "case {label:?}: expected HTTP 204, got {status}: {answered}"
+            );
+            assert!(
+                answered == Value::Null
+                    || answered.as_object().is_some_and(serde_json::Map::is_empty),
+                "case {label:?}: the output models no members, so the body carries none: \
+                 got {answered}"
+            );
+
+            // Every later read of the removed resource reports it absent, through the
+            // membership that held it and through its collaboration.
+            let (status, refused) = read_association(&emulator, &membership_id, &target_id).await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: expected the membership-scoped read to answer 404, got \
+                 {status}: {refused}"
+            );
+            let stated = error_message(&refused);
+            let expected = expected_membership_miss(&target_id, &membership_id);
+            assert_eq!(
+                stated, expected,
+                "case {label:?}: expected {expected:?}, got {stated:?}"
+            );
+            let (status, refused) = emulator
+                .cleanrooms(
+                    "GET",
+                    &format!(
+                        "/collaborations/{collaboration_id}/idnamespaceassociations/{target_id}"
+                    ),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: expected the collaboration-scoped read to answer 404, got \
+                 {status}: {refused}"
+            );
+            let stated = error_message(&refused);
+            let expected = expected_collaboration_miss(&target_id, &collaboration_id);
+            assert_eq!(
+                stated, expected,
+                "case {label:?}: expected {expected:?}, got {stated:?}"
+            );
+
+            // A repeat delete of the same resource reports what a read of it reports.
+            let (status, refused) = delete_association(&emulator, &membership_id, &target_id).await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: a repeat delete must answer 404, got {status}: {refused}"
+            );
+            let code = error_code(&refused);
+            assert_eq!(
+                code, "ResourceNotFoundException",
+                "case {label:?}: expected ResourceNotFoundException, got {code:?}"
+            );
+
+            // Every association the request did not address is served unchanged, and both
+            // listings report exactly those, still in creation order.
+            for (index, id) in ids.iter().enumerate() {
+                if index == case.target {
+                    continue;
+                }
+                let (status, read) = read_association(&emulator, &membership_id, id).await;
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: association {id} must survive the delete, got {status}: \
+                     {read}"
+                );
+                assert_eq!(
+                    read["idNamespaceAssociation"], created[index],
+                    "case {label:?}: association {id} must be unchanged, got {}",
+                    read["idNamespaceAssociation"]
+                );
+            }
+            let by_membership = listed_by_membership(&emulator, &membership_id).await;
+            assert_eq!(
+                by_membership, survivors,
+                "case {label:?}: expected the membership to list {survivors:?}, got \
+                 {by_membership:?}"
+            );
+            let by_collaboration: Vec<String> = listed(&emulator, &collaboration_id)
+                .await
+                .iter()
+                .map(|summary| at(summary, "/id").to_string())
+                .collect();
+            assert_eq!(
+                by_collaboration, survivors,
+                "case {label:?}: expected the collaboration to list {survivors:?}, got \
+                 {by_collaboration:?}"
+            );
+
+            // Nothing is left behind at the removed resource's ARN, and the name its
+            // membership held it under is free for a new association.
+            {
+                let store = emulator.store();
+                let store = store.lock();
+                assert!(
+                    !store.holds_resource_at_arn(&target_arn),
+                    "case {label:?}: no resource may be held at {target_arn} after the delete"
+                );
+                assert!(
+                    !store.tags.contains_key(&target_arn),
+                    "case {label:?}: the removed association's tag entry must go with it"
+                );
+            }
+            let (recreated_id, _) =
+                seed(&emulator, &membership_id, names[case.target], &arn).await;
+            assert_ne!(
+                recreated_id, target_id,
+                "case {label:?}: the re-created association must be a new resource"
+            );
+        }
+    }
+
+    /// RULE: a delete whose path addresses an association the membership in that path does
+    /// not hold removes nothing and is refused as a resource that does not exist, naming
+    /// the resource the lookup failed on — the association when the membership exists, and
+    /// the membership itself when it does not — while a value outside a modelled constraint
+    /// is refused before the handler runs at all.
+    ///
+    /// The rows span the ways a path can address no association: an id nothing minted, one
+    /// a delete already removed, one another membership holds, and a membership nothing
+    /// created (with an association id that is held and one that is not).
+    #[tokio::test]
+    async fn a_delete_of_an_association_a_membership_does_not_hold_removes_nothing() {
+        let emulator = Emulator::new();
+        let (_, membership_id) = collaboration_and_membership(&emulator, "delete-misses").await;
+        let (_, other_membership_id) =
+            collaboration_and_membership(&emulator, "delete-misses-other").await;
+        let arn = id_namespace(&emulator, "people-missed-by-a-delete", "TARGET", None).await;
+        let (held_id, held) = seed(&emulator, &membership_id, "held-link", &arn).await;
+        let (elsewhere_id, elsewhere) =
+            seed(&emulator, &other_membership_id, "elsewhere-link", &arn).await;
+        let (removed_id, _) = seed(&emulator, &membership_id, "removed-link", &arn).await;
+        let (status, answered) = delete_association(&emulator, &membership_id, &removed_id).await;
+        assert_eq!(
+            status, 204,
+            "the delete that sets up the removed row must answer 204, got {status}: {answered}"
+        );
+
+        // Both identifiers in every row satisfy the modelled patterns (36 lowercase-hex
+        // characters), so the refusal comes from the handler's state lookup rather than from
+        // constraint validation.
+        let absent_membership = "00000000-0000-0000-0000-000000000000";
+        let absent_association = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+        let rows: [(&str, String, String, &str); 5] = [
+            (
+                "an association id nothing created",
+                membership_id.clone(),
+                absent_association.to_string(),
+                crate::state::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION,
+            ),
+            (
+                "an association a delete already removed",
+                membership_id.clone(),
+                removed_id.clone(),
+                crate::state::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION,
+            ),
+            (
+                "an association of another membership",
+                membership_id.clone(),
+                elsewhere_id.clone(),
+                crate::state::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION,
+            ),
+            (
+                "a membership nothing created, with an association that is held",
+                absent_membership.to_string(),
+                held_id.clone(),
+                crate::state::RESOURCE_TYPE_MEMBERSHIP,
+            ),
+            (
+                "a membership nothing created and an association nothing created",
+                absent_membership.to_string(),
+                absent_association.to_string(),
+                crate::state::RESOURCE_TYPE_MEMBERSHIP,
+            ),
+        ];
+
+        for (label, membership, association_id, resource_type) in rows {
+            let (status, refused) = delete_association(&emulator, &membership, &association_id).await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: expected HTTP 404, got {status}: {refused}"
+            );
+            let code = error_code(&refused);
+            assert_eq!(
+                code, "ResourceNotFoundException",
+                "case {label:?}: expected ResourceNotFoundException, got {code:?}"
+            );
+            let reported_type = at(&refused, "/resourceType");
+            assert_eq!(
+                reported_type, resource_type,
+                "case {label:?}: expected resourceType {resource_type:?}, got {reported_type:?}"
+            );
+            let membership_missing = resource_type == crate::state::RESOURCE_TYPE_MEMBERSHIP;
+            let expected_id = if membership_missing {
+                membership.as_str()
+            } else {
+                association_id.as_str()
+            };
+            let reported_id = at(&refused, "/resourceId");
+            assert_eq!(
+                reported_id, expected_id,
+                "case {label:?}: expected resourceId {expected_id:?}, got {reported_id:?}"
+            );
+            let stated = error_message(&refused);
+            let expected = if membership_missing {
+                crate::state::membership_not_found_message(
+                    &membership,
+                    ::engine::emulator_account_id(),
+                )
+            } else {
+                expected_membership_miss(&association_id, &membership)
+            };
+            assert_eq!(
+                stated, expected,
+                "case {label:?}: expected {expected:?}, got {stated:?}"
+            );
+
+            // The refused delete removed nothing: the association of each membership still
+            // reads back exactly as created.
+            let (status, read) = read_association(&emulator, &membership_id, &held_id).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the membership's own association must survive, got {status}: \
+                 {read}"
+            );
+            assert_eq!(
+                read["idNamespaceAssociation"], held,
+                "case {label:?}: a refused delete must leave the association untouched, got {}",
+                read["idNamespaceAssociation"]
+            );
+            let (status, read) =
+                read_association(&emulator, &other_membership_id, &elsewhere_id).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the other membership's association must survive, got {status}: \
+                 {read}"
+            );
+            assert_eq!(
+                read["idNamespaceAssociation"], elsewhere,
+                "case {label:?}: a refused delete must leave the association untouched, got {}",
+                read["idNamespaceAssociation"]
+            );
+        }
+
+        // An identifier outside the modelled `UUID` form is refused before the handler, so
+        // nothing in the store is consulted for it.
+        let malformed: [(&str, String); 3] = [
+            (
+                "an association identifier that is no UUID",
+                format!("/memberships/{membership_id}/idnamespaceassociations/not-a-uuid"),
+            ),
+            (
+                "an association identifier one character short",
+                format!(
+                    "/memberships/{membership_id}/idnamespaceassociations/\
+                     0000000-0000-0000-0000-000000000000"
+                ),
+            ),
+            (
+                "a membership identifier that is no UUID",
+                format!("/memberships/not-a-uuid/idnamespaceassociations/{held_id}"),
+            ),
+        ];
+        for (label, path) in malformed {
+            let (status, refused) = emulator.cleanrooms("DELETE", &path, None).await;
+            assert_eq!(
+                status, 400,
+                "case {label:?}: expected HTTP 400, got {status}: {refused}"
+            );
+            let code = error_code(&refused);
+            assert_eq!(
+                code, "ValidationException",
+                "case {label:?}: expected ValidationException, got {code:?}"
+            );
+        }
+
+        // After every refusal, what the test created and did not delete is still served.
+        let served = listed_by_membership(&emulator, &membership_id).await;
+        assert_eq!(
+            served,
+            vec![held_id.clone()],
+            "expected the membership to list only {held_id:?}, got {served:?}"
         );
     }
 }

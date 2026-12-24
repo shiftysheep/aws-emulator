@@ -272,6 +272,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             notification.publish_when_due(state.clone(), ctx.callback().clone());
         }
 
+        // An instance on its way out takes its volume attachments with it, so the
+        // authorizations its infrastructure held to decrypt those volumes go back: a grant
+        // outlives nothing it was taken for
+        // ([`crate::state::settle_attached_volume_key_grants`]). Made with this store's guard
+        // already given back, for the reason above.
+        crate::state::settle_attached_volume_key_grants(&*self.engine, ctx.parts(), &region);
+
         Ok(TerminateInstancesOutput {
             terminating_instances: Some(changes),
         })

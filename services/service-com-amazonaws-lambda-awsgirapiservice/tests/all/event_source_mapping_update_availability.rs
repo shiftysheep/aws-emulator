@@ -421,9 +421,8 @@ fn paused_cases() -> Vec<PausedCase> {
     ]
 }
 
-/// RULE: a create is only ACCEPTED, so the mapping it answers is still being stood up — the one
-/// state an update is refused in — and the clock then settles a mapping asked for with polling
-/// off in the paused state its setting asks for, "when false, Lambda pauses polling and
+/// RULE: a create of a paused QUEUE mapping stands nothing up, so it answers the terminal paused
+/// state its setting asks for, "when false, Lambda pauses polling and
 /// invocation", from which every
 /// update of it is accepted; and the value each update states is what every later reader
 /// reports, the empty scaling configuration removing the member altogether.
@@ -444,13 +443,13 @@ async fn a_mapping_created_paused_takes_its_scaling_updates_once_it_has_settled(
             &create_request(case.function, Some(QUEUE_SOURCE), &extras),
         )
         .await;
-        // A create answers the transitional state whatever polling it asked for, read
+        // A create answers the state its own setting asks for where it stood nothing up — read
         // off the one statement of that rule these suites share ([`created_state`]) rather
         // than off the answer being checked.
-        let answered_state = created_state(&extras);
+        let answered_state = created_state(Some(QUEUE_SOURCE), &extras);
         assert_eq!(
-            answered_state, STATE_CREATING,
-            "case {label:?}: every create answers {STATE_CREATING}"
+            answered_state, STATE_DISABLED,
+            "case {label:?}: a paused create on a queue answers {STATE_DISABLED}"
         );
         assert_eq!(
             (created.status, created.string("State")),

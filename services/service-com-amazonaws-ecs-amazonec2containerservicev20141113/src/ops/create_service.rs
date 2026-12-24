@@ -1429,11 +1429,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             enable_execute_command: input.enable_execute_command,
             // The value this create leaves the service reporting, as stored.
             availability_zone_rebalancing,
-            // Whether the REQUEST named it: a create that named none reported the create's
-            // own default without the service ever having a value SET, which is what the
-            // next update that names none is decided by
-            // ([`crate::state::az_rebalancing_after_update`]).
-            availability_zone_rebalancing_named: input.availability_zone_rebalancing.is_some(),
             tags: input.tags.clone().unwrap_or_default(),
             // "The principal that created the service": the authenticated caller, the
             // identity every request to this emulator signs as.
@@ -1462,6 +1457,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deployment_rollback_due_at: None,
             // A created service replaces no task set, so it has nothing to retire.
             retirement_due_at: None,
+            // And its scheduler has not tried to place anything yet: the attempts it cannot
+            // place are counted by the pass that makes them
+            // ([`crate::state::UnplaceableLaunches`]).
+            unplaceable_launches: crate::state::UnplaceableLaunches::default(),
             // The rollout this create starts has not taken the service over yet, and the
             // service has reached no steady state: it is the create that starts the work.
             deployment_rollout_completed: false,

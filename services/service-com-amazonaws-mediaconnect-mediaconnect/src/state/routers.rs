@@ -598,23 +598,94 @@ pub fn default_router_input_transit_encryption() -> RouterInputTransitEncryption
 /// [`default_router_input_transit_encryption`] supplies.
 pub const ROUTER_INPUT_TRANSIT_ENCRYPTION_KEY_TYPE_AUTOMATIC: &str = "AUTOMATIC";
 
-/// The `RouterContentQualityAnalysisConfiguration` an input reports when the create named
-/// none.
+/// `ContentQualityAnalysisState`
+/// (`smithy_query(query="shape",shape="ContentQualityAnalysisState")`: DISABLED | ENABLED) —
+/// the state of a content quality analysis feature nothing asked the service to watch for.
+pub const CONTENT_QUALITY_ANALYSIS_STATE_DISABLED: &str = "DISABLED";
+
+/// How many consecutive seconds a content quality analysis feature the request left
+/// unconfigured must see its condition for before the service reports an issue.
 ///
-/// `RouterInput$ContentQualityAnalysisConfiguration` is reported for every input while
-/// `CreateRouterInputRequest$ContentQualityAnalysisConfiguration` is optional, and the
-/// union has a single member (`ContentLevel`), so an input whose create configured no
-/// content quality analysis reports that member with none of its three features
-/// (`BlackFrames`, `FrozenFrames`, `SilentAudio`) configured — each is optional, and an
-/// absent one is a feature nothing analyses.
+/// `RouterCqaThresholdSeconds` is `@range(min: 10, max: 60)`
+/// (`smithy_query(query="shape",shape="BlackFramesConfiguration")`, member
+/// `ThresholdSeconds`), and the service resolves an unconfigured feature to the middle of
+/// that span, which is the threshold it reports for every feature it switched off itself.
+pub const ROUTER_CQA_DEFAULT_THRESHOLD_SECONDS: i32 = 30;
+
+/// The three content quality analysis features of a router input, as the service resolves
+/// them for a feature the request did not configure.
+///
+/// Each member of `ContentQualityAnalysisFeatureConfiguration` is optional on the request
+/// while the `State` and the `ThresholdSeconds` INSIDE each one are required
+/// (`smithy_query(query="shape",shape="ContentQualityAnalysisFeatureConfiguration")`), so a
+/// feature nobody configured is a feature the service switched off at its own threshold —
+/// which is what it stores and reports for it, rather than leaving the member absent.
+fn resolved_content_quality_analysis_features(
+    configured: ContentQualityAnalysisFeatureConfiguration,
+) -> ContentQualityAnalysisFeatureConfiguration {
+    ContentQualityAnalysisFeatureConfiguration {
+        black_frames: Some(configured.black_frames.unwrap_or(BlackFramesConfiguration {
+            state: CONTENT_QUALITY_ANALYSIS_STATE_DISABLED.to_string(),
+            threshold_seconds: ROUTER_CQA_DEFAULT_THRESHOLD_SECONDS,
+        })),
+        frozen_frames: Some(configured.frozen_frames.unwrap_or(FrozenFramesConfiguration {
+            state: CONTENT_QUALITY_ANALYSIS_STATE_DISABLED.to_string(),
+            threshold_seconds: ROUTER_CQA_DEFAULT_THRESHOLD_SECONDS,
+        })),
+        silent_audio: Some(configured.silent_audio.unwrap_or(SilentAudioConfiguration {
+            state: CONTENT_QUALITY_ANALYSIS_STATE_DISABLED.to_string(),
+            threshold_seconds: ROUTER_CQA_DEFAULT_THRESHOLD_SECONDS,
+        })),
+    }
+}
+
+/// The `RouterContentQualityAnalysisConfiguration` a router input is STORED with, for a
+/// request that carried `requested`.
+///
+/// `RouterInput$ContentQualityAnalysisConfiguration` is reported for every input while the
+/// request member is optional, and the union has a single member (`ContentLevel`), so an
+/// input whose request configured no content quality analysis is stored under that member
+/// — with every feature the request left out resolved
+/// ([`resolved_content_quality_analysis_features`]), so the response and every later read of
+/// the input report the same analysis settings rather than nothing at all. Every operation
+/// that stores the member resolves it HERE.
+pub fn resolved_router_content_quality_analysis_configuration(
+    requested: Option<RouterContentQualityAnalysisConfiguration>,
+) -> RouterContentQualityAnalysisConfiguration {
+    let configured = match requested {
+        Some(RouterContentQualityAnalysisConfiguration::ContentLevel(content_level)) => {
+            content_level
+        }
+        None => ContentQualityAnalysisFeatureConfiguration::default(),
+    };
+    RouterContentQualityAnalysisConfiguration::ContentLevel(
+        resolved_content_quality_analysis_features(configured),
+    )
+}
+
+/// The `RouterContentQualityAnalysisConfiguration` an input reports when nothing configured
+/// one — [`resolved_router_content_quality_analysis_configuration`] of no request member.
 pub fn default_router_content_quality_analysis_configuration()
 -> RouterContentQualityAnalysisConfiguration {
-    RouterContentQualityAnalysisConfiguration::ContentLevel(
-        ContentQualityAnalysisFeatureConfiguration {
-            black_frames: None,
-            frozen_frames: None,
-            silent_audio: None,
-        },
+    resolved_router_content_quality_analysis_configuration(None)
+}
+
+/// `ForwardErrorCorrectionState`
+/// (`smithy_query(query="shape",shape="ForwardErrorCorrectionState")`: ENABLED | DISABLED) —
+/// the state of forward error correction on a protocol configuration that asked for none.
+///
+/// Forward error correction is a feature the service applies to a stream, so a configuration
+/// that did not ask for it is one the service does not apply it to; the state is resolved
+/// when the configuration is STORED, so the create response and every later read report it.
+pub const FORWARD_ERROR_CORRECTION_STATE_DISABLED: &str = "DISABLED";
+
+/// The forward error correction state a protocol configuration declaring `declared` is
+/// stored with. See [`FORWARD_ERROR_CORRECTION_STATE_DISABLED`].
+fn resolved_forward_error_correction(declared: Option<String>) -> Option<String> {
+    Some(
+        declared
+            .filter(|state| !state.is_empty())
+            .unwrap_or_else(|| FORWARD_ERROR_CORRECTION_STATE_DISABLED.to_string()),
     )
 }
 
@@ -643,6 +714,13 @@ pub trait RouterInputProtocolVariant {
     /// rule on its port beyond the `@range` of the member that carries it, which the request
     /// boundary judges, so each of those variants answers `None` here.
     fn port_parity_rejection(&self) -> Option<String>;
+
+    /// Fill in every optional member of this protocol configuration the SERVICE resolves,
+    /// so the configuration is stored as the service resolved it.
+    ///
+    /// Only the RTP variants carry such a member — the forward error correction state
+    /// ([`resolved_forward_error_correction`]) — so every other variant resolves to itself.
+    fn resolve_service_defaults(&mut self);
 }
 
 /// The `RouterInputProtocol` enum the model declares
@@ -678,6 +756,13 @@ impl RouterInputProtocolVariant for RouterInputProtocolConfiguration {
             Self::Rtp(_) | Self::SrtCaller(_) | Self::SrtListener(_) | Self::RtmpPush(_) => None,
         }
     }
+
+    fn resolve_service_defaults(&mut self) {
+        if let Self::Rtp(rtp) = self {
+            rtp.forward_error_correction =
+                resolved_forward_error_correction(rtp.forward_error_correction.take());
+        }
+    }
 }
 
 impl RouterInputProtocolVariant for FailoverRouterInputProtocolConfiguration {
@@ -697,6 +782,13 @@ impl RouterInputProtocolVariant for FailoverRouterInputProtocolConfiguration {
             Self::Rtp(_) | Self::SrtCaller(_) | Self::SrtListener(_) | Self::RtmpPush(_) => None,
         }
     }
+
+    fn resolve_service_defaults(&mut self) {
+        if let Self::Rtp(rtp) = self {
+            rtp.forward_error_correction =
+                resolved_forward_error_correction(rtp.forward_error_correction.take());
+        }
+    }
 }
 
 impl RouterInputProtocolVariant for MergeRouterInputProtocolConfiguration {
@@ -713,6 +805,13 @@ impl RouterInputProtocolVariant for MergeRouterInputProtocolConfiguration {
         match self {
             Self::Rist(rist) => rist_port_rejection("Port", rist.port.into()),
             Self::Rtp(_) | Self::SrtCaller(_) | Self::SrtListener(_) => None,
+        }
+    }
+
+    fn resolve_service_defaults(&mut self) {
+        if let Self::Rtp(rtp) = self {
+            rtp.forward_error_correction =
+                resolved_forward_error_correction(rtp.forward_error_correction.take());
         }
     }
 }
@@ -780,17 +879,22 @@ fn source_pair_port_parity_rejection<Protocol: RouterInputProtocolVariant>(
 /// reports the protocol that configuration configures, and a request whose `Protocol` names
 /// a different one is refused rather than stored self-contradicting. A FAILOVER or MERGE
 /// input ingests a pair of sources, so its list of protocol configurations must be a pair of
-/// one protocol type ([`router_input_source_pair_rejection`]). The two configurations that
-/// take their content from another AWS resource carry no protocol member and no source list
-/// to reconcile, so each is stored as it arrived. Every operation that takes a configuration
-/// (CreateRouterInput, UpdateRouterInput) normalises it HERE, so no second spelling can
-/// drift from this one — the input-side counterpart of
-/// [`normalized_router_output_configuration`].
+/// one protocol type ([`router_input_source_pair_rejection`]). The same reading applies to
+/// an input REPRESENTED BY A DESTINATION ENDPOINT, whose optional
+/// `SourceTransitDecryptionType` names the variant of the required `SourceTransitDecryption`
+/// beside it ([`endpoint_encryption_of_configuration`]). And every optional member the
+/// SERVICE resolves — the forward error correction state of an RTP source — is resolved here
+/// too ([`RouterInputProtocolVariant::resolve_service_defaults`]), so what is stored is what
+/// every projection of the input reports. The two configurations that take their content
+/// from another AWS resource carry no declared type and no source list to reconcile, so each
+/// is stored as it arrived. Every operation that takes a configuration (CreateRouterInput,
+/// UpdateRouterInput) normalises it HERE, so no second spelling can drift from this one —
+/// the input-side counterpart of [`normalized_router_output_configuration`].
 pub fn normalized_router_input_configuration(
     configuration: RouterInputConfiguration,
 ) -> Result<RouterInputConfiguration, String> {
     match configuration {
-        RouterInputConfiguration::Standard(standard) => {
+        RouterInputConfiguration::Standard(mut standard) => {
             let configured = standard.protocol_configuration.protocol();
             if let Some(rejection) = standard.protocol_configuration.port_parity_rejection() {
                 return Err(rejection);
@@ -807,6 +911,7 @@ pub fn normalized_router_input_configuration(
                     ));
                 }
             }
+            standard.protocol_configuration.resolve_service_defaults();
             Ok(RouterInputConfiguration::Standard(
                 StandardRouterInputConfiguration {
                     protocol: Some(configured.to_string()),
@@ -814,7 +919,7 @@ pub fn normalized_router_input_configuration(
                 },
             ))
         }
-        RouterInputConfiguration::Failover(failover) => {
+        RouterInputConfiguration::Failover(mut failover) => {
             match router_input_source_pair_rejection(
                 "Configuration Failover ProtocolConfigurations",
                 &failover.protocol_configurations,
@@ -822,10 +927,15 @@ pub fn normalized_router_input_configuration(
             .or_else(|| source_pair_port_parity_rejection(&failover.protocol_configurations))
             {
                 Some(rejection) => Err(rejection),
-                None => Ok(RouterInputConfiguration::Failover(failover)),
+                None => {
+                    for protocol_configuration in &mut failover.protocol_configurations {
+                        protocol_configuration.resolve_service_defaults();
+                    }
+                    Ok(RouterInputConfiguration::Failover(failover))
+                }
             }
         }
-        RouterInputConfiguration::Merge(merge) => {
+        RouterInputConfiguration::Merge(mut merge) => {
             match router_input_source_pair_rejection(
                 "Configuration Merge ProtocolConfigurations",
                 &merge.protocol_configurations,
@@ -833,8 +943,30 @@ pub fn normalized_router_input_configuration(
             .or_else(|| source_pair_port_parity_rejection(&merge.protocol_configurations))
             {
                 Some(rejection) => Err(rejection),
-                None => Ok(RouterInputConfiguration::Merge(merge)),
+                None => {
+                    for protocol_configuration in &mut merge.protocol_configurations {
+                        protocol_configuration.resolve_service_defaults();
+                    }
+                    Ok(RouterInputConfiguration::Merge(merge))
+                }
             }
+        }
+        RouterInputConfiguration::DestinationEndpoint(endpoint) => {
+            let configured =
+                endpoint_encryption_of_configuration(&endpoint.source_transit_decryption);
+            if let Some(rejection) = declared_value_rejection(
+                "SourceTransitDecryptionType",
+                endpoint.source_transit_decryption_type.as_deref(),
+                configured,
+            ) {
+                return Err(rejection);
+            }
+            Ok(RouterInputConfiguration::DestinationEndpoint(
+                DestinationEndpointRouterInputConfiguration {
+                    source_transit_decryption_type: Some(configured.to_string()),
+                    ..endpoint
+                },
+            ))
         }
         other => Ok(other),
     }
@@ -947,16 +1079,21 @@ pub fn router_output_network_interface_arn(
     }
 }
 
-/// Whether an input configured by `configuration` ingests on a ROUTER NETWORK INTERFACE of
-/// this account — the configurations that carry a `NetworkInterfaceArn`.
+/// Whether an input configured by `configuration` RECEIVES its content over the network, at
+/// an address of its own: the configurations that carry a `NetworkInterfaceArn`, and the one
+/// that receives through a destination endpoint.
 ///
 /// Such an input is reachable at an address of its own, which is what
 /// `RouterInput$IpAddress` ("the IP address of the router input") reports; an input that
 /// takes its content from another AWS resource instead (a MediaConnect flow output, a
-/// MediaLive channel output) has no address of its own, so the optional member stays
+/// MediaLive channel output) is reached through that resource, so the optional member stays
 /// absent for it rather than carrying an address that addresses nothing.
 pub fn router_input_has_own_address(configuration: &RouterInputConfiguration) -> bool {
     router_input_network_interface_arn(configuration).is_some()
+        || matches!(
+            configuration,
+            RouterInputConfiguration::DestinationEndpoint(_)
+        )
 }
 
 /// The SOURCE an input configured by `configuration` is currently CONNECTED to, named as
@@ -1134,6 +1271,18 @@ pub fn router_output_destination_transit_encryption_differs(
         _ => false,
     }
 }
+
+/// How many router outputs may be routed to ONE router input at the same time —
+/// `RouterInput$MaximumRoutedOutputs`, "the maximum number of outputs that can be
+/// simultaneously routed to this input".
+///
+/// The member is optional on the shape and is not a request member, so the number is the
+/// service's own per-input ceiling: AWS reports 10 for a router input it creates. It is
+/// reported for every input ([`StoredRouterInput::to_router_input`]) and applied by the call
+/// that routes an output to an input, so a client that pre-checks its fan-out against the
+/// reported number reaches the same verdict the service does
+/// ([`ComAmazonawsMediaconnectMediaconnectState::routed_output_capacity_rejection`]).
+pub const MAXIMUM_ROUTED_OUTPUTS_PER_ROUTER_INPUT: i32 = 10;
 
 /// A router input, as the service holds it between calls. Every router input operation's
 /// response is computed from this record.
@@ -1315,10 +1464,10 @@ impl StoredRouterInput {
             // this input's ARN, counted by the caller (see above).
             routed_outputs,
             // `MaximumRoutedOutputs` is "the maximum number of outputs that can be
-            // simultaneously routed to this input". AWS publishes no number for it and
-            // nothing in this emulator enforces one, so the optional member stays absent
-            // rather than reporting a ceiling nothing applies.
-            maximum_routed_outputs: None,
+            // simultaneously routed to this input": the per-input ceiling the service
+            // applies, reported for every input and enforced by the call that routes an
+            // output to one. See [`MAXIMUM_ROUTED_OUTPUTS_PER_ROUTER_INPUT`].
+            maximum_routed_outputs: Some(MAXIMUM_ROUTED_OUTPUTS_PER_ROUTER_INPUT),
             region_name: self.region_name.clone(),
             availability_zone: self.availability_zone.clone(),
             maximum_bitrate: self.maximum_bitrate,
@@ -1469,21 +1618,41 @@ fn router_output_port_parity_rejection(
     }
 }
 
+/// Fill in every optional member of a router output's protocol configuration the SERVICE
+/// resolves, so the configuration is stored as the service resolved it.
+///
+/// The output-side counterpart of
+/// [`RouterInputProtocolVariant::resolve_service_defaults`]: only the RTP variant carries
+/// such a member — the forward error correction state
+/// ([`resolved_forward_error_correction`]) — so every other variant resolves to itself.
+fn resolve_router_output_protocol_defaults(configuration: &mut RouterOutputProtocolConfiguration) {
+    if let RouterOutputProtocolConfiguration::Rtp(rtp) = configuration {
+        rtp.forward_error_correction =
+            resolved_forward_error_correction(rtp.forward_error_correction.take());
+    }
+}
+
 /// The `RouterOutputConfiguration` a request's configuration is STORED as, or the detail of
 /// why it cannot be stored as one.
 ///
 /// A STANDARD output's `Protocol` is implied by the variant of its `ProtocolConfiguration`
 /// ([`router_output_protocol`]), so the stored configuration reports the protocol that
 /// configuration configures, and a request whose `Protocol` names a different one is
-/// refused rather than stored self-contradicting. The two configurations that deliver into
-/// another AWS resource carry no protocol member to reconcile, so each is stored as it
-/// arrived. Every operation that takes a configuration (CreateRouterOutput,
-/// UpdateRouterOutput) normalises it HERE, so no second spelling can drift from this one.
+/// refused rather than stored self-contradicting; the same reading gives an output
+/// REPRESENTED BY A SOURCE ENDPOINT its `DestinationTransitEncryptionType`, which names the
+/// variant of the required `DestinationTransitEncryption` beside it
+/// ([`endpoint_encryption_of_configuration`]). Every optional member the SERVICE resolves —
+/// the forward error correction state of an RTP destination — is resolved here as well
+/// ([`resolve_router_output_protocol_defaults`]), so what is stored is what every projection
+/// of the output reports. The two configurations that deliver into another AWS resource
+/// carry no protocol and no declared type to reconcile, so each is stored as it arrived.
+/// Every operation that takes a configuration (CreateRouterOutput, UpdateRouterOutput)
+/// normalises it HERE, so no second spelling can drift from this one.
 pub fn normalized_router_output_configuration(
     configuration: RouterOutputConfiguration,
 ) -> Result<RouterOutputConfiguration, String> {
     match configuration {
-        RouterOutputConfiguration::Standard(standard) => {
+        RouterOutputConfiguration::Standard(mut standard) => {
             let configured = router_output_protocol(&standard.protocol_configuration);
             if let Some(rejection) =
                 router_output_port_parity_rejection(&standard.protocol_configuration)
@@ -1502,10 +1671,28 @@ pub fn normalized_router_output_configuration(
                     ));
                 }
             }
+            resolve_router_output_protocol_defaults(&mut standard.protocol_configuration);
             Ok(RouterOutputConfiguration::Standard(
                 StandardRouterOutputConfiguration {
                     protocol: Some(configured.to_string()),
                     ..standard
+                },
+            ))
+        }
+        RouterOutputConfiguration::SourceEndpoint(endpoint) => {
+            let configured =
+                endpoint_encryption_of_configuration(&endpoint.destination_transit_encryption);
+            if let Some(rejection) = declared_value_rejection(
+                "DestinationTransitEncryptionType",
+                endpoint.destination_transit_encryption_type.as_deref(),
+                configured,
+            ) {
+                return Err(rejection);
+            }
+            Ok(RouterOutputConfiguration::SourceEndpoint(
+                SourceEndpointRouterOutputConfiguration {
+                    destination_transit_encryption_type: Some(configured.to_string()),
+                    ..endpoint
                 },
             ))
         }

@@ -267,6 +267,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Access control is put in place by `EnableAccessControl`, not by this call: no
             // member of a create request names one, so the environment starts with none.
             access_control: None,
+            // A branch of the environment's backend is created by a deployment or by a
+            // restore, not by this call, so the environment starts with none
+            // (`crate::state::branches`).
+            branches: ::std::collections::BTreeMap::new(),
         };
 
         app.environments

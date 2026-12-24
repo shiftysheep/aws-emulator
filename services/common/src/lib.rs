@@ -311,10 +311,18 @@ pub mod rds_event_source_types;
 /// published ids, and one mint for a pair none is cited for, for both front doors that
 /// report the member.
 pub mod rds_family_hosted_zones;
+/// Comparing two string literals in a CONST context, for the published catalogs a const table
+/// of another view reads by name.
+pub mod const_str;
 /// The RELEASE the graph engine runs for a published engine version — the version plus its
 /// published build — for the control plane that describes a version and the data plane that
 /// reports the engine serving one.
 pub mod neptune_engine_releases;
+/// The engine versions the graph engine of the one `rds` front door publishes — each
+/// release's line, its DB parameter group family, its default designation and the upgrade
+/// chain, log types and capabilities that follow from it — shared by the two views of that
+/// door which answer for this engine.
+pub mod neptune_engine_catalog;
 
 /// The directory of which resources of the other services reference an ACM certificate,
 /// written by the service that owns the referencing resource and read by ACM.
@@ -754,6 +762,11 @@ pub mod injected_api_faults;
 /// byte to whoever reads the stream next — for every service that serves one announced
 /// address over both schemes.
 pub mod in_band_tls;
+/// The TLS FINGERPRINTS of the client that opened one connection — the JA3 and JA4 hashes
+/// a web ACL inspects — computed from the client hello the in-band reading above already
+/// has in hand, so every plane that terminates a viewer's handshake states them the same
+/// way.
+pub mod tls_client_fingerprint;
 /// The ONE reading of whether an in-process call to another emulated service reached that
 /// service at all, rather than being refused by the front door for a request no mounted
 /// service claims — so no performer of such a call maps the transport's own refusal as if
@@ -790,6 +803,10 @@ pub mod iam_attached_policy;
 pub mod iam_principal;
 pub mod iam_role;
 pub mod iam_trust_policy;
+/// The ONE rendering of what identifies a Lake Formation GRANT of Data Catalog permissions — the
+/// pair of the principal it was made to and the resource it is on — for every service that has to
+/// name one.
+pub mod lake_formation_grants;
 pub mod iot_commands;
 pub mod iot_job_executions;
 /// What becomes of an IoT job and of its remaining executions when one of them FAILS: the
@@ -978,6 +995,10 @@ pub mod delivering_trails;
 /// naming the service that made it — so every service that reaches another one on a
 /// caller's behalf records it the same way.
 pub mod on_behalf_of_calls;
+/// WHICH emulated service made the request being served, for a call one service makes to
+/// another's API through this emulator's own front door — the fact the record of that call
+/// carries as `invokedBy`.
+pub mod invoking_service;
 /// The ONE construction of the in-process Amazon S3 client a service writing an object
 /// drives, so no two services configure that hop differently.
 pub mod s3_client;

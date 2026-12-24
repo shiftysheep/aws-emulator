@@ -53,7 +53,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// How long a case that expects NO report keeps looking. Deliberately LONGER than the span the
 /// clock owes an invocation's move off `Pending` after its agent took the command
-/// (`state::commands::INVOCATION_COMPLETES_AFTER`, 3 s) and than the end a recorded run is owed
+/// (`state::commands::INVOCATION_COMPLETES_AFTER`) and than the end a recorded run is owed
 /// at (`run_finishes_at`): a run that HAD been recorded reports its own status inside this
 /// window, so an invocation still waiting at the end of it is one nothing was recorded for.
 const QUIET_WINDOW: Duration = Duration::from_secs(6);

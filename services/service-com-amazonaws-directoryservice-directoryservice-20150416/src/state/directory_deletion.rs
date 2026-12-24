@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! DIRECTORY TEARDOWN: the chain `DeleteDirectory` starts, and the one fact the account keeps
-//! about an id it HAD.
+//! DIRECTORY TEARDOWN: the chain `DeleteDirectory` starts.
 //!
 //! A delete is ACCEPTED, not finished, by the call that orders it. The directory leaves
 //! SERVICE inside that call — it counts towards no directory limit and serves no DNS from
@@ -30,11 +29,10 @@
 //! the same span every other clock-owed transition of this service uses, and every stage-gated
 //! operation is refused for them because the directory is no longer `Active`.
 //!
-//! What the final removal leaves behind is a single FACT: that this account HAD the id
-//! ([`ComAmazonawsDirectoryserviceDirectoryservice20150416State::remember_deleted_directory`]).
-//! That is what makes a later reporting call FILTERED by the id an empty page rather than a
-//! refusal, while an id this account was never issued stays refused — the distinction a
-//! delete-and-wait client reads the END of its deletion off.
+//! What the final removal leaves behind is NOTHING: from that instant the account holds no
+//! directory under the id, so every call that resolves it — a read filtered by it as much as a
+//! mutation of it — is refused the way one naming an id that was never issued is. That
+//! refusal is the END of the teardown a delete-and-wait client's poll settles on.
 //!
 //! Everything that describes nothing without the directory goes with its record: the snapshots
 //! taken of it, the trusts it is one party to and the shares consumer accounts hold on it.
@@ -181,14 +179,13 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// so it stays reserved against the id it was created for and a later `CreateAlias`
     /// asking for it is refused.
     ///
-    /// The id itself is remembered, and nothing else of the directory: an account that HAD
-    /// this directory is what makes a reporting call filtered by this id an empty result,
-    /// while an id this account never had stays a refusal.
+    /// Nothing of the id is kept: from this instant the account holds no directory under it,
+    /// so every call that resolves it — a read filtered by it as much as a mutation of it —
+    /// is refused the way one naming an id that was never issued is.
     fn retire_directory(&mut self, directory_id: &str) {
-        let Some(directory) = self.directories.remove(directory_id) else {
+        if self.directories.remove(directory_id).is_none() {
             return;
-        };
-        self.remember_deleted_directory(directory_id, directory.seq);
+        }
         // A snapshot is a snapshot OF this directory, so it does not outlive it: real
         // Directory Service deletes a directory's snapshots with the directory ("all
         // snapshots of a directory are deleted when the directory is deleted"), and keeping

@@ -757,3 +757,104 @@ pub(super) fn mode_switch_booleans_folded(document: &[u8]) -> Option<Vec<u8>> {
     }
     changed.then(|| writer.into_inner())
 }
+
+/// Every ELEMENT a request document of this service states a RETENTION PERIOD in, under the
+/// name restXml writes it with.
+///
+/// The two units a period is stated in: "the `DefaultRetention` period can be either `Days` or
+/// `Years` but you must select one" (`smithy_query(query="shape",shape="DefaultRetention")`,
+/// whose `Days` and `Years` are both `integer`), the same pair the default event hold's own
+/// duration is stated in (`EventHoldDuration$Days` and `$Years`).
+pub(super) const XML_RETENTION_PERIOD_DOCUMENT_ELEMENTS: &[&str] = &["Days", "Years"];
+
+/// `document` with every retention-period element that states NO NUMBER AT ALL re-spelled as
+/// the count of none it states — or `None` when it carries no such element (in which case
+/// nothing is rewritten and the original bytes are used).
+///
+/// An element the caller opened and closed around nothing (`<Years></Years>`, `<Years/>`)
+/// states a period of no years, which is a count the operation then refuses for what it is —
+/// no positive period (`crate::state::DEFAULT_RETENTION_PERIOD_NOT_POSITIVE_MESSAGE`), named
+/// with the element and the text as submitted — rather than a document the published schema
+/// cannot read. Text that states something which is no integer at all is left exactly as it
+/// arrived, so the document really does not validate against the published schema and earns
+/// that refusal instead.
+///
+/// A walk of its own rather than one of [`fold_element_text`]'s, for the reason
+/// [`mode_switch_booleans_folded`] has one: there is no text event to fold in an element that
+/// carried no text, and writing the count into it is the whole of what this does.
+pub(super) fn unstated_retention_periods_as_zero(document: &[u8]) -> Option<Vec<u8>> {
+    let names = |name: &[u8]| {
+        XML_RETENTION_PERIOD_DOCUMENT_ELEMENTS
+            .iter()
+            .any(|element| element.as_bytes() == name)
+    };
+    let mut reader = Reader::from_reader(document);
+    reader.config_mut().trim_text(false);
+    let mut writer = Writer::new(Vec::new());
+    let mut changed = false;
+    // The start tag of the period element being read and the text it has carried so far, as the
+    // BYTES it arrived as — written at its END tag rather than as each event arrives, because an
+    // element carrying no text at all still states a count.
+    let mut reading: Option<(BytesStart<'static>, Vec<u8>)> = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(start)) if reading.is_none() && names(start.name().as_ref()) => {
+                reading = Some((start.into_owned(), Vec::new()));
+            }
+            Ok(Event::Empty(empty)) if reading.is_none() && names(empty.name().as_ref()) => {
+                changed = true;
+                let start = empty.into_owned();
+                let end =
+                    BytesEnd::new(::std::str::from_utf8(start.name().as_ref()).ok()?.to_owned());
+                writer.write_event(Event::Start(start)).ok()?;
+                writer
+                    .write_event(Event::Text(BytesText::from_escaped(NO_PERIOD)))
+                    .ok()?;
+                writer.write_event(Event::End(end)).ok()?;
+            }
+            Ok(Event::Text(text)) if reading.is_some() => {
+                if let Some((_, carried)) = reading.as_mut() {
+                    carried.extend_from_slice(text.as_ref());
+                }
+            }
+            Ok(Event::End(end)) if reading.is_some() => {
+                let (start, carried) = reading.take()?;
+                // Text that states no number at all is the count of none the element states;
+                // every other text is written back as the bytes it arrived as, for the codec to
+                // read as a number or to refuse.
+                let stated: &[u8] = match carried.iter().all(u8::is_ascii_whitespace) {
+                    true => {
+                        changed = true;
+                        NO_PERIOD.as_bytes()
+                    }
+                    false => &carried,
+                };
+                let stated = ::std::str::from_utf8(stated).ok()?.to_owned();
+                writer.write_event(Event::Start(start)).ok()?;
+                writer
+                    .write_event(Event::Text(BytesText::from_escaped(stated)))
+                    .ok()?;
+                writer.write_event(Event::End(end)).ok()?;
+            }
+            // Anything else inside such an element is no text a number can be read from, so the
+            // document is left exactly as it arrived.
+            Ok(_) if reading.is_some() => return None,
+            Ok(other) => {
+                writer.write_event(other).ok()?;
+            }
+            // A document the XML reader cannot walk is left for the framework's own parser to
+            // refuse, so the refusal a client sees is the framework's.
+            Err(_) => return None,
+        }
+    }
+    // A start tag the document never closed is not one this walk can have written back whole.
+    if reading.is_some() {
+        return None;
+    }
+    changed.then(|| writer.into_inner())
+}
+
+/// The count a retention-period element stating no number at all is re-spelled as — see
+/// [`unstated_retention_periods_as_zero`].
+pub(super) const NO_PERIOD: &str = "0";

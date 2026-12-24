@@ -322,7 +322,7 @@ fn stated_refusal<O: Operation>(
             validation::PRINTED_STRUCTURES,
             validation::PRINTED_INSTANTS,
         );
-    let stated = validation::refusal(&violations, || lists)?;
+    let stated = validation::refusal(&violations, lists)?;
     Some((violations, stated))
 }
 
@@ -454,7 +454,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // An authentication refusal keeps the framework's wording: it is not an
         // input-constraint failure.
         match refusal {
-            Refusal::Invalid(violations) => validation::refusal(violations, HashMap::new),
+            Refusal::Invalid(violations) => validation::refusal(violations, HashMap::new()),
             _ => None,
         }
     }

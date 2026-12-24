@@ -81,8 +81,9 @@ const MODEL_IDS: &[&str] = &[
     "meta.llama3-8b-instruct-v1:0",
 ];
 
-/// A KMS key id `customerEncryptionKeyId` admits, and the alias the same `KmsKeyId`
-/// pattern admits beside it and the key ARN form.
+/// The KMS key `customerEncryptionKeyId` admits: the key ARN form, and the alias ARN beside it
+/// — the two spellings this operation enforces at that member
+/// (`crate::evaluation_job_customer_key` pins the rule and the refusal of every other one).
 const KMS_KEY_ID: &str = "11111111-2222-3333-4444-555555555555";
 const KMS_KEY_ALIAS: &str = "alias/evaluation-jobs";
 
@@ -325,7 +326,7 @@ async fn a_created_evaluation_job_round_trips_through_a_read() {
             ),
         ),
         (
-            "automated over a precomputed inference source, with a bare key id",
+            "automated over a precomputed inference source, with a key ARN of another region",
             with(
                 create_body(
                     "eval-three",
@@ -338,11 +339,14 @@ async fn a_created_evaluation_job_round_trips_through_a_read() {
                         },
                     })]),
                 ),
-                json!({ "customerEncryptionKeyId": KMS_KEY_ID }),
+                json!({
+                    "customerEncryptionKeyId":
+                        format!("arn:aws:kms:us-east-1:{ACCOUNT}:key/{KMS_KEY_ID}"),
+                }),
             ),
         ),
         (
-            "human, two models and a key alias",
+            "human, two models and a key alias ARN",
             with(
                 create_body(
                     "eval-four",
@@ -359,7 +363,10 @@ async fn a_created_evaluation_job_round_trips_through_a_read() {
                         bedrock_model(MODEL_IDS[2]),
                     ]),
                 ),
-                json!({ "customerEncryptionKeyId": KMS_KEY_ALIAS }),
+                json!({
+                    "customerEncryptionKeyId":
+                        format!("arn:aws:kms:{REGION}:{ACCOUNT}:{KMS_KEY_ALIAS}"),
+                }),
             ),
         ),
         (

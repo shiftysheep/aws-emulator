@@ -303,23 +303,35 @@ async fn every_sourced_binding_answers_its_own_code() {
 
                 // The APPLIED read resolves the same quota at the same default: the value in
                 // force for a code with no increase behind it is that code's published default.
-                let applied = caller.ok("GetServiceQuota", pair).await["Quota"].clone();
-                assert_eq!(
-                    (
-                        applied["QuotaCode"].clone(),
-                        applied["QuotaName"].clone(),
-                        applied["Value"].clone(),
-                        applied["Unit"].clone(),
-                    ),
-                    (
-                        json!(row.quota_code),
-                        json!(row.quota_name),
-                        json!(row.value),
-                        json!(row.unit),
-                    ),
-                    "case {case}: the applied read resolves the same quota at its published \
-                     default, got {applied}"
-                );
+                // A quota the service publishes as adjustable ONLY for an individual resource
+                // has no account-wide plane to read, so that read is refused instead.
+                if listed["QuotaContext"]["AdjustableAtLevel"] == json!("PER_RESOURCE") {
+                    let (status, error) = caller.refused("GetServiceQuota", pair).await;
+                    assert_eq!(
+                        (status, error.as_str()),
+                        (400, "IllegalArgumentException"),
+                        "case {case}: a quota adjustable only for an individual resource has no \
+                         account-wide applied record"
+                    );
+                } else {
+                    let applied = caller.ok("GetServiceQuota", pair).await["Quota"].clone();
+                    assert_eq!(
+                        (
+                            applied["QuotaCode"].clone(),
+                            applied["QuotaName"].clone(),
+                            applied["Value"].clone(),
+                            applied["Unit"].clone(),
+                        ),
+                        (
+                            json!(row.quota_code),
+                            json!(row.quota_name),
+                            json!(row.value),
+                            json!(row.unit),
+                        ),
+                        "case {case}: the applied read resolves the same quota at its published \
+                         default, got {applied}"
+                    );
+                }
             }
         }
     }

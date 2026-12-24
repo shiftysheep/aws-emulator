@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateAlias
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateAlias`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateAlias::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Declares an alias (an alternate domain name) on the STANDARD distribution the request
+//! targets, moving it off every other distribution of this account that declares it, so the
+//! name routes to one CloudFront resource throughout.
+//!
+//! "The AssociateAlias API operation only supports standard distributions": a multi-tenant
+//! distribution's configuration carries no alternate domain name at all, so a target that is
+//! one is refused with the sentence that names the member it may not state — the sentence
+//! every path of this service refuses a standard-distribution-only member with. The other
+//! conditions an association is refused under are the ones that hold of the target and the
+//! name together: a target the store does not hold, a value that is no domain name, a name a
+//! distribution tenant holds (which only the domain-association surface moves), the published
+//! per-distribution CNAME quota, and a target that names no certificate able to validate
+//! authorization over the name.
 //!
 //! ## Shape of an operation
 //!
@@ -142,6 +147,16 @@ impl From<AssociateAliasErrorModeled> for AssociateAliasError {
     }
 }
 
+/// The model's name for the member this request carries the alternate domain name in —
+/// `AssociateAlias$Alias` — which is the one variable part of the sentence a target that may
+/// carry no alternate domain name at all is refused with.
+const ALIAS_MEMBER: &str = "Alias";
+
+/// `IllegalUpdate`'s message, as the model documents the shape
+/// (`smithy_query(query="shape",shape="IllegalUpdate")`): the whole text is fixed — it names
+/// neither the alias submitted nor the resource that holds it.
+const ILLEGAL_UPDATE_MESSAGE: &str = "The update contains modifications that are not allowed.";
+
 /// The `AssociateAlias` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -176,20 +191,147 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateAlias` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateAliasErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateAlias"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::state::store_unavailable());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.settle(now);
+
+        // "The ID of the standard distribution that you're associating the alias with": the
+        // target is resolved from the STORE, and an identifier that resolves to none is
+        // answered under the one not-found code this operation models — the identifier it
+        // cannot READ for a value outside the alphabet CloudFront writes an entity
+        // identifier in, and the distribution that is ABSENT for every other one
+        // (`crate::state::unresolved_distribution_id`, the reading every operation addressed
+        // by a distribution identifier shares). Everything the decisions below read is taken
+        // off the record here, so the store is free to be written once they are made.
+        let Some((multi_tenant, already_declared, declared_aliases, names_certificate)) = store
+            .distribution(&input.target_distribution_id)
+            .map(|stored| {
+                (
+                    crate::state::is_multi_tenant(&stored.config),
+                    stored.declares_alias(&input.alias),
+                    stored.aliases().len(),
+                    crate::state::names_custom_certificate(
+                        stored.config.viewer_certificate.as_ref(),
+                    ),
+                )
+            })
+        else {
+            return Err(AssociateAliasErrorModeled::NoSuchDistribution(
+                crate::state::unresolved_distribution_id(
+                    crate::state::ADDRESSED_BY_TARGET_DISTRIBUTION_ID,
+                    &input.target_distribution_id,
+                ),
+            )
+            .into());
+        };
+
+        // "The AssociateAlias API operation only supports standard distributions. To move
+        // domains between distribution tenants and/or standard distributions, we recommend
+        // that you use the UpdateDomainAssociation API operation instead." A multi-tenant
+        // distribution serves its tenants rather than its own traffic, so `Aliases` is no
+        // member of its configuration at all and no path that stores one may leave it
+        // carrying the member (`crate::state::multi_tenant_direct_only_member`) — an
+        // association onto one is refused with that same sentence, which names the member the
+        // target may not state, rather than with a wording only this route would use.
+        if multi_tenant {
+            return Err(AssociateAliasErrorModeled::InvalidArgument(InvalidArgument {
+                message: Some(crate::state::multi_tenant_direct_only_message(ALIAS_MEMBER)),
+            })
+            .into());
+        }
+
+        // "The alias (also known as a CNAME) to add to the target standard distribution" is
+        // modelled as a plain string, so the shape of a DNS name is checked here: a value
+        // that is no domain name names no association any CloudFront resource could hold.
+        // The one rule every operation of this service that associates a domain with a
+        // resource reads (`crate::state::domain_name_refusal`).
+        if crate::state::domain_name_refusal(&input.alias).is_some() {
+            return Err(
+                AssociateAliasErrorModeled::InvalidArgument(crate::state::invalid_domain_name())
+                    .into(),
+            );
+        }
+
+        // The target already declaring the alias is the association this call asks for: it
+        // already stands, so there is nothing to write and no version is minted — a repeat of
+        // the call leaves the distribution exactly as the first one left it.
+        if already_declared {
+            return Ok(AssociateAliasOutput);
+        }
+
+        // A domain routes to at most one CloudFront resource, and the resources this
+        // operation moves a name between are standard distributions only: a name a
+        // distribution TENANT of this account holds routes to that tenant, and only the
+        // domain-association surface moves a name off a tenant — "to move domains between
+        // distribution tenants and/or standard distributions, we recommend that you use the
+        // UpdateDomainAssociation API operation instead" — so declaring it on a standard
+        // distribution here is a modification CloudFront does not perform, under the sentence
+        // the model documents that error class with.
+        if store
+            .distribution_tenants
+            .values()
+            .any(|tenant| tenant.holds_domain(&input.alias))
+        {
+            return Err(AssociateAliasErrorModeled::IllegalUpdate(IllegalUpdate {
+                message: Some(ILLEGAL_UPDATE_MESSAGE.to_string()),
+            })
+            .into());
+        }
+
+        // The alias is one more alternate domain name on the target, so the published
+        // per-distribution quota on them bounds it: a target already holding as many as a
+        // distribution may carry has no room for another
+        // (`crate::state::MAX_DISTRIBUTION_CNAMES`, the bound the create and the update paths
+        // refuse a configuration over), and the association is refused with the one sentence
+        // this service states that quota in.
+        if declared_aliases >= crate::state::MAX_DISTRIBUTION_CNAMES {
+            return Err(AssociateAliasErrorModeled::TooManyDistributionCNAMEs(
+                TooManyDistributionCNAMEs {
+                    message: Some(crate::state::TOO_MANY_DISTRIBUTION_CNAMES_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // An alternate domain name is served over a certificate that "validates your
+        // authorization to use the domain name", which CloudFront's own default certificate
+        // cannot do for a name that is not under `*.cloudfront.net`: a target that names no
+        // custom certificate can carry no alternate domain name at all — the invariant every
+        // path that stores a distribution configuration holds to
+        // (`crate::state::alias_certificate_mismatch`) — so the association is refused as the
+        // argument error this operation models, carrying the one sentence this service states
+        // that requirement in.
+        if !names_certificate {
+            return Err(AssociateAliasErrorModeled::InvalidArgument(InvalidArgument {
+                message: Some(crate::state::INVALID_VIEWER_CERTIFICATE_MESSAGE.to_string()),
+            })
+            .into());
+        }
+
+        // The association IS the stored configuration's `Aliases`: the target declares the
+        // name and every other distribution of this account releases it in the one call, so
+        // a later `GetDistribution` of either end reports the move
+        // (`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::associate_alias`).
+        // The record was read above under this same held lock, so the store still holds it;
+        // the modelled not-found is answered rather than panicking if it ever does not.
+        if store
+            .associate_alias(&input.alias, &input.target_distribution_id, now)
+            .is_none()
+        {
+            return Err(AssociateAliasErrorModeled::NoSuchDistribution(
+                crate::state::no_such_distribution(),
+            )
+            .into());
+        }
+
+        // The operation's output is `Unit`: the association is reported by the distributions
+        // it moved the name between, not by a document of its own.
+        Ok(AssociateAliasOutput)
     }
 }

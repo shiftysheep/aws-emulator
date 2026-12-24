@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RefreshSchemas
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RefreshSchemas`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RefreshSchemas::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: persists the schema reading of the endpoint the request names, taken from
+//! that endpoint's own data plane by the replication instance the request names, and answers
+//! with it in the status a running refresh carries — which the clock then carries to the
+//! status the refresh settled on. `DescribeRefreshSchemasStatus` reports it and
+//! `DescribeSchemas` reads the schema names off it from then on. The notes below are the
+//! scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +144,121 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RefreshSchemas` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RefreshSchemasErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RefreshSchemas"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(invalid_state(
+                "the dms emulator is mounted on an engine that holds no state for it"
+                    .to_string(),
+            ));
+        };
+
+        // Both members are documented as the ARN of a resource and targeted at a bare
+        // `String`, so the ARN FORM is read here: text that is not written as an ARN of
+        // this service names nothing the store could be searched for.
+        crate::state::check_arn_member("EndpointArn", &input.endpoint_arn)?;
+        crate::state::check_arn_member(
+            "ReplicationInstanceArn",
+            &input.replication_instance_arn,
+        )?;
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        // The two resources the refresh is between, resolved before anything is read: the
+        // endpoint whose schemas are populated, and the replication instance that reads
+        // them. The lock is released again before the endpoint's data plane is read, so no
+        // object listing happens while another request is shut out.
+        let endpoint = {
+            let mut store = state.lock();
+            store.settle(now);
+            let Some(endpoint) = store.endpoints.get(&input.endpoint_arn) else {
+                return Err(not_found(
+                    crate::state::refresh_endpoint_not_found_message(&input.endpoint_arn),
+                ));
+            };
+            let endpoint = endpoint.clone();
+            let Some(instance) = store
+                .replication_instances
+                .get(&input.replication_instance_arn)
+            else {
+                return Err(not_found(
+                    crate::state::REPLICATION_INSTANCE_NOT_FOUND_MESSAGE.to_string(),
+                ));
+            };
+            // The replication instance is what performs the refresh — it is the host that
+            // reaches the endpoint — so an instance that is still provisioning, or applying
+            // a change that needs an outage, cannot run one yet.
+            if instance.status != crate::state::INSTANCE_AVAILABLE {
+                return Err(invalid_state(format!(
+                    "replication instance {} is {} and must be {} to refresh schemas",
+                    instance.arn,
+                    instance.status,
+                    crate::state::INSTANCE_AVAILABLE
+                )));
+            }
+            endpoint
+        };
+
+        // What the refresh POPULATES is read off the endpoint's own data plane, never
+        // assumed: an endpoint whose data plane this emulator does not hold holds no schema
+        // it could report, rather than schema names nothing read.
+        let schemas = crate::state::endpoint_schemas(ctx.callback(), &region, &endpoint).await;
+
+        let mut store = state.lock();
+        store.settle(::std::time::SystemTime::now());
+        // The endpoint may have left the account while its data plane was being read, and a
+        // reading of an endpoint the account no longer holds is not persisted.
+        if !store.endpoints.contains_key(&input.endpoint_arn) {
+            return Err(not_found(
+                crate::state::refresh_endpoint_not_found_message(&input.endpoint_arn),
+            ));
+        }
+
+        let record = crate::state::RefreshSchemasRecord {
+            endpoint_arn: input.endpoint_arn.clone(),
+            replication_instance_arn: input.replication_instance_arn,
+            // "This is an asynchronous operation and can take several minutes. You can
+            // check the status of this operation by calling the
+            // DescribeRefreshSchemasStatus operation": the call STARTS the refresh, so
+            // `refreshing` is not terminal and a caller that reads it straight away still
+            // sees the refresh running.
+            status: crate::state::REFRESH_SCHEMAS_REFRESHING.to_string(),
+            last_refresh_date: now,
+            // A refresh that read the endpoint has not failed: the message of an earlier one
+            // is not a message about this one.
+            last_failure_message: None,
+            schemas,
+            pending: Some(crate::state::Pending::after(
+                now,
+                crate::state::Owed::ToStatus(crate::state::REFRESH_SCHEMAS_SUCCESSFUL),
+            )),
+        };
+        // The schemas of an endpoint are ONE reading: a second refresh replaces what the
+        // previous one found rather than adding a second record beside it.
+        store
+            .refresh_schemas
+            .insert(input.endpoint_arn, record.clone());
+
+        Ok(RefreshSchemasOutput {
+            refresh_schemas_status: Some(record.to_shape()),
+        })
     }
+}
+
+/// A resource the request named that the account does not hold: the endpoint whose schemas
+/// would be refreshed, or the replication instance that would refresh them.
+fn not_found(message: String) -> RefreshSchemasError {
+    RefreshSchemasErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// A resource the request named that is in a state no refresh can be run from. The
+/// unreachable "no store" branch answers with it too rather than a 501, which would claim the
+/// operation is unimplemented.
+fn invalid_state(message: String) -> RefreshSchemasError {
+    RefreshSchemasErrorModeled::InvalidResourceStateFault(InvalidResourceStateFault {
+        message: Some(message),
+    })
+    .into()
 }

@@ -1330,7 +1330,7 @@ async fn list_plan_execution_events_reports_the_timeline_the_execution_recorded(
         let mut seen: Vec<String> = Vec::new();
         let mut ids: Vec<String> = Vec::new();
         let mut token: Option<String> = None;
-        for _ in 0..4 {
+        for _ in 0..8 {
             let mut request = json!({"planArn": plan_arn, "executionId": execution_id});
             if let Some(size) = page_size {
                 request["maxResults"] = json!(size);
@@ -1370,7 +1370,12 @@ async fn list_plan_execution_events_reports_the_timeline_the_execution_recorded(
         );
         assert_eq!(
             seen,
-            vec!["executionPending", "executionStarted", "executionFailed"],
+            vec![
+                "executionPending",
+                "executionStarted",
+                "stepFailed",
+                "executionFailed"
+            ],
             "case {case}: expected the recorded timeline in order, got {seen:?}"
         );
         let unique: BTreeSet<&String> = ids.iter().collect();
@@ -1382,7 +1387,7 @@ async fn list_plan_execution_events_reports_the_timeline_the_execution_recorded(
     }
 
     // `name` selects one step's events; the execution's own lifecycle events carry no step
-    // name, so a step filter answers an empty timeline here.
+    // name, so the filtered timeline of the step the switch died on is its own failure.
     let (status, filtered) = call(
         &router,
         "ListPlanExecutionEvents",
@@ -1393,10 +1398,19 @@ async fn list_plan_execution_events_reports_the_timeline_the_execution_recorded(
         status, 200,
         "case \"filtered by step name\": expected 200, got {status} with {filtered}"
     );
+    let filtered_types: Vec<&str> = filtered["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|event| event["type"].as_str().unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default();
     assert_eq!(
-        filtered["items"],
-        json!([]),
-        "case \"filtered by step name\": expected no step events, got {}",
+        filtered_types,
+        vec!["stepFailed"],
+        "case \"filtered by step name\": expected the failed step's own event, got {}",
         filtered["items"]
     );
 

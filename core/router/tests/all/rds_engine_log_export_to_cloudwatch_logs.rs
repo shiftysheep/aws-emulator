@@ -279,9 +279,15 @@ impl Session {
     /// password, and then the parameters the server reports.
     pub(crate) async fn open(case: &str, address: &str, port: u16) -> Self {
         // The endpoint the control plane published is the ADDRESS this emulator answers the
-        // cluster's engine wire at, with the published `Port` beside it: a client of the
-        // emulator dials what it was handed, so what it was handed has to be an address this
-        // process answers on. The resolution below is what pins it to this machine.
+        // cluster's engine wire at: a client of the emulator dials what it was handed, so what
+        // it was handed has to be an address this process answers on. The pair is read through
+        // the one reading this test target shares
+        // ([`crate::rds_cluster_one_database_behind_both_doors::dialable_pair`]), the member's
+        // own authority taking precedence over the `Port` published beside it, and the
+        // resolution below is what pins it to this machine.
+        let (address, port) =
+            crate::rds_cluster_one_database_behind_both_doors::dialable_pair(address, port);
+        let address = address.as_str();
         let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((address, port))
             .await
             .unwrap_or_else(|error| {

@@ -13,9 +13,12 @@
 //! 1. A `versionRevision` identifies a package version's CONTENT, so what the destination
 //!    already holds for a named version is decided by comparing revisions: a destination
 //!    version at the SOURCE's revision holds exactly what the copy would write, so the copy
-//!    succeeds for it at that unchanged revision and rewrites nothing, and only a
-//!    destination version at a DIFFERENT revision is the `ALREADY_EXISTS` conflict
-//!    `allowOverwrite` exists to resolve.
+//!    rewrites nothing for it, and only a destination version at a DIFFERENT revision is the
+//!    `ALREADY_EXISTS` conflict `allowOverwrite` exists to resolve. And `successfulVersions`
+//!    is keyed by the versions THIS call moved: a named version the destination already held
+//!    at the source's revision was not moved, so it is reported in neither map — unless the
+//!    call moved no version at all, where it is reported as it stands, at its unchanged
+//!    revision and status.
 //! 2. A package's origin configuration is not consulted by a copy at all: its `publish` and
 //!    `upstream` restrictions decide whether a version may be published directly into the
 //!    package or ingested into it from an upstream source, and a copy between two
@@ -311,6 +314,201 @@ async fn a_destination_version_at_the_source_revision_succeeds_unchanged() {
             "case {case:?}: the destination's record must be left exactly as it was, got \
              {after:?}"
         );
+    }
+}
+
+/// One row of rule 1's reporting half: which of the named versions the destination already holds at the
+/// source's revision, and which ones only the source holds.
+#[derive(Debug)]
+struct Mixed {
+    case: &'static str,
+    package: &'static str,
+    /// The versions the destination already holds, byte-identical to the source's records
+    /// — the ones this copy has nothing to write for.
+    already_held: &'static [&'static str],
+    /// The versions only the source holds — the ones this copy moves.
+    newly_copied: &'static [&'static str],
+    /// How the destination came to hold `already_held`: by an earlier copy (so the whole
+    /// record came from the source) or by an identical direct publish into it.
+    seeded_by_copy: bool,
+}
+
+/// RULE 1, its reporting half: `successfulVersions` names the versions the call MOVED, so an already-held
+/// identical version is absent from both maps whenever the call moved something else, and
+/// is reported at its unchanged revision only when the call moved nothing at all.
+#[tokio::test]
+async fn only_the_versions_the_copy_moved_are_reported_successful() {
+    // Rows differ along what the rule generalises over: how many versions the destination
+    // already holds, how many the copy moves, where each sits in the request's version
+    // list, the shape of the version strings, and how the destination came to hold its
+    // copies.
+    let rows = vec![
+        Mixed {
+            case: "one already-held version beside one new one",
+            package: "report-kit",
+            already_held: &["3.0.0"],
+            newly_copied: &["3.1.0"],
+            seeded_by_copy: true,
+        },
+        Mixed {
+            case: "two already-held versions beside one new one, held by direct publish",
+            package: "ledger-cli",
+            already_held: &["1.0.0", "1.2.0"],
+            newly_copied: &["2.0.0"],
+            seeded_by_copy: false,
+        },
+        Mixed {
+            case: "one already-held version beside two new ones of other version shapes",
+            package: "audit-tools",
+            already_held: &["20240101"],
+            newly_copied: &["20240102", "9.0.0-rc.3"],
+            seeded_by_copy: true,
+        },
+        Mixed {
+            case: "nothing to move: every named version is already held",
+            package: "frozen-kit",
+            already_held: &["4.0.0", "4.0.1"],
+            newly_copied: &[],
+            seeded_by_copy: true,
+        },
+        Mixed {
+            case: "nothing already held: every named version is moved",
+            package: "fresh-kit",
+            already_held: &[],
+            newly_copied: &["0.1.0", "0.2.0"],
+            seeded_by_copy: false,
+        },
+    ];
+
+    let router = emulator_with_repositories().await;
+    for row in &rows {
+        let case = row.case;
+        // Every named version is published into the source with its own content, so each
+        // one carries its own revision.
+        let mut published: Vec<(&str, Vec<u8>, String)> = Vec::new();
+        for (index, version) in row
+            .already_held
+            .iter()
+            .chain(row.newly_copied.iter())
+            .enumerate()
+        {
+            let content = binary_content(33 + index * 7, index as u8 + 1);
+            let request = publication(SOURCE, row.package, version, content.clone());
+            let revision = given_published(&router, &request, case).await;
+            published.push((version, content, revision));
+        }
+
+        // The destination comes to hold the already-held rows at exactly those revisions,
+        // either by an earlier copy of them or by a publish of the identical bytes.
+        if row.seeded_by_copy && !row.already_held.is_empty() {
+            let seeded = copy(
+                &router,
+                row.package,
+                json!({ "versions": row.already_held }),
+            )
+            .await;
+            let mut expected: Vec<(String, String, String)> = published
+                .iter()
+                .filter(|(version, _, _)| row.already_held.contains(version))
+                .map(|(version, _, revision)| {
+                    ((*version).to_string(), revision.clone(), PUBLISHED.to_string())
+                })
+                .collect();
+            expected.sort();
+            assert_eq!(
+                successful(&seeded),
+                expected,
+                "case {case:?}: the seeding copy must land every version it names, got \
+                 {seeded:?}"
+            );
+        } else {
+            for (version, content, revision) in &published {
+                if !row.already_held.contains(version) {
+                    continue;
+                }
+                let request = publication(DESTINATION, row.package, version, content.clone());
+                let seeded_revision = given_published(&router, &request, case).await;
+                assert_eq!(
+                    &seeded_revision, revision,
+                    "case {case:?}: identical content must carry the identical revision"
+                );
+            }
+        }
+
+        // The records the destination already holds, to compare against after the copy.
+        let mut before: Vec<(&str, Value)> = Vec::new();
+        for version in row.already_held {
+            let described = describe(&router, DESTINATION, row.package, version).await;
+            before.push((version, described.body["packageVersion"].clone()));
+        }
+
+        // The call under test: every named version at once, the already-held ones among
+        // the new ones.
+        let named: Vec<&str> = row
+            .already_held
+            .iter()
+            .chain(row.newly_copied.iter())
+            .copied()
+            .collect();
+        let answer = copy(&router, row.package, json!({ "versions": named })).await;
+        assert_eq!(
+            (answer.status, answer.code()),
+            (200, String::new()),
+            "case {case:?}: a per-version answer is a 200, got {answer:?}"
+        );
+        assert_eq!(
+            failed(&answer),
+            Vec::new(),
+            "case {case:?}: an already-held identical version is no failure, got {answer:?}"
+        );
+        // The versions the answer reports: the ones this call moved, or — when it moved
+        // nothing — the already-held ones at their unchanged revisions.
+        let reported: &[&str] = if row.newly_copied.is_empty() {
+            row.already_held
+        } else {
+            row.newly_copied
+        };
+        let mut expected: Vec<(String, String, String)> = published
+            .iter()
+            .filter(|(version, _, _)| reported.contains(version))
+            .map(|(version, _, revision)| {
+                ((*version).to_string(), revision.clone(), PUBLISHED.to_string())
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(
+            successful(&answer),
+            expected,
+            "case {case:?}: expected {expected:?} reported, got {answer:?}"
+        );
+
+        // Whatever the answer said, the destination keeps exactly one copy of each
+        // already-held version, at the revision it already stood at.
+        for (version, record) in &before {
+            let after = describe(&router, DESTINATION, row.package, version).await;
+            assert_eq!(
+                &after.body["packageVersion"], record,
+                "case {case:?}: version {version:?} must be left exactly as it was, got \
+                 {after:?}"
+            );
+        }
+        // And every version the copy moved is readable back from the destination at the
+        // source's revision.
+        for (version, _, revision) in &published {
+            if !row.newly_copied.contains(version) {
+                continue;
+            }
+            let described = describe(&router, DESTINATION, row.package, version).await;
+            assert_eq!(
+                (
+                    described.status,
+                    described.body["packageVersion"]["revision"].as_str()
+                ),
+                (200, Some(revision.as_str())),
+                "case {case:?}: the destination must hold {version:?} at the source's \
+                 revision, got {described:?}"
+            );
+        }
     }
 }
 

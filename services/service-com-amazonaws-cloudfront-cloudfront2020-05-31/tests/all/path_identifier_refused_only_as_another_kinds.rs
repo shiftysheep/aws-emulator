@@ -34,10 +34,9 @@
 //! alphabet, in lower case, around separators, and at any width under
 //! a letter no kind of this service issues an identifier under — where the record the store holds
 //! none under is the record that is simply
-//! absent. Where the two surfaces part is the UUID the kinds keyed OUTSIDE that letter mint carry
-//! their identifier in: the public key's routes read it as the form of one of THOSE kinds and
-//! report the identifier they cannot read, while the field-level encryption records' routes read
-//! the namespace alone and resolve it against their store.
+//! absent. The UUID the kinds keyed OUTSIDE that letter mint carry
+//! their identifier in claims no namespace of this mint either, so BOTH surfaces read the
+//! namespace alone and resolve it against their own store.
 //!
 //! The rows span what the rule generalises over — the RELATION the submitted value has to the
 //! namespaces this service issues identifiers in, at the widths it writes them at:
@@ -324,8 +323,7 @@ fn assert_refusal(answer: &Answer, case: &str, code: &str, expected: &str, id: &
 /// RULE, on the four operations addressed by a PUBLIC KEY `Id`: these routes read the FORM the
 /// submitted value is written in — a value opening under a namespace letter of the letter mint that
 /// is not written exactly as a public key's identifier is issued (this kind's letter over a body of
-/// the issued width), and a value drawn as the UUID the kinds keyed OUTSIDE that mint have their
-/// identifiers issued in, were each issued for something else — or whether it really
+/// the issued width) was issued for something else — or whether it really
 /// NAMES another kind's record, and report the identifier they cannot READ for those alone;
 /// every other value is resolved against the store and the key it holds none under is the key
 /// reported ABSENT, whatever width or alphabet it is written in.
@@ -374,7 +372,7 @@ async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_i
         "a UUID nobody was issued, the form CloudFront issues its other kinds' identifiers in"
             .to_string(),
         UUID_FORM.to_string(),
-        UNREADABLE_IDENTIFIER,
+        NO_SUCH_PUBLIC_KEY,
     ));
     // And the class ruled out: an identifier this account really holds for another kind of this
     // service, which NAMES that record and so could never have named a key.

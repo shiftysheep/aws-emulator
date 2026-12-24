@@ -34,7 +34,7 @@ const DEFAULT_RETENTION_IN_DAYS: i64 = 30;
 
 /// A `CreateIntermediateTable` body naming `name` and the inline SQL that populates it, plus
 /// whatever `extra` members the row under test carries.
-fn create_body(name: &str, extra: Value) -> Value {
+pub(crate) fn create_body(name: &str, extra: Value) -> Value {
     let mut body = json!({
         "name": name,
         "populationAnalysisConfiguration": {
@@ -50,7 +50,11 @@ fn create_body(name: &str, extra: Value) -> Value {
 }
 
 impl Emulator {
-    async fn create_intermediate_table(&self, membership: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn create_intermediate_table(
+        &self,
+        membership: &str,
+        body: Value,
+    ) -> (u16, Value) {
         self.call(
             "POST",
             &format!("/memberships/{membership}/intermediateTables"),
@@ -59,7 +63,7 @@ impl Emulator {
         .await
     }
 
-    async fn get_intermediate_table(&self, membership: &str, id: &str) -> (u16, Value) {
+    pub(crate) async fn get_intermediate_table(&self, membership: &str, id: &str) -> (u16, Value) {
         self.call(
             "GET",
             &format!("/memberships/{membership}/intermediateTables/{id}"),

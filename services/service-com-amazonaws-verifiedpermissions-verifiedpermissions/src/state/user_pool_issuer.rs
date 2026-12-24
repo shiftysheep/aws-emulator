@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `issuer` — and the discovery URL under it — this service REPORTS for an identity
-//! source that points at an Amazon Cognito user pool.
+//! The `issuer` this service REPORTS for an identity source that points at an Amazon Cognito
+//! user pool — in both members that carry it.
 //!
 //! `CognitoUserPoolConfigurationDetail$issuer` is "the OpenID Connect (OIDC) `issuer` ID of
-//! the Amazon Cognito user pool", and the deprecated `IdentitySourceDetails$discoveryUrl` is
-//! "the well-known URL that points to this user pool's OIDC discovery endpoint" (this
-//! service's model). Both are statements about the POOL, not values of this service's own
+//! the Amazon Cognito user pool", and the deprecated `IdentitySourceDetails$discoveryUrl`
+//! "has been replaced by configuration.cognitoUserPoolConfiguration.issuer" (this service's
+//! model), so the service answers both with that one issuer identifier. Both are statements
+//! about the POOL, not values of this service's own
 //! making: the issuer a pool is reached by is the one that pool stamps into the `iss` claim
 //! of every token it mints, so it is read from the pool itself
 //! ([`::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::published_pool_issuer`])
@@ -42,23 +43,17 @@ pub fn reported_issuer<Eng: Send + Sync + 'static>(
     .unwrap_or_else(|| source.issuer())
 }
 
-/// The discovery URL reported for `source`: the OIDC discovery document under the issuer
-/// reported for it ([`reported_issuer`]), at the well-known location every OIDC provider
-/// publishes it at.
+/// The value reported for `source` in the DEPRECATED `discoveryUrl` member: the very issuer
+/// reported for it ([`reported_issuer`]), byte for byte.
+///
+/// That member was replaced BY `configuration.cognitoUserPoolConfiguration.issuer` (this
+/// service's model states exactly that on it), and the service answers the two with one
+/// value: the pool's issuer identifier, with no discovery path appended. A reader that still
+/// takes the deprecated member therefore holds the same `iss` a token minted by that pool
+/// carries, and a reader that joins the two members finds them equal.
 pub fn reported_discovery_url<Eng: Send + Sync + 'static>(
     engine: &Eng,
     source: &CognitoUserPoolSource,
 ) -> String {
-    discovery_url_under(&reported_issuer(engine, source))
-}
-
-/// Where the issuer `issuer` publishes its OpenID Connect discovery document: the issuer URL
-/// followed by the well-known path RFC 8414 §3 defines, which the workspace spells once
-/// ([`::service_common::openid_discovery::OPENID_CONFIGURATION_DOCUMENT_PATH`]).
-pub fn discovery_url_under(issuer: &str) -> String {
-    format!(
-        "{}/{}",
-        issuer.trim_end_matches('/'),
-        ::service_common::openid_discovery::OPENID_CONFIGURATION_DOCUMENT_PATH
-    )
+    reported_issuer(engine, source)
 }

@@ -823,10 +823,11 @@ impl Provisioner {
             Self::RdsDbProxyTargetGroup => {
                 create_db_proxy_target_group(ctx, region, resource).await
             }
-            // `AWS::Events::Rule` publishes `Description`, `EventBusName`, `EventPattern`,
-            // `Name`, `RoleArn`, `ScheduleExpression`, `State` and `Targets` and no
-            // `Tags`: the type is not taggable, so no tags are propagated to it.
-            Self::EventsRule => put_rule(ctx, region, resource).await,
+            // `AWS::Events::Rule` publishes `Tags` as the `[{Key, Value}]` list most types
+            // do, which is the shape `PutRule`'s own `Tags` member takes, so a rule a stack
+            // creates carries the tags CloudFormation gives it beside the ones the
+            // declaration asks for.
+            Self::EventsRule => put_rule(ctx, region, resource, propagated).await,
             // `AWS::Events::EventBus` publishes `Tags` as the `[{Key, Value}]` list most
             // types do, which is the shape `CreateEventBus`'s own `Tags` member takes, so a
             // bus a stack creates carries the tags CloudFormation gives it beside the ones
@@ -1950,6 +1951,12 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 create_detective_graph(ctx, region, resource, propagated).await
             }
+            // `AWS::CodeGuruProfiler::ProfilingGroup` publishes `Tags` as a MAP, which is the
+            // shape `CreateProfilingGroup`'s own `tags` member takes, so a profiling group a
+            // stack creates carries exactly the tags its declaration asks for.
+            Self::CodeGuruProfilerProfilingGroup => {
+                create_codeguruprofiler_profiling_group(ctx, region, resource, propagated).await
+            }
             // Each `AWS::SecurityHub::*V2` type publishes `Tags` as a MAP, which is the shape
             // the `TagMap` of its own create takes, so a subscription, an aggregator and a
             // rule a stack creates carry the tags CloudFormation gives them beside the ones
@@ -2192,6 +2199,12 @@ impl Provisioner {
             // the ones the declaration asks for. BOXED for the reason the arm above is.
             Self::AppFlowFlow => {
                 Box::pin(create_appflow_flow(ctx, region, resource, propagated)).await
+            }
+            // `AWS::AppFlow::Connector` publishes no `Tags` property either — Amazon AppFlow holds
+            // a connector's tags through its own `TagResource` and `RegisterConnector` takes none
+            // — so no tags are propagated to one. BOXED for the reason the arms above are.
+            Self::AppFlowConnector => {
+                Box::pin(create_appflow_connector(ctx, region, resource)).await
             }
             // `AWS::Rekognition::Dataset` publishes `Tags`, which `CreateDataset` takes as a
             // `TagMap` of its own, so a dataset a stack creates carries the tags
@@ -2438,8 +2451,10 @@ impl Provisioner {
                 // Amazon EventBridge refuses a tag key in the reserved namespace on every
                 // call that takes tags — `CreateEventBus`'s `Tags` list and `TagResource`
                 // alike, in the one check its own crate's tag merge makes — so a bus carries
-                // the stack's own tags without the three.
+                // the stack's own tags without the three. A RULE is in exactly that position:
+                // the same merge guards `PutRule`'s own `Tags` list.
                 | Self::EventsEventBus
+                | Self::EventsRule
                 // Amazon Redshift refuses a tag key in the reserved namespace on
                 // `CreateSnapshotCopyGrant`'s own `Tags` member and on `CreateTags` alike, in
                 // the one check its own crate's tag validation makes — so a grant carries the
@@ -2621,6 +2636,14 @@ impl Provisioner {
             Self::DetectiveGraph
                 | Self::InspectorV2Filter
                 | Self::InspectorV2CodeSecurityScanConfiguration
+                // `AWS::CodeGuruProfiler::ProfilingGroup` is one more: the profiling group a
+                // stack creates carries exactly the tags the template asked for, which is what
+                // Amazon CodeGuru Profiler's own `ListTagsForResource` answers for the ARN the
+                // stack publishes (recorded behaviour, in the behavioral corpus
+                // `simparity-behavioral-aws-v1`, check `cloudformation__codeguruprofiler.deploy-\
+                // codeguruprofiler-profilinggroup-round-trip-and-delete`, whose tag read carries
+                // the declaration's own key and no stack-level tag).
+                | Self::CodeGuruProfilerProfilingGroup
         ) {
             return Vec::new();
         }

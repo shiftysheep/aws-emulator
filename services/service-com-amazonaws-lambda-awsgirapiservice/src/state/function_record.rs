@@ -1111,9 +1111,10 @@ impl FunctionRecord {
     /// ([`FunctionScalingConfigRecord::reported`]). A qualifier nobody has configured
     /// reports the configuration the SERVICE manages for it: a Managed Instances function
     /// is scaled by the service from the moment it exists, so the bounds in effect for it
-    /// are [`service_managed_function_scaling_config`] — the APPLIED configuration, "the
-    /// actual scaling settings in effect", with no outstanding request to report beside it,
-    /// because nobody has asked for anything the service is not already doing.
+    /// are [`service_managed_function_scaling_config`] — "the actual scaling settings in
+    /// effect" — and they are also the bounds that were asked for it, because the service
+    /// asked for its own: a read of such a qualifier reports the one configuration as both,
+    /// rather than withholding a member it has an answer for.
     ///
     /// Read it only after [`Self::materialize`], so bounds the clock has already applied
     /// are not reported as still only requested, and only through a qualifier
@@ -1131,7 +1132,7 @@ impl FunctionRecord {
         GetFunctionScalingConfigOutput {
             function_arn: Some(function_arn),
             applied_function_scaling_config: Some(service_managed_function_scaling_config()),
-            requested_function_scaling_config: None,
+            requested_function_scaling_config: Some(service_managed_function_scaling_config()),
         }
     }
 
@@ -1281,17 +1282,16 @@ impl FunctionRecord {
                     .unwrap_or_else(|| version.to_string()),
             ),
             // `FunctionConfiguration$Environment` reports "the function's environment
-            // variables": what the member reports is the VARIABLES the function holds, so a
-            // function holding at least one carries the member with `Variables` the map
-            // itself, and a function holding none carries no member at all — whether no call
-            // ever configured an environment for it or a call emptied the set. An environment
-            // of no variable is no environment to report: a client that reads the member's
-            // presence to decide whether the function has environment variables is told the
-            // same thing by a read as by the write that cleared them.
+            // variables": the member is part of the answer for a function that HOLDS an
+            // environment — carrying `Variables` as the map that environment holds, which is
+            // empty for one naming no variable — and absent for a function that holds none.
+            // Which of the two a function holds is what the writes decided
+            // (`crate::state::FunctionConfig::environment`): this projection reports the
+            // holding and never re-decides it, so a configured environment over an empty map
+            // is told apart from no environment at all.
             environment: config
                 .environment
                 .as_ref()
-                .filter(|variables| !variables.is_empty())
                 .map(|variables| EnvironmentResponse {
                     variables: Some(
                         variables

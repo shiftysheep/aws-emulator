@@ -32,9 +32,9 @@
 //! when the endpoint SERVICE it reaches is the one this plane serves
 //! ([`reaches_this_plane`], off `VpcEndpoint$ServiceName`) — so an endpoint to some other
 //! service, which no request to this plane arrives through, is passed over. It is read off that
-//! identity member and never off a name the endpoint ANNOUNCES: a `DnsEntry$DnsName` is an
-//! address a client resolves and dials, so it names the host the emulator serving that endpoint
-//! is reached at rather than the endpoint or its service.
+//! identity member and never off a name the endpoint reports: a `DnsEntry$DnsName` is a name
+//! the endpoint is RESOLVED by, which a caller may have reached this plane without ever using,
+//! while the service member states which service the endpoint reaches.
 //!
 //! Nothing here writes to any store: it only reads what a create or a register persisted.
 //!
@@ -254,10 +254,10 @@ async fn endpoint_of_interfaces(
                 // The ENDPOINT SERVICE it reaches, which is what makes an endpoint one of
                 // THIS plane's ([`reaches_this_plane`]): an endpoint to another service, which
                 // no request to this plane arrives through, is passed over. Read off the
-                // endpoint's own identity member rather than off a name it announces: a
-                // `DnsEntry$DnsName` is an ADDRESS a client resolves and dials — the host the
-                // emulator serving the endpoint is reached at — so it names neither the
-                // endpoint nor its service.
+                // endpoint's own identity member rather than off a name it reports: a
+                // `DnsEntry$DnsName` is a name the endpoint is RESOLVED by, which a caller may
+                // have reached this plane without ever using, while the service member states
+                // which service the endpoint reaches.
                 reaches_this_plane(endpoint.service_name()?).then(|| id.to_string())
             });
         if holding.is_some() {

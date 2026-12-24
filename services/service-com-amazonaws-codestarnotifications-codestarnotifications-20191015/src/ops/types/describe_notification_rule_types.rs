@@ -11,14 +11,20 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-codestarnotifications-codestarnotifications-20191015.json");
 
-// `Arn` keeps its modelled constraints, like every other member of this service: the
-// `@pattern` `NotificationRuleArn` carries is judged by the framework's boundary
-// constraint walk, which answers a value outside it with this service's `ValidationException`
-// (HTTP 400) before any handler runs. Nothing is taken off that walk here — the handler
-// judges only what the model cannot state, and the errors this operation may answer are
-// the ones its model declares. The note is the same on every input of this service that
-// names a rule by ARN.
-#[smithy_macros::smithy(shape = "com.amazonaws.codestarnotifications#DescribeNotificationRuleRequest")]
+// `Arn` carries `skip_validation`: this member is judged by the OPERATION rather than by
+// the framework's boundary constraint walk, because the answer depends on WHICH resource
+// the value names — an ARN naming another resource type is refused as an authorization
+// failure (`AccessDeniedException`, HTTP 403), and only a value naming no resource at all
+// is the malformed parameter the walk would have called it. Both the judgement and its
+// wording live in `crate::state::rule_arn`, so one submitted ARN earns the same answer from
+// every operation that names a rule by one. `skip_validation` drops only this member's
+// constraint traits: every other member of this input is still judged by the walk, and an
+// ABSENT `Arn` is still the absent `@required` member the walk reports. The note is the
+// same on every input of this service that names a rule by ARN.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.codestarnotifications#DescribeNotificationRuleRequest",
+    skip_validation = ["Arn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeNotificationRuleInput {
     pub arn: String,

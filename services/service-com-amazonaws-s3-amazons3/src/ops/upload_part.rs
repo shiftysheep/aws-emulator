@@ -6,9 +6,10 @@
 //! request's bytes as the part its `PartNumber` addresses on the upload
 //! `CreateMultipartUpload` initiated ([`crate::state::MultipartUpload`]), answers the
 //! part's own entity tag and the digest of its own bytes under the checksum algorithm in
-//! force, refuses a declared digest that does not describe those bytes without recording
-//! the part, and refuses an upload this emulator does not have in progress with
-//! `NoSuchUpload`. `ListParts` reads the recorded parts back.
+//! force, refuses an upload this emulator does not have in progress with `NoSuchUpload` —
+//! the ADDRESS first, before anything the request declared about its own payload — and
+//! refuses a declared digest that does not describe those bytes without recording the
+//! part. `ListParts` reads the recorded parts back.
 //!
 //! A part that NAMES an algorithm other than the one the initiation settled is recorded
 //! under the algorithm it named, and its answer reports that algorithm's digest of its own
@@ -409,22 +410,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The integrity values this part DECLARED: `Content-MD5` is "the Base64 encoded
-        // 128-bit MD5 digest of the part data" and each `Checksum*` member is the client's
-        // digest of the same bytes under one algorithm, so each is checked against the
-        // payload actually received — first for its SHAPE, then against the digest — before
-        // the part is recorded. The codes, the sentences and the members each refusal's own
-        // document carries are the shared envelope's
-        // ([`crate::scaffolded::Scaffolded::integrity`] over
-        // [`crate::state::verify_declared_integrity`]), the same ones `PutObject` answers
-        // the same headers with. A part whose digest does not describe its bytes is
-        // therefore never recorded: the slot that part number addresses is left as it was.
-        let declared = declared_checksums(&input);
-        crate::state::verify_declared_integrity(input.content_md5.as_deref(), &declared, &input.body)
-            .map_err(|rejection| {
-                crate::scaffolded::Scaffolded::integrity("UploadPart", &rejection)
-            })?;
-
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Without the store the part cannot be recorded at all, and no modelled error
             // says that, so the documented code for a request this emulator could not
@@ -451,37 +436,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // initiation asked S3 to create the object's checksum with. Read under the lock and
         // nothing else: the digest below is computed with the lock RELEASED, so hashing a
         // part does not hold every other request on this store behind it.
-        let recorded_upload = {
+        //
+        // The ADDRESS is resolved here, before anything the request DECLARED about its own
+        // payload is judged: a part write addresses one upload in progress — by the bucket,
+        // the `uploadId` and the key together, which is how every multipart operation of this
+        // service addresses one — and an address that names none is a statement about the
+        // address and not about the bytes, so it is answered whatever the integrity values
+        // below would have said about them. A caller whose upload has been aborted or
+        // completed is told that rather than being sent back to recompute a digest for an
+        // upload that no longer exists.
+        let addressed_upload = {
             let store = state.lock();
-            store
-                .bucket(&input.bucket)
-                .and_then(|bucket| bucket.multipart_upload(&input.upload_id))
-                .map(|upload| {
-                    (
-                        upload.encryption.clone(),
-                        upload.checksum_algorithm.clone(),
-                        upload.version_id.clone(),
-                    )
-                })
+            store.bucket(&input.bucket).map(|bucket| {
+                bucket
+                    .multipart_upload(&input.upload_id)
+                    .filter(|upload| upload.key == input.key)
+                    .map(|upload| {
+                        (
+                            upload.encryption.clone(),
+                            upload.checksum_algorithm.clone(),
+                            upload.version_id.clone(),
+                        )
+                    })
+            })
         };
+        let Some(addressed_upload) = addressed_upload else {
+            return Err(UploadPartErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
+        };
+        // "The specified multipart upload does not exist" (`NoSuchUpload`'s own
+        // documentation) — which is also what an id named under another key reports,
+        // because an upload is addressed by both.
+        let Some(recorded_upload) = addressed_upload else {
+            return Err(UploadPartErrorModeled::NoSuchUpload(NoSuchUpload {}).into());
+        };
+
+        // The integrity values this part DECLARED: `Content-MD5` is "the Base64 encoded
+        // 128-bit MD5 digest of the part data" and each `Checksum*` member is the client's
+        // digest of the same bytes under one algorithm, so each is checked against the
+        // payload actually received — first for its SHAPE, then against the digest — before
+        // the part is recorded. The codes, the sentences and the members each refusal's own
+        // document carries are the shared envelope's
+        // ([`crate::scaffolded::Scaffolded::integrity`] over
+        // [`crate::state::verify_declared_integrity`]), the same ones `PutObject` answers
+        // the same headers with. A part whose digest does not describe its bytes is
+        // therefore never recorded: the slot that part number addresses is left as it was.
+        let declared = declared_checksums(&input);
+        crate::state::verify_declared_integrity(input.content_md5.as_deref(), &declared, &input.body)
+            .map_err(|rejection| {
+                crate::scaffolded::Scaffolded::integrity("UploadPart", &rejection)
+            })?;
+
         // And the SAME-key half: a part of an upload initiated under a customer-provided key
         // must present that key, and a part of an upload initiated without one must present
         // none — the same comparison, against the same recorded digest, that a READ of the
         // finished object is decided by ([`crate::state::customer_key_use_refusal`] holds them
         // all, so one rule answers every call and only the sentence for the key-less part is
         // the upload's own). Judged before the part is recorded, so a part under the wrong key
-        // leaves the slot its number addresses exactly as it was. An upload this bucket does
-        // not hold is answered by the record below, which reports that instead.
-        if let Some((recorded, _, _)) = &recorded_upload {
-            if let Some(refusal) = crate::state::customer_key_use_refusal(
-                recorded,
-                presented_key.as_ref(),
-                crate::state::KeyUse::Part,
-            ) {
-                return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
-            }
+        // leaves the slot its number addresses exactly as it was.
+        if let Some(refusal) = crate::state::customer_key_use_refusal(
+            &recorded_upload.0,
+            presented_key.as_ref(),
+            crate::state::KeyUse::Part,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
         }
-        let (encryption, initiated_algorithm, reserved_version) = recorded_upload.unwrap_or_default();
+        let (encryption, initiated_algorithm, reserved_version) = recorded_upload;
 
         // And the KMS half: this part's bytes are sealed under the data key of the upload's
         // own SSE-KMS key, so storing them performs that envelope call on that key and the
@@ -505,21 +524,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 relay.message,
             ));
         }
-        // The algorithm this part's digest is computed under: the one an individual
-        // `Checksum*` member named — "if you provide an individual checksum, Amazon S3
-        // ignores any provided ChecksumAlgorithm parameter"
-        // (`UploadPartRequest$ChecksumAlgorithm`) — else the `ChecksumAlgorithm` member
-        // itself, else the one this part's TRAILER declares (a framed body sends its checksum
-        // in the trailing header `x-amz-trailer` names,
-        // [`crate::service::chunked_upload::trailer_checksum_algorithm`]), else the algorithm
-        // the INITIATION settled, because "this checksum algorithm must be the same for all
-        // parts" and the parts of such an upload each carry one.
-        let algorithm = declared
+        // The ALGORITHM this part declares, which has to be the one the UPLOAD was created
+        // with: "this checksum algorithm must be the same for all parts and it match the
+        // algorithm that you specified for the multipart upload request"
+        // (`UploadPartRequest$ChecksumAlgorithm`), and the algorithm an upload composes its
+        // object checksum under was settled by the initiation. So a part declaring ANOTHER
+        // algorithm — through an individual `x-amz-checksum-*` member, through the
+        // `x-amz-sdk-checksum-algorithm` one, or through the trailer its framing declares —
+        // names a digest of a kind this upload holds none of, whatever its value. S3 refuses
+        // that as a request it cannot carry out (`InvalidRequest`, 400) naming both kinds
+        // ([`crate::state::mismatched_checksum_algorithm_message`], the one place this service
+        // words that refusal, which `CompleteMultipartUpload` answers the same mismatch with),
+        // before the part is recorded: the slot that part number addresses is left as it was.
+        //
+        // WHICH algorithm the part declares is the one its digest is computed under below, read
+        // in the same order and for the same reason: an individual member outranks the
+        // `ChecksumAlgorithm` parameter, because "if you provide an individual checksum, Amazon
+        // S3 ignores any provided ChecksumAlgorithm parameter" (that member's own
+        // documentation), and a framed body declares its algorithm in the trailing header
+        // `x-amz-trailer` names ([`crate::service::chunked_upload::trailer_checksum_algorithm`]).
+        let declared_algorithm = declared
             .named_algorithm()
             .map(str::to_string)
             .or_else(|| input.checksum_algorithm.clone())
-            .or_else(|| crate::service::chunked_upload::trailer_checksum_algorithm(ctx.parts()))
-            .or(initiated_algorithm);
+            .or_else(|| crate::service::chunked_upload::trailer_checksum_algorithm(ctx.parts()));
+        //
+        // A part declaring NO algorithm states nothing to contradict the upload — it is stored
+        // under the upload's own, below — which is why only a part that named one is judged
+        // here. An upload created with NO algorithm contradicts nothing either: recorded
+        // behaviour stores such a part under the algorithm it named, so what is refused is a
+        // part naming an algorithm the upload was created under ANOTHER of.
+        if let Some((created_with, named)) = initiated_algorithm
+            .as_deref()
+            .zip(declared_algorithm.as_deref())
+            .filter(|(created_with, named)| !named.eq_ignore_ascii_case(created_with))
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::mismatched_checksum_algorithm_message(Some(created_with), named),
+            ));
+        }
+
+        // The algorithm this part's digest is computed under: the one the part declared, else
+        // the algorithm the INITIATION settled, because "this checksum algorithm must be the
+        // same for all parts" and the parts of such an upload each carry one.
+        let algorithm = declared_algorithm.or(initiated_algorithm);
         // Computed over THIS part's bytes, never over the object the parts will assemble
         // into: "the Base64 encoded, … checksum of the part" (`UploadPartOutput`'s
         // `Checksum*` members). An algorithm this emulator cannot compute records and

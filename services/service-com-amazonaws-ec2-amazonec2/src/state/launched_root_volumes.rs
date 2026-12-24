@@ -32,7 +32,7 @@ use crate::ops::types::{
 };
 
 use super::{
-    ComAmazonawsEc2Amazonec2State, DEFAULT_GP3_THROUGHPUT, DEFAULT_VOLUME_TYPE,
+    ComAmazonawsEc2Amazonec2State, DEFAULT_GP3_IOPS, DEFAULT_GP3_THROUGHPUT, DEFAULT_VOLUME_TYPE,
     IMAGE_ROOT_DEVICE_TYPE_EBS, ImageSpec, MAX_BLOCK_DEVICE_MAPPINGS, MAX_STORED_VOLUMES,
     TRANSITION_DELAY, VOLUME_ATTACHMENT_STATE_ATTACHED, VOLUME_ID_PREFIX, VolumeRecord, VolumeView,
     default_trim_on_attach, default_volume_iops, multi_az_configuration_reported,
@@ -182,6 +182,47 @@ impl ComAmazonawsEc2Amazonec2State {
             },
         };
         Some((device_name, self.encrypted_by_default_in(ebs, region)))
+    }
+
+    /// The block device mappings an AMI this emulator holds NO RECORD of publishes, for a
+    /// writer that has to read its devices: one entry, the root device the crate's default
+    /// EBS-backed Linux image publishes ([`default_root_device`], the device a launch from such
+    /// an AMI is given), restoring from the root device snapshot this store mints once for that
+    /// AMI and keeps ([`Self::image_root_snapshot_id_for_restore`]).
+    ///
+    /// An AMI the account cannot see publishes no mapping to read, and this emulator serves
+    /// requests naming one all the same — a copy of it, like a launch from it — so what those
+    /// devices are has ONE answer here rather than one per operation. The device restores a
+    /// snapshot, because "when you launch an instance, the root device volume […] contains the
+    /// image used to boot the instance": an EBS-backed AMI's root device is restored from a
+    /// snapshot, so a writer copying that device has one to name. The mapping restores NO
+    /// snapshot where the store is already holding as many of those records or as many
+    /// caller-supplied bytes as it stores, for the reasons the mint gives.
+    ///
+    /// Takes `&mut self` and must only be called from a path that WRITES, for the same reason
+    /// the mint does.
+    pub fn unseen_image_block_device_mappings(
+        &mut self,
+        image_id: &str,
+    ) -> Vec<BlockDeviceMapping> {
+        let (device_name, mut ebs) = default_root_device();
+        // An IMAGE's own mapping reports the performance the root volume type provisions
+        // without being asked, the way every mapping this store DERIVES for an image does
+        // ([`Self::insert_image`]), so the devices an unseen AMI publishes and the devices a
+        // stored AMI publishes are described the same way.
+        let provisions_gp3_defaults = ebs
+            .volume_type
+            .as_deref()
+            .is_some_and(provisions_throughput);
+        ebs.iops = provisions_gp3_defaults.then_some(DEFAULT_GP3_IOPS);
+        ebs.throughput = provisions_gp3_defaults.then_some(DEFAULT_GP3_THROUGHPUT);
+        ebs.snapshot_id = self.image_root_snapshot_id_for_restore(image_id);
+        vec![BlockDeviceMapping {
+            ebs: Some(ebs),
+            no_device: None,
+            device_name: Some(device_name),
+            virtual_name: None,
+        }]
     }
 
     /// The OTHER Amazon EBS devices the launch of an instance from `image_id` creates, as

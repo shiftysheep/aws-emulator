@@ -269,11 +269,16 @@ impl Caller {
     }
 
     /// Whether `grant` was issued to THIS caller, so the permissions it carries are the
-    /// caller's: "the grantee principal" is the identity a grant gives permission to, and
+    /// caller's: "the identity that gets the permissions in the grant" is the grantee, and
     /// a session of a role is the role it is a session of.
+    ///
+    /// The grantee is read the ONE way every reader of a grant reads it
+    /// ([`super::Grant::grantee_identity`]), so a grant issued to a SERVICE principal is held
+    /// by the service making a call as that principal exactly as a grant issued to an IAM
+    /// identity is held by that identity.
     #[must_use]
     pub fn holds(&self, grant: &super::Grant) -> bool {
-        grant.grantee_principal.as_deref().is_some_and(|grantee| {
+        grant.grantee_identity().is_some_and(|grantee| {
             self.principals
                 .iter()
                 .any(|principal| principal == grantee)
@@ -613,10 +618,15 @@ fn decide(
     // caller's own grants and the two policies.
     match grants {
         GrantAuthority::OfTheRequest(presented) => {
-            let by_presented_grant = presented
-                .unwrap_or_default()
-                .iter()
-                .any(|grant| grant.permits(&key.key_id, operation, context));
+            // The resource this request was made ON BEHALF OF, which is what a grant's
+            // `SourceArn` constraint narrows it to ([`super::Grant::covers_resource`]).
+            let made_for = caller
+                .on_behalf_of
+                .as_ref()
+                .map(|source| source.arn.as_str());
+            let by_presented_grant = presented.unwrap_or_default().iter().any(|grant| {
+                grant.permits(&key.key_id, operation, context) && grant.covers_resource(made_for)
+            });
             if by_presented_grant {
                 return Ok(());
             }
@@ -624,7 +634,9 @@ fn decide(
                 .grants_for_key(region, &key.key_id)
                 .into_iter()
                 .any(|grant| {
-                    caller.holds(grant) && grant.permits(&key.key_id, operation, context)
+                    caller.holds(grant)
+                        && grant.permits(&key.key_id, operation, context)
+                        && grant.covers_resource(made_for)
                 });
             if by_grant {
                 return Ok(());

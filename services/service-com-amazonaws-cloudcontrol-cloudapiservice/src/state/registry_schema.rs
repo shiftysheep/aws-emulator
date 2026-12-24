@@ -593,10 +593,10 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     // `AWS::SecurityAgent::AgentSpace`: an agent space is the name it is created under, which
     // its schema declares `required` — the space is addressed by that name, so a model
     // without one describes no agent space at all — beside the description and tags a
-    // declaration may carry.
+    // declaration may carry, and the two collections the space holds for itself.
     TypeSchema {
         type_name: AGENT_SPACE,
-        declared_properties: &["AgentSpaceId", "CreatedAt", "Description", "Name", "Tags", "UpdatedAt"],
+        declared_properties: &["AgentSpaceId", "CreatedAt", "Description", "IntegratedResources", "Name", "Tags", "TargetDomainIds", "UpdatedAt"],
         properties: &[
             PropertySchema {
                 property: "Description",

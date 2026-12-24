@@ -671,6 +671,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let lifecycle =
             crate::state::start_lifecycle(now, admission == crate::state::StartAdmission::Queue);
 
+        // WHAT THIS JOB COULD RECOGNISE in the audio it was pointed at: the words of the
+        // language it transcribes, plus the terms of the custom vocabulary it applies —
+        // the vocabulary this request named at the top level, or the one its per-language
+        // `LanguageIdSettings` names for that very language (see
+        // [`crate::state::job_recogniser`]). The language is the code the request named
+        // or, for a job that asked the service to IDENTIFY one, the language the finished
+        // job will report identifying ([`crate::state::identified_language`]), so the word
+        // set is the one the job's own `LanguageCode` names.
+        let language = input.language_code.clone().unwrap_or_else(|| {
+            crate::state::identified_language(
+                input.language_options.as_deref(),
+                media_resolution.language.as_deref(),
+            )
+        });
+        let named_vocabulary = settings
+            .and_then(|settings| settings.vocabulary_name.as_deref())
+            .or_else(|| {
+                input
+                    .language_id_settings
+                    .as_ref()
+                    .and_then(|per_language| {
+                        per_language
+                            .iter()
+                            .find(|(code, _)| code.eq_ignore_ascii_case(&language))
+                    })
+                    .and_then(|(_, settings)| settings.vocabulary_name.as_deref())
+            })
+            .map(str::to_string);
+        let recognised = crate::state::job_recogniser(
+            &mut store,
+            &region,
+            now,
+            Some(language.as_str()),
+            named_vocabulary.as_deref(),
+        )
+        .heard(&media_resolution.speech);
+
         let record = crate::state::TranscriptionJobRecord {
             name: input.transcription_job_name.clone(),
             sequence,
@@ -713,10 +750,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the request declared no rate of its own
             // (see [`crate::state::determined_media_sample_rate`]).
             media_sample_rate: media_resolution.sample_rate,
-            // The speech that same read recovered from the stored audio's samples, which
-            // is what this job's transcript document serves once the clock completes it
-            // (see [`crate::state::speech_in_media`]).
-            speech: media_resolution.speech,
+            // The speech that same read recovered from the stored audio's samples, as this
+            // job RECOGNISED it: the words its language's base word set holds, plus the
+            // terms of the custom vocabulary it applies (see
+            // [`crate::state::speech_in_media`], [`crate::state::job_recogniser`]). This is
+            // what the job's transcript document serves once the clock completes it.
+            speech: recognised,
             // What automatic language identification determined is part of
             // processing the media, so it is filled in when the job completes —
             // nothing is identified for a job that is still queued or in progress.

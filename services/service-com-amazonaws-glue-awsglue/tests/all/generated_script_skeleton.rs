@@ -8,7 +8,8 @@
 //! `## @params: [JOB_NAME]` on the line directly above the `getResolvedOptions` call that
 //! resolves them; a Scala script opens with the Glue ETL classes a generated script stands
 //! on, each imported once and in the order a Scala source file sorts its imports, plus any
-//! further class its own statements need — the choice a resolution constructs, and the options
+//! further class its own statements need — the specification a mapping is applied through, the
+//! choice a resolution constructs, and the options
 //! document the Glue Scala writer takes a write's options as — and then ONE empty line
 //! separating that import block from the object its nodes run in. Inside that skeleton every
 //! node runs under
@@ -63,6 +64,10 @@ const CHOICE_OPTION_IMPORT: &str = "import com.amazonaws.services.glue.ChoiceOpt
 /// a script writing a frame out carries — as does one whose own statements spell such a
 /// document, a source or sink addressed by connection options.
 const JSON_OPTIONS_IMPORT: &str = "import com.amazonaws.services.glue.util.JsonOptions";
+
+/// The same for the mapping specification the Glue Scala library applies a mapping through,
+/// which a script whose own statements apply one carries.
+const MAPPING_SPEC_IMPORT: &str = "import com.amazonaws.services.glue.MappingSpec";
 
 /// The import block a script needing `named` classes beyond the base opens with: those
 /// classes and the base ones, in the order a Scala source file sorts its imports.
@@ -477,7 +482,8 @@ async fn the_python_skeleton_annotates_the_job_arguments_it_resolves() {
 
 /// A generated Scala script opens with the classes every generated script stands on, each once
 /// and in the order a Scala source file sorts them, and imports a class only some scripts need
-/// only where its own statements need it: the choice a resolution constructs, and the options
+/// only where its own statements need it: the specification a mapping is applied through, the
+/// choice a resolution constructs, and the options
 /// document the Glue Scala writer takes a write's options as.
 #[tokio::test]
 async fn the_scala_skeleton_imports_the_classes_the_script_names() {
@@ -534,13 +540,18 @@ async fn the_scala_skeleton_imports_the_classes_the_script_names() {
         );
     }
 
-    // A plan writing to a catalog table resolves a choice, and the statement that resolves it
-    // constructs the choice: that script, and only that script, imports the class.
+    // A plan writing to a catalog table maps its fields and resolves a choice, and the
+    // statements that do so name the mapping specification and construct the choice: that
+    // script, and only that script, imports those classes.
     let mut request = plan_request();
     request["Language"] = json!("SCALA");
     let planned = ok(&router, "GetPlan", &request).await;
     let plan_script = code("a script generated from a plan", &SCALA, &planned);
-    let expected = expected_imports(&[CHOICE_OPTION_IMPORT, JSON_OPTIONS_IMPORT]);
+    let expected = expected_imports(&[
+        CHOICE_OPTION_IMPORT,
+        JSON_OPTIONS_IMPORT,
+        MAPPING_SPEC_IMPORT,
+    ]);
     assert!(
         plan_script.contains("ChoiceOption("),
         "a plan writing to a catalog table must resolve a choice, got {plan_script:?}"

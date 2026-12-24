@@ -470,6 +470,115 @@ async fn the_account_catalog_addressed_explicitly_is_the_default_catalog() {
     }
 }
 
+/// The per-entry `ErrorMessage` of a name the catalog holds no connection under is the
+/// delete's FIXED text plus ONE variable part — the name exactly as the request supplied it
+/// — and carries nothing of the environment: neither the account whose catalog was searched
+/// nor the `CatalogId` the request resolved to, whether the catalog was named explicitly or
+/// left to default. A client that classifies the per-name outcome by the sentence therefore
+/// reads the same sentence in every deployment.
+///
+/// The rows differ along the FORM of the name the entry asked for, over what the member
+/// admits: `ConnectionNameList` is `DeleteConnectionNameList` over `NameString` (length
+/// 1..255, pattern `^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\t]*$`, from
+/// `smithy_query(query="shape",shape="DeleteConnectionNameList,NameString")`) — so the rows
+/// span both published length bounds, the space and tab the pattern admits, characters past
+/// ASCII, a name shaped like an account number, and the fixed text itself as a name.
+#[tokio::test]
+async fn a_miss_entry_echoes_the_requested_name_and_names_no_catalog() {
+    // (case, the name the catalog holds no connection under)
+    let names: Vec<(&str, String)> = vec![
+        ("one character, the member's length floor", "c".to_string()),
+        (
+            "255 characters, the member's length ceiling",
+            "c".repeat(255),
+        ),
+        (
+            "inner spaces, which the member's pattern admits",
+            "connection with spaces".to_string(),
+        ),
+        (
+            "a tab, the one control character the pattern admits",
+            "connection\twith\ttab".to_string(),
+        ),
+        (
+            "characters past ASCII",
+            "conexión-接続".to_string(),
+        ),
+        (
+            "a name shaped like an account number",
+            "210987654321".to_string(),
+        ),
+        (
+            "the fixed text itself as the name",
+            "Connection not found".to_string(),
+        ),
+    ];
+
+    for (catalog_case, catalog_id) in [
+        ("the catalog left to default", None),
+        ("the catalog named explicitly", Some(ACCOUNT_ID)),
+    ] {
+        let router = emulator();
+        for (case, name) in &names {
+            let case = format!("{case} / {catalog_case}");
+            let mut request = json!({ "ConnectionNameList": [name] });
+            if let Some(catalog_id) = catalog_id {
+                request["CatalogId"] = json!(catalog_id);
+            }
+            let (status, body) = call(&router, "BatchDeleteConnection", &request).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a name the catalog does not hold fails only its own entry, \
+                 got {status} with {body}"
+            );
+            assert_eq!(
+                body["Succeeded"],
+                json!([]),
+                "case {case:?}: nothing was deleted, got {body}"
+            );
+            let reported = body["Errors"]
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case:?}: Errors must be a map, got {body}"));
+            let keys: Vec<&String> = reported.keys().collect();
+            assert_eq!(
+                keys,
+                vec![name],
+                "case {case:?}: Errors must be keyed by the name exactly as sent, got {keys:?}"
+            );
+            let message = reported[name]["ErrorMessage"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: the entry carries an ErrorMessage, got {body}"))
+                .to_string();
+            assert_eq!(
+                message,
+                expected_miss(name),
+                "case {case:?}: expected the connection-miss wording {:?}, got {message:?}",
+                expected_miss(name)
+            );
+            // The ONE variable part is the requested name: what follows the fixed text is
+            // the name as sent, byte for byte, and nothing of the catalog the batch
+            // addressed is spliced in anywhere.
+            assert_eq!(
+                message.strip_prefix("Connection not found "),
+                Some(name.as_str()),
+                "case {case:?}: the fixed text must be followed by the requested name alone, \
+                 got {message:?}"
+            );
+            assert!(
+                !message.contains(ACCOUNT_ID),
+                "case {case:?}: the entry must not name the account whose catalog was \
+                 searched, got {message:?}"
+            );
+            assert_ne!(
+                message,
+                format!("Connection with name {name} in account {ACCOUNT_ID} is not found"),
+                "case {case:?}: the entry must not answer the single-connection read's \
+                 account-qualified sentence"
+            );
+        }
+    }
+}
+
 /// A `CatalogId` naming ANOTHER account is refused as unauthorized, before any entry is
 /// looked up: nothing of this account's catalog is deleted and no per-entry miss is
 /// reported for a catalog the caller holds no grant on.

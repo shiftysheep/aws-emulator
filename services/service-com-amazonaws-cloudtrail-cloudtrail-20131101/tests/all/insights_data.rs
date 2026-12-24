@@ -402,9 +402,8 @@ async fn a_page_is_never_full_and_no_token_is_ever_issued() {
     }
 }
 
-/// A boundary refusal names the member and the requirement it failed. For an
-/// enum or a pattern constraint it does NOT echo the offending value back; every
-/// other class still shows the value that broke it.
+/// A boundary refusal names the member and the requirement it failed, and quotes NOTHING of
+/// the value that broke it — whichever class the constraint is.
 #[tokio::test]
 async fn a_boundary_refusal_names_the_member_and_its_constraint() {
     let emulator = with_two_trails().await;
@@ -415,8 +414,8 @@ async fn a_boundary_refusal_names_the_member_and_its_constraint() {
         (
             "a DataType outside the enum",
             json!({"InsightSource": source, "DataType": "NotAValidType"}),
-            // An enum violation is a class this service rewords value-free (see
-            // `src/service.rs::is_value_free`), as the recorded answer to a
+            // Every clause of this envelope is value-free (see
+            // `src/service.rs::clause`), as the recorded answer to a
             // `DataType` outside its enum shows.
             "1 validation error detected: Value at 'dataType' failed to satisfy \
              constraint: Member must satisfy enum value set: [InsightsEvents]"
@@ -433,7 +432,9 @@ async fn a_boundary_refusal_names_the_member_and_its_constraint() {
         (
             "an InsightSource shorter than the member's minimum",
             json!({"InsightSource": "ab", "DataType": "InsightsEvents"}),
-            "1 validation error detected: Value 'ab' at 'insightSource' failed to \
+            // A `@length` violation is stated value-free as well: every CloudTrail
+            // refusal the corpus records names the member and the bound alone.
+            "1 validation error detected: Value at 'insightSource' failed to \
              satisfy constraint: Member must have length greater than or equal to 3"
                 .to_string(),
         ),

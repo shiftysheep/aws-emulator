@@ -659,7 +659,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // served one, and the 304 for a caller that already holds it.
         let reported_version_id = bucket.reported_version_id(object.version_id.as_deref());
 
-        // WHICH BYTES this read asks for, resolved FIRST of everything this read is judged by.
+        // The CONDITIONS this read states, judged FIRST of everything this read is judged by —
+        // before the span it asks for and before the encryption parameters it presents.
+        //
+        // A conditional read is answered by whether its condition holds against the version it
+        // resolved, and only a read whose conditions hold goes on to be served: "return the
+        // object only if its entity tag (ETag) is the same as the one specified in this header;
+        // otherwise, return a 412 Precondition Failed error" (`GetObjectRequest$IfMatch`) and
+        // "return the object only if its entity tag (ETag) is different from the one specified
+        // in this header; otherwise, return a 304 Not Modified error" (`$IfNoneMatch`) — so a
+        // request that also names a span S3 cannot serve, or encryption parameters that do not
+        // apply to the version, is answered about the CONDITION rather than about either of
+        // those (RFC 9110 §13.2.2 orders the evaluation the same way: a `Range` is considered
+        // only "if the request is not a conditional request that fails"). Recorded behaviour.
+        //
+        // First the two a read is REFUSED for: a read whose `If-Match` or `If-Unmodified-Since`
+        // does not hold is refused with 412 and the documented sentence
+        // ([`crate::state::unmet_read_precondition`] carries the rule and the precedence
+        // between the two), naming the header that did not hold, and nothing about the object
+        // is reported.
+        if let Some(condition) = crate::state::unmet_read_precondition(
+            &object.etag,
+            object.last_modified,
+            input.if_match.as_deref(),
+            input.if_unmodified_since.as_ref().and_then(crate::state::instant_of),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::precondition_failed(condition));
+        }
+
+        // And then the two a read states about a copy the caller ALREADY HOLDS, judged
+        // against the same version ([`crate::state::read_is_not_modified`] carries the rule
+        // and the precedence between the two, and the refusals above come first because a
+        // precondition that does not hold is answered whatever the cached copy is). Nothing
+        // about the object is reported: the answer is the bare 304, the validators of the
+        // representation the caller holds, and the id of the version they were read off —
+        // the same `VersionId` a served read reports, so the caller learns which version is
+        // unchanged.
+        if crate::state::read_is_not_modified(
+            &object.etag,
+            object.last_modified,
+            now,
+            input.if_none_match.as_deref(),
+            input
+                .if_modified_since
+                .as_ref()
+                .and_then(crate::state::instant_of),
+        ) {
+            // A 304 answers the SAME request a 200 would have, so the headers it reports about
+            // the version carry this request's own `response-*` overrides and the part it asked
+            // about, exactly as the served answer below does
+            // ([`crate::state::not_modified_object_headers`] holds which headers those are).
+            let expires_override = crate::service::wire::response_expires_as_sent(ctx.parts());
+            return Err(crate::scaffolded::Scaffolded::not_modified(
+                object,
+                reported_version_id.as_deref(),
+                &crate::state::NotModifiedRead {
+                    cache_control: input.response_cache_control.as_deref(),
+                    content_disposition: input.response_content_disposition.as_deref(),
+                    content_encoding: input.response_content_encoding.as_deref(),
+                    content_language: input.response_content_language.as_deref(),
+                    expires: expires_override.as_deref(),
+                    part_number: input.part_number,
+                },
+            ));
+        }
+
+        // WHICH BYTES this read asks for, resolved once the conditions above have held.
         //
         // A `partNumber` "effectively performs a 'ranged' GET request for the part specified"
         // (`GetObjectRequest$PartNumber`) and a `Range` "downloads the specified byte range of
@@ -687,12 +752,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // prefix it no longer holds, and rather than the 416 the same range would earn if it
         // applied.
         //
-        // The SPAN is resolved against the version the address resolved to and BEFORE
-        // everything else this read is judged by — the key it presents, the conditions it
-        // states, the state of the bytes — because that is the order S3 answers in: recorded
-        // behaviour for a read that both asks for bytes outside the object and presents
-        // encryption parameters that do not apply to it is the 416 for the span, not the 400
-        // for the parameters.
+        // The SPAN is resolved against the version the address resolved to, after the
+        // conditions above and BEFORE the state of the bytes and the encryption parameters this
+        // read presents, because that is the order S3 answers in: recorded behaviour for a read
+        // that both asks for bytes outside the object and presents encryption parameters that
+        // do not apply to it is the 416 for the span, not the 400 for the parameters.
         let total = object.body.len();
         let applied_range = input.range.as_deref().filter(|_| {
             crate::state::range_applies(
@@ -704,6 +768,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let span = match (input.part_number, applied_range) {
             (Some(part_number), _) => match object.part_span_at(part_number) {
                 Some(span) => Some(span),
+                // A part holding no bytes spans no window a `Content-Range` can state. For
+                // the single part of an object one write stored that part IS the object, so
+                // the read is of the whole representation — served with 200 and no
+                // `Content-Range`, the way a read naming no span at all is
+                // ([`crate::state::Object::part_at_is_the_whole_object`]).
+                None if object.part_at_is_the_whole_object(part_number) => None,
                 None => {
                     return Err(crate::scaffolded::Scaffolded::invalid_part_number(
                         part_number,
@@ -767,45 +837,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::KeyUse::Read,
         ) {
             return Err(crate::scaffolded::Scaffolded::customer_key_refusal(refusal));
-        }
-
-        // The preconditions this read is subject to, judged against the version it
-        // resolved: a read whose `If-Match` or `If-Unmodified-Since` does not hold is
-        // refused with 412 and the documented sentence
-        // ([`crate::state::unmet_read_precondition`] carries the rule and the precedence
-        // between the two), naming the header that did not hold, and nothing about the
-        // object is reported.
-        if let Some(condition) = crate::state::unmet_read_precondition(
-            &object.etag,
-            object.last_modified,
-            input.if_match.as_deref(),
-            input.if_unmodified_since.as_ref().and_then(crate::state::instant_of),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::precondition_failed(condition));
-        }
-
-        // And the two conditions a read states about a copy the caller ALREADY HOLDS, judged
-        // against the same version ([`crate::state::read_is_not_modified`] carries the rule
-        // and the precedence between the two, and the refusals above come first because a
-        // precondition that does not hold is answered whatever the cached copy is). Nothing
-        // about the object is reported: the answer is the bare 304, the validators of the
-        // representation the caller holds, and the id of the version they were read off —
-        // the same `VersionId` a served read reports, so the caller learns which version is
-        // unchanged.
-        if crate::state::read_is_not_modified(
-            &object.etag,
-            object.last_modified,
-            now,
-            input.if_none_match.as_deref(),
-            input
-                .if_modified_since
-                .as_ref()
-                .and_then(crate::state::instant_of),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::not_modified(
-                object,
-                reported_version_id.as_deref(),
-            ));
         }
 
         // "Before you can retrieve the object you must first restore a copy using
@@ -961,6 +992,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &object.encryption,
             ),
         );
+
+        // And the instant the retention period of this version runs to, recorded for the
+        // serializer the same way: the header it is bound to goes out in the `date-time`
+        // format this model declares on the member's TARGET shape, which the framework
+        // renders from HTTP's own date format instead — a format carrying whole seconds
+        // ([`crate::service::wire::note_reported_retain_until_date`]), so the instant travels
+        // beside it for the header to report the date the version is locked to.
+        crate::service::wire::note_reported_retain_until_date(lock.retain_until);
 
         Ok(GetObjectOutput {
             // `Content-Length` is the length of the body actually being returned, which for

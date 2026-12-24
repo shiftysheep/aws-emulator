@@ -10,13 +10,15 @@
 //! ("any existing capacity providers that are associated with a cluster that are omitted from a
 //! PutClusterCapacityProviders API call will be disassociated with the cluster. You can only
 //! disassociate an existing capacity provider from a cluster if it's not being used by any
-//! existing tasks"):
+//! existing tasks") read with `DeleteCluster`'s own refusals ("you can't delete a cluster that
+//! has active tasks", "you can't delete a cluster that has registered container instances"):
 //!
-//! > **A capacity provider is held by the tasks the caller still WANTS running on it, and
-//! > released the moment it has asked for them to stop** — so the resource that IS a cluster's
-//! > capacity-provider configuration can be deleted once the client has released the tasks it
-//! > placed, and the stack that declared the estate reaches `DELETE_COMPLETE` rather than
-//! > `DELETE_FAILED`.
+//! > **The stack comes down whatever the cluster's workload was when the client asked for it.**
+//! > The capacity provider is held only by a workload Amazon ECS is still scheduling onto it, so
+//! > a task the client placed itself does not hold the association; the machines the Auto
+//! > Scaling group takes away stop the tasks they were running and leave the cluster; and a
+//! > resource an owning service will not let go of yet is asked about again rather than failed —
+//! > so the stack reaches `DELETE_COMPLETE` rather than `DELETE_FAILED`.
 //!
 //! The deploy half is the estate a client really provisions: the ECS-optimized AMI the published
 //! Systems Manager parameter recommends, a default subnet and the default security group of the
@@ -27,10 +29,12 @@
 //! The rows differ along what the rule generalises over: how the declaration names the launch
 //! source's image (an AMI id the client resolved itself, and the dynamic reference that resolves
 //! the same parameter during the deployment), how it names the instance profile (by ARN and by
-//! name), and which of the fleet's optional properties the template carries — the launch
+//! name), which of the fleet's optional properties the template carries — the launch
 //! template's metadata options, block devices and tag specifications, the group's health check,
 //! cooldown, scale-in protection and propagated tags, the cluster's settings and the provider's
-//! own tags. Every row's estate must deploy, hold capacity, place a task and come down again.
+//! own tags — and WHAT the cluster's workload is when the teardown is asked for (the task the
+//! row placed released first, or still running on the provider's capacity). Every row's estate
+//! must deploy, hold capacity, place a task and come down again.
 //!
 //! The owning services are all mounted beside CloudFormation on one engine (`harness.rs`), so
 //! every value read back is the one the deployment wrote through that service's own API.
@@ -92,6 +96,10 @@ struct Row {
     cluster_extras: &'static str,
     /// The optional capacity-provider properties the declaration carries.
     provider_extras: &'static str,
+    /// Whether the client RELEASES the task it placed before it deletes the stack. A row that
+    /// does not leaves that task running on the provider's capacity, which is the state a
+    /// client that simply tears its estate down asks from.
+    release_the_task: bool,
 }
 
 const ROWS: &[Row] = &[
@@ -107,6 +115,7 @@ const ROWS: &[Row] = &[
         group_extras: "",
         cluster_extras: "",
         provider_extras: "",
+        release_the_task: true,
     },
     Row {
         case: "the image named by the dynamic reference, the profile by name, and a launch \
@@ -136,6 +145,7 @@ const ROWS: &[Row] = &[
         group_extras: "",
         cluster_extras: "",
         provider_extras: "",
+        release_the_task: true,
     },
     Row {
         case: "a group, cluster and provider carrying the operational properties such a \
@@ -167,6 +177,21 @@ const ROWS: &[Row] = &[
             "        - Key: Owner\n",
             "          Value: platform\n",
         ),
+        release_the_task: true,
+    },
+    Row {
+        case: "the estate torn down with the task it placed still running on its capacity",
+        stack: "cpestate-held",
+        cluster: "cpestate-held-cluster",
+        provider: "cpestate-held-provider",
+        family: "cpestate-held-task",
+        resolved_image: true,
+        profile: Profile::Arn,
+        launch_template_extras: "",
+        group_extras: "",
+        cluster_extras: "",
+        provider_extras: "",
+        release_the_task: false,
     },
 ];
 
@@ -431,22 +456,25 @@ async fn a_declared_capacity_provider_estate_holds_capacity_and_comes_down_again
 
         // The teardown a client that tears its estate down in one go makes: the task it started
         // is released and the stack deleted straight after, without waiting for the task's own
-        // stop to finish.
-        let (code, stopped) = ecs(
-            &router,
-            "StopTask",
-            &json!({ "cluster": row.cluster, "task": task, "reason": "the case is over" }),
-        )
-        .await;
-        assert_eq!(
-            code, 200,
-            "case {case:?}: expected HTTP 200 from StopTask, got {code} with {stopped}"
-        );
-        assert_eq!(
-            stopped["task"]["desiredStatus"].as_str(),
-            Some("STOPPED"),
-            "case {case:?}: expected the stop to be recorded on the task, got {stopped}"
-        );
+        // stop to finish — or, for a row that releases nothing, the stack deleted while that
+        // task is still running on the capacity the group gave the cluster.
+        if row.release_the_task {
+            let (code, stopped) = ecs(
+                &router,
+                "StopTask",
+                &json!({ "cluster": row.cluster, "task": task, "reason": "the case is over" }),
+            )
+            .await;
+            assert_eq!(
+                code, 200,
+                "case {case:?}: expected HTTP 200 from StopTask, got {code} with {stopped}"
+            );
+            assert_eq!(
+                stopped["task"]["desiredStatus"].as_str(),
+                Some("STOPPED"),
+                "case {case:?}: expected the stop to be recorded on the task, got {stopped}"
+            );
+        }
 
         let (code, deleted) = call(&router, "DeleteStack", &[member("StackName", row.stack)]).await;
         assert_eq!(

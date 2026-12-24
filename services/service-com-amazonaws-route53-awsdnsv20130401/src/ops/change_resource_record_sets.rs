@@ -1135,8 +1135,41 @@ fn cidr_collection_conflict(
     ))
 }
 
+/// Which member of a record set named a Region, as a refusal of that Region names
+/// the member.
+///
+/// Two members direct traffic to a Region and the refusal of an unknown one names
+/// the element of the change it was read from: the message is the only place the
+/// service says WHICH part of the change batch was rejected, so a geoproximity
+/// location's Region and a latency record set's Region are not reported alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegionMember {
+    /// `ResourceRecordSet$Region`, the Region a latency record set routes from.
+    RecordSetRegion,
+    /// `GeoProximityLocation$AWSRegion`, the Region a geoproximity location is in.
+    GeoProximityAwsRegion,
+}
+
+/// The change-batch problem a Region this service does not have is reported as,
+/// for the member that named it.
+///
+/// FIXED TEXT but for the Region, which is quoted from the request: the latency
+/// member's sentence states the Region that was looked up, and the geoproximity
+/// member's names the location element and the member inside it, as Route 53 words
+/// a geoproximity location it cannot find.
+fn unknown_region_message(member: RegionMember, region: &str) -> String {
+    match member {
+        RegionMember::RecordSetRegion => {
+            format!("Cannot find region '{region}'. No changes made.")
+        }
+        RegionMember::GeoProximityAwsRegion => {
+            format!("Cannot find GeoProximityLocation with AWSRegion = {region}. No changes made.")
+        }
+    }
+}
+
 /// The Region a record set directs traffic to that this service does not have,
-/// if it names one.
+/// with the member that named it, if it names one.
 ///
 /// Two members name a Region, and both name the SAME thing: `Region` is "the
 /// Amazon EC2 Region where you created the resource that this resource record
@@ -1151,18 +1184,21 @@ fn cidr_collection_conflict(
 ///
 /// The members are read in the order `ResourceRecordSet` declares them, so a
 /// record set that somehow named two unknown Regions is told about the first.
-fn unknown_region(record: &ResourceRecordSet) -> Option<&str> {
+fn unknown_region(record: &ResourceRecordSet) -> Option<(RegionMember, &str)> {
     [
-        record.region.as_deref(),
-        record
-            .geo_proximity_location
-            .as_ref()
-            .and_then(|location| location.aws_region.as_deref()),
+        (RegionMember::RecordSetRegion, record.region.as_deref()),
+        (
+            RegionMember::GeoProximityAwsRegion,
+            record
+                .geo_proximity_location
+                .as_ref()
+                .and_then(|location| location.aws_region.as_deref()),
+        ),
     ]
     .into_iter()
-    .flatten()
-    .filter(|region| !region.is_empty())
-    .find(|region| !RESOURCE_RECORD_SET_REGION_VALUES.contains(region))
+    .filter_map(|(member, region)| region.map(|region| (member, region)))
+    .filter(|(_, region)| !region.is_empty())
+    .find(|(_, region)| !RESOURCE_RECORD_SET_REGION_VALUES.contains(region))
 }
 
 /// Why one latency record set may not stand beside its siblings, if it may not.
@@ -2174,8 +2210,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // THE REGION A RECORD SET DIRECTS TRAFFIC TO has to be a Region this
             // service has, whichever member names it ([`unknown_region`]), and
             // one it does not have is looked up and not found.
-            if let Some(region) = unknown_region(&record) {
-                problems.push(format!("Cannot find region '{region}'. No changes made."));
+            if let Some((member, region)) = unknown_region(&record) {
+                problems.push(unknown_region_message(member, region));
                 continue;
             }
 

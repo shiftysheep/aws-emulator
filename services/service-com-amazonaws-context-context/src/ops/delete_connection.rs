@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteConnection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteConnection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`DeleteConnection::handle`] with real behaviour and
@@ -148,18 +145,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteConnection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteConnectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteConnection"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let _ = ctx;
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // A connection whose cleanup the clock has already finished is gone before
+        // this request reads the store.
+        store.purge_deleted_connections(now);
+
+        // `connectionId` accepts a bare id or the full ARN form (its pattern makes
+        // the `arn:…:connection/` prefix optional), so both address the one stored
+        // record.
+        let id = crate::state::connection_id_of(&input.connection_id).to_string();
+        let Some(record) = store.connections.get(&id) else {
+            // "Deleting a connection that doesn't exist … succeeds, so you can safely
+            // retry": there is nothing left to delete, which is the result the caller
+            // asked for.
+            return Ok(DeleteConnectionOutput {});
+        };
+
+        if record.is_deleting() {
+            // "Deleting a connection that … is already being deleted succeeds", and
+            // "If the connection stays DELETING, call DeleteConnection again to
+            // finish the cleanup" — so this call finishes it.
+            store.connections.remove(&id);
+            store.forget_tokens_naming(&id);
+            return Ok(DeleteConnectionOutput {});
+        }
+
+        // "While any agent context still uses the connection, the request fails with
+        // ConflictException": a connection is used while an agent context's
+        // `connectionMappings` still name it, whichever form the mapping carried.
+        let users = store.agent_contexts_mapping_connection(&id);
+        if !users.is_empty() {
+            return Err(
+                DeleteConnectionErrorModeled::ConflictException(still_in_use(&id, &users)).into(),
+            );
+        }
+
+        // Nothing maps it, so the deletion starts. `deletionMode` decides what happens
+        // to "the connectivity resources behind the connection: the AWS Glue
+        // connection", which this service holds no record of — it "doesn't affect
+        // agent context content" and "AWS Context never changes your source data", so
+        // every resource this store holds answers both modes alike.
+        if let Some(record) = store.connections.get_mut(&id) {
+            record.begin_deletion(now);
+        }
+        // A create token naming a connection that is on its way out can never return a
+        // usable connection again.
+        store.forget_tokens_naming(&id);
+
+        Ok(DeleteConnectionOutput {})
     }
 }
+
+/// What this operation answers when the service is mounted on an engine that holds no
+/// store for it. The refusal is the wrapper's `ValidationException` rather than a 501,
+/// which would claim the operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The connection store is unavailable.";
+
+/// The modelled 409 for deleting a connection an agent context still uses.
+///
+/// The sentence states what still uses the connection and what to do about it, as the
+/// operation's own doc does: "Remove the connection from each agent context with
+/// UpdateAgentContext, and wait until AWS Context has removed the connection's data
+/// from the agent context, before you retry." The resources that CAUSED the conflict
+/// are those agent contexts, which `resourceId` reports as "a comma-separated list of
+/// their IDs" when several caused it.
+fn still_in_use(connection_id: &str, agent_context_ids: &[String]) -> ConflictException {
+    crate::state::conflict(
+        crate::state::RESOURCE_TYPE_AGENT_CONTEXT,
+        &agent_context_ids.join(","),
+        format!(
+            "Connection {connection_id} is used by agent context(s) {}. Remove the connection \
+             from each agent context with UpdateAgentContext, and wait until AWS Context has \
+             removed the connection's data from the agent context, before you retry.",
+            agent_context_ids.join(", ")
+        ),
+    )
+}
+

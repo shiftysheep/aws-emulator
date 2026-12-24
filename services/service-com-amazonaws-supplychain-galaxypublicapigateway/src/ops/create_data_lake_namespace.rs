@@ -215,6 +215,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The instance's STATE MACHINE, asked once the address has resolved and every value
+        // the request carries has been judged: an accepted deletion leaves the instance, and
+        // everything addressed by it, on its way out of the store, so a create addressed to
+        // an instance whose deletion was accepted is refused (`ValidationException`, HTTP
+        // 400) instead of being served and then thrown away by the clock.
+        if let Some(message) = crate::service::instance_authorization::instance_mutation_refusal(
+            &store,
+            &input.instance_id,
+        ) {
+            return Err(CreateDataLakeNamespaceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Despite the `@idempotent` PUT shape, a name this instance's data lake already
         // holds is a conflict, not an overwrite: the first create owns the name.
         if store.namespace(&input.instance_id, &input.name).is_some() {

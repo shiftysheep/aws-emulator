@@ -9,10 +9,14 @@
 //! 1. **authorization**, at the IAM layer, before the service reads the request at all
 //!    ([`super::authorization`]) — so a caller whose policies do not allow the action is told
 //!    that, and not told anything about the request it sent;
-//! 2. **the request's own members**, against the constraints the model declares
+//! 2. **the body's own readability**, against the modelled type of each member a value is
+//!    bound to ([`super::unreadable_values`]) — the wire protocol's own
+//!    `SerializationException`, because a value that never became a value broke no rule this
+//!    model declares;
+//! 3. **the request's own members**, against the constraints the model declares
 //!    ([`super::validation`]) — the modelled `ValidationException` with its `reason` and
 //!    `fieldList`;
-//! 3. **the operation**, which is where a pagination token, an identifier and the account's
+//! 4. **the operation**, which is where a pagination token, an identifier and the account's
 //!    records are looked at.
 //!
 //! The framework's centralized sequence owns stages 2 and 3 together (deserialize → validate →
@@ -40,12 +44,18 @@ use ::smithy_server_runtime::{
     ServerHttpProtocol, Service,
 };
 
-use super::{authorization, validation};
+use super::{authorization, unreadable_values, validation};
 use crate::ops::types::{GetPaymentInstrumentInput, ValidationException};
 
 /// The media type an awsJson1_0 client is answered in, as the model's protocol trait declares
 /// it — the one the hand-built fallback below stamps when the codec itself could not render.
 const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
+
+/// The member this model's own error shapes carry their prose in
+/// (`ValidationException$message`, `AccessDeniedException$message`) — lower-case, as the model
+/// spells it, and not how the front end's own refusal spells its
+/// ([`super::unreadable_values::MESSAGE_MEMBER`]).
+const MODELLED_MESSAGE_MEMBER: &str = "message";
 
 /// How the ARN an operation's permission can be scoped to is read off the request.
 type JudgedResource = fn(&dyn ServerHttpProtocol, &RtRequest) -> String;
@@ -60,6 +70,10 @@ pub struct Gated<Eng> {
     /// The operation's own name: the action it is performed under, and the key the generated
     /// routing table holds the operation itself under.
     operation: &'static str,
+    /// The operation's modelled INPUT, which says which members its body may carry and what
+    /// each of them is: the one thing the readability stage needs
+    /// ([`super::unreadable_values::sentence`]).
+    input: &'static Schema,
     judged: JudgedResource,
     refusal: MemberRefusal,
 }
@@ -71,6 +85,7 @@ impl<Eng: Send + Sync + 'static> Gated<Eng> {
         Self {
             engine,
             operation: Op::NAME,
+            input: Op::INPUT_SCHEMA,
             judged: |_, _| authorization::account_resources(),
             refusal: validation::refusal_of::<Op>,
         }
@@ -111,7 +126,21 @@ impl<Eng: Send + Sync + 'static> Gated<Eng> {
                 &crate::ops::types::SCHEMA_ACCESS_DENIED_EXCEPTION,
                 authorization::ACCESS_DENIED_EXCEPTION,
                 authorization::ACCESS_DENIED_STATUS,
+                MODELLED_MESSAGE_MEMBER,
                 &denial.message,
+            ));
+        }
+        if let Some(message) =
+            unreadable_values::sentence(self.input, req.body().bytes().unwrap_or_default())
+        {
+            return Some(stated(
+                protocol,
+                &unreadable_values::Unreadable::stating(&message),
+                &unreadable_values::SERIALIZATION_SCHEMA,
+                unreadable_values::SERIALIZATION_EXCEPTION,
+                unreadable_values::SERIALIZATION_STATUS,
+                unreadable_values::MESSAGE_MEMBER,
+                &message,
             ));
         }
         let refused = (self.refusal)(protocol, req)?;
@@ -121,6 +150,7 @@ impl<Eng: Send + Sync + 'static> Gated<Eng> {
             &crate::ops::types::SCHEMA_VALIDATION_EXCEPTION,
             validation::VALIDATION_EXCEPTION,
             validation::VALIDATION_STATUS,
+            MODELLED_MESSAGE_MEMBER,
             &refused.message,
         ))
     }
@@ -184,19 +214,22 @@ pub fn addressed_instrument(protocol: &dyn ServerHttpProtocol, req: &RtRequest) 
 ///
 /// The hand-built fallback carries the two things a client branches on — the status and the
 /// shape in the body's `__type` — for the one case the serializer can fail: a value it cannot
-/// render.
+/// render. `message_member` is the member the refusal's own shape carries its prose in, so the
+/// fallback spells it the way the serialized body does rather than one way for every shape.
+#[allow(clippy::too_many_arguments)]
 fn stated(
     protocol: &dyn ServerHttpProtocol,
     error: &dyn SerializableStruct,
     schema: &Schema,
     code: &str,
     status: u16,
+    message_member: &str,
     message: &str,
 ) -> RtResponse {
     protocol
         .serialize_error(error, schema, code, status)
         .unwrap_or_else(|_| {
-            let body = ::serde_json::json!({ "__type": code, "message": message });
+            let body = ::serde_json::json!({ "__type": code, message_member: message });
             let mut response = RtResponse::new(
                 StatusCode::try_from(status).expect("the status is a constant of this module"),
                 SdkBody::from(body.to_string()),

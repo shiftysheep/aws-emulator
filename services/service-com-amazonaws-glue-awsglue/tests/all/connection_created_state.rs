@@ -17,8 +17,11 @@
 //!   for a type the service reaches with the caller's own identity alone, which leaves a
 //!   create nothing to state — the one the service supplies for that type;
 //! * `Connection$CompatibleComputeEnvironments` ("a list of compute environments compatible
-//!   with the connection") is a property of the connection TYPE, so it is the very list
-//!   `DescribeConnectionType` publishes for that type;
+//!   with the connection") is the Glue runtimes the type's connector is published for, with
+//!   the federated-catalog environment dropped where the type is published for another beside
+//!   it — a catalog federation reaches the source through the federation registered for it
+//!   rather than through the connection — and kept where it is the only environment published
+//!   for the type at all;
 //! * `Connection$ConnectionSchemaVersion` is 2 — "version 2 supports properties for specific
 //!   compute environments" — for a definition the version 1 schema cannot express: one
 //!   carrying per-compute-environment property maps, or one of a per-source connector kind,
@@ -40,6 +43,20 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{assert_echoed, call, emulator, error_code, ok};
 
+/// The compute environment a federated catalog reaches a source from, as the modelled
+/// `ComputeEnvironment` enum declares it.
+const FEDERATED_CATALOG_ENVIRONMENT: &str = "ATHENA";
+
+/// The Glue runtime every type below but one is published for, and the one environment a
+/// connection of such a type is usable from — the federated catalog, where the type publishes
+/// it too, is reached through the federation registered for the source rather than through the
+/// connection.
+const SPARK: &[&str] = &["SPARK"];
+
+/// The list a connection of a type published for the federated catalog ALONE reports: that one
+/// environment, since it is the only one such a source is reachable from at all.
+const FEDERATED_CATALOG_ONLY: &[&str] = &[FEDERATED_CATALOG_ENVIRONMENT];
+
 /// The `ConnectionStatus` a stored connection definition carries: one of `READY`,
 /// `IN_PROGRESS` or `FAILED` (`smithy_query shape=ConnectionStatus`).
 const READY: &str = "READY";
@@ -55,14 +72,18 @@ struct ConnectionRow {
     authentication_type: Option<&'static str>,
     /// The `ConnectionSchemaVersion` the stored definition must report.
     schema_version: i64,
+    /// The `CompatibleComputeEnvironments` the stored definition must report, written out
+    /// rather than read back from the catalog so a row pins the list rather than comparing
+    /// the catalog against itself.
+    compute_environments: &'static [&'static str],
     /// The HTTP status a `TestConnection` of the stored connection must answer.
     test_status: u16,
 }
 
-/// The rows. Each type's published authentication types and compute environments are the
-/// catalog's, which the suite reads back through `DescribeConnectionType` rather than
-/// restating here; what a row states is the schema version, the authentication the connection
-/// ends up with and what a test of it answers.
+/// The rows. Each type's published authentication types are the catalog's, which the suite
+/// reads back through `DescribeConnectionType` rather than restating here; what a row states
+/// is the schema version, the authentication the connection ends up with, the compute
+/// environments the connection is compatible with and what a test of it answers.
 fn connection_rows() -> Vec<ConnectionRow> {
     vec![
         ConnectionRow {
@@ -77,6 +98,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: Some("IAM"),
             schema_version: 2,
+            compute_environments: SPARK,
             test_status: 200,
         },
         ConnectionRow {
@@ -91,6 +113,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: Some("IAM"),
             schema_version: 2,
+            compute_environments: SPARK,
             test_status: 200,
         },
         ConnectionRow {
@@ -105,6 +128,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: Some("IAM"),
             schema_version: 2,
+            compute_environments: SPARK,
             test_status: 200,
         },
         ConnectionRow {
@@ -120,6 +144,9 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: Some("IAM"),
             schema_version: 1,
+            // Published for the federated catalog ALONE, so that is the one environment a
+            // connection of it is usable from and the one it reports.
+            compute_environments: FEDERATED_CATALOG_ONLY,
             test_status: 400,
         },
         ConnectionRow {
@@ -136,6 +163,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: None,
             schema_version: 1,
+            compute_environments: SPARK,
             test_status: 400,
         },
         ConnectionRow {
@@ -149,6 +177,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: None,
             schema_version: 2,
+            compute_environments: SPARK,
             test_status: 400,
         },
         ConnectionRow {
@@ -165,6 +194,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: Some("OAUTH2"),
             schema_version: 2,
+            compute_environments: SPARK,
             test_status: 400,
         },
         ConnectionRow {
@@ -177,6 +207,7 @@ fn connection_rows() -> Vec<ConnectionRow> {
             }),
             authentication_type: None,
             schema_version: 2,
+            compute_environments: SPARK,
             test_status: 400,
         },
     ]
@@ -192,7 +223,8 @@ async fn read_connection(router: &MultiServiceRouter, name: &str) -> Value {
 }
 
 /// The compute environments `DescribeConnectionType` publishes for `connection_type`: the
-/// service's own statement of where a connection of that type can be used.
+/// service's own statement of where that type's connector is published, which a connection's
+/// own list is checked AGAINST rather than derived from.
 async fn published_compute_environments(
     router: &MultiServiceRouter,
     connection_type: &str,
@@ -354,8 +386,11 @@ async fn a_created_connection_carries_the_state_its_definition_implies() {
             ),
         }
 
-        // Where the connection can be used is a property of its TYPE, so the connection and
-        // the published description of its type cannot disagree about it.
+        // What the connection is USED FROM is the row's own list: the Glue runtimes its type's
+        // connector is published for, with the federated-catalog environment dropped where the
+        // type is published for another beside it — that catalog reaches the source through
+        // the federation registered for it rather than through the connection — and kept where
+        // it is the only environment the type is published for at all.
         let published = published_compute_environments(&router, &connection_type).await;
         let reported: Vec<String> = connection
             .get("CompatibleComputeEnvironments")
@@ -367,10 +402,14 @@ async fn a_created_connection_carries_the_state_its_definition_implies() {
                     .collect()
             })
             .unwrap_or_default();
+        let expected: Vec<String> = row
+            .compute_environments
+            .iter()
+            .map(|environment| (*environment).to_string())
+            .collect();
         assert_eq!(
-            reported, published,
-            "case {:?}: expected the compute environments published for {connection_type}, \
-             got {connection}",
+            reported, expected,
+            "case {:?}: expected {expected:?} for {connection_type}, got {connection}",
             row.case
         );
         assert!(
@@ -379,6 +418,16 @@ async fn a_created_connection_carries_the_state_its_definition_implies() {
              environment, so the connection must report it, got {connection}",
             row.case
         );
+        // And every environment reported is one the TYPE is published for, so a connection
+        // can never claim a runtime its connector was never published for.
+        for environment in &reported {
+            assert!(
+                published.contains(environment),
+                "case {:?}: {environment:?} is reported for the connection but not published \
+                 for {connection_type} ({published:?})",
+                row.case
+            );
+        }
 
         // What a test of the stored connection answers follows from the credentials it
         // carries: a connection the service authorizes with the caller's identity supplies

@@ -69,9 +69,10 @@ const COVERING_KEY: &str = "covering.json";
 /// the payload the operation documents — rather than read from the implementation.
 const PAYLOAD_DATA: &str = "SGVsbG8=";
 
-/// The `Result` a served test answers, written here as the sentence AWS answers rather than
-/// read from the implementation, so a wording that drifts away from it fails this suite.
-const TEST_RESULT: &str = "Test succeeded. one message is sent";
+/// The `Result` a served test answers — the acceptance sentence of a test that has been
+/// started, written here as the sentence AWS answers rather than read from the
+/// implementation, so a wording that drifts away from it fails this suite.
+const TEST_RESULT: &str = "Testing in progress";
 
 /// The sentence this service refuses a wireless device the account does not hold with.
 const DEVICE_NOT_FOUND_MESSAGE: &str = "WirelessDevice record not found";
@@ -93,31 +94,35 @@ type Iot = service_com_amazonaws_iot_awsiotservice::EmulatedService<engine::InMe
 type S3 = service_com_amazonaws_s3_amazons3::EmulatedService<engine::InMemoryEngine>;
 
 /// One answer: its status and its body, read as JSON or as text.
-struct Answer {
-    status: u16,
+///
+/// This is the crate's one AWS IoT Wireless wire harness: the sibling suite that drives the
+/// same service over the same router (`test_wireless_device_result`) uses it rather than
+/// carrying a second copy.
+pub(crate) struct Answer {
+    pub(crate) status: u16,
     body: Vec<u8>,
 }
 
 impl Answer {
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         if self.body.is_empty() {
             return Value::Null;
         }
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).to_string()
     }
 }
 
 /// AWS IoT Wireless, the AWS IoT control plane and Amazon S3 over ONE shared engine.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These rows exercise handler behaviour, not request signing.
@@ -158,7 +163,12 @@ impl Emulator {
     }
 
     /// One AWS IoT Wireless call (`restJson1`).
-    async fn iotwireless(&self, method: &str, path: &str, body: Option<Value>) -> Answer {
+    pub(crate) async fn iotwireless(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Answer {
         let payload = body
             .map(|value| value.to_string().into_bytes())
             .unwrap_or_default();
@@ -168,7 +178,13 @@ impl Emulator {
 
     /// `CreateDestination` of a destination routing to `expression` of kind
     /// `expression_type`.
-    async fn create_destination(&self, case: &str, name: &str, expression_type: &str, expression: &str) {
+    pub(crate) async fn create_destination(
+        &self,
+        case: &str,
+        name: &str,
+        expression_type: &str,
+        expression: &str,
+    ) {
         let answer = self
             .iotwireless(
                 "POST",
@@ -206,18 +222,27 @@ impl Emulator {
 
     /// `CreateWirelessDevice` registered against `destination` and carrying `dev_eui`;
     /// answers the `Id` it minted.
-    async fn create_device(&self, case: &str, destination: &str, dev_eui: &str) -> String {
-        let answer = self
-            .iotwireless(
-                "POST",
-                "/wireless-devices",
-                Some(json!({
-                    "Type": "LoRaWAN",
-                    "DestinationName": destination,
-                    "LoRaWAN": { "DevEui": dev_eui },
-                })),
-            )
-            .await;
+    pub(crate) async fn create_device(
+        &self,
+        case: &str,
+        destination: &str,
+        dev_eui: &str,
+    ) -> String {
+        self.create_device_from(
+            case,
+            json!({
+                "Type": "LoRaWAN",
+                "DestinationName": destination,
+                "LoRaWAN": { "DevEui": dev_eui },
+            }),
+        )
+        .await
+    }
+
+    /// `CreateWirelessDevice` from the whole request `body`, for a suite that varies the
+    /// device's technology or the members its record holds; answers the `Id` it minted.
+    pub(crate) async fn create_device_from(&self, case: &str, body: Value) -> String {
+        let answer = self.iotwireless("POST", "/wireless-devices", Some(body)).await;
         assert_eq!(
             answer.status,
             201,
@@ -232,13 +257,13 @@ impl Emulator {
     }
 
     /// `TestWirelessDevice`: the `POST /wireless-devices/{Id}/test` under test.
-    async fn test_device(&self, id: &str) -> Answer {
+    pub(crate) async fn test_device(&self, id: &str) -> Answer {
         self.iotwireless("POST", &format!("/wireless-devices/{id}/test"), None)
             .await
     }
 
     /// What `ListWirelessDevices` reports for the device `id`, or `Value::Null`.
-    async fn listed_device(&self, case: &str, id: &str) -> Value {
+    pub(crate) async fn listed_device(&self, case: &str, id: &str) -> Value {
         let answer = self.iotwireless("GET", "/wireless-devices", None).await;
         assert_eq!(
             answer.status,

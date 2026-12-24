@@ -251,6 +251,12 @@ pub(super) async fn collect(
         };
         let (mut records, mut next) =
             get_records(callback, clients, record, run, &iterator, run.batch_size).await?;
+        // The records this pipe's `MaximumRecordAgeInSeconds` puts past its cap are DISCARDED
+        // rather than delivered, and the shard is read on from after them: a discarded record
+        // is not handed to any stage and not read again.
+        if let Some(through) = discard_aged(run, &mut records, SystemTime::now()) {
+            cursors.advance(&shard, &through);
+        }
         if records.is_empty() {
             // A closed shard that answered nothing more is drained: it is retired here
             // rather than read again, because its position cannot move any further.
@@ -268,19 +274,65 @@ pub(super) async fn collect(
                 break;
             };
             let wanted = run.batch_size - records.len();
-            let (more, after) =
+            let (mut more, after) =
                 get_records(callback, clients, record, run, &iterator, wanted).await?;
+            // The read is followed on from where it ended whenever it answered records at
+            // all, so the records a cap discarded are not read a second time.
+            let answered = !more.is_empty();
+            if let Some(through) = discard_aged(run, &mut more, SystemTime::now()) {
+                cursors.advance(&shard, &through);
+            }
+            if answered {
+                next = after;
+            }
             if more.is_empty() {
                 ::tokio::time::sleep(POLL_INTERVAL).await;
             } else {
                 records.extend(more);
-                next = after;
             }
         }
         cursors.last_served = Some(shard.clone());
         return Ok(Batch { shard, records });
     }
     Ok(Batch::nothing())
+}
+
+/// Drop from `records` every record this pipe's `MaximumRecordAgeInSeconds` puts past its
+/// cap, and answer the sequence number of the newest record dropped — where the shard is read
+/// on from, because a record that was discarded is never handed over again.
+///
+/// A shard's records carry non-decreasing arrival times, so the aged ones are a RUN at the
+/// head of what was read; the position is moved past that run only, so a record kept ahead of
+/// an aged one (which no stream answers) still holds the position where it is.
+fn discard_aged(
+    run: &RunningPipe,
+    records: &mut Vec<::aws_sdk_kinesis::types::Record>,
+    now: SystemTime,
+) -> Option<String> {
+    run.maximum_record_age?;
+    let mut through: Option<String> = None;
+    let mut kept = false;
+    records.retain(|record| {
+        let arrived_at = record
+            .approximate_arrival_timestamp()
+            .and_then(|at| SystemTime::try_from(*at).ok());
+        if super::past_record_age_cap(run.maximum_record_age, arrived_at, now) {
+            ::tracing::debug!(
+                pipe = %run.pipe_arn,
+                stream = %run.source_arn,
+                "a record older than the pipe's MaximumRecordAgeInSeconds was discarded \
+                 instead of delivered"
+            );
+            if !kept {
+                through = Some(record.sequence_number().to_string());
+            }
+            false
+        } else {
+            kept = true;
+            true
+        }
+    });
+    through
 }
 
 /// Finish `batch` with its shard: the shard is read on from after the records the target
@@ -511,7 +563,8 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::super::{test_support::kinesis_run, Source};
-    use super::{identifiers, initial_cursor, record_envelope, Cursor};
+    use super::{discard_aged, identifiers, initial_cursor, record_envelope, Cursor};
+    use ::aws_sdk_kinesis::types::Record;
 
     /// One record as the Kinesis data plane answers it.
     fn record(sequence_number: &str, data: &[u8]) -> ::aws_sdk_kinesis::types::Record {
@@ -632,6 +685,131 @@ mod tests {
             assert_eq!(
                 taken, expected,
                 "case {case:?}: expected the shard to be read from {expected:?}, got {taken:?}"
+            );
+        }
+    }
+
+    /// One record whose source reports it arrived `age` ago, or that reports no arrival time
+    /// at all.
+    fn arrived(sequence_number: &str, now: SystemTime, age: Option<Duration>) -> Record {
+        let mut built = Record::builder()
+            .sequence_number(sequence_number)
+            .partition_key("orders")
+            .data(::aws_sdk_kinesis::primitives::Blob::new(b"one".to_vec()));
+        if let Some(age) = age {
+            built = built.approximate_arrival_timestamp(
+                ::aws_sdk_kinesis::primitives::DateTime::from(
+                    now.checked_sub(age).expect("the fixture instant is in range"),
+                ),
+            );
+        }
+        built.build().expect("the record is well formed")
+    }
+
+    /// RULE: a stream source that configures a `MaximumRecordAgeInSeconds` DISCARDS every
+    /// record whose source reports it arrived longer than that ago, instead of delivering it,
+    /// and the shard is read on from after the run of discarded records; a pipe that
+    /// configures none — the documented default of `-1`, "which sets the maximum age to
+    /// infinite" — discards nothing however old a record is.
+    ///
+    /// The rows differ along what the rule generalises over: the cap the pipe configures
+    /// (none, and several lengths), the age of each record against it, how many records of a
+    /// read are past it, and a record whose source reports no arrival time at all. The clock
+    /// is handed in, so a row asserts the rule and never how fast the host it ran on was.
+    #[test]
+    fn records_past_the_configured_maximum_age_are_discarded() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        /// One row: the cap in force and the age of each record, by sequence number.
+        struct Row {
+            case: &'static str,
+            /// `MaximumRecordAgeInSeconds` as a span, `None` for the infinite default.
+            cap: Option<Duration>,
+            /// (sequence number, how long ago the source says the record arrived)
+            records: Vec<(&'static str, Option<Duration>)>,
+            /// The records left for the stages, in order.
+            kept: Vec<&'static str>,
+            /// The sequence number the shard is read on from after, when any was discarded.
+            through: Option<&'static str>,
+        }
+        let rows = vec![
+            Row {
+                case: "no cap at all, over a record older than any",
+                cap: None,
+                records: vec![("s-1", Some(Duration::from_secs(604_800)))],
+                kept: vec!["s-1"],
+                through: None,
+            },
+            Row {
+                case: "a cap no record is past",
+                cap: Some(Duration::from_secs(60)),
+                records: vec![("s-1", Some(Duration::from_secs(30)))],
+                kept: vec!["s-1"],
+                through: None,
+            },
+            Row {
+                case: "a record exactly as old as the cap, which is not PAST it",
+                cap: Some(Duration::from_secs(60)),
+                records: vec![("s-1", Some(Duration::from_secs(60)))],
+                kept: vec!["s-1"],
+                through: None,
+            },
+            Row {
+                case: "a record one second past the cap",
+                cap: Some(Duration::from_secs(60)),
+                records: vec![("s-1", Some(Duration::from_secs(61)))],
+                kept: Vec::new(),
+                through: Some("s-1"),
+            },
+            Row {
+                case: "an aged run at the head of the read, with fresh records behind it",
+                cap: Some(Duration::from_secs(60)),
+                records: vec![
+                    ("s-1", Some(Duration::from_secs(600))),
+                    ("s-2", Some(Duration::from_secs(300))),
+                    ("s-3", Some(Duration::from_secs(10))),
+                ],
+                kept: vec!["s-3"],
+                through: Some("s-2"),
+            },
+            Row {
+                case: "the longest cap the member admits, over a record past it",
+                cap: Some(Duration::from_secs(604_800)),
+                records: vec![("s-1", Some(Duration::from_secs(604_801)))],
+                kept: Vec::new(),
+                through: Some("s-1"),
+            },
+            Row {
+                case: "a record whose source reports no arrival time",
+                cap: Some(Duration::from_secs(60)),
+                records: vec![("s-1", None)],
+                kept: vec!["s-1"],
+                through: None,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let mut run = kinesis_run("TRIM_HORIZON");
+            run.maximum_record_age = row.cap;
+            let mut records: Vec<Record> = row
+                .records
+                .iter()
+                .map(|(sequence_number, age)| arrived(sequence_number, now, *age))
+                .collect();
+            let through = discard_aged(&run, &mut records, now);
+            let kept: Vec<&str> = records
+                .iter()
+                .map(::aws_sdk_kinesis::types::Record::sequence_number)
+                .collect();
+            assert_eq!(
+                kept, row.kept,
+                "case {case:?}: expected the records {:?} to be left for the stages, got {kept:?}",
+                row.kept
+            );
+            assert_eq!(
+                through.as_deref(),
+                row.through,
+                "case {case:?}: expected the shard to be read on from after {:?}, got {through:?}",
+                row.through
             );
         }
     }

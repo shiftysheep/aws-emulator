@@ -917,9 +917,15 @@ pub struct ServiceWithCredentials {
 /// CodeCommit ("IAM credentials for CodeCommit: Git credentials, SSH keys") and
 /// Amazon Keyspaces ("Use IAM with Amazon Keyspaces (for Apache Cassandra)") for
 /// the user-name-and-password form and then "services that support long-term API
-/// keys", which `ServiceSpecificCredential$ExpirationDate` and
-/// `$ServiceCredentialAlias` name as "Bedrock API keys and CloudWatch Logs API
-/// keys". Each entry is that service's service principal.
+/// keys" — the API keys "for Amazon Web Services services" that documentation
+/// points at, which are issued for the services whose own endpoints authenticate
+/// one as a bearer token: Amazon Bedrock's runtime, and the OpenTelemetry protocol
+/// ingestion endpoints CloudWatch Logs and X-Ray each serve.
+/// `ServiceSpecificCredential$ExpirationDate` and `$ServiceCredentialAlias`
+/// illustrate that form with two of them ("Bedrock API keys and CloudWatch Logs API
+/// keys"); illustrating a member is not the list of services that issue the form,
+/// which is why that sentence does not bound this catalog. Each entry is that
+/// service's service principal.
 pub const SERVICES_WITH_SPECIFIC_CREDENTIALS: &[ServiceWithCredentials] = &[
     ServiceWithCredentials {
         service_name: "bedrock.amazonaws.com",
@@ -935,6 +941,10 @@ pub const SERVICES_WITH_SPECIFIC_CREDENTIALS: &[ServiceWithCredentials] = &[
     },
     ServiceWithCredentials {
         service_name: "logs.amazonaws.com",
+        form: ServiceCredentialForm::LongTermApiKey,
+    },
+    ServiceWithCredentials {
+        service_name: "xray.amazonaws.com",
         form: ServiceCredentialForm::LongTermApiKey,
     },
 ];

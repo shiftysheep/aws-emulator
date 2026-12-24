@@ -29,9 +29,11 @@ mod nat_configuration;
 /// The SSE CONNECT attachments, in their own file beside this one: the core network's single
 /// attachment to an SSE connect, the attachment that joins one to a transit gateway, and the
 /// routes both of them put in the connect's route tables. A submodule of this suite because
-/// the core network it attaches to is the one the helpers below build.
+/// the core network it attaches to is the one the helpers below build. Visible to the rest of
+/// the target because the suite over the page SIZE each listing pages by reaches a stored
+/// transit gateway attachment through its create.
 #[path = "attachment_lifecycle/sse_connect_attachments.rs"]
-mod sse_connect_attachments;
+pub(crate) mod sse_connect_attachments;
 
 use serde_json::{json, Value};
 

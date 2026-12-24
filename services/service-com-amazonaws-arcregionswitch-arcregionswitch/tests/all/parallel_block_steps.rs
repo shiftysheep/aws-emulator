@@ -151,6 +151,7 @@ async fn the_steps_a_parallel_block_nests_are_steps_of_the_execution() {
                 "executionPending",
                 "executionStarted",
                 "stepSucceeded",
+                "stepFailed",
                 "executionFailed",
             ],
         },

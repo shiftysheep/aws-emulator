@@ -217,8 +217,7 @@ fn refused(
     refusal: crate::state::MigrationJobRefusal,
 ) -> TerminateTargetInstancesError {
     let (outcome, error) = match refusal {
-        crate::state::MigrationJobRefusal::UnresolvedSourceServers(conflict)
-        | crate::state::MigrationJobRefusal::LifeCycleStateConflict(conflict) => (
+        crate::state::MigrationJobRefusal::BatchRefusal(conflict) => (
             "refused: ConflictException",
             TerminateTargetInstancesErrorModeled::ConflictException(conflict),
         ),

@@ -292,14 +292,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// template over the member that names the tier, with the rejected tier taken from the
 /// request: the rule is the one the model states for that member — "you can set the state
 /// only for a `PREMIUM` repository" (`smithy_query(query="doc",
-/// shape="SetRepositoryStateRequest", member="repositoryType")`).
+/// shape="SetRepositoryStateRequest", member="repositoryType")`). Rendered by the one
+/// clause every tier-gated operation of this service refuses with
+/// ([`crate::state::tier_does_not_support_message`]), over what THIS operation does.
 fn tier_carries_no_state(requested_type: &str) -> String {
-    format!(
-        "Invalid parameter at 'repositoryType' failed to satisfy constraint: 'repositoryType \
-         '{requested_type}' does not support setting repository state; only '{}' does'",
-        crate::state::PREMIUM_REPOSITORY_TYPE
-    )
+    crate::state::tier_does_not_support_message(SETTING_REPOSITORY_STATE, requested_type)
 }
+
+/// What this operation does, as its refusal clause names it ([`tier_carries_no_state`]).
+const SETTING_REPOSITORY_STATE: &str = "setting repository state";
 
 /// What a caller that asked for a state this repository cannot move to is told: the same
 /// template over the member that names the state, carrying the state the repository is in

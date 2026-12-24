@@ -258,20 +258,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // And its statements have to name principals the policy language can READ: an
+        // And its statements have to name principals this service can grant to or deny: an
         // identifier that is no principal of any account — a bare role name, a
-        // half-written ARN — is not a principal at all, so the document does not
-        // parse as a policy and is refused with the syntax sentence rather than
-        // attached ([`crate::state::names_an_unusable_policy_principal`], which is
-        // also why a principal in ANOTHER account is attached: it reads as a
-        // principal, and sharing the secret with one is what a resource policy is
-        // for). The same sentence the validating channel states for the condition,
-        // since it is the same condition.
+        // half-written ARN — is a principal this service does not support, and the
+        // document carrying it is refused under the sentence for that condition rather
+        // than attached ([`crate::state::names_an_unusable_policy_principal`]; a principal
+        // in ANOTHER account is attached instead, because sharing the secret with one is
+        // what a resource policy is for). The same sentence the validating channel states
+        // for the condition, since it is the same condition.
         if crate::state::names_an_unusable_policy_principal(&policy) {
             return Err(
                 PutResourcePolicyErrorModeled::MalformedPolicyDocumentException(
                     MalformedPolicyDocumentException {
-                        message: Some(crate::state::MALFORMED_POLICY_MESSAGE.to_string()),
+                        message: Some(
+                            crate::state::VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

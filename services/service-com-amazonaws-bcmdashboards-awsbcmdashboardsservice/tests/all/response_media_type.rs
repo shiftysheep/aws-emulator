@@ -4,8 +4,8 @@
 //!
 //! The rule under test: this service's FRONT DOOR announces `application/x-amz-json-1.1` on
 //! what it answers — every success and every error a handler raises about stored state, except
-//! the SUCCESS of the two dashboard READS (`GetDashboard`, `ListDashboards`), which carries the
-//! protocol-implied value while the error those two raise about stored state carries the door's
+//! the SUCCESS of the dashboard LISTING (`ListDashboards`), which carries the
+//! protocol-implied value while the error it raises about stored state carries the door's
 //! own — while the `application/x-amz-json-1.0` the model's `aws.protocols#awsJson1_0` trait
 //! implies stays on what the layers in front of that door answer: a refusal reporting the
 //! REQUEST as invalid, an unroutable request, a transport-level failure and the authentication
@@ -157,7 +157,7 @@ async fn every_routed_response_announces_the_media_type_of_the_layer_that_answer
             operation: "GetDashboard",
             body: json!({"arn": arn}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: a paged listing",

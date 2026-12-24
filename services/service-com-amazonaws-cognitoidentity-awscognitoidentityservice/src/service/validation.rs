@@ -34,7 +34,15 @@
 //! states for the one bound of such a map the walk ahead of it does not reach, its KEYS. That
 //! clause is counted in the SAME envelope as the walk's own
 //! ([`validation_error_message`]), because AWS counts every violation of one request
-//! together.
+//! together. A map whose VALUE SHAPE the model marks `@sensitive` earns that clause too, with
+//! the entries the request carried between its quotes
+//! ([`QUOTING_THE_SUBMITTED_ENTRIES`], where what the marking decides is stated).
+//!
+//! One modelled requirement of this endpoint is not applied as the model writes it — the
+//! `@length` maximum of an element of the provider-name list `UnlinkIdentity` takes — so a
+//! request whose only fault is that bound is SERVED here rather than refused, and a clause
+//! about such an element states the bound the value was really held to
+//! ([`super::unapplied_element_bounds`], which owns both halves of that rule).
 //!
 //! [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) is handed
 //! the violations alone and never the request they were found in, so neither value can be
@@ -71,16 +79,19 @@
 //! every bound on what one clause may quote still belongs to).
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use service_common::past_the_walk::served_past_the_walk;
 use service_common::query_error_envelope::with_request_id_header;
 use service_common::submitted_collections::{
-    in_hashed_entry_order, quoting_submitted_maps, stated_map_value_clauses,
+    in_hashed_entry_order, quoting_submitted_maps, stated_map_value_clauses_quoting, MapQuoting,
 };
 use service_common::validation::{
     refusing_violations_with_mapped_echoes_quoting_up_to, unanchored, SubmittedEcho,
+    MAX_VIOLATIONS,
 };
 use service_common::validation_message::{
-    aws_validation_clauses_over_collections_quoting, aws_validation_refusal_with, envelope_over,
-    in_hashed_enum_order, quoting_the_submitted_collection, quoting_the_whole_submitted_value,
+    aws_validation_clauses_over_collections_stating_quoting, aws_validation_refusal_with,
+    envelope_over, in_hashed_enum_order, quoting_the_submitted_collection,
+    quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused, Service, Violation,
@@ -90,6 +101,7 @@ use super::clause_order::{in_recorded_clause_order, REFUSED_BEFORE_AN_OPERATION_
 use super::error_type_header::with_error_type_header;
 use super::map_key_constraints::refused_map_key_clauses;
 use super::map_length_clause::quoting_printed_map_entries;
+use super::unapplied_element_bounds::{is_unapplied, stated_element_requirement};
 
 /// The error code a constraint refusal of this service carries.
 ///
@@ -112,6 +124,43 @@ const LARGEST_DECLARED_LENGTH: usize = 65_535;
 /// carry request-sized content: a MODEL constant rather than a request-sized one. Past it the
 /// framework's own elided rendering stands, which is the fail-safe direction.
 pub(super) const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
+
+/// What a clause stated at a MAP member of this service quotes of the map the request
+/// carried: the entries the caller sent, values and all, up to [`MAX_QUOTED_VALUE`].
+///
+/// A map whose VALUE shape the model marks `@sensitive` is quoted the same way — this
+/// endpoint's recorded refusal of a `Logins` token outside its bound states the map with that
+/// token between its quotes — and the clause reaches ONE reader, the caller that sent it: an
+/// AWS constraint clause reports the offending input back, and a caller recovers it from
+/// between the two fixed halves around it. Nothing of the map is stored, logged or answered
+/// anywhere else by this.
+const QUOTING_THE_SUBMITTED_ENTRIES: MapQuoting = MapQuoting {
+    held_to: MAX_QUOTED_VALUE,
+    states_marked_maps: true,
+    quotes_marked_values: true,
+};
+
+/// Whether the constraint walk refused this request for NOTHING but requirements this
+/// endpoint does not apply ([`super::unapplied_element_bounds`]), so the request is one to
+/// serve past that walk.
+///
+/// A request the walk found nothing wrong with is not one this layer serves — the framework's
+/// own sequence answers it, walk and all — and a walk that filled its collecting bound
+/// (`service_common::validation::MAX_VIOLATIONS`) may have stopped before a requirement this
+/// service DOES apply, so a set at that bound is refused rather than served, which is the
+/// fail-safe direction.
+///
+/// Stated over concrete values rather than inside the generic wrapper: an emulator links every
+/// operation of every service at once, so a statement a generic body holds is compiled once per
+/// operation that reaches it.
+#[must_use]
+fn only_unapplied_requirements(operation: &str, violations: &[(Violation, SubmittedEcho)]) -> bool {
+    !violations.is_empty()
+        && violations.len() < MAX_VIOLATIONS
+        && violations
+            .iter()
+            .all(|(violation, echo)| is_unapplied(operation, violation, echo))
+}
 
 /// The message a constraint refusal carries: how many of the request's values failed, then
 /// one clause per failure — each naming the member, the value the request gave it and the
@@ -152,11 +201,12 @@ pub fn validation_error_message(
     input_schema: &'static ::aws_smithy_schema::Schema,
 ) -> Option<String> {
     let stated: Vec<Violation> = stated_order(operation, violations);
-    let mut clauses = aws_validation_clauses_over_collections_quoting(
+    let mut clauses = aws_validation_clauses_over_collections_stating_quoting(
         &Refusal::Invalid(stated),
         &[input_schema],
         unanchored,
         quoted_collection,
+        |path| stated_element_requirement(operation, path),
         map_value_clause,
     );
     // An identical clause is stated once, exactly as the shared renderer states one clause
@@ -199,12 +249,13 @@ fn stated_order(operation: &str, violations: &[Violation]) -> Vec<Violation> {
 /// value the walk elided, the other about a collection it summarised — so each leaves the
 /// other's alone.
 ///
-/// A value the walk WITHHELD is left exactly as it wrote it: the members this service
-/// withholds are the ones its model declares `@sensitive` — a `Logins` entry carries an
-/// `IdentityProviderToken` (`smithy_query(query="shape",shape="LoginsMap")`), a bearer
-/// credential of the caller's identity provider — and quoting one back would put that
-/// credential in a response. Such a clause states the member and the requirement alone, which
-/// is the fail-safe direction.
+/// A value the walk WITHHELD is left exactly as it wrote it — the members this service's model
+/// declares `@sensitive`, a `Logins` entry's `IdentityProviderToken`
+/// (`smithy_query(query="shape",shape="LoginsMap")`) among them — so a clause the walk reported
+/// at such a member states the member and the requirement alone, which is the fail-safe
+/// direction. Where this endpoint's recordings show the submitted value instead, the clause is
+/// the one stated at the MAP that member sat in, which quotes the entries the request carried
+/// ([`QUOTING_THE_SUBMITTED_ENTRIES`]) and supersedes this one.
 fn quoted_value_half(violation: Violation, echo: SubmittedEcho) -> Violation {
     if violation.sensitive {
         return quoting_the_submitted_collection(violation, echo);
@@ -244,12 +295,156 @@ pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
 /// operation.
 pub struct QuotingSubmittedValues<Op> {
     operation: Op,
+    /// How this operation is served PAST the constraint walk, for the ONE operation of this
+    /// service that has a requirement the endpoint does not apply as the model writes it
+    /// ([`super::unapplied_element_bounds`]), and `None` for every other — whose requests the
+    /// walk's own refusal always stands for.
+    ///
+    /// A function POINTER rather than a branch inside the body below: the three steps it names
+    /// are generic in the operation's input type, so naming them here compiles them for the one
+    /// operation that takes this pointer instead of for every operation of this service.
+    served_past_the_walk: Option<ServedPastTheWalk<Op>>,
+}
+
+/// The three steps the framework's own sequence runs with the constraint walk left out, for
+/// one operation of this service ([`served_past_the_walk`]).
+type ServedPastTheWalk<Op> = for<'r> fn(
+    &'r Op,
+    &'r dyn Service,
+    &'r RtRequest,
+    &'r OperationContext<'r>,
+) -> BoxFuture<'r, Option<RtResponse>>;
+
+/// [`service_common::past_the_walk::served_past_the_walk`] as a value a wrapper can hold: the
+/// one place the steps generic in `Op`'s input type are named, so they are compiled for the
+/// operations that ASK to be served past the walk and for no others.
+fn serving_past_the_walk<'r, Op: Operation + ErasedOperation>(
+    operation: &'r Op,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> BoxFuture<'r, Option<RtResponse>> {
+    Box::pin(served_past_the_walk::<Op>(operation, svc, req, ctx))
 }
 
 impl<Op> QuotingSubmittedValues<Op> {
-    /// Wrap one operation, already constructed from the shared engine.
+    /// Wrap one operation, already constructed from the shared engine: every request the
+    /// constraint walk refuses is refused, in this service's own wording.
     pub fn new(operation: Op) -> Self {
-        Self { operation }
+        Self {
+            operation,
+            served_past_the_walk: None,
+        }
+    }
+}
+
+impl<Op: Operation + ErasedOperation> QuotingSubmittedValues<Op> {
+    /// Wrap the ONE operation whose requests the walk may refuse for a requirement this
+    /// endpoint does not apply as the model writes it: such a request is SERVED, by the same
+    /// three steps the framework's own sequence runs ([`super::unapplied_element_bounds`],
+    /// which owns the rule and names that operation).
+    pub fn serving_past_the_unapplied_bound(operation: Op) -> Self {
+        Self {
+            operation,
+            served_past_the_walk: Some(serving_past_the_walk::<Op>),
+        }
+    }
+}
+
+/// What this layer decided about one request, before anything is awaited: the clauses it is
+/// refused with, if any, and whether it is one to serve PAST the constraint walk.
+struct StatedRefusal {
+    /// The message a constraint refusal carries, and `None` for a request this layer does not
+    /// refuse.
+    message: Option<String>,
+    /// The violations that message states, as the refusal channel renders them.
+    violations: Vec<Violation>,
+    /// Whether the walk found nothing but the one requirement this endpoint does not apply as
+    /// the model writes it, so the request is served past that walk.
+    serve_past_the_walk: bool,
+}
+
+/// How `operation` answers one request the collecting walk reported `refused` for: the whole
+/// decision between that walk and the response, over the values it handed back.
+///
+/// Stated over concrete values rather than inside the generic wrapper that calls it — an
+/// emulator links every operation of every service at once, so a body a generic function holds
+/// is compiled once per operation that reaches it, and nothing here reads the operation's input
+/// TYPE: the member paths, the request and the input schema are all it is about.
+fn stated_refusal_of(
+    operation: &str,
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    req: &RtRequest,
+    refused: Vec<(Violation, SubmittedEcho)>,
+    submitted_lists: &::std::collections::HashMap<String, String>,
+) -> StatedRefusal {
+    // Whether the walk found nothing but the one requirement this endpoint does not apply as
+    // the model writes it, judged over the violations exactly as the walk reported them — each
+    // beside the value the request carried for it, which is what says whether the name is one
+    // this endpoint admits.
+    let unapplied_only = only_unapplied_requirements(operation, &refused);
+    let (reported_violations, echoes): (Vec<Violation>, Vec<_>) = refused.into_iter().unzip();
+    // A clause about a MAP member first: the walk's own rendering of such a member is a
+    // summary of its SIZE, and the entries behind it are read back from the request in the
+    // order the table holding them is walked. A clause about anything else is left for the
+    // echo below, which is what carries a LIST.
+    let quoted_maps = quoting_submitted_maps(reported_violations, req, in_hashed_entry_order);
+    // The one map neither of those two states: a map whose VALUES are modelled structures,
+    // which the shared restating reads as no map at all (a structure is not a value it
+    // renders) and whose entries are stated in [`super::map_length_clause`] — the keys the
+    // request sent, each against the value the layer in front of this service prints such a
+    // structure as.
+    let quoted_maps = quoting_printed_map_entries(quoted_maps, req);
+    let violations: Vec<Violation> = quoted_maps
+        .into_iter()
+        .zip(echoes)
+        .map(|(violation, echo)| quoted_value_half(violation, echo))
+        .collect();
+    // The constraint class that walk does not reach: a MAP's KEYS, judged against the key
+    // shape's own bounds over the map the request carried ([`super::map_key_constraints`]).
+    // Decided here so its clauses are counted in the SAME envelope as the walk's own, and so
+    // that a request AWS refuses at admission never reaches the handler that would otherwise
+    // serve it.
+    let map_key_clauses = refused_map_key_clauses(operation, req);
+    if unapplied_only && map_key_clauses.is_empty() {
+        return StatedRefusal {
+            message: None,
+            violations,
+            serve_past_the_walk: true,
+        };
+    }
+    if violations.is_empty() && map_key_clauses.is_empty() {
+        return StatedRefusal {
+            message: None,
+            violations,
+            serve_past_the_walk: false,
+        };
+    }
+    // A clause stated at a collection quotes the list that member held, which the collecting
+    // walk recorded under the same member path; a clause about one of a MAP's VALUES is stated
+    // at the map member, quoting the map the request carried in the same order every other
+    // clause about one states — the entries as the request wrote them, a value the model marks
+    // `@sensitive` included ([`QUOTING_THE_SUBMITTED_ENTRIES`]).
+    let map_value_clauses = stated_map_value_clauses_quoting(
+        &violations,
+        req,
+        &[input_schema],
+        unanchored,
+        in_hashed_entry_order,
+        QUOTING_THE_SUBMITTED_ENTRIES,
+    );
+    let message = validation_error_message(
+        operation,
+        &violations,
+        |member| submitted_lists.get(member).cloned(),
+        |path| map_value_clauses.get(path).cloned(),
+        &map_key_clauses,
+        input_schema,
+    );
+    StatedRefusal {
+        message,
+        violations,
+        serve_past_the_walk: false,
     }
 }
 
@@ -280,61 +475,39 @@ where
                     req,
                     MAX_QUOTED_VALUE,
                 );
-            let (reported_violations, echoes): (Vec<Violation>, Vec<_>) =
-                refused.into_iter().unzip();
-            // A clause about a MAP member first: the walk's own rendering of such a member
-            // is a summary of its SIZE, and the entries behind it are read back from the
-            // request in the order the table holding them is walked. A clause about
-            // anything else is left for the echo below, which is what carries a LIST.
-            let quoted_maps =
-                quoting_submitted_maps(reported_violations, req, in_hashed_entry_order);
-            // The one map neither of those two states: a map whose VALUES are modelled
-            // structures, which the shared restating reads as no map at all (a structure is
-            // not a value it renders) and whose entries are stated in
-            // [`super::map_length_clause`] — the keys the request sent, each against the
-            // value the layer in front of this service prints such a structure as.
-            let quoted_maps = quoting_printed_map_entries(quoted_maps, req);
-            let refused: Vec<Violation> = quoted_maps
-                .into_iter()
-                .zip(echoes)
-                .map(|(violation, echo)| quoted_value_half(violation, echo))
-                .collect();
-            // The constraint class that walk does not reach: a MAP's KEYS, judged against
-            // the key shape's own bounds over the map the request carried
-            // ([`super::map_key_constraints`]). Decided here so its clauses are counted in
-            // the SAME envelope as the walk's own, and so that a request AWS refuses at
-            // admission never reaches the handler that would otherwise serve it.
-            let map_key_clauses = refused_map_key_clauses(Op::NAME, req);
-            if !refused.is_empty() || !map_key_clauses.is_empty() {
-                // A clause stated at a collection quotes the list that member held, which
-                // the collecting walk recorded under the same member path; a clause about
-                // one of a MAP's VALUES is stated at the map member, quoting the map the
-                // request carried in the same order every other clause about one states.
-                let map_value_clauses = stated_map_value_clauses(
-                    &refused,
-                    req,
-                    &[Op::INPUT_SCHEMA],
-                    unanchored,
-                    in_hashed_entry_order,
-                );
-                let message = validation_error_message(
-                    Op::NAME,
-                    &refused,
-                    |member| submitted_lists.get(member).cloned(),
-                    |path| map_value_clauses.get(path).cloned(),
-                    &map_key_clauses,
-                    Op::INPUT_SCHEMA,
-                );
-                if let Some(message) = message {
-                    return reported(svc.definition().refusal_response(
-                        aws_smithy_schema_server::ProtocolError::Invalid(refused),
-                        Some(Refused {
-                            code: VALIDATION_EXCEPTION.to_string(),
-                            message,
-                        }),
-                        req,
-                    ));
+            // Everything between the walk and the two answers below is about the REQUEST and
+            // not about the operation's input TYPE, so it is one body however many operations
+            // reach it ([`stated_refusal_of`]) rather than one per operation: this crate is
+            // linked into a binary carrying every operation of every service at once.
+            let stated = stated_refusal_of(
+                Op::NAME,
+                Op::INPUT_SCHEMA,
+                req,
+                refused,
+                &submitted_lists,
+            );
+            // The one modelled requirement this endpoint does not apply on the wire: a
+            // request whose ONLY fault is that bound is SERVED, by the same three steps the
+            // framework's own sequence runs with the walk between the read and the handler
+            // left out ([`super::unapplied_element_bounds`], which owns the rule, and
+            // `service_common::past_the_walk`, which owns the steps). A body no codec can
+            // read names no values to judge and falls through to that sequence.
+            if stated.serve_past_the_walk {
+                if let Some(serve) = self.served_past_the_walk {
+                    if let Some(served) = serve(&self.operation, svc, req, ctx).await {
+                        return reported(served);
+                    }
                 }
+            }
+            if let Some(message) = stated.message {
+                return reported(svc.definition().refusal_response(
+                    aws_smithy_schema_server::ProtocolError::Invalid(stated.violations),
+                    Some(Refused {
+                        code: VALIDATION_EXCEPTION.to_string(),
+                        message,
+                    }),
+                    req,
+                ));
             }
             reported(self.operation.run(svc, req, ctx).await)
         })

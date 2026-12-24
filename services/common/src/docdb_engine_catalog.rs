@@ -249,20 +249,9 @@ pub const fn published_family_sizes(family: &str) -> &'static [&'static str] {
     panic!("every family a table of this catalog names is one the catalog publishes")
 }
 
-/// Whether two string literals are equal, in a const context (`str::eq` is not const).
+/// Whether two string literals are equal, in a const context; see [`crate::const_str`].
 const fn const_str_eq(left: &str, right: &str) -> bool {
-    let (left, right) = (left.as_bytes(), right.as_bytes());
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut index = 0;
-    while index < left.len() {
-        if left[index] != right[index] {
-            return false;
-        }
-        index += 1;
-    }
-    true
+    crate::const_str::eq(left, right)
 }
 
 /// The `DBParameterGroupFamily` values this engine publishes, one per major line, in

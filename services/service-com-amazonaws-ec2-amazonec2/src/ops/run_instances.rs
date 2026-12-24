@@ -547,13 +547,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Whether this launch is a PROBE: `DryRun` "checks whether you have the required
         // permissions for the action, WITHOUT ACTUALLY MAKING THE REQUEST, and provides an
         // error response. If you have the required permissions, the error response is
-        // DryRunOperation" (`RunInstancesRequest$DryRun`). So a probe is answered once the
-        // request's own values have been read and the resources it NAMES resolved — which is
+        // DryRunOperation" (`RunInstancesRequest$DryRun`), and the sentence that verdict
+        // carries says the request WOULD HAVE SUCCEEDED. So a probe is answered once the
+        // request's own values have been read and every resource it NAMES resolved — which is
         // where the arm below sits — and before the resources it named are read AGAINST EACH
         // OTHER, which is part of carrying the launch out. The recorded contract draws that
-        // line exactly: a probe whose network interfaces and instance-level members cannot
-        // be given together is answered that parameter combination, while one naming a
-        // security group of another VPC than the subnet it lands in is answered the verdict.
+        // line exactly: a probe whose network interfaces and instance-level members cannot be
+        // given together is answered that parameter combination and one naming a security group
+        // nothing resolves is answered the group's own not-found, while one naming a group that
+        // EXISTS in another VPC than the subnet it lands in is answered the verdict.
         let probe = input.dry_run == Some(true);
         // The combination rule above, asked of the launch as RESOLVED: the facts a launch
         // expresses are the facts of the merged parameters, so a launch whose interfaces come
@@ -1035,6 +1037,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // every reader of an absent AMI id refuses one, before anything is minted
             // ([`crate::state::require_image_not_of_another_region`]).
             crate::state::require_image_not_of_another_region(&store, &region, &image_id)?;
+            // "A disabled AMI can't be used for instance launches" (`DisableImage`): an AMI its
+            // owner has disabled is no longer usable, so a launch naming it is refused as a
+            // resource that is no longer available
+            // ([`crate::state::require_image_not_disabled`]), before anything is minted.
+            crate::state::require_image_not_disabled(&store, &image_id)?;
             let root_block_device = store
                 .launch_root_block_device(
                     Some(&image_id),
@@ -1067,6 +1074,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .chain(data_block_devices.iter().map(|(_, ebs)| ebs)),
                 ::std::time::Instant::now(),
                 ::std::time::SystemTime::now(),
+            )?;
+            // And the size, IOPS and throughput each of those devices would be provisioned
+            // with have to hold TOGETHER, which no range expresses: a volume a launch creates
+            // is a volume of the account, so the relation `CreateVolume` holds its own request
+            // to holds here as well ([`crate::state::refuse_launch_device_performance`], over
+            // the one relation this crate keeps). Asked HERE, with the devices resolved
+            // against the AMI's own mapping and before the DryRun arm, so a launch that would
+            // provision a configuration AWS never provisions is refused for that whether or
+            // not it was only a probe, and no instance and no volume is stored.
+            crate::state::refuse_launch_device_performance(
+                root_block_device
+                    .iter()
+                    .chain(data_block_devices.iter().map(|(_, ebs)| ebs)),
             )?;
             (image_id, root_block_device, data_block_devices)
         };
@@ -1716,10 +1736,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The IDs of the security groups. You can create a security group using
         // CreateSecurityGroup" (`RunInstancesRequest$SecurityGroupIds`) and "[Default VPC] The
         // names of the security groups" (`$SecurityGroups`): which groups this launch applies
-        // is read against the subnet it is placed in, and whether that is admissible is asked
-        // BELOW, after the DryRun arm — the recorded answer to a dry run of a launch naming a
-        // group of another VPC is `DryRunOperation`, so the flag is answered before these two
-        // resources are read against each other.
+        // is read against the subnet it is placed in — RESOLVED below before the DryRun arm,
+        // because a selector that resolves to no group names a resource the request asked for
+        // and did not get, and read for COMPATIBILITY with that subnet after it, because a
+        // group that exists and belongs elsewhere is two resolved resources disagreeing.
         let security_groups: Vec<(Option<String>, Option<String>)> = input
             .security_group_ids
             .iter()
@@ -1963,38 +1983,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The probe's own answer, now that the request's values have been read and every
-        // resource it NAMES resolved — the image, the instance profile, the key pair, the
-        // placement group, the Dedicated Host, the Capacity Reservation: "if you have the
-        // required permissions, the error response is DryRunOperation" (`DryRun`). A launch
-        // that would have been refused for one of its own members is refused with that
-        // reason instead; one that got this far is answered the verdict, and the refusals
-        // that come out of ASSEMBLING the launch — reading its groups against the subnet it
-        // would sit in, and the interface plan skipped above — belong to the real call.
-        if probe {
-            return Err(Scaffolded::dry_run_operation());
-        }
-        // The groups this launch applies, read against the subnet it is placed in: a group the
-        // account holds none of is a reference to nothing, and a group of ANOTHER VPC could
-        // never be applied to an interface in this subnet. Asked here, after the DryRun arm,
-        // for the reason given where `security_groups` is built.
-        refuse_incompatible_security_groups(
-            &store,
-            &region,
-            store
-                .launch_subnet(input.subnet_id.as_deref(), &availability_zone)
-                .map(|subnet| {
-                    (
-                        subnet.subnet_id.clone().unwrap_or_default(),
-                        subnet.vpc_id.clone().unwrap_or_default(),
-                    )
-                }),
-            &security_groups,
-        )?;
-        // The same two rules for every OTHER interface of the launch, each read against its
-        // own subnet: one reading of "may these groups be applied in this subnet" for every
-        // interface of the instance, rather than one rule for the primary interface and
-        // another for the rest.
+        // The groups this launch applies, RESOLVED in the VPC it is placed in: a selector that
+        // VPC resolves no group for is a reference to NOTHING — a resource the request NAMES,
+        // like the image, the key pair and the placement group above — so it is read HERE,
+        // before the `DryRun` arm, and the launch is refused the group's own
+        // `InvalidGroup.NotFound` whether or not the flag was set.
+        let launch_subnet: Option<(String, String)> = store
+            .launch_subnet(input.subnet_id.as_deref(), &availability_zone)
+            .map(|subnet| {
+                (
+                    subnet.subnet_id.clone().unwrap_or_default(),
+                    subnet.vpc_id.clone().unwrap_or_default(),
+                )
+            });
+        let resolved_security_groups =
+            resolve_launch_security_groups(&store, &region, launch_subnet.as_ref(), &security_groups)?;
+        // The same resolution for every OTHER interface of the launch, each in its own subnet's
+        // VPC: one reading of "which groups does this interface name" for every interface of
+        // the instance, rather than one rule for the primary interface and another for the
+        // rest. Each entry keeps the subnet its groups were resolved in, so the compatibility
+        // reading below asks about the same pair this one resolved.
+        let mut resolved_interface_groups: Vec<((String, String), Vec<String>)> = Vec::new();
         for interface in &planned_interfaces {
             if interface.request.device_index == PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX
                 || interface.request.network_interface_id.is_some()
@@ -2007,12 +2016,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .map(|group_id| (Some(group_id.clone()), None))
                 .collect();
-            refuse_incompatible_security_groups(
+            let subnet = (interface.subnet_id.clone(), interface.vpc_id.clone());
+            let resolved =
+                resolve_launch_security_groups(&store, &region, Some(&subnet), &named)?;
+            resolved_interface_groups.push((subnet, resolved));
+        }
+
+        // The probe's own answer, now that the request's values have been read and every
+        // resource it NAMES resolved — the image, the instance profile, the key pair, the
+        // placement group, the Dedicated Host, the Capacity Reservation and the security
+        // groups: "if you have the required permissions, the error response is DryRunOperation"
+        // (`DryRun`), whose sentence SAYS the request would have succeeded. So a launch that
+        // would have been refused for one of its own members, or for a resource it names that
+        // resolves to nothing, is refused with THAT reason, probe or not, and only a launch
+        // that got this far is answered the verdict. The refusals that come out of reading two
+        // resolved resources AGAINST EACH OTHER — a group that exists against the subnet it
+        // would be applied in, below — belong to the real call.
+        if probe {
+            return Err(Scaffolded::dry_run_operation());
+        }
+        // Whether a group this launch RESOLVED may be applied in the subnet it is placed in: a
+        // group of another VPC exists and could still never be given to an interface of this
+        // one, which is a reading of two resources against each other and so belongs to the
+        // real call.
+        if let Some((subnet_id, vpc_id)) = launch_subnet.as_ref() {
+            refuse_security_groups_of_another_vpc(
                 &store,
-                &region,
-                Some((interface.subnet_id.clone(), interface.vpc_id.clone())),
-                &named,
+                subnet_id,
+                vpc_id,
+                &resolved_security_groups,
             )?;
+        }
+        for ((subnet_id, vpc_id), resolved) in &resolved_interface_groups {
+            refuse_security_groups_of_another_vpc(&store, subnet_id, vpc_id, resolved)?;
         }
 
         if let Some(reservation_id) = replayed {
@@ -2736,41 +2772,40 @@ fn template_placement(placement: &LaunchTemplatePlacementRequest) -> Placement {
     }
 }
 
-/// Refuse a launch whose security groups cannot be applied in the subnet it is placed in.
+/// Resolve the security groups a launch names in the VPC it is placed in, as their ids.
 ///
 /// `launch_subnet` is the (`SubnetId`, `VpcId`) of the subnet the launch lands in
 /// ([`crate::state::ComAmazonawsEc2Amazonec2State::launch_subnet`]), or `None` when the account
-/// holds no subnet for it — there is then no network to read the groups against, so nothing is
-/// refused here. `named` is the launch's groups as ids and names, in the order the request
-/// gave them, so the group the refusal names is the one the caller sent. `region` is the Region
-/// the launch was signed for.
+/// holds no subnet for it — there is then no network to resolve the groups in, so nothing is
+/// resolved and nothing is refused. `named` is the launch's groups as ids and names, in the
+/// order the request gave them, so the group a refusal names is the one the caller sent.
+/// `region` is the Region the launch was signed for.
 ///
-/// Two rules, both about one reference:
+/// A group this launch's VPC resolves none of is a reference to NOTHING, so the launch is
+/// refused with the group's own `InvalidGroup.NotFound` rather than answered with an instance
+/// reporting a group no describe can report. Both selectors are resolved IN the VPC the launch
+/// is placed in — a NAME because "[Default VPC] The names of the security groups"
+/// (`RunInstancesRequest$SecurityGroups`) and a name is unique within one VPC, which is the
+/// same reading [`crate::state::ComAmazonawsEc2Amazonec2State::group_identifier_of`] completes
+/// a named group with; an ID because the launch applies the group to an interface of that VPC,
+/// so the VPC is the network the id is looked up in. Hence one sentence for both, naming the
+/// VPC the lookup was scoped to: that is also what a group of ANOTHER REGION earns, a security
+/// group belonging to one VPC and a VPC to one Region
+/// ([`crate::state::ComAmazonawsEc2Amazonec2State::security_group_in_region`]), so a launch
+/// cannot reach across Regions for a group.
 ///
-/// * a group this launch's VPC has none of is a reference to nothing, so the launch is refused
-///   with the group's own `InvalidGroup.NotFound` rather than answered with an instance
-///   reporting a group no describe can report. Both selectors are resolved IN the VPC the
-///   launch is placed in — a NAME because "[Default VPC] The names of the security groups"
-///   (`RunInstancesRequest$SecurityGroups`) and a name is unique within one VPC, which is the
-///   same reading [`crate::state::ComAmazonawsEc2Amazonec2State::group_identifier_of`]
-///   completes a named group with; an ID because the launch applies the group to an interface
-///   of that VPC, so the VPC is the network the id is looked up in. Hence one sentence for
-///   both, naming the VPC the lookup was scoped to: that is also what a group of ANOTHER
-///   REGION earns, a security group belonging to one VPC and a VPC to one Region
-///   ([`crate::state::ComAmazonawsEc2Amazonec2State::security_group_in_region`]), so a launch
-///   cannot reach across Regions for a group;
-/// * a group of ANOTHER VPC of the SAME Region is a group that exists and could still never be
-///   applied to this instance, because the instance's primary network interface sits in the
-///   subnet's VPC: EC2 refuses that launch `InvalidParameter`, naming the group and the subnet
-///   that do not meet.
-fn refuse_incompatible_security_groups(
+/// This is the RESOLUTION of a resource the request NAMES, which is why the handler asks it
+/// before the `DryRun` arm; whether a group it did resolve may be applied in that subnet is
+/// [`refuse_security_groups_of_another_vpc`], a reading of two resolved resources against each
+/// other that belongs to the real call.
+fn resolve_launch_security_groups(
     store: &crate::state::ComAmazonawsEc2Amazonec2State,
     region: &str,
-    launch_subnet: Option<(String, String)>,
+    launch_subnet: Option<&(String, String)>,
     named: &[(Option<String>, Option<String>)],
-) -> Result<(), RunInstancesError> {
-    let Some((subnet_id, vpc_id)) = launch_subnet else {
-        return Ok(());
+) -> Result<Vec<String>, RunInstancesError> {
+    let Some((_, vpc_id)) = launch_subnet else {
+        return Ok(Vec::new());
     };
     // The sentence EC2 answers for either selector the launch's VPC cannot resolve, named as
     // the request named it.
@@ -2781,23 +2816,50 @@ fn refuse_incompatible_security_groups(
             format!("The security group '{group}' does not exist in VPC '{vpc_id}'"),
         )
     };
+    let mut resolved = Vec::with_capacity(named.len());
     for (group_id, group_name) in named {
-        let resolved_group_id = match (group_id.as_deref(), group_name.as_deref()) {
-            (Some(group_id), _) => store
-                .security_group_in_region(region, group_id)
-                .map(|_| group_id.to_string())
-                .ok_or_else(|| not_in_vpc(group_id))?,
-            (None, Some(group_name)) => store
-                .security_groups
-                .values()
-                .find(|group| {
-                    group.group_name.as_deref() == Some(group_name)
-                        && group.vpc_id.as_deref() == Some(vpc_id.as_str())
-                })
-                .map(|group| group.group_id.clone().unwrap_or_default())
-                .ok_or_else(|| not_in_vpc(group_name))?,
+        match (group_id.as_deref(), group_name.as_deref()) {
+            (Some(group_id), _) => resolved.push(
+                store
+                    .security_group_in_region(region, group_id)
+                    .map(|_| group_id.to_string())
+                    .ok_or_else(|| not_in_vpc(group_id))?,
+            ),
+            (None, Some(group_name)) => resolved.push(
+                store
+                    .security_groups
+                    .values()
+                    .find(|group| {
+                        group.group_name.as_deref() == Some(group_name)
+                            && group.vpc_id.as_deref() == Some(vpc_id.as_str())
+                    })
+                    .map(|group| group.group_id.clone().unwrap_or_default())
+                    .ok_or_else(|| not_in_vpc(group_name))?,
+            ),
             (None, None) => continue,
-        };
+        }
+    }
+    Ok(resolved)
+}
+
+/// Refuse a launch whose RESOLVED security groups could never be applied in the subnet it is
+/// placed in.
+///
+/// `resolved` are the group ids [`resolve_launch_security_groups`] read for that subnet, whose
+/// `subnet_id` and `vpc_id` this takes beside them, so the question is asked of the same pair
+/// the resolution answered for.
+///
+/// A group of ANOTHER VPC of the SAME Region is a group that EXISTS and could still never be
+/// applied to this instance, because the instance's network interface sits in the subnet's VPC:
+/// EC2 refuses that launch `InvalidParameter`, naming the group and the subnet that do not
+/// meet.
+fn refuse_security_groups_of_another_vpc(
+    store: &crate::state::ComAmazonawsEc2Amazonec2State,
+    subnet_id: &str,
+    vpc_id: &str,
+    resolved: &[String],
+) -> Result<(), RunInstancesError> {
+    for resolved_group_id in resolved {
         // A security group is applied to the instance's primary network interface, which
         // sits in the subnet's VPC: a group that VPC cannot use could never be applied to
         // this instance. "Usable" is the crate's one reading of that question
@@ -2806,16 +2868,16 @@ fn refuse_incompatible_security_groups(
         // it with that VPC — and EC2 refuses a launch that names any other group
         // `InvalidParameter`, naming the group and the subnet that do not meet.
         if !store.security_group_usable_in_vpc(
-            &resolved_group_id,
-            vpc_id.as_str(),
+            resolved_group_id,
+            vpc_id,
             ::std::time::Instant::now(),
         ) {
             return Err(crate::scaffolded::Scaffolded::service_error(
                 crate::state::INVALID_PARAMETER,
                 400,
                 crate::state::launch_security_group_vpc_mismatch_message(
-                    &resolved_group_id,
-                    &subnet_id,
+                    resolved_group_id,
+                    subnet_id,
                 ),
             ));
         }

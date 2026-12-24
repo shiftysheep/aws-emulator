@@ -14,10 +14,12 @@
 //!   reading a persisted registration recognises an Identity Center client id, and a
 //!   registration replayed against another Region's endpoint is detectable
 //!   ([`client_id_names_region`]);
-//! * the `clientSecret` is a long base64url secret whose tail is the base64url of its
-//!   compact-JWS protected header (RFC 7515 §4), naming the key the secret was
-//!   authenticated under and the MAC algorithm that authenticated it
-//!   ([`client_secret_protected_header`]).
+//! * the `clientSecret` is a long credential in the COMPACT SERIALIZATION of a JWS (RFC
+//!   7515 §7.1): the base64url of its protected header (RFC 7515 §4), the base64url of the
+//!   claims that header covers, and the base64url of the authenticator over the two, each
+//!   separated by a `.` — so a holder can read which key and which MAC algorithm
+//!   authenticated the credential it was vended, and which registration it was vended for
+//!   ([`client_secret_protected_header`], [`client_secret_claims`]).
 //!
 //! So neither member has the other's shape, and neither has the shape of the generic
 //! opaque value this service draws its device codes and its tokens as
@@ -59,14 +61,10 @@ const CLIENT_SECRET_KEY_ID_PREFIX: &str = "key-";
 /// is as wide as the authenticator it produces.
 const CLIENT_SECRET_KEY_BYTES: usize = ::ring::digest::SHA384_OUTPUT_LEN;
 
-/// How many bytes of nonce travel inside a secret, ahead of its authenticator: what makes
-/// the value unguessable to anybody who does not hold the key, and what the authenticator
-/// is recomputable over.
+/// How many random bytes the identifier a secret's claims carry OF THAT SECRET is drawn
+/// from: what makes two credentials issued for one registration two different values, and
+/// what no holder of one of them can guess about the other.
 const CLIENT_SECRET_NONCE_BYTES: usize = 16;
-
-/// How many bytes the authenticator inside a secret is: the MAC's full digest width,
-/// carried whole rather than truncated.
-const CLIENT_SECRET_AUTHENTICATOR_BYTES: usize = ::ring::digest::SHA384_OUTPUT_LEN;
 
 /// A fresh client id for a registration made in `region`.
 ///
@@ -105,17 +103,44 @@ pub fn client_id_names_region(client_id: &str, region: &str) -> bool {
     })
 }
 
-/// The compact-JWS protected header `client_secret` ends in, as the JSON object it
+/// The three segments of the compact serialization `client_secret` is vended in (RFC 7515
+/// §7.1): the protected header, the claims it covers and the authenticator over the two,
+/// in that order.
+///
+/// `None` for a value that is not one such serialization — one carrying no two separators,
+/// one carrying more, one whose segments are not all there — which is any value this
+/// service did not mint as a client secret.
+pub fn client_secret_segments(client_secret: &str) -> Option<[&str; 3]> {
+    let mut segments = client_secret.split('.');
+    let found = [segments.next()?, segments.next()?, segments.next()?];
+    if segments.next().is_some() || found.iter().any(|segment| segment.is_empty()) {
+        return None;
+    }
+    Some(found)
+}
+
+/// The compact-JWS protected header `client_secret` LEADS with, as the JSON object it
 /// encodes: the `kid` of the key that secret was authenticated under and the `alg` that
 /// authenticated it.
 ///
 /// The reader of [`ClientSecretKey::mint_secret`]. `None` for a value carrying no such
 /// header, which is any value this service did not mint as a client secret.
 pub fn client_secret_protected_header(client_secret: &str) -> Option<::serde_json::Value> {
-    let material =
-        base64url_length(CLIENT_SECRET_NONCE_BYTES + CLIENT_SECRET_AUTHENTICATOR_BYTES);
-    let header = decode_base64url(client_secret.get(material..)?)?;
-    ::serde_json::from_slice::<::serde_json::Value>(&header)
+    decoded_object(client_secret_segments(client_secret)?[0])
+}
+
+/// The claims the protected header of `client_secret` covers, as the JSON object they are
+/// encoded as: the registration the credential was issued for and the window it was issued
+/// in.
+///
+/// The other reader of [`ClientSecretKey::mint_secret`], and `None` on the same values.
+pub fn client_secret_claims(client_secret: &str) -> Option<::serde_json::Value> {
+    decoded_object(client_secret_segments(client_secret)?[1])
+}
+
+/// The JSON object `segment` encodes, or `None` where it encodes no object.
+fn decoded_object(segment: &str) -> Option<::serde_json::Value> {
+    ::serde_json::from_slice::<::serde_json::Value>(&decode_base64url(segment)?)
         .ok()
         .filter(::serde_json::Value::is_object)
 }
@@ -180,55 +205,64 @@ impl ClientSecretKey {
         }
     }
 
-    /// The secret the registration `client_id` is issued: the base64url of a fresh nonce
-    /// and the authenticator this key computes over that nonce and the client id, then the
-    /// base64url of the protected header stating how it was computed.
+    /// The secret the registration `client_id` is issued, valid from `issued_at` until
+    /// `expires_at`: the compact serialization of the JWS this key authenticates that
+    /// registration's claims with (RFC 7515 §7.1) — the base64url of the protected header,
+    /// the base64url of the claims, and the base64url of the authenticator this key
+    /// computes over those two segments, each separated by a `.`.
     ///
-    /// The nonce travels inside the secret, so the authenticator it carries is one this
-    /// key can recompute from the secret and the client id alone, and two registrations
-    /// are never issued one secret.
-    ///
-    /// Drawn until the value is one no reader can take for a client ID: the base64url of a
-    /// random leading byte is any character of the alphabet, [`CLIENT_ID_PREFIX`] among
-    /// them, so a draw that happened to begin with that prefix is DRAWN AGAIN rather than
-    /// handed out. That is what makes the two members of a pair structurally distinct for
-    /// every registration rather than for almost all of them, and the redraw is over fresh
-    /// nonce bytes, so the secret it returns is as unguessable as any other.
-    pub(super) fn mint_secret(&self, client_id: &str) -> String {
-        loop {
-            let secret = self.draw_secret(client_id);
-            if !secret.starts_with(CLIENT_ID_PREFIX) {
-                return secret;
-            }
-        }
-    }
-
-    /// One draw of the value [`Self::mint_secret`] hands out.
-    fn draw_secret(&self, client_id: &str) -> String {
-        let nonce = random_bytes(CLIENT_SECRET_NONCE_BYTES);
-        let mut authenticated = nonce.clone();
-        authenticated.extend_from_slice(client_id.as_bytes());
+    /// Every part of the authenticated value travels inside the credential, so the
+    /// authenticator it carries is one this key can recompute from the credential alone,
+    /// and no two registrations are issued one secret. A value of this form can never be
+    /// taken for a client id either: it leads with the base64url of a JSON object, which no
+    /// [`CLIENT_ID_PREFIX`]-prefixed id does.
+    pub(super) fn mint_secret(
+        &self,
+        client_id: &str,
+        issued_at: SystemTime,
+        expires_at: SystemTime,
+    ) -> String {
+        let authenticated = format!(
+            "{}.{}",
+            encode_base64url(self.protected_header().as_bytes()),
+            encode_base64url(claims(client_id, issued_at, expires_at).as_bytes())
+        );
         let key = ::ring::hmac::Key::new(::ring::hmac::HMAC_SHA384, &self.material);
-        let authenticator = ::ring::hmac::sign(&key, &authenticated);
-        let mut material = nonce;
-        material.extend_from_slice(authenticator.as_ref());
+        let authenticator = ::ring::hmac::sign(&key, authenticated.as_bytes());
         format!(
-            "{}{}",
-            encode_base64url(&material),
-            encode_base64url(self.protected_header().as_bytes())
+            "{authenticated}.{}",
+            encode_base64url(authenticator.as_ref())
         )
     }
 
-    /// The compact-JWS protected header every secret minted under this key carries.
+    /// The compact-JWS protected header every secret minted under this key leads with.
     ///
     /// Written out member by member rather than serialized from a map, because the ORDER
-    /// the members appear in is part of the form the secret's tail carries: the `kid`
-    /// first, the `alg` behind it. Neither value can hold a character JSON escapes — the
-    /// `kid` is the prefix above and a number, the `alg` a constant.
+    /// the members appear in is part of the form the secret's first segment carries: the
+    /// `kid` first, the `alg` behind it. Neither value can hold a character JSON escapes —
+    /// the `kid` is the prefix above and a number, the `alg` a constant.
     fn protected_header(&self) -> String {
         format!(
             r#"{{"kid":"{}","alg":"{CLIENT_SECRET_ALGORITHM}"}}"#,
             self.kid
         )
     }
+}
+
+/// The claims one issued secret carries: the registration the credential authenticates
+/// (`sub`), the instants the registration response reports it as issued at and expiring at
+/// (`iat` and `exp`, the numeric dates of RFC 7519 §4.1), and an identifier of the
+/// credential itself (`jti`), drawn fresh so two credentials issued for one registration
+/// are two different values.
+///
+/// Written out member by member rather than serialized from a map, because the ORDER the
+/// members appear in is part of the value a reader decodes. No value can hold a character
+/// JSON escapes: a client id and the identifier are base64url, the instants are numbers.
+fn claims(client_id: &str, issued_at: SystemTime, expires_at: SystemTime) -> String {
+    format!(
+        r#"{{"sub":"{client_id}","iat":{},"exp":{},"jti":"{}"}}"#,
+        epoch_seconds(issued_at),
+        epoch_seconds(expires_at),
+        encode_base64url(&random_bytes(CLIENT_SECRET_NONCE_BYTES))
+    )
 }

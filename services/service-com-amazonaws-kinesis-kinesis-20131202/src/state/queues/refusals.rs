@@ -172,24 +172,19 @@ pub fn stream_has_queues_for_mode_change_message(stream_name: &str) -> String {
 /// one of another queue — a sibling queue of the same stream included — and one the service never
 /// issued are alike not a handle this queue holds a record under.
 ///
-/// RECORDED: entirely FIXED text, and it quotes nothing of the request back. ONE sentence for the
-/// whole surface, whichever path the operation addresses and however the value the entry carried
-/// is written: what the entry tells a client is that the handle it presented names no record of
-/// this queue, which it reads off that sentence and the `ErrorCode` beside it
-/// ([`ENTRY_ERROR_CODE_INVALID_ARGUMENT`]).
+/// RECORDED: entirely FIXED text, and it quotes nothing of the request back — the sentence states
+/// the CLASS of the fault, which a client reads off it and the `ErrorCode` beside it
+/// ([`ENTRY_ERROR_CODE_INVALID_ARGUMENT`]). ONE sentence for the whole surface: the same words
+/// whichever of the five batch operations reports the entry, whichever record path it addresses —
+/// the queue's own live records or its dead-letter ones — however the value the entry carried is
+/// written, and however many entries the batch carried. Nothing about the value selects a
+/// different sentence, and nothing of the request is echoed inside it; the `ReceiptHandle` the
+/// entry reports beside the message is where a batching client reads WHICH entry was rejected
+/// ([`MAX_RECEIPT_HANDLE_LENGTH`] bounds that value ahead of any handler).
 ///
-/// THE one owner of it for the batch operations that address the DEAD-LETTER path, so two of
-/// them never word one entry failure differently; the operations that address the LIVE path word
-/// the same fault their own way ([`RECEIPT_HANDLE_INVALID_MESSAGE`]).
+/// THE one owner of it for every batch operation of the record surface, so none of them ever
+/// words one entry failure differently from the rest.
 pub const RECEIPT_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
-
-/// How a batch entry of the LIVE queue record path states the same fault: a handle the queue
-/// cannot act on, worded as the live path words it.
-///
-/// RECORDED: the two paths of the record surface state this one fault in two sentences, and this
-/// is the live path's — entirely FIXED text that quotes nothing of the request back, exactly as
-/// the dead-letter path's sentence is ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
-pub const RECEIPT_HANDLE_INVALID_MESSAGE: &str = "The input receipt handle is invalid.";
 
 /// The longest a receipt handle a request carries may be, as its own member declares
 /// (`smithy_query(query="shape",shape="ReceiptHandle")` -> `@length` 1..1024).
@@ -289,9 +284,10 @@ pub fn record_id(stream_arn: &str, shard_id: &str, sequence_number: &str) -> Str
 /// another.
 ///
 /// Handed out as ONE encoded token — the base64 encoding of the identifier the digest folds those
-/// three into — which is the form a value is READ as a handle of this service in
-/// ([`decoded_receipt_handle_token`]): a refusal names a handle back only where the value was
-/// written the way this service writes one.
+/// three into. A value a request carries is matched against the handles the queue holds and
+/// against nothing else: how it is written selects no refusal of its own, so every value this
+/// queue holds no record under earns the one sentence the surface states
+/// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
 pub fn receipt_handle(queue_arn: &str, record_id: &str, deliveries: u64) -> String {
     let seed = format!("{queue_arn}/{record_id}/{deliveries}");
     let digest = <::sha2::Sha256 as ::sha2::Digest>::digest(seed.as_bytes());

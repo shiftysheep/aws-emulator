@@ -6,7 +6,7 @@
 //! cluster" — AN ADDRESS A CLIENT CONNECTS TO with its ordinary driver and then speaks the
 //! engine's own protocol on. So for every cluster whose engine speaks a wire this emulator
 //! serves ([`cluster_engine_wire`]) `CreateDBCluster` opens a listener through the CORE and
-//! the control plane publishes THAT listener's host and port, exactly as
+//! the control plane publishes THAT listener's authority, exactly as
 //! [`super::open_engine_endpoint`] does for a DB instance: an address nothing listens on is
 //! not an endpoint. A cluster whose engine speaks neither wire keeps the DNS-form endpoint
 //! this service has always reported and gets no listener.
@@ -15,16 +15,19 @@
 //! endpoint "load-balances connections across the Aurora Replicas that are available in a DB
 //! cluster", and those replicas are read-only instances reading the same cluster volume: it
 //! is a second listener of the same engine over the same storage, whose sessions are answered
-//! read-only ([`super::EndpointRole`], [`super::read_only`]). The control plane publishes the
-//! address of each of the cluster's two endpoints and ONE `Port` beside them — the cluster's
-//! own engine listener's — which is the pair a client composes for the WRITE path; the read
-//! path's own port travels in its address, because the model carries no second port member for
-//! it ([`crate::state::DbClusterRecord::reader_endpoint`]). A member instance's endpoint is a third kind of address onto that one
-//! volume — "each Aurora DB cluster hosts copies of its data" — published with its own
-//! address AND port, and it serves writes exactly while that member is the one the cluster
-//! writes through, which `FailoverDBCluster` moves ([`serves_reads_only`]). A cluster whose
-//! engine speaks neither wire publishes the DNS name for all of them, and gets no listener
-//! for any.
+//! read-only ([`super::EndpointRole`], [`super::read_only`]). The cluster's one `Port` member
+//! reports the port its engine is CONFIGURED on ([`DbClusterRecord::published_port`]) — the
+//! `Port` the create or a modification named, else the engine family's documented default —
+//! which is a property of the cluster and not of the process serving it, so it names NEITHER of
+//! the two sockets the core opened: each endpoint member therefore publishes the authority of
+//! the socket its own path is answered on, and the pair a client composes from the published
+//! host and that `Port` is recorded as an address the WRITE path answers at
+//! ([`announce_cluster_endpoint_names`]). A member instance's endpoint is a third kind of
+//! address onto that one volume — "each Aurora DB cluster hosts copies of its data" —
+//! published with its own address AND port, and it serves writes exactly while that member is
+//! the one the cluster writes through, which `FailoverDBCluster` moves ([`serves_reads_only`]).
+//! A cluster whose engine speaks neither wire publishes the DNS name for all of them, and gets
+//! no listener for any.
 //!
 //! Everything a session on such a listener needs is the same as on a DB instance's — the
 //! two wires, the SQL engine, the server statements are shared — except WHERE the facts of
@@ -66,40 +69,54 @@ pub fn cluster_engine_wire(engine: &str) -> Option<EngineWire> {
     }
 }
 
-/// Record the NAMES the cluster `record` publishes for its two endpoints as addresses the
-/// planes behind them answer at, so the pair a client composes from a published name and the
-/// cluster's one `Port` reaches the plane that name stands for.
+/// Record the pair a client composes from the cluster `record`'s published endpoint HOST and its
+/// one `Port` as an address the plane behind that endpoint answers at, so a client that builds
+/// `Endpoint` + `Port` reaches the plane the published member stands for.
 ///
-/// What needs it is the READ path: the core binds every listener of a resource on ONE interface
-/// (`vendor/server/src/listeners.rs`) and the model gives the cluster ONE `Port`
-/// ([`DbClusterRecord::published_port`]), so the port a client composes names the WRITE path's
-/// socket and the NAME is the only thing that tells the two paths apart
-/// ([`DbClusterRecord::reader_endpoint`]). Each name is recorded against its own plane
-/// ([`super::DbEngineEndpoint::answer_at_announced_names`]), so a client of this emulator that
-/// read `ReaderEndpoint` out of the control plane opens its session on the read-only plane.
+/// `Port` is "the port that the database engine is listening on", which is the port the cluster
+/// is CONFIGURED on ([`DbClusterRecord::published_port`]) and not a port the core assigned a
+/// socket — so for a cluster served on a listener of its own, the pair a client composes from
+/// the published host and that port is an address nothing would otherwise answer at, while the
+/// member itself carries the authority its socket IS answered at
+/// ([`DbClusterRecord::endpoint`]). Recording the pair here is what makes both readings of the
+/// response reach the same plane, exactly as a DB proxy's endpoint answers both at the authority
+/// it published and at the port its engine family is dialled on
+/// ([`super::proxy_endpoint::open_proxy_endpoint`]).
+///
+/// The WRITE path only: the cluster has one `Port`, so the pair composed from the reader's host
+/// and that port is the same address as the writer's, and `Endpoint` is the member a client that
+/// composes a pair at all is reading. A session on the READ path arrives at the authority
+/// `ReaderEndpoint` publishes, which the listener's own record already answers at
+/// ([`DbClusterRecord::reader_endpoint`]).
+///
+/// A cluster that publishes the NAMES it mints ([`DbClusterRecord::publishes_minted_endpoint_names`])
+/// has each of its two names recorded instead, each with that same port, so a client handed a
+/// minted pair reaches the plane that name stands for — the read path by its own name, which is
+/// the only thing that tells the two paths apart there.
 ///
 /// Called with the cluster's `served_endpoint` already set, by every operation that opens a
-/// cluster's engine endpoint: the names are the record's own, so what is recorded here and what
-/// the control plane publishes cannot drift. Nothing is recorded for a cluster that publishes
-/// the ADDRESS its plane is answered at ([`DbClusterRecord::publishes_minted_endpoint_names`]),
-/// which the listener itself already answers at.
+/// cluster's engine endpoint: the values are the record's own, so what is recorded here and what
+/// the control plane publishes cannot drift.
 pub fn announce_cluster_endpoint_names<Eng: Send + Sync + 'static>(
     engine: &Eng,
     record: &DbClusterRecord,
     endpoint: &mut super::DbEngineEndpoint,
 ) {
-    if !record.publishes_minted_endpoint_names() {
-        return;
-    }
     let port = u16::try_from(record.published_port()).unwrap_or_default();
-    let announced = |host: String| {
-        ::service_common::data_plane_addressing::host_port_authority(&host, port)
+    let announced = |member: String| {
+        ::service_common::data_plane_addressing::host_port_authority(
+            ::service_common::data_plane_addressing::host_only(&member),
+            port,
+        )
     };
-    endpoint.answer_at_announced_names(
-        engine,
-        vec![announced(record.endpoint())],
-        vec![announced(record.reader_endpoint())],
-    );
+    let (writer, reader) = match record.publishes_minted_endpoint_names() {
+        true => (
+            vec![announced(record.endpoint())],
+            vec![announced(record.reader_endpoint())],
+        ),
+        false => (vec![announced(record.endpoint())], Vec::new()),
+    };
+    endpoint.answer_at_announced_names(engine, writer, reader);
 }
 
 impl ComAmazonawsRdsAmazonrdsv19State {

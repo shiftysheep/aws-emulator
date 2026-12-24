@@ -209,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(memory_id) = deleted else {
             return Err(DeleteMemoryErrorModeled::ResourceNotFoundException(
-                memories::memory_record_not_found(&input.memory_id),
+                memories::memory_record_not_found(&input.space_id, &input.memory_id),
             )
             .into());
         };

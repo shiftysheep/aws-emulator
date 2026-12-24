@@ -3,11 +3,13 @@
 //! The `AWS::AppConfig::*` resource types, as they live in the AWS AppConfig service's own
 //! store.
 //!
-//! An application, an environment and a hosted configuration version are resources of AWS
-//! AppConfig: `appconfig:CreateApplication` makes an application,
-//! `appconfig:CreateEnvironment` makes an environment under it, and
-//! `appconfig:CreateHostedConfigurationVersion` adds a version to a configuration profile —
-//! and the record of each lives in that service's state in the same shared engine. So each
+//! An application, an environment, a configuration profile, a hosted configuration version and
+//! a deployment strategy are resources of AWS AppConfig: `appconfig:CreateApplication` makes an
+//! application, `appconfig:CreateEnvironment` makes an environment under it,
+//! `appconfig:CreateHostedConfigurationVersion` adds a version to a configuration profile and
+//! `appconfig:CreateDeploymentStrategy` makes a rollout schedule the account's deployments can
+//! be paced by — and the record of each lives in that service's state in the same shared
+//! engine. So each
 //! provider here holds a handle to THAT store and nothing of its own: a resource this
 //! emulator holds is one Cloud Control API resolves whichever API created it, and one AWS
 //! AppConfig no longer holds is one Cloud Control API reports as not found.
@@ -20,7 +22,9 @@
 //! environment and at
 //! `[/properties/ApplicationId, /properties/ConfigurationProfileId, /properties/VersionNumber]`
 //! for a hosted configuration version, and each of those id properties is `readOnly` — the
-//! owning service computes it. That is why each provider ASSIGNS the identifier
+//! owning service computes it. A deployment strategy is identified by the `/properties/Id` that
+//! service mints for it, which is `readOnly` for the same reason. That is why each provider
+//! ASSIGNS the identifier
 //! ([`NativeResourceProvider::assigned_identifier`]): the id is drawn from the owning store's
 //! own minting, so the handle Cloud Control API reports is the one `appconfig:GetApplication`
 //! and `appconfig:GetEnvironment` take back.
@@ -59,8 +63,15 @@ use ::std::time::SystemTime;
 
 use ::serde_json::{Map, Value};
 use ::service_com_amazonaws_appconfig_amazonappconfig::state as appconfig;
+use ::service_common::relayed_refusal::{relayed_refusal_message, RelayedCall};
 
 use super::{text, AppConfigState, NativeRefusal, NativeResourceProvider};
+
+/// The owning service's SDK CLIENT a refusal AWS AppConfig answered is reported through,
+/// named as that client's rendering of an exception names the service: a refusal these
+/// handlers RELAY travels inside that client's account of the refused call, so the caller
+/// reads which service refused, with what status and under which request id.
+const SDK_CLIENT: &str = "AppConfig";
 
 /// The `TypeName` of an AWS AppConfig application.
 pub const APPLICATION_TYPE_NAME: &str = "AWS::AppConfig::Application";
@@ -74,6 +85,34 @@ pub const CONFIGURATION_PROFILE_TYPE_NAME: &str = "AWS::AppConfig::Configuration
 /// The `TypeName` of a hosted configuration version of one of those applications'
 /// configuration profiles.
 pub const HOSTED_VERSION_TYPE_NAME: &str = "AWS::AppConfig::HostedConfigurationVersion";
+
+/// The `TypeName` of a deployment strategy — the rollout schedule a deployment of a
+/// configuration follows. A strategy belongs to the ACCOUNT rather than to an application,
+/// which is why its identifier carries no application id.
+pub const DEPLOYMENT_STRATEGY_TYPE_NAME: &str = "AWS::AppConfig::DeploymentStrategy";
+
+/// The property a deployment strategy carries its own minted id in (`/properties/Id`), which
+/// its schema declares `readOnly` and every `DeploymentStrategyId` member of the owning
+/// service takes.
+const STRATEGY_ID: &str = "Id";
+
+/// How long the rollout a strategy paces takes (`DeploymentDurationInMinutes`), which that
+/// type's schema declares `required`.
+const DEPLOYMENT_DURATION_IN_MINUTES: &str = "DeploymentDurationInMinutes";
+
+/// How long AWS AppConfig monitors the rollout after the last stage
+/// (`FinalBakeTimeInMinutes`).
+const FINAL_BAKE_TIME_IN_MINUTES: &str = "FinalBakeTimeInMinutes";
+
+/// The percentage of targets one growth interval adds (`GrowthFactor`), which that type's
+/// schema declares `required`.
+const GROWTH_FACTOR: &str = "GrowthFactor";
+
+/// The algorithm those intervals grow by (`GrowthType`).
+const GROWTH_TYPE: &str = "GrowthType";
+
+/// Where the strategy is ALSO saved (`ReplicateTo`).
+const REPLICATE_TO: &str = "ReplicateTo";
 
 /// The property every one of these types carries the owning APPLICATION's id in, which is
 /// also the first pointer of every compound identifier here
@@ -192,10 +231,37 @@ pub const HOSTED_VERSION_DECLARED_PROPERTIES: &[&str] = &[
     VERSION_NUMBER,
 ];
 
+/// EVERY property `AWS::AppConfig::DeploymentStrategy`'s registry schema declares; see
+/// [`APPLICATION_DECLARED_PROPERTIES`].
+pub const DEPLOYMENT_STRATEGY_DECLARED_PROPERTIES: &[&str] = &[
+    DEPLOYMENT_DURATION_IN_MINUTES,
+    DESCRIPTION,
+    FINAL_BAKE_TIME_IN_MINUTES,
+    GROWTH_FACTOR,
+    GROWTH_TYPE,
+    STRATEGY_ID,
+    NAME,
+    REPLICATE_TO,
+    TAGS,
+];
+
 /// The AWS AppConfig applications of one engine, as Cloud Control API resources.
 pub struct ApplicationProvider {
     /// The owning service's store. A handle, so every answer is read from the live store.
     state: ::engine::ServiceState<AppConfigState>,
+}
+
+/// The deployment strategies of one engine, as Cloud Control API resources.
+pub struct DeploymentStrategyProvider {
+    /// The owning service's store; see [`ApplicationProvider::state`].
+    state: ::engine::ServiceState<AppConfigState>,
+}
+
+impl DeploymentStrategyProvider {
+    /// See [`ApplicationProvider::for_engine`].
+    pub fn for_engine<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<Self> {
+        appconfig::service_state(engine).map(|state| Self { state })
+    }
 }
 
 /// The environments of those applications, as Cloud Control API resources.
@@ -260,6 +326,12 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
         Some(compound(&[application_id, store.mint_id()]))
     }
 
+    /// The profile id in that identifier is one the owning service ALLOCATES; see
+    /// [`ApplicationProvider::identifier_is_allocated`].
+    fn identifier_is_allocated(&self) -> bool {
+        true
+    }
+
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
         let _ = region;
         let [application, profile] = segments(identifier)?;
@@ -302,6 +374,35 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
         // Nothing is held under this identifier yet, so a model carrying the `KmsKeyArn` the
         // owning service computes carries a value no profile answers to.
         let desired = DesiredProfile::read(&profile_id, properties, None)?;
+        // The cross-field rules AppConfig's own `CreateConfigurationProfile` holds a profile to,
+        // each read from that service rather than restated here, so a profile created through
+        // this API is one that service's own create would have made: the kind of configuration
+        // decides which store may hold it, where the configuration lives decides whether a
+        // retrieval role is needed to read it, and a customer managed key applies only to the
+        // configuration data AppConfig itself holds. Judged on the model alone, before the store
+        // is locked, so a refused create writes nothing.
+        if let Some(reason) = appconfig::location_uri_refusal_for_type(
+            desired
+                .profile_type
+                .as_deref()
+                .unwrap_or(appconfig::FREEFORM_PROFILE_TYPE),
+            &desired.location_uri,
+        ) {
+            return Err(relayed_bad_request(&reason));
+        }
+        if appconfig::location_uri_requires_retrieval_role(&desired.location_uri)
+            && desired.retrieval_role_arn.is_none()
+        {
+            return Err(relayed_bad_request(
+                &appconfig::retrieval_role_required_message(&desired.location_uri),
+            ));
+        }
+        if let Some(reason) = appconfig::configuration_key::non_hosted_key_refusal(
+            &desired.location_uri,
+            desired.kms_key_identifier.as_deref(),
+        ) {
+            return Err(relayed_bad_request(&reason));
+        }
         // The ARN of the key the model named, resolved where the identifier is written, as
         // the owning service's own create resolves it.
         let kms_key_arn = profile_key_arn(region, desired.kms_key_identifier.as_deref());
@@ -357,13 +458,31 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
             .resolve_application_id(&application_id)
             .ok_or(NativeRefusal::NotFound)?;
         // The ARN the profile already reports, which is the value a model assembled from a read
-        // of it carries back at that read-only property.
-        let held_key_arn = store
+        // of it carries back at that read-only property — and the store its configuration lives
+        // in, which no patch can change (`LocationUri` is not a member of that service's own
+        // update), so it is the STORED location the rules below are judged against.
+        let (held_key_arn, location_uri) = store
             .resolve_configuration_profile(&resolved, &profile_id)
-            .ok_or(NativeRefusal::NotFound)?
-            .kms_key_arn
-            .clone();
+            .map(|profile| (profile.kms_key_arn.clone(), profile.location_uri.clone()))
+            .ok_or(NativeRefusal::NotFound)?;
         let desired = DesiredProfile::read(&profile_id, properties, held_key_arn.as_deref())?;
+        // The same cross-field rules AppConfig's own update applies to the record a patch would
+        // leave behind: a profile whose location needs a retrieval role must still carry one
+        // afterwards, and one pointing at another store may not name a customer managed key —
+        // AppConfig encrypts nothing of a configuration it does not hold.
+        if appconfig::location_uri_requires_retrieval_role(&location_uri)
+            && desired.retrieval_role_arn.is_none()
+        {
+            return Err(relayed_bad_request(
+                &appconfig::retrieval_role_required_message(&location_uri),
+            ));
+        }
+        if let Some(reason) = appconfig::configuration_key::non_hosted_key_refusal(
+            &location_uri,
+            desired.kms_key_identifier.as_deref(),
+        ) {
+            return Err(relayed_bad_request(&reason));
+        }
         // The ARN follows the identifier the patch writes, so the two cannot disagree about
         // which key the profile names: a model that re-points the profile reports that key's
         // ARN and one that names none reports no ARN.
@@ -444,6 +563,13 @@ impl NativeResourceProvider for ApplicationProvider {
     fn assigned_identifier(&self, region: &str, properties: &Value) -> Option<String> {
         let _ = (region, properties);
         Some(self.state.lock().mint_id())
+    }
+
+    /// That id is DRAWN from the owning service's own minting rather than computed from
+    /// anything the desired state named, so it names a resource only once that service has
+    /// really made one: a create it refused leaves nothing answering to it.
+    fn identifier_is_allocated(&self) -> bool {
+        true
     }
 
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
@@ -620,6 +746,12 @@ impl NativeResourceProvider for EnvironmentProvider {
         Some(compound(&[application_id, store.mint_id()]))
     }
 
+    /// The environment id in that identifier is one the owning service ALLOCATES; see
+    /// [`ApplicationProvider::identifier_is_allocated`].
+    fn identifier_is_allocated(&self) -> bool {
+        true
+    }
+
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
         let _ = region;
         let [application, environment] = segments(identifier)?;
@@ -768,6 +900,13 @@ impl NativeResourceProvider for HostedVersionProvider {
         Some(compound(&[application_id, profile_id, number.to_string()]))
     }
 
+    /// The version NUMBER in that identifier is one the profile ALLOCATES, so it names a
+    /// version only once the owning service has really written one; see
+    /// [`ApplicationProvider::identifier_is_allocated`].
+    fn identifier_is_allocated(&self) -> bool {
+        true
+    }
+
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
         let _ = region;
         let [application, profile, version] = segments(identifier)?;
@@ -827,6 +966,20 @@ impl NativeResourceProvider for HostedVersionProvider {
         let profile = store
             .configuration_profile_mut(&application_id, &profile_id)
             .ok_or(NativeRefusal::NotFound)?;
+        // A hosted configuration version only exists in AppConfig's OWN hosted store, which a
+        // profile selects with the one `LocationUri` that store is named by: a profile pointing
+        // at Amazon S3, Parameter Store, Secrets Manager or a pipeline holds its configuration
+        // THERE, so there is no hosted version to write and that service refuses the call with
+        // a 400 ([`appconfig::invalid_location_uri`], its own clause, read from the owning
+        // service rather than re-worded here). The create is held to that precondition exactly
+        // as that service's own `CreateHostedConfigurationVersion` is, so a version is never
+        // stored on a profile that could never serve it, and the refusal travels inside this
+        // handler's client's account of the refused call.
+        if profile.location_uri != appconfig::HOSTED_LOCATION_URI {
+            return Err(relayed_bad_request(&appconfig::invalid_location_uri(
+                &profile.location_uri,
+            )));
+        }
         if profile.hosted_versions.contains_key(&profile.next_version_number) {
             return Err(NativeRefusal::AlreadyExists);
         }
@@ -927,6 +1080,411 @@ impl NativeResourceProvider for HostedVersionProvider {
         store.release_hosted_configuration_bytes(removed.content.len());
         Ok(())
     }
+}
+
+/// The growth types a deployment strategy may pace its rollout by, as the owning service's own
+/// `GrowthType` enum publishes them — read from that service's model rather than restated here.
+const GROWTH_TYPES: &[&str] =
+    ::service_com_amazonaws_appconfig_amazonappconfig::ops::types::GROWTH_TYPE_VALUES;
+
+/// Where a deployment strategy may be saved besides AWS AppConfig, as that service's own
+/// `ReplicateTo` enum publishes it.
+const REPLICATED_TO: &[&str] =
+    ::service_com_amazonaws_appconfig_amazonappconfig::ops::types::REPLICATE_TO_VALUES;
+
+/// The fewest and the most minutes a strategy's two spans may be, as the owning service's model
+/// states them (`MinutesBetween0And24Hours`, `@range(min: 0, max: 1440)`).
+const STRATEGY_MINUTES: (i64, i64) = (0, 1440);
+
+/// The smallest and largest percentage of targets one growth interval may add, as that model
+/// states them (`GrowthFactor`, `@range(min: 1, max: 100)`).
+const STRATEGY_GROWTH_FACTOR: (f64, f64) = (1.0, 100.0);
+
+impl NativeResourceProvider for DeploymentStrategyProvider {
+    fn type_name(&self) -> &'static str {
+        DEPLOYMENT_STRATEGY_TYPE_NAME
+    }
+
+    fn identifier_property(&self) -> &'static str {
+        STRATEGY_ID
+    }
+
+    /// The owning service's calls this provider's handler makes.
+    fn handler_calls(&self, operation: &str) -> &'static [&'static str] {
+        const CREATE: &[&str] = &["appconfig:CreateDeploymentStrategy"];
+        const CHANGE: &[&str] = &["appconfig:UpdateDeploymentStrategy"];
+        const REMOVE: &[&str] = &["appconfig:DeleteDeploymentStrategy"];
+        match operation {
+            crate::state::OPERATION_CREATE => CREATE,
+            crate::state::OPERATION_UPDATE => CHANGE,
+            crate::state::OPERATION_DELETE => REMOVE,
+            _ => &[],
+        }
+    }
+
+    /// The id the strategy a create describes will answer to; see
+    /// [`ApplicationProvider::assigned_identifier`].
+    fn assigned_identifier(&self, region: &str, properties: &Value) -> Option<String> {
+        let _ = (region, properties);
+        Some(self.state.lock().mint_id())
+    }
+
+    /// Drawn from the owning service's own minting; see
+    /// [`ApplicationProvider::identifier_is_allocated`].
+    fn identifier_is_allocated(&self) -> bool {
+        true
+    }
+
+    /// The strategy the owning service holds under `identifier`, which is every strategy this
+    /// account created AND the predefined ones that service publishes: each is a strategy
+    /// `appconfig:GetDeploymentStrategy` answers for and a deployment may name.
+    fn read(&self, region: &str, identifier: &str) -> Option<Value> {
+        let _ = region;
+        self.state
+            .lock()
+            .resolve_strategy(identifier)
+            .as_ref()
+            .map(strategy_model)
+    }
+
+    fn list(&self, region: &str, after: Option<&str>, limit: usize) -> Vec<(String, Value)> {
+        let _ = region;
+        let store = self.state.lock();
+        // A Cloud Control listing pages over the type's PRIMARY identifier, so the catalogue
+        // the owning service reports is taken in id order here rather than in that service's
+        // own listing order.
+        let mut held: Vec<(String, Value)> = store
+            .all_strategies()
+            .iter()
+            .map(|(_, strategy)| (strategy.id.clone(), strategy_model(strategy)))
+            .filter(|(id, _)| after.is_none_or(|after| id.as_str() > after))
+            .collect();
+        held.sort_by(|(left, _), (right, _)| left.cmp(right));
+        held.truncate(limit);
+        held
+    }
+
+    fn create(
+        &self,
+        region: &str,
+        identifier: &str,
+        properties: &Value,
+        at: SystemTime,
+    ) -> Result<Value, NativeRefusal> {
+        let _ = (region, at);
+        let desired = DesiredStrategy::read(identifier, properties, None)?;
+        let mut store = self.state.lock();
+        if store.resolve_strategy(identifier).is_some() {
+            return Err(NativeRefusal::AlreadyExists);
+        }
+        let strategy = appconfig::DeploymentStrategy {
+            id: identifier.to_string(),
+            name: desired.name,
+            description: desired.description,
+            deployment_duration_in_minutes: desired.deployment_duration_in_minutes,
+            // The two members the owning service's own create fills in for a request that
+            // states neither, taken from that service's own defaults rather than from values
+            // stated here.
+            growth_type: desired
+                .growth_type
+                .unwrap_or_else(|| appconfig::GROWTH_LINEAR.to_string()),
+            growth_factor: desired.growth_factor,
+            final_bake_time_in_minutes: desired.final_bake_time_in_minutes,
+            replicate_to: desired
+                .replicate_to
+                .unwrap_or_else(|| appconfig::REPLICATE_TO_NONE.to_string()),
+            tags: tag_map(desired.tags),
+        };
+        if !store.try_insert_strategy(strategy) {
+            return Err(NativeRefusal::AtCapacity(strategy_quota_message()));
+        }
+        store
+            .resolve_strategy(identifier)
+            .as_ref()
+            .map(strategy_model)
+            .ok_or(NativeRefusal::NotFound)
+    }
+
+    /// What `appconfig:UpdateDeploymentStrategy` takes: the description, the two spans and the
+    /// growth the rollout is paced by. The name a strategy answers to and where it is
+    /// replicated are members of that service's CREATE alone, so a patch that would change one
+    /// is refused as the create-only property it is before any handler is asked
+    /// (`crate::state::create_only_properties`), and a model carrying either here may carry it
+    /// only with the value the strategy already answers to.
+    fn update(
+        &self,
+        region: &str,
+        identifier: &str,
+        properties: &Value,
+        at: SystemTime,
+    ) -> Result<Value, NativeRefusal> {
+        let _ = (region, at);
+        let mut store = self.state.lock();
+        let held = store
+            .resolve_strategy(identifier)
+            .map(|strategy| HeldStrategy {
+                name: strategy.name.clone(),
+                replicate_to: strategy.replicate_to.clone(),
+            })
+            .ok_or(NativeRefusal::NotFound)?;
+        let desired = DesiredStrategy::read(identifier, properties, Some(&held))?;
+        let strategy = store
+            .created_strategy_mut(identifier)
+            .ok_or(NativeRefusal::NotFound)?;
+        strategy.description = desired.description;
+        strategy.deployment_duration_in_minutes = desired.deployment_duration_in_minutes;
+        strategy.final_bake_time_in_minutes = desired.final_bake_time_in_minutes;
+        strategy.growth_factor = desired.growth_factor;
+        if let Some(growth_type) = desired.growth_type {
+            strategy.growth_type = growth_type;
+        }
+        strategy.tags = tag_map(desired.tags);
+        Ok(strategy_model(strategy))
+    }
+
+    fn delete(&self, region: &str, identifier: &str, at: SystemTime) -> Result<(), NativeRefusal> {
+        let _ = (region, at);
+        self.state
+            .lock()
+            .remove_strategy(identifier)
+            .map(|_| ())
+            .ok_or(NativeRefusal::NotFound)
+    }
+}
+
+/// The quota the owning service states for the deployment strategies one account may hold; see
+/// [`application_quota_message`].
+fn strategy_quota_message() -> String {
+    format!(
+        "Cannot create another deployment strategy: this account already holds the maximum of \
+         {} deployment strategies.",
+        appconfig::MAX_DEPLOYMENT_STRATEGIES
+    )
+}
+
+/// The resource model one deployment strategy renders as; see [`application_model`].
+///
+/// Every member the owning service's own `GetDeploymentStrategy` answers is in it: the two
+/// spans and the growth are part of the record whether or not a request stated them, since that
+/// service fills in its own defaults for the members a create leaves out.
+fn strategy_model(strategy: &appconfig::DeploymentStrategy) -> Value {
+    let mut model = Map::new();
+    model.insert(STRATEGY_ID.to_string(), Value::from(strategy.id.clone()));
+    model.insert(NAME.to_string(), Value::from(strategy.name.clone()));
+    model.insert(
+        DEPLOYMENT_DURATION_IN_MINUTES.to_string(),
+        Value::from(strategy.deployment_duration_in_minutes),
+    );
+    model.insert(
+        FINAL_BAKE_TIME_IN_MINUTES.to_string(),
+        Value::from(strategy.final_bake_time_in_minutes),
+    );
+    model.insert(
+        GROWTH_FACTOR.to_string(),
+        Value::from(strategy.growth_factor),
+    );
+    model.insert(
+        GROWTH_TYPE.to_string(),
+        Value::from(strategy.growth_type.clone()),
+    );
+    model.insert(
+        REPLICATE_TO.to_string(),
+        Value::from(strategy.replicate_to.clone()),
+    );
+    if let Some(description) = &strategy.description {
+        model.insert(DESCRIPTION.to_string(), Value::from(description.clone()));
+    }
+    if !strategy.tags.is_empty() {
+        model.insert(TAGS.to_string(), tag_list(&strategy.tags));
+    }
+    Value::Object(model)
+}
+
+/// What the owning service already HOLDS for a deployment strategy a model is read against: the
+/// values the properties its own update does not take may be carried with, and nothing else.
+struct HeldStrategy {
+    /// The name the strategy answers to.
+    name: String,
+    /// Where it is replicated to.
+    replicate_to: String,
+}
+
+/// What a resource model asks a deployment strategy to be; see [`DesiredApplication`].
+struct DesiredStrategy {
+    /// The name the strategy is to answer to.
+    name: String,
+    /// The description it is to carry.
+    description: Option<String>,
+    /// How long the rollout it paces takes.
+    deployment_duration_in_minutes: i32,
+    /// How long that rollout is monitored afterwards.
+    final_bake_time_in_minutes: i32,
+    /// The percentage of targets one growth interval adds.
+    growth_factor: f32,
+    /// The algorithm the intervals grow by, or `None` to take the owning service's default.
+    growth_type: Option<String>,
+    /// Where the strategy is also saved, or `None` for the same.
+    replicate_to: Option<String>,
+    /// The tag set it is to carry.
+    tags: BTreeMap<String, String>,
+}
+
+impl DesiredStrategy {
+    /// Read `properties` as the model of the strategy `identifier`, or state why the owning
+    /// service would not take it.
+    ///
+    /// `held` is what that service already holds for the strategy, where one is there; a CREATE
+    /// has nothing to compare against and states every member itself.
+    fn read(
+        identifier: &str,
+        properties: &Value,
+        held: Option<&HeldStrategy>,
+    ) -> Result<Self, NativeRefusal> {
+        let model = object(DEPLOYMENT_STRATEGY_TYPE_NAME, properties)?;
+        let mut desired = Self {
+            name: held.map(|held| held.name.clone()).unwrap_or_default(),
+            description: None,
+            // The two spans the model declares a default of 0 for
+            // (`FinalBakeTimeInMinutes`), and the duration a create must state, which the
+            // check below is what requires.
+            deployment_duration_in_minutes: 0,
+            final_bake_time_in_minutes: 0,
+            growth_factor: 0.0,
+            growth_type: None,
+            replicate_to: None,
+            tags: BTreeMap::new(),
+        };
+        let mut stated_duration = false;
+        let mut stated_growth_factor = false;
+        for (property, value) in model {
+            match property.as_str() {
+                // The id is the owning service's own: a model may carry it — every read
+                // reports it — but only with the value the strategy answers to.
+                STRATEGY_ID => super::require_value(property, value, identifier)?,
+                NAME => match held {
+                    // The name is settled when the strategy is made: that service's own
+                    // update carries no member for it.
+                    Some(held) => super::require_value(property, value, &held.name)?,
+                    None => desired.name = text(property, value)?,
+                },
+                DESCRIPTION => desired.description = Some(text(property, value)?),
+                DEPLOYMENT_DURATION_IN_MINUTES => {
+                    desired.deployment_duration_in_minutes = minutes(property, value)?;
+                    stated_duration = true;
+                }
+                FINAL_BAKE_TIME_IN_MINUTES => {
+                    desired.final_bake_time_in_minutes = minutes(property, value)?;
+                }
+                GROWTH_FACTOR => {
+                    desired.growth_factor = growth_factor(property, value)?;
+                    stated_growth_factor = true;
+                }
+                GROWTH_TYPE => {
+                    let stated = text(property, value)?;
+                    if !GROWTH_TYPES.contains(&stated.as_str()) {
+                        return Err(NativeRefusal::Invalid(outside_catalogue(
+                            property,
+                            &stated,
+                            GROWTH_TYPES,
+                        )));
+                    }
+                    desired.growth_type = Some(stated);
+                }
+                REPLICATE_TO => {
+                    let stated = text(property, value)?;
+                    if !REPLICATED_TO.contains(&stated.as_str()) {
+                        return Err(NativeRefusal::Invalid(outside_catalogue(
+                            property,
+                            &stated,
+                            REPLICATED_TO,
+                        )));
+                    }
+                    match held {
+                        // Where the strategy is replicated is settled when it is made, for
+                        // the same reason its name is.
+                        Some(held) => super::require_value(property, value, &held.replicate_to)?,
+                        // Saving the strategy as a Systems Manager document is a call on
+                        // THAT service, which this path does not make: a model asking for one
+                        // asks for work no handler here performs.
+                        None if stated != appconfig::REPLICATE_TO_NONE => {
+                            return Err(super::unsupported(
+                                DEPLOYMENT_STRATEGY_TYPE_NAME,
+                                property,
+                            ));
+                        }
+                        None => desired.replicate_to = Some(stated),
+                    }
+                }
+                TAGS => desired.tags = super::tag_set(value)?,
+                other => return Err(undeclared(DEPLOYMENT_STRATEGY_TYPE_NAME, other)),
+            }
+        }
+        require_named(DEPLOYMENT_STRATEGY_TYPE_NAME, &desired.name)?;
+        // The two members that type's schema declares `required` beside the name: a strategy
+        // paces its rollout by them, so a model naming neither describes no strategy at all.
+        for (property, stated) in [
+            (DEPLOYMENT_DURATION_IN_MINUTES, stated_duration),
+            (GROWTH_FACTOR, stated_growth_factor),
+        ] {
+            if !stated && held.is_none() {
+                return Err(NativeRefusal::Invalid(format!(
+                    "{property} is a property of {DEPLOYMENT_STRATEGY_TYPE_NAME} a strategy \
+                     cannot be created without"
+                )));
+            }
+        }
+        Ok(desired)
+    }
+}
+
+/// The span of minutes `value` states, held to the bounds the owning service's own model
+/// declares for it ([`STRATEGY_MINUTES`]).
+fn minutes(property: &str, value: &Value) -> Result<i32, NativeRefusal> {
+    let stated = value.as_i64().filter(|minutes| {
+        (STRATEGY_MINUTES.0..=STRATEGY_MINUTES.1).contains(minutes)
+    });
+    match stated.and_then(|minutes| i32::try_from(minutes).ok()) {
+        Some(minutes) => Ok(minutes),
+        None => Err(NativeRefusal::Invalid(format!(
+            "{property} must be a whole number of minutes between {} and {}",
+            STRATEGY_MINUTES.0, STRATEGY_MINUTES.1
+        ))),
+    }
+}
+
+/// The percentage `value` states, held to the bounds that model declares for it
+/// ([`STRATEGY_GROWTH_FACTOR`]).
+fn growth_factor(property: &str, value: &Value) -> Result<f32, NativeRefusal> {
+    match value.as_f64().filter(|percentage| {
+        (STRATEGY_GROWTH_FACTOR.0..=STRATEGY_GROWTH_FACTOR.1).contains(percentage)
+    }) {
+        #[allow(clippy::cast_possible_truncation)]
+        Some(percentage) => Ok(percentage as f32),
+        None => Err(NativeRefusal::Invalid(format!(
+            "{property} must be a percentage between {} and {}",
+            STRATEGY_GROWTH_FACTOR.0, STRATEGY_GROWTH_FACTOR.1
+        ))),
+    }
+}
+
+/// How a model naming a value outside one of the owning service's published sets is refused:
+/// that service's own set, read from its model rather than restated here.
+fn outside_catalogue(property: &str, stated: &str, admitted: &[&str]) -> String {
+    format!("{property} must be one of {}, not {stated}", admitted.join(", "))
+}
+
+/// The owning service's own 400 for a call its own API would refuse, as these handlers report
+/// one: that service's clause — read from the owning service rather than re-worded here —
+/// inside this handler's client's account of the refused call, under the verdict a handler
+/// states for invalid input from the user.
+///
+/// ONE rendering for every such refusal of this family, because what differs between them is
+/// the clause AppConfig worded and not how this handler reports one.
+fn relayed_bad_request(reason: &str) -> NativeRefusal {
+    NativeRefusal::Invalid(relayed_refusal_message(
+        reason,
+        RelayedCall::once(SDK_CLIENT, crate::state::HANDLER_REFUSED_CALL_STATUS),
+    ))
 }
 
 /// How the owning service states a hosted configuration content past the size it admits, with

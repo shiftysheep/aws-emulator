@@ -236,16 +236,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The store is bounded: a quick connect is kept until it is deleted, so a create
-        // that would grow this instance's map past the quota is refused.
+        // that would grow this instance's map past the quota is refused, in this service's one
+        // sentence for an exceeded limit.
         if instance.quick_connects.len() >= crate::state::QUICK_CONNECTS_PER_INSTANCE_QUOTA {
             return Err(CreateQuickConnectErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "The maximum number of quick connects ({}) for this instance has \
-                         been reached; delete a quick connect before creating another",
-                        crate::state::QUICK_CONNECTS_PER_INSTANCE_QUOTA
-                    )),
-                },
+                crate::state::limit_exceeded(),
             )
             .into());
         }

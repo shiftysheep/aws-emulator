@@ -14,9 +14,8 @@
 //! apart, and it is decided from the VALUE alone, before the lookup:
 //!
 //! * a value that IS an identifier CloudFront issued for ANOTHER kind of this service — the
-//!   alphabet of decimal digits and uppercase letters under another kind's namespace letter, this
-//!   kind's own letter over a body of a width no identifier of it is issued at, or the form a kind
-//!   of this service's other MINT is issued in (a UUID, a namespace label over an opaque body) —
+//!   alphabet of decimal digits and uppercase letters under another kind's namespace letter, or
+//!   this kind's own letter over a body of a width no identifier of it is issued at —
 //!   names that other kind's record, so it names no record of the addressed kind either;
 //! * HOW MUCH of the value a route reads is the addressed kind's own recorded contract: the
 //!   PUBLIC KEY's routes read the NAMESPACE a value CLAIMS — another kind's namespace letter, or
@@ -68,7 +67,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{
-    call, config, create_distribution, emulator, is_minted_uuid, Answer, API_VERSION,
+    call, config, create_distribution, emulator, Answer, API_VERSION,
 };
 use crate::field_level_encryption_config_lifecycle::{
     create_config, get_config_document, simple,
@@ -172,15 +171,6 @@ impl Kind {
                 | Self::FieldLevelEncryptionConfig
                 | Self::PublicKey
         )
-    }
-
-    /// Whether this kind's routes refuse a value written in the OTHER form CloudFront issues an
-    /// identifier in — the UUID its key groups, its policy kinds and its key value stores are keyed
-    /// by — as their recorded answers report: the public key's do, because that form is one of
-    /// THOSE kinds' and a public key is issued none of it, while the field-level encryption
-    /// records' and the distribution's carry such a value through to the store.
-    fn reads_the_other_issued_form(self) -> bool {
-        matches!(self, Self::PublicKey)
     }
 
     /// Address `id` through this kind's read.
@@ -498,8 +488,8 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 /// A value written in the OTHER form CloudFront issues an identifier in — the UUID its key
 /// groups and policy kinds are minted with — is written in lower-case hex around separators, so
 /// it is outside the alphabet an entity identifier is written in and under no namespace letter of
-/// the letter mint: the distribution's routes refuse it for the alphabet, the public key's refuse
-/// it as the form of a kind keyed outside its own mint, and the field-level encryption records'
+/// the letter mint: the distribution's routes refuse it for the alphabet, while the public key's
+/// and the field-level encryption records'
 /// resolve it against their store unless it NAMES a record
 /// another kind of this account really holds and the addressed kind's routes read that.
 fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
@@ -510,9 +500,6 @@ fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
         return UNREADABLE_IDENTIFIER;
     }
     if row.claims_another_namespace && kind.reads_the_claimed_namespace() {
-        return UNREADABLE_IDENTIFIER;
-    }
-    if is_minted_uuid(&row.id) && kind.reads_the_other_issued_form() {
         return UNREADABLE_IDENTIFIER;
     }
     kind.absent()

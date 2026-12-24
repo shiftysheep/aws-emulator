@@ -199,13 +199,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "A version range may be supplied which may be of the format: a single version
-        // number, 5 a range, 5-8 : deletes versions 5, 6, 7, 8". The member therefore spells
-        // NUMBERS alone, so a value outside that form names no version to delete and is
-        // refused as an invalid number naming the member it was sent at
-        // ([`crate::state::messages::invalid_number_parameter`]).
+        // number, 5 a range, 5-8 : deletes versions 5, 6, 7, 8". The member therefore carries
+        // NUMBERS and the range separator alone, so a value outside that form names no version
+        // to delete and is refused for the characters it carries, naming the member it was
+        // sent at ([`crate::state::messages::parameter_value_not_valid`]).
         let Some((lowest, highest)) = crate::state::parse_version_span(&input.versions) else {
             return Err(invalid_input(
-                crate::state::messages::invalid_number_parameter(VERSIONS_MEMBER),
+                crate::state::messages::parameter_value_not_valid(VERSIONS_MEMBER),
             ));
         };
 

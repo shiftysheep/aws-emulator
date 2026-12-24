@@ -1003,7 +1003,9 @@ async fn a_revoke_refuses_what_it_cannot_serve_and_a_dry_run_writes_nothing() {
         (
             "a group id this account holds no group for",
             {
-                let mut params = vec![param("GroupId", "sg-00000000000000099")];
+                // Far beyond any identifier a run of this suite mints, so the id stays one
+                // nothing was created under however much the seeded catalog grows.
+                let mut params = vec![param("GroupId", "sg-0000000000000ffff")];
                 params.extend(held_params.clone());
                 params
             },

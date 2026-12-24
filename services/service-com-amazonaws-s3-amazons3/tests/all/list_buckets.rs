@@ -36,7 +36,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::bucket_lifecycle::{create_bucket, router, send, Answer};
+use super::bucket_lifecycle::{create_bucket, router, send, send_in_region, Answer};
 use super::object_and_tagging_roundtrip::text;
 use super::object_storage::delete_bucket;
 
@@ -377,55 +377,81 @@ async fn prefix_and_bucket_region_narrow_the_listing_and_then_each_entry_reports
         );
     }
 
-    // (case, query, the bucket names the listing must report).
-    let rows: &[(&str, &str, &[&str])] = &[
+    // (case, query, the Region's endpoint the request is addressed to, the bucket names the
+    // listing must report). A `bucket-region` filter is served by the endpoint of the Region it
+    // names and refused by every other ("requests with bucket-region specified must be made to
+    // the corresponding regional endpoint", recorded behaviour, pinned over every pairing by
+    // [`super::refused_writes_and_listings`]), so each row that carries one is addressed to that
+    // Region's endpoint; a row that carries none is addressed to the default endpoint.
+    let rows: &[(&str, &str, &str, &[&str])] = &[
         (
             "a prefix on a name stem",
             "&prefix=app-",
+            "us-east-1",
             &["app-archive", "app-data", "app-logs"],
         ),
-        ("a longer prefix", "&prefix=app-l", &["app-logs"]),
-        ("a prefix that is a whole name", "&prefix=web-logs", &["web-logs"]),
-        ("a prefix matching nothing", "&prefix=nothing-here", &[]),
+        ("a longer prefix", "&prefix=app-l", "us-east-1", &["app-logs"]),
+        (
+            "a prefix that is a whole name",
+            "&prefix=web-logs",
+            "us-east-1",
+            &["web-logs"],
+        ),
+        ("a prefix matching nothing", "&prefix=nothing-here", "us-east-1", &[]),
         (
             "the empty prefix matches every bucket",
             "&prefix=",
+            "us-east-1",
             &["app-archive", "app-data", "app-logs", "web-logs", "zzz-data"],
         ),
         (
             "a Region two buckets share",
             "&bucket-region=us-west-2",
+            "us-west-2",
             &["app-data", "zzz-data"],
         ),
         (
             "the Region an absent constraint means",
             "&bucket-region=us-east-1",
+            "us-east-1",
             &["app-logs"],
         ),
         (
             "the Region the legacy EU alias names",
             "&bucket-region=eu-west-1",
+            "eu-west-1",
             &["web-logs"],
         ),
         (
             "a Region no bucket of this account lives in",
             "&bucket-region=me-central-1",
+            "me-central-1",
             &[],
         ),
         (
             "prefix and Region together",
             "&prefix=app-&bucket-region=us-west-2",
+            "us-west-2",
             &["app-data"],
         ),
         (
             "a prefix and a Region that select nothing together",
             "&prefix=web-&bucket-region=us-west-2",
+            "us-west-2",
             &[],
         ),
     ];
 
-    for (case, query, expected) in rows {
-        let answer = list_buckets(&router, query).await;
+    for (case, query, endpoint, expected) in rows {
+        let answer = send_in_region(
+            &router,
+            endpoint,
+            "GET",
+            &format!("/?x-id=ListBuckets{query}"),
+            &[],
+            "",
+        )
+        .await;
         assert_eq!(
             answer.status, 200,
             "case {case:?}: expected HTTP 200, got {} with body {:?}",

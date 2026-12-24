@@ -25,7 +25,7 @@
 //! The window is minutes long, so a session's stored expiry instant is rewound
 //! rather than waited out: nothing here is timed against the wall clock.
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Map, Value};
 
@@ -68,6 +68,17 @@ const REFUSED: u16 = 400;
 /// The sentence a `Session` past its validity window earns.
 const SESSION_EXPIRED: &str = "Invalid session for the user, session is expired.";
 
+/// How long the authenticator's registration below is given to present a password
+/// the service takes, and how often it is presented again. The password is computed
+/// from the clock, so a time step crossed between the test reading it and the
+/// service reading its own leaves the presented password outside the
+/// resynchronisation window; the registration is looked at again until it is taken
+/// rather than being bounded by how fast the host runs, so the budget is generous
+/// and is never waited out in full.
+const REGISTRATION_BUDGET: Duration = Duration::from_secs(60);
+/// How often the registration is presented again while waiting for the service to
+/// take it.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// The `AuthSessionValidity` the app client of every row is created with: 3 minutes,
 /// the bottom of the modelled 3..15 range.
 const SHORT_VALIDITY_MINUTES: i32 = 3;
@@ -308,19 +319,35 @@ async fn fixture(emulator: &Emulator, name: &str, challenge: Challenge) -> Fixtu
             .to_string();
         // The registration presents the PREVIOUS time step's password, which the
         // resynchronisation window accepts and which leaves the password each
-        // attempt below presents unspent.
-        ok_self_service(
-            emulator,
-            "VerifySoftwareToken",
-            &json!({
-                "AccessToken": access_token,
-                "UserCode": one_time_password(
-                    &secret_code,
-                    current_step(SystemTime::now()).saturating_sub(1),
-                ),
-            }),
-        )
-        .await;
+        // attempt below presents unspent. The step is read off the clock here while
+        // the service reads its own, so a step crossed between the two readings puts
+        // the presented password a step further back than that window reaches: the
+        // registration is looked at again until the service takes it, rather than
+        // being timed against the wall clock.
+        let registered_by = Instant::now() + REGISTRATION_BUDGET;
+        loop {
+            let (status, payload) = dispatch(
+                emulator,
+                "VerifySoftwareToken",
+                &json!({
+                    "AccessToken": access_token,
+                    "UserCode": one_time_password(
+                        &secret_code,
+                        current_step(SystemTime::now()).saturating_sub(1),
+                    ),
+                }),
+                false,
+            )
+            .await;
+            if status == 200 {
+                break;
+            }
+            assert!(
+                Instant::now() < registered_by,
+                "VerifySoftwareToken must succeed, got {status} with {payload}"
+            );
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
     }
 
     let fixture = Fixture {

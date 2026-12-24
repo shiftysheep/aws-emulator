@@ -28,8 +28,8 @@
 //! creates, moves or removes a reference runs every trigger of the STORED configuration
 //! that is in scope for both that branch and that class of event — and each trigger that
 //! runs sends one record, labelled `ReferenceChanges`, naming the fully qualified
-//! reference and the commit it now points at; a write no stored trigger is in scope for
-//! sends nothing.
+//! reference and the commit it points at — the commit a REMOVED reference held; a write no
+//! stored trigger is in scope for sends nothing.
 //!
 //! The tables below span what those rules generalise over: the kind of destination (a
 //! topic and a function), whether the destination exists, the branch scope a trigger
@@ -248,7 +248,7 @@ pub(crate) fn grant_to_sns(queue_arn: &str) -> String {
 
 /// A topic named `name` with one Amazon SQS queue subscribed to it: the topic's ARN
 /// (what a `destinationArn` names) and the queue's URL (where a record is read).
-async fn given_topic(router: &MultiServiceRouter, name: &str) -> (String, String) {
+pub(crate) async fn given_topic(router: &MultiServiceRouter, name: &str) -> (String, String) {
     let created = sqs(router, "CreateQueue", &json!({"QueueName": format!("{name}-inbox")})).await;
     let queue_url = created["QueueUrl"]
         .as_str()
@@ -415,7 +415,11 @@ pub(crate) async fn test_triggers(
 }
 
 /// Store `triggers` on `repository`, answering the `configurationId` the write minted.
-async fn put_triggers(router: &MultiServiceRouter, repository: &str, triggers: &Value) -> String {
+pub(crate) async fn put_triggers(
+    router: &MultiServiceRouter,
+    repository: &str,
+    triggers: &Value,
+) -> String {
     string_at(
         &ok(
             router,
@@ -429,7 +433,7 @@ async fn put_triggers(router: &MultiServiceRouter, repository: &str, triggers: &
 
 /// Write one commit on `branch` through `PutFile`, answering its id. `parent` is the
 /// commit the write is made on top of, which a branch that already has one requires.
-async fn put_file(
+pub(crate) async fn put_file(
     router: &MultiServiceRouter,
     repository: &str,
     branch: &str,
@@ -450,7 +454,7 @@ async fn put_file(
 }
 
 /// Branch `branch` off `commit_id`, the way a caller opens a branch of its own.
-async fn create_branch(
+pub(crate) async fn create_branch(
     router: &MultiServiceRouter,
     repository: &str,
     branch: &str,
@@ -1219,10 +1223,6 @@ async fn a_test_stores_nothing_of_the_configuration_it_was_made_against() {
     );
 }
 
-/// git's null object name: the value a reference update carries for a reference that
-/// points at nothing, which is what the record of a REMOVED reference names.
-const NULL_COMMIT: &str = "0000000000000000000000000000000000000000";
-
 /// The file a row adds and then removes, beside the one every commit writes.
 const EXTRA_FILE: &str = "extra.txt";
 
@@ -1471,8 +1471,11 @@ async fn a_reference_write_runs_the_triggers_in_scope_and_no_others() {
                     "case {case:?}: the removal must report the reference it removed, got \
                      {removed}"
                 );
-                // A removed reference points at nothing, which is what its record names.
-                NULL_COMMIT.to_string()
+                // A removed reference's record names the commit that reference HELD,
+                // marked as the reference that went out of existence.
+                parent
+                    .clone()
+                    .unwrap_or_else(|| panic!("case {case:?}: {branch} holds no tip"))
             }
         };
         match write {

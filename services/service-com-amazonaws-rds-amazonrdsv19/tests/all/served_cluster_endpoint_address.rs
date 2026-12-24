@@ -2,12 +2,12 @@
 
 //! WHERE a client opens a session on a DB cluster whose engine wire this emulator serves.
 //!
-//! The rule under test: the endpoint member a client DIALS is the NAME the cluster mints from
-//! its own identifier in the zone this emulator ANSWERS that cluster's engine wire in, beside
-//! that listener's port in the one `DBCluster$Port` ("the port that the database engine is
-//! listening on"). So the name RESOLVES to the address the core reports for the listener it
-//! opened for the cluster, and the pair the client composes REACHES the plane that serves it —
-//! which a name in a zone AWS serves would not.
+//! The rule under test: the endpoint member a client DIALS is the ADDRESS this emulator ANSWERS
+//! that cluster's engine wire at — the authority of the listener the core opened for it, the
+//! cluster's one `DBCluster$Port` ("the port that the database engine is listening on") reporting
+//! the port its engine is CONFIGURED on rather than a port the core assigned. So the member
+//! RESOLVES to the address the core reports for that listener, and what the client dials REACHES
+//! the plane that serves it — which a name in a zone AWS serves would not.
 //!
 //! A cluster this emulator serves NO data plane for has no such address and publishes the DNS
 //! names the cluster mints from its own identifier under the published AWS domain — there is no
@@ -131,7 +131,7 @@ async fn available_cluster(
 }
 
 /// The `Endpoint` and `Port` one cluster envelope publishes, asserting on the way that the
-/// endpoint member is a host carrying no port of its own.
+/// endpoint member does not carry the CONFIGURED port the `Port` member reports.
 fn published_pair(case: &str, which: &str, cluster: &str) -> (String, u16) {
     let endpoint = text(cluster, "Endpoint");
     let port: u16 = text(cluster, "Port").parse().unwrap_or_else(|_| {
@@ -141,9 +141,9 @@ fn published_pair(case: &str, which: &str, cluster: &str) -> (String, u16) {
         )
     });
     assert!(
-        !endpoint.is_empty() && !endpoint.ends_with(&port.to_string()),
-        "case {case:?} ({which}): expected the endpoint to leave the port to Port, got \
-         {endpoint:?}"
+        !endpoint.is_empty() && !endpoint.ends_with(&format!(":{port}")),
+        "case {case:?} ({which}): expected the endpoint to leave the configured port to Port, \
+         got {endpoint:?}"
     );
     (endpoint, port)
 }
@@ -188,16 +188,20 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
             row.case
         );
 
-        // And what that address IS: the published port is the port the core assigned the
-        // cluster's listener, and each published member is the address that listener is
-        // answered at — so what the client dials is the plane itself.
+        // And what that address IS: each published member is the address the cluster's listener
+        // is answered at, carrying the port of the socket its own path is answered on — so what
+        // the client dials is the plane itself.
         let reader = text(&settled, "ReaderEndpoint");
         assert_served_address_pair(row.case, &endpoint, &reader);
         let listener = listener_address(&engine, row.case, row.identifier);
         assert_eq!(
-            port, listener.1,
-            "case {:?}: expected the port the cluster's own listener answers on ({}), got {port}",
-            row.case, listener.1
+            crate::db_clusters::dialable_endpoint(&endpoint, port),
+            (listener.0.clone(), listener.1),
+            "case {:?}: expected the address the cluster's own listener answers on ({}:{}), got \
+             {endpoint:?} beside <Port> {port}",
+            row.case,
+            listener.0,
+            listener.1
         );
         let bound: IpAddr = listener
             .0
@@ -292,18 +296,27 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
         );
 
         // An in-process client of this emulator reaches the same pair: the register it dials
-        // through answers for the address the control plane published, served by this service.
+        // through answers for the address the control plane published, served by this service —
+        // both the authority the member carries and the pair a client composes from its host and
+        // the cluster's own `Port`.
         let planes = service_common::dialable_data_planes::DialablePlanes::of(&*engine)
             .expect("the engine vends the records of the planes it has opened");
-        let dialed = planes.dialable(&endpoint, port);
-        let served_by = dialed.as_ref().map(|dialed| dialed.served_by.clone());
-        assert_eq!(
-            served_by.as_deref(),
-            Some("rds"),
-            "case {:?}: the published pair {endpoint}:{port} must resolve to a plane this \
-             emulator serves, got {dialed:?}",
-            row.case
-        );
+        let host = service_common::data_plane_addressing::host_only(&endpoint).to_string();
+        let dialled = crate::db_clusters::dialable_endpoint(&endpoint, port);
+        for (which, host, dialled_port) in [
+            ("the authority the member carries", dialled.0.clone(), dialled.1),
+            ("the pair composed with the cluster's Port", host, port),
+        ] {
+            let dialed = planes.dialable(&host, dialled_port);
+            let served_by = dialed.as_ref().map(|dialed| dialed.served_by.clone());
+            assert_eq!(
+                served_by.as_deref(),
+                Some("rds"),
+                "case {:?}: {which} ({host}:{dialled_port}) must resolve to a plane this \
+                 emulator serves, got {dialed:?}",
+                row.case
+            );
+        }
     }
 }
 

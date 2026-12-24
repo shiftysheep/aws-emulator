@@ -308,6 +308,10 @@ pub(crate) fn engine_cluster_parameter_vocabulary(
             POSTGRES_CLUSTER_PARAMETERS
         }
         "docdb" => crate::state::DOCDB_CLUSTER_PARAMETERS,
+        // The graph engine's cluster catalog is the SHARED one of this front door
+        // ([`NEPTUNE_CLUSTER_PARAMETERS`]), which the Amazon Neptune view of the same door
+        // reports from too, so neither view can publish a cluster parameter — or a column of
+        // one — the other does not.
         "neptune" => NEPTUNE_CLUSTER_PARAMETERS,
         _ => &[],
     }
@@ -1670,191 +1674,19 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
     ),
 ];
 
-/// The cluster parameters Amazon Neptune publishes.
+/// The cluster parameters Amazon Neptune publishes: the SHARED catalog of this front door
+/// ([`::service_common::rds_cluster_parameters::NEPTUNE_CLUSTER_PARAMETERS`]), read from there
+/// rather than restated.
 ///
-/// Source: the "DB cluster parameter group parameters" section of the Amazon Neptune User
-/// Guide — Neptune's cluster parameters, as distinct from the parameter its DB parameter
-/// group carries (`crate::ops::describe_engine_default_parameters`'s Neptune catalog); see
-/// [`MYSQL_CLUSTER_PARAMETERS`] for what the columns are and what the catalog does and does
-/// not claim. The two LEVELS of this engine publish disjoint parameters: its query timeout
-/// belongs to a DB parameter group and is reported there, not here, so neither level
-/// reports the other's.
-///
-/// Each `description` is the graph engine's OWN catalog text for the parameter — fixed text
-/// belonging to the parameter in this engine's catalog, which is what the API reports byte
-/// for byte, rather than the wording a relational engine publishes for a parameter of the
-/// same kind.
-///
-/// Unlike the relational engines' catalogs, this one is the WHOLE published list rather than a
-/// sample of it ([`crate::state::publishes_a_complete_vocabulary`]): the graph engine's
-/// settings are the ones its managed service defines, the guide publishes all of them in one
-/// table, and that is what lets a name outside this list be refused as no parameter of the
-/// family. So every entry of the guide's cluster table is carried here — the logging switches
-/// and their threshold, the streams pair, the lab-mode and query-engine switches, the two
-/// caches, the machine-learning integration and the read-replica autoscaling configuration —
-/// and an entry missing from it would refuse a parameter a caller really has.
-///
-/// A setting the guide bounds by no published domain — a free-form configuration document, an
-/// endpoint, a role ARN, or a feature list — publishes empty `allowed_values` and
-/// `default_value` columns and reports the two members as absent, the same reading the
-/// relational catalogs' role-ARN entries get ([`MYSQL_CLUSTER_PARAMETERS`]); inventing a
-/// domain for one would refuse values the engine admits.
-pub(crate) const NEPTUNE_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
-    parameter(
-        // The read replicas a cluster scales out to are added and removed by the service while
-        // the cluster serves, so a change to their configuration needs no reboot. The value is
-        // the configuration DOCUMENT the guide describes (its minimum and maximum capacity and
-        // its schedule), which no published domain bounds and which the engine runs without
-        // until a caller sets one.
-        "neptune_autoscaling_config",
-        crate::state::APPLY_TYPE_DYNAMIC,
-        "string",
-        "",
-        "",
-        true,
-        "",
-        "Autoscaling configuration for the read replicas of the cluster",
-    ),
-    parameter(
-        // Which engine runs a query is settled when the instances start, so the switch takes a
-        // reboot; the guide publishes the two settings below, with the engine used only where a
-        // query asks for it by default.
-        "neptune_dfe_query_engine",
-        crate::state::APPLY_TYPE_STATIC,
-        "string",
-        "viaQueryHint,enabled",
-        "viaQueryHint",
-        true,
-        "",
-        "Toggle DFE query engine",
-    ),
-    parameter(
-        "neptune_enable_audit_log",
-        crate::state::APPLY_TYPE_STATIC,
-        "boolean",
-        "0,1",
-        "0",
-        true,
-        "",
-        "Toggle audit logging for Neptune",
-    ),
-    parameter(
-        "neptune_enable_slow_query_log",
-        // The engine starts writing the slow-query log as soon as the parameter changes, so
-        // the change needs no reboot; the guide publishes the three levels below, with
-        // logging off by default.
-        crate::state::APPLY_TYPE_DYNAMIC,
-        "string",
-        "disabled,info,debug",
-        "disabled",
-        true,
-        "",
-        "Enable Slow query logs for Neptune",
-    ),
-    parameter(
-        // The lab-mode features are chosen as the instances start, so a change takes a reboot.
-        // The value is the `<feature>=enabled` list the guide describes, whose entries are the
-        // experimental features of the release the family runs: no closed domain is published
-        // for it, and the engine runs with no feature turned on until a caller names one.
-        "neptune_lab_mode",
-        crate::state::APPLY_TYPE_STATIC,
-        "string",
-        "",
-        "",
-        true,
-        "",
-        "Toggle Neptune lab mode features",
-    ),
-    parameter(
-        // The cache is built as an instance starts, so turning it on or off takes a reboot. The
-        // guide publishes its default per DB instance class rather than as one value for the
-        // engine — the cache is on where the class has the storage for it — so this entry
-        // publishes no engine default.
-        "neptune_lookup_cache",
-        crate::state::APPLY_TYPE_STATIC,
-        "string",
-        "",
-        "",
-        true,
-        "",
-        "Enable or disable the Neptune lookup cache",
-    ),
-    parameter(
-        // The endpoint a model is served from is reached per inference request, so a change to
-        // it needs no reboot; an endpoint name is bounded by no published domain and the engine
-        // has no default one.
-        "neptune_ml_endpoint",
-        crate::state::APPLY_TYPE_DYNAMIC,
-        "string",
-        "",
-        "",
-        true,
-        "",
-        "Neptune ML inference endpoint",
-    ),
-    parameter(
-        // The role the cluster assumes for a machine-learning call is read per call, so a
-        // change to it needs no reboot. A role ARN is bounded by no published domain and has no
-        // engine default, so both columns are empty; see [`MYSQL_CLUSTER_PARAMETERS`].
-        "neptune_ml_iam_role",
-        crate::state::APPLY_TYPE_DYNAMIC,
-        "string",
-        "",
-        "",
-        true,
-        "",
-        "IAM role ARN used for integration with Neptune ML",
-    ),
-    parameter(
-        // The result cache is allocated as an instance starts, so the switch takes a reboot;
-        // the guide publishes its default per DB instance class, as it does the lookup cache's,
-        // so this entry publishes no engine default either.
-        "neptune_result_cache",
-        crate::state::APPLY_TYPE_STATIC,
-        "string",
-        "",
-        "",
-        true,
-        "",
-        "Enable or disable caching of query results",
-    ),
-    parameter(
-        // The threshold is read as each query finishes, so a change to it takes effect without
-        // a reboot; the guide publishes the engine's own threshold as 5000 ms and bounds the
-        // setting by no published range.
-        "neptune_slow_query_log_threshold",
-        crate::state::APPLY_TYPE_DYNAMIC,
-        "integer",
-        "",
-        "5000",
-        true,
-        "",
-        "Slow query log threshold in milliseconds",
-    ),
-    parameter(
-        "neptune_streams",
-        crate::state::APPLY_TYPE_STATIC,
-        "boolean",
-        "0,1",
-        "0",
-        true,
-        "",
-        "Enable or disable Neptune Streams feature",
-    ),
-    parameter(
-        "neptune_streams_expiry_days",
-        // The retention of a stream record is a property of the stream the engine is
-        // already serving, so a change to it needs no reboot; the guide publishes its
-        // valid range as 1 to 90 days, with 7 the engine's own default.
-        crate::state::APPLY_TYPE_DYNAMIC,
-        "integer",
-        "1-90",
-        "7",
-        true,
-        "",
-        "The number of days the cluster keeps the change-log records of its graph.",
-    ),
-];
+/// Amazon RDS and Amazon Neptune are two views of ONE front door, so the cluster parameters of
+/// that engine are one published set: the table lives beside the document engine's in the crate
+/// the views share, and the Amazon Neptune view's own cluster-level report
+/// (`DescribeEngineDefaultClusterParameters` of `service-com-amazonaws-neptune-amazonrdsv19`)
+/// answers from the same rows. See that module for the source of each column and for which
+/// LEVEL of this engine publishes which parameter — its query engine, its query timeout and its
+/// result cache belong to a DB parameter group and are reported there
+/// (`crate::ops::describe_engine_default_parameters`), not here.
+pub(crate) use ::service_common::rds_cluster_parameters::NEPTUNE_CLUSTER_PARAMETERS;
 
 /// The cluster parameters the DB CLUSTER parameter group family `family` publishes.
 ///

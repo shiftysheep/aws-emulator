@@ -544,3 +544,124 @@ async fn a_missing_configuration_is_refused_in_aws_s_own_words() {
         }
     }
 }
+
+/// The fixed sentence AWS Organizations states for a request made while the calling account
+/// belongs to no organization.
+const NOT_IN_USE_MESSAGE: &str = "Your account is not a member of an organization.";
+
+/// One AWS Organizations call over THAT service's own `awsJson1_1` wire, mounted beside this
+/// one on the same engine: the control plane whose record the authority below comes from.
+async fn organizations(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    operation: &str,
+    body: Value,
+) -> Answer {
+    crate::signin_harness::dispatch_organizations(router, operation, body).await
+}
+
+/// RULE: the authority a console-authorization call over an AWS Organizations entity needs is
+/// the RECORD that control plane holds — written by the `CreateOrganization` the account made
+/// and by nothing else — so the account this service serves when a request names no target is
+/// the account Organizations reports as the organization's management account, and a read of
+/// that control plane records nothing.
+///
+/// The cross-service halves this pins, which no single-service reading reaches: what the
+/// Organizations control plane itself answers before and after the create, and that the two
+/// services agree on WHICH account the caller is.
+#[tokio::test]
+async fn the_authority_over_an_organizations_target_is_the_record_organizations_holds() {
+    let (router, _engine) = crate::signin_harness::emulator_with_organizations_mounted();
+
+    // Mounting that control plane records no organization of this account's own, and a READ
+    // records none either: the same refusal comes back on the second call.
+    for round in 1..=2 {
+        let roots = organizations(&router, "ListRoots", json!({})).await;
+        assert_eq!(
+            (roots.status, roots.error_code(), roots.body["Message"].as_str()),
+            (
+                404,
+                "AWSOrganizationsNotInUseException",
+                Some(NOT_IN_USE_MESSAGE)
+            ),
+            "case \"ListRoots\" call {round}: a mounted control plane holds no organization of \
+             this account's own, got {} with {:?}",
+            roots.status,
+            roots.body
+        );
+    }
+
+    // An account-form target names no Organizations entity, so it is served with none
+    // recorded — and the account it reports is the caller's own.
+    let own_account = put_configuration(&router, json!({})).await;
+    assert_eq!(
+        own_account.status, 200,
+        "case \"the caller's own account\": an account-form target must be served with no \
+         organization recorded, got {} with {:?}",
+        own_account.status, own_account.body
+    );
+    let caller_account = own_account.body["targetId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // The create is what establishes the membership, and the account it is made from is the
+    // organization's management account — the same account this service just served.
+    let created = organizations(&router, "CreateOrganization", json!({})).await;
+    assert_eq!(
+        created.status, 200,
+        "case \"CreateOrganization\": the create must be served, got {} with {:?}",
+        created.status, created.body
+    );
+    let organization = created.body["Organization"].clone();
+    assert_eq!(
+        organization["MasterAccountId"].as_str(),
+        Some(caller_account.as_str()),
+        "case \"CreateOrganization\": the account this service serves for a request naming no \
+         target must be the account Organizations records as managing the organization, got \
+         {organization:?}"
+    );
+
+    // What the create persisted is what that control plane's own read reports.
+    let described = organizations(&router, "DescribeOrganization", json!({})).await;
+    assert_eq!(
+        (described.status, &described.body["Organization"]),
+        (200, &organization),
+        "case \"DescribeOrganization\": the read must report the organization the create \
+         persisted, got {} with {:?}",
+        described.status,
+        described.body
+    );
+
+    // And that recorded id is now the caller's: the whole lifecycle is served for it, while
+    // every Organizations-form target the record does not name is still denied.
+    let organization_id = organization["Id"].as_str().unwrap_or_default().to_string();
+    let request = json!({"targetId": &organization_id});
+    for (operation, answer) in [
+        ("put", put_configuration(&router, request.clone()).await),
+        ("get", get_configuration(&router, request.clone()).await),
+        (
+            "delete",
+            delete_configuration(&router, request.clone()).await,
+        ),
+    ] {
+        assert_eq!(
+            (answer.status, reported(&answer).0.as_str()),
+            (200, organization_id.as_str()),
+            "case {organization_id:?}: the {operation} of the organization this account created \
+             must be served, got {} with {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+    for (case, target_id) in foreign_targets() {
+        let answer = put_configuration(&router, json!({"targetId": &target_id})).await;
+        assert_eq!(
+            (answer.status, answer.error_code(), answer.message()),
+            (400, "AccessDeniedException", NOT_AUTHORIZED_MESSAGE),
+            "case {case:?}: authority follows the record and not the FORM of an id, so \
+             {target_id:?} must still be denied, got {} with {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+}

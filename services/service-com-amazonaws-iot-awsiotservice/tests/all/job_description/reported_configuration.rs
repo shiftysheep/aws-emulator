@@ -435,6 +435,10 @@ async fn a_job_reports_its_configuration_structures_and_its_counters() {
             created.status, created.body
         );
 
+        // The counters report the rollout the ACCOUNTING of these executions has reached
+        // (`crate::job_rollout_accounting`, the suite for that rule), brought forward here
+        // rather than waited for, so what this read asserts is the accounted rollout.
+        crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, case.job_id);
         let read = emulator.describe_job(case.job_id).await;
         assert_eq!(
             read.status, 200,
@@ -532,6 +536,7 @@ async fn a_cancelled_job_reports_the_same_members_from_its_current_record() {
         "case \"an update of the description\": expected 200, got {} {:?}",
         updated.status, updated.body
     );
+    crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, "cancelled-job");
     let read = emulator.describe_job("cancelled-job").await;
     assert_eq!(
         read.text("/job/description").as_deref(),
@@ -561,6 +566,7 @@ async fn a_cancelled_job_reports_the_same_members_from_its_current_record() {
         cancelled.body
     );
 
+    crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, "cancelled-job");
     let read = emulator.describe_job("cancelled-job").await;
     assert_eq!(
         read.status, 200,
@@ -883,6 +889,9 @@ async fn a_job_reports_whether_it_is_still_rolling_out() {
             );
         }
 
+        // The counters report the ACCOUNTED rollout (`crate::job_rollout_accounting`), so
+        // the accounting is brought forward rather than waited for.
+        crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, case.job_id);
         let read = emulator.describe_job(case.job_id).await;
         assert_eq!(
             read.status, 200,

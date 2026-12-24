@@ -578,7 +578,7 @@ async fn a_certificate_an_endpoint_uses_is_deletable_only_once_that_endpoint_is_
     let refusal = text(&response, "/message");
     assert_eq!(
         refusal,
-        format!("Certificate {certificate_arn} is in use."),
+        format!("Certificate {certificate_arn} is being used for one or more endpoints."),
         "case {case:?}: expected the refusal to name the certificate that is in use, got \
          {refusal:?}"
     );

@@ -183,8 +183,9 @@ async fn repeating_a_deregistration_is_served_and_changes_nothing() {
         let settled = instance_set(&router, &service_id, "repeat-ns", &service_name).await;
         assert_eq!(
             settled.0,
-            json!(0),
-            "case {case:?}: the first deregistration removed the instance, got {:?}",
+            Value::Null,
+            "case {case:?}: the first deregistration removed the instance, so the service \
+             reports no InstanceCount, got {:?}",
             settled.0
         );
 
@@ -282,8 +283,9 @@ async fn a_re_registered_instance_can_be_deregistered_again() {
             .clone();
         assert_eq!(
             count,
-            json!(0),
-            "cycle {cycle}: the service holds no instance again, got {count}"
+            Value::Null,
+            "cycle {cycle}: the service holds no instance again, so it reports no \
+             InstanceCount, got {count}"
         );
     }
 }

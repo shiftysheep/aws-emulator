@@ -32,7 +32,10 @@
 //!
 //! `durationSeconds` is "from 300 (5 minutes) up to the maximum allowed for the service,
 //! currently 43200 (12 hours). If omitted, the token is valid for 12 hours". The floor is
-//! `TokenDuration`'s own `@range(min: 300)`, already refused at the boundary; the ceiling is
+//! `TokenDuration`'s own `@range(min: 300)`, refused ahead of this handler by the
+//! `/v1/token` endpoint this operation is served behind
+//! ([`crate::service::oauth2_token_endpoint`]), in that endpoint's own OAuth 2.0 error
+//! vocabulary; the ceiling is
 //! not modelled, so this handler refuses a longer one with the modelled
 //! `ValidationException` rather than quietly minting a token that outlives what the service
 //! grants ([`crate::state::BEARER_TOKEN_MAX_DURATION`] is both that ceiling and the lifetime

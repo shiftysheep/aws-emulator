@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::{
-    ChannelSubtypeParameters, EventTriggerContext,
+    ChannelSubtypeParameters, EventTriggerContext, SegmentAttributeValue,
 };
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State;
 
@@ -39,14 +39,15 @@ use super::common::{call, create_campaign_with, drive_lifecycle, instant, router
 /// as expired, which is a rule of its own (`outbound_request_expiration.rs`).
 const LIVE_FOR_SECS: f64 = 3_600.0;
 
-/// A `channelSubtypeConfig` configuring all four channels, so a campaign built with it
-/// takes a request on any of them.
+/// A `channelSubtypeConfig` configuring every channel `ChannelSubtypeConfig` carries a
+/// block for, so a campaign built with it takes a request on any of them.
 ///
 /// The required members of each block come from the model: `outboundMode` and
 /// `defaultOutboundConfig` on every channel block, `connectContactFlowId` on
 /// `TelephonyOutboundConfig`, `connectSourcePhoneNumberArn` + `wisdomTemplateArn` on
-/// `SmsOutboundConfig` and `WhatsAppOutboundConfig`, and `connectSourceEmailAddress` +
-/// `wisdomTemplateArn` on `EmailOutboundConfig`.
+/// `SmsOutboundConfig` and `WhatsAppOutboundConfig`, `connectSourceEmailAddress` +
+/// `wisdomTemplateArn` on `EmailOutboundConfig`, and neither member of
+/// `TaskOutboundConfig`, which marks both optional.
 fn every_channel_config() -> Value {
     json!({
         "telephony": {
@@ -75,6 +76,10 @@ fn every_channel_config() -> Value {
                     "arn:aws:connect:us-east-1:000000000000:phone-number/p-2",
                 "wisdomTemplateArn": "arn:aws:wisdom:us-east-1:000000000000:template/t-3"
             }
+        },
+        "task": {
+            "outboundMode": {"agentless": {}},
+            "defaultOutboundConfig": {"contactFlowId": "flow-0002"}
         }
     })
 }
@@ -117,8 +122,8 @@ pub(crate) fn set_if_present(object: &mut Value, member: &str, value: Option<Val
 ///
 /// Member names, requiredness and optionality are the model's
 /// (`smithy_query(query="shape", shape="TelephonyChannelSubtypeParameters")` and its
-/// SMS, email and WhatsApp siblings), so this projection is the submitted body again
-/// whenever nothing was dropped.
+/// SMS, email, WhatsApp and task siblings), so this projection is the submitted body
+/// again whenever nothing was dropped.
 fn parameters_as_submitted(parameters: &ChannelSubtypeParameters) -> Value {
     match parameters {
         ChannelSubtypeParameters::Telephony(telephony) => {
@@ -214,7 +219,109 @@ fn parameters_as_submitted(parameters: &ChannelSubtypeParameters) -> Value {
             );
             json!({"whatsApp": block})
         }
+        ChannelSubtypeParameters::Task(task) => {
+            let mut block = json!({"taskName": task.task_name});
+            set_if_present(
+                &mut block,
+                "taskDescription",
+                task.task_description.clone().map(Value::from),
+            );
+            set_if_present(
+                &mut block,
+                "contactFlowId",
+                task.contact_flow_id.clone().map(Value::from),
+            );
+            set_if_present(
+                &mut block,
+                "quickConnectId",
+                task.quick_connect_id.clone().map(Value::from),
+            );
+            set_if_present(
+                &mut block,
+                "taskTemplateId",
+                task.task_template_id.clone().map(Value::from),
+            );
+            set_if_present(
+                &mut block,
+                "attributes",
+                task.attributes.as_ref().map(stored_map),
+            );
+            set_if_present(
+                &mut block,
+                "references",
+                task.references.as_ref().map(|references| {
+                    Value::Object(
+                        references
+                            .iter()
+                            .map(|(key, reference)| {
+                                (
+                                    key.clone(),
+                                    json!({"value": reference.value, "type": reference.r#type}),
+                                )
+                            })
+                            .collect(),
+                    )
+                }),
+            );
+            set_if_present(
+                &mut block,
+                "scheduledTime",
+                task.scheduled_time.map(|at| {
+                    Value::from(
+                        at.fmt(::aws_smithy_types::date_time::Format::DateTime)
+                            .expect("a formattable instant"),
+                    )
+                }),
+            );
+            set_if_present(
+                &mut block,
+                "previousContactId",
+                task.previous_contact_id.clone().map(Value::from),
+            );
+            set_if_present(
+                &mut block,
+                "relatedContactId",
+                task.related_contact_id.clone().map(Value::from),
+            );
+            set_if_present(
+                &mut block,
+                "segmentAttributes",
+                task.segment_attributes
+                    .as_ref()
+                    .map(segment_attributes_as_submitted),
+            );
+            json!({"task": block})
+        }
     }
+}
+
+/// A stored `SegmentAttributes` map as the JSON object the request carried it in, the
+/// maps nested in its values included (`SegmentAttributeValue$valueMap`).
+fn segment_attributes_as_submitted(attributes: &HashMap<String, SegmentAttributeValue>) -> Value {
+    Value::Object(
+        attributes
+            .iter()
+            .map(|(key, value)| {
+                let mut projected = json!({});
+                set_if_present(
+                    &mut projected,
+                    "valueString",
+                    value.value_string.clone().map(Value::from),
+                );
+                set_if_present(
+                    &mut projected,
+                    "valueInteger",
+                    value.value_integer.map(Value::from),
+                );
+                set_if_present(
+                    &mut projected,
+                    "valueMap",
+                    value.value_map.as_ref().map(segment_attributes_as_submitted),
+                );
+                (key.clone(), projected)
+            })
+            .collect(),
+    )
 }
 
 /// The stored `eventTriggerContext` as the JSON the profile request carried, as
@@ -260,14 +367,15 @@ fn context_as_submitted(context: &EventTriggerContext) -> Value {
 }
 
 /// What the dial buffer holds for the request taken under `client_token`: its minted
-/// id, the `ChannelSubtype` the record derives, and the parameters it kept, projected
-/// back into the form they were submitted in.
+/// id, the `ChannelSubtype` the record derives — absent for a channel that catalog does
+/// not name — and the parameters it kept, projected back into the form they were
+/// submitted in.
 fn stored_dial_request(
     engine: &engine::InMemoryEngine,
     region: &str,
     campaign: &str,
     client_token: &str,
-) -> Option<(String, String, Value)> {
+) -> Option<(String, Option<String>, Value)> {
     engine
         .state::<ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State>()
         .lock()
@@ -278,7 +386,7 @@ fn stored_dial_request(
         .map(|stored| {
             (
                 stored.id.clone(),
-                stored.channel_subtype().to_string(),
+                stored.channel_subtype().map(str::to_string),
                 parameters_as_submitted(&stored.channel_subtype_parameters),
             )
         })
@@ -361,15 +469,15 @@ pub(crate) async fn take_all(
 }
 
 /// One row of the dial-request table: the case name, the `ChannelSubtype` the row is
-/// for, and a builder for the `channelSubtypeParameters` it carries — a builder rather
-/// than a value, so the body the case submits and the body it asserts against are
-/// built by the same code.
-type DialCase = (&'static str, &'static str, fn() -> Value);
+/// for — `None` for a channel the catalog does not name — and a builder for the
+/// `channelSubtypeParameters` it carries — a builder rather than a value, so the body the
+/// case submits and the body it asserts against are built by the same code.
+type DialCase = (&'static str, Option<&'static str>, fn() -> Value);
 
 /// A dial request taken into a campaign's buffer keeps the whole
-/// `channelSubtypeParameters` it was submitted with, over a table spanning the four
-/// channels of the union, the optional members of each block, and the size of the
-/// attribute and template maps.
+/// `channelSubtypeParameters` it was submitted with, over a table spanning every channel
+/// of the union, the optional members of each block, and the size of the attribute and
+/// template maps.
 #[tokio::test]
 async fn a_dial_request_keeps_every_channel_subtype_parameter_it_carried() {
     let region = "us-east-1";
@@ -378,28 +486,32 @@ async fn a_dial_request_keeps_every_channel_subtype_parameter_it_carried() {
 
     // (case, the ChannelSubtype the row is for, the parameters it carries)
     let cases: &[DialCase] = &[
-        ("telephony, required members only", "TELEPHONY", || {
+        ("telephony, required members only", Some("TELEPHONY"), || {
             json!({"telephony": {
                 "destinationPhoneNumber": "+15555550100",
                 "attributes": {}
             }})
         }),
-        ("telephony, every optional member filled", "TELEPHONY", || {
-            json!({"telephony": {
-                "destinationPhoneNumber": "+15555550101",
-                "attributes": {"CustomerId": "c-1", "Tier": "gold", "Locale": "en-US"},
-                "connectSourcePhoneNumber": "+15555550199",
-                "answerMachineDetectionConfig": {
-                    "enableAnswerMachineDetection": true,
-                    "awaitAnswerMachinePrompt": true
-                },
-                // `RingTimeout`'s @range is 15..60; this row sits at its minimum.
-                "ringTimeout": 15
-            }})
-        }),
+        (
+            "telephony, every optional member filled",
+            Some("TELEPHONY"),
+            || {
+                json!({"telephony": {
+                    "destinationPhoneNumber": "+15555550101",
+                    "attributes": {"CustomerId": "c-1", "Tier": "gold", "Locale": "en-US"},
+                    "connectSourcePhoneNumber": "+15555550199",
+                    "answerMachineDetectionConfig": {
+                        "enableAnswerMachineDetection": true,
+                        "awaitAnswerMachinePrompt": true
+                    },
+                    // `RingTimeout`'s @range is 15..60; this row sits at its minimum.
+                    "ringTimeout": 15
+                }})
+            },
+        ),
         (
             "telephony, ring timeout at the published maximum",
-            "TELEPHONY",
+            Some("TELEPHONY"),
             || {
                 json!({"telephony": {
                     "destinationPhoneNumber": "+1-555-555-0102",
@@ -413,13 +525,13 @@ async fn a_dial_request_keeps_every_channel_subtype_parameter_it_carried() {
                 }})
             },
         ),
-        ("sms, required members only", "SMS", || {
+        ("sms, required members only", Some("SMS"), || {
             json!({"sms": {
                 "destinationPhoneNumber": "+15555550200",
                 "templateParameters": {}
             }})
         }),
-        ("sms, every optional member filled", "SMS", || {
+        ("sms, every optional member filled", Some("SMS"), || {
             json!({"sms": {
                 "destinationPhoneNumber": "+15555550201",
                 "connectSourcePhoneNumberArn":
@@ -428,13 +540,13 @@ async fn a_dial_request_keeps_every_channel_subtype_parameter_it_carried() {
                 "templateParameters": {"FirstName": "Ada", "Amount": "12.50"}
             }})
         }),
-        ("email, required members only", "EMAIL", || {
+        ("email, required members only", Some("EMAIL"), || {
             json!({"email": {
                 "destinationEmailAddress": "customer@example.com",
                 "templateParameters": {}
             }})
         }),
-        ("email, every optional member filled", "EMAIL", || {
+        ("email, every optional member filled", Some("EMAIL"), || {
             json!({"email": {
                 "destinationEmailAddress": "someone.else@example.com",
                 "connectSourceEmailAddress": "campaigns@example.com",
@@ -442,19 +554,54 @@ async fn a_dial_request_keeps_every_channel_subtype_parameter_it_carried() {
                 "templateParameters": {"Subject": "Your appointment"}
             }})
         }),
-        ("whatsApp, required members only", "WHATSAPP", || {
+        ("whatsApp, required members only", Some("WHATSAPP"), || {
             json!({"whatsApp": {
                 "destinationPhoneNumber": "+15555550300",
                 "templateParameters": {}
             }})
         }),
-        ("whatsApp, every optional member filled", "WHATSAPP", || {
-            json!({"whatsApp": {
-                "destinationPhoneNumber": "+15555550301",
-                "connectSourcePhoneNumberArn":
-                    "arn:aws:connect:us-east-1:000000000000:phone-number/p-2",
-                "templateArn": "arn:aws:wisdom:us-east-1:000000000000:template/t-3",
-                "templateParameters": {"Body": "See you at 10:00", "Locale": "en_US"}
+        (
+            "whatsApp, every optional member filled",
+            Some("WHATSAPP"),
+            || {
+                json!({"whatsApp": {
+                    "destinationPhoneNumber": "+15555550301",
+                    "connectSourcePhoneNumberArn":
+                        "arn:aws:connect:us-east-1:000000000000:phone-number/p-2",
+                    "templateArn": "arn:aws:wisdom:us-east-1:000000000000:template/t-3",
+                    "templateParameters": {"Body": "See you at 10:00", "Locale": "en_US"}
+                }})
+            },
+        ),
+        // The task channel: `TaskChannelSubtypeParameters` marks `taskName` alone
+        // `@required`, and no `ChannelSubtype` value names this channel, so the record
+        // derives none.
+        ("task, required members only", None, || {
+            json!({"task": {"taskName": "Call back the customer"}})
+        }),
+        ("task, every optional member filled", None, || {
+            json!({"task": {
+                "taskName": "Review the escalation",
+                "taskDescription": "Read the notes before calling",
+                "contactFlowId": "flow-0003",
+                "quickConnectId": "qc-0001",
+                "taskTemplateId": "tt-0001",
+                "attributes": {"CustomerId": "c-2"},
+                "references": {
+                    "Order": {"value": "https://example.com/orders/1", "type": "URL"},
+                    "Opened": {"value": "2099-01-01", "type": "DATE"}
+                },
+                "scheduledTime": "2099-01-01T00:00:00Z",
+                "previousContactId": "contact-0001",
+                "relatedContactId": "contact-0002",
+                // `SegmentAttributes` nests through `valueMap`, which is how the
+                // documented `connect:ContactExpiry` attribute is carried.
+                "segmentAttributes": {
+                    "connect:ContactExpiry": {
+                        "valueMap": {"ExpiryDuration": {"valueInteger": 90}}
+                    },
+                    "connect:Subtype": {"valueString": "connect:Task"}
+                }
             }})
         }),
     ];
@@ -495,7 +642,8 @@ async fn a_dial_request_keeps_every_channel_subtype_parameter_it_carried() {
              {stored_id:?}"
         );
         assert_eq!(
-            stored_channel, *channel_subtype,
+            stored_channel.as_deref(),
+            *channel_subtype,
             "case {case:?}: expected the record to derive channel {channel_subtype:?} from the \
              parameters it kept, got {stored_channel:?}"
         );

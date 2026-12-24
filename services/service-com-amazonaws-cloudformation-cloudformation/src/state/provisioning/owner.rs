@@ -669,7 +669,8 @@ impl Owner {
             // arm reads the creation's status back
             // ([`appsync_resources::readiness`]).
             Self::AppSyncResource(kind) => {
-                appsync_resources::readiness(ctx, region, kind, physical_resource_id).await
+                appsync_resources::readiness(ctx, region, kind, physical_resource_id, declared)
+                    .await
             }
             // `CreateLoadBalancer` answers the load balancer `provisioning`, in which it
             // serves no connection, so that arm waits for Elastic Load Balancing to report it
@@ -2879,19 +2880,17 @@ impl Owner {
     /// CloudFormation makes itself ([`elbv2_listener_certificate`]), so a refusal of one of them
     /// is reported as the exception that call raised and nothing quotes a provider around it.
     ///
-    /// Each `AWS::AccessAnalyzer::*` type is one of those too: the recorded
-    /// `ResourceStatusReason` of an analyzer whose declared `Type` IAM Access Analyzer refuses
-    /// carries that service's own sentence and the diagnostic its SDK appends and NOTHING else
-    /// — no quoted provider message, no resource-request token and no `HandlerErrorCode`
-    /// class, none of which a provider supplied (in the behavioral corpus
+    /// Each `AWS::AccessAnalyzer::*` type is one of those for every refusal its provider MAPS
+    /// NONE of: the recorded `ResourceStatusReason` of an analyzer whose declared `Type` IAM
+    /// Access Analyzer refuses carries that service's own sentence and the diagnostic its SDK
+    /// appends and NOTHING else — no quoted provider message, no resource-request token and no
+    /// `HandlerErrorCode` class, none of which a provider supplied (in the behavioral corpus
     /// `simparity-behavioral-aws-v1`, check
     /// `accessanalyzer__cloudformation.deploy-accessanalyzer-analyzer-invalid-type-rejected-and-rolled-back`,
     /// whose reason reads `<the service's sentence> (Service: AccessAnalyzer, Status Code:
-    /// 400, Request ID: …) (SDK Attempt Count: …)`). Both types of that service are deployed
-    /// by the one family of arms CloudFormation calls itself
-    /// ([`crate::state::provisioner::access_analyzer`]), so a refusal of any of those calls is
-    /// reported the same way; a recorded reason carrying the envelope for one of them is what
-    /// would correct this.
+    /// 400, Request ID: …) (SDK Attempt Count: …)`). The ONE refusal of that service those
+    /// providers do map is answered through the envelope all the same, which is what
+    /// [`Self::reports_a_refusal_through_a_provider`] decides.
     pub(super) fn reported_by_a_resource_provider(self) -> bool {
         !matches!(
             self,
@@ -2899,6 +2898,37 @@ impl Owner {
                 | Self::ElbListenerCertificate
                 | Self::Builtin(Provisioner::AccessAnalyzerResource(_))
         )
+    }
+
+    /// Whether a refusal carrying `code` is reported as a resource PROVIDER's answer — the
+    /// question [`super::handler_failure_reason`] asks of one refused call, as against the
+    /// per-type one above.
+    ///
+    /// A provider reports in CloudFormation's envelope the refusals it MAPS: a provider answers
+    /// a refusal it has a mapping for as a failure of its own, carrying the class it filed it
+    /// under, and CloudFormation quotes that answer. An exception it maps none of is not the
+    /// provider's answer at all — it is the owning service's, raised through the provider — so
+    /// it reaches the resource's event as that service's SDK worded it, unquoted
+    /// ([`super::own_failure_reason`]).
+    ///
+    /// That distinction only separates the two for the IAM Access Analyzer providers, whose
+    /// recorded reasons show both: a declaration that service refuses on its merits is reported
+    /// as that service's own exception (the per-type answer above), while the name the
+    /// declaration asks for being one the account already holds an analyzer under is mapped —
+    /// the provider answers the plugin's ALREADY-EXISTS failure about the identity it was asked
+    /// to create ([`crate::state::provisioner::access_analyzer`]) — and CloudFormation quotes
+    /// it beside the token of the resource request and that class (the same corpus, check
+    /// `accessanalyzer__cloudformation.deploy-accessanalyzer-named-analyzer-type-change-rejected`,
+    /// whose failed analyzer reports `Resource handler returned message: "…" (RequestToken: …,
+    /// HandlerErrorCode: AlreadyExists)`). A refusal the PROVIDER classified itself travels as
+    /// its code, which is what names it here, so the question is decided by what answered the
+    /// call and never by the message it carried. Every other type is reported as its own type
+    /// is, whatever the refusal.
+    pub(super) fn reports_a_refusal_through_a_provider(self, code: &str) -> bool {
+        if matches!(self, Self::Builtin(Provisioner::AccessAnalyzerResource(_))) {
+            return code == super::HANDLER_ERROR_ALREADY_EXISTS;
+        }
+        self.reported_by_a_resource_provider()
     }
 
     /// Whether a resource of this type is put through its owning service's own UPDATE by

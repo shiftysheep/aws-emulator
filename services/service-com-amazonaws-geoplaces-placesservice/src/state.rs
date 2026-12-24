@@ -352,9 +352,11 @@ pub const AUTOCOMPLETE_MAX_RESULTS_CEILING: i32 = 20;
 /// refused — which bound is reported first, the wording of each, the member the
 /// refusal names and the reason it carries — so every such member is refused the
 /// same way and a change to that refusal is made once. The bounds are held as the
-/// widest modeled integer width, so a member modeled as an `integer`
-/// ([`LimitMemberRule`]) and one modeled as a `long` ([`QUERY_RADIUS`]) are both
-/// held to this one rule rather than each to a copy of it.
+/// widest modeled integer width and compared as the `f64` a numeric leaf of any
+/// width widens to, so a member modeled as an `integer` ([`LimitMemberRule`]), one
+/// modeled as a `long` ([`QUERY_RADIUS`]) and one modeled as a `double`
+/// ([`REVERSE_GEOCODE_HEADING`]) are all held to this one rule rather than each to
+/// a copy of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RangeMemberRule {
     /// The input member the value is read from, which is also the field a refusal
@@ -381,12 +383,31 @@ impl RangeMemberRule {
     /// boundary validator caught it first, so an in-process caller gets the same
     /// answer as a client. A member the caller left unset breaks neither bound.
     pub fn check(self, requested: Option<i64>) -> Result<(), ValidationException> {
-        let Some(requested) = requested else {
-            return Ok(());
-        };
-        let broken = if requested < self.floor {
+        match requested {
+            Some(requested) => self.check_widened(requested as f64),
+            None => Ok(()),
+        }
+    }
+
+    /// As [`check`](RangeMemberRule::check) for a member modeled as a
+    /// FLOATING-POINT number, whose value may be fractional (`Heading` is a
+    /// `double`): the same bounds, named member and wording, because a declared
+    /// `range` is one rule whatever numeric type carries the value. The member
+    /// this covers carries a modeled `@default`, so there is always a value to
+    /// check.
+    pub fn check_decimal(self, requested: f64) -> Result<(), ValidationException> {
+        self.check_widened(requested)
+    }
+
+    /// The bound check both entry points share, over the `f64` a numeric leaf of
+    /// any modeled width is widened to — the same widening the boundary validator
+    /// compares a `@range` in, so one value cannot be refused on the wire and
+    /// served in process. A value that is not a number names no point of the
+    /// range, so it breaks the floor.
+    fn check_widened(self, requested: f64) -> Result<(), ValidationException> {
+        let broken = if requested.is_nan() || requested < self.floor as f64 {
             Some(must_not_be_less_than(self.member, &self.floor.to_string()))
-        } else if requested > self.ceiling {
+        } else if requested > self.ceiling as f64 {
             Some(must_not_be_greater_than(
                 self.member,
                 &self.ceiling.to_string(),
@@ -517,6 +538,19 @@ pub const SEARCH_RADIUS_MAX: i64 = 21_000_000;
 /// the same [`RangeMemberRule`] over the `long` this one targets.
 pub const QUERY_RADIUS: RangeMemberRule =
     RangeMemberRule::new("QueryRadius", SEARCH_RADIUS_MIN, SEARCH_RADIUS_MAX);
+
+/// The inclusive bounds, in degrees, of the direction of travel a request names
+/// (`ReverseGeocodeRequest$Heading` targets `Heading`, `range 0..360`): a whole
+/// turn clockwise from true north, both ends of which name the North direction.
+pub const HEADING_MIN: i64 = 0;
+/// See [`HEADING_MIN`].
+pub const HEADING_MAX: i64 = 360;
+
+/// ReverseGeocode's `Heading` rule (`Heading`, a `double`, `range 0..360`): a
+/// bounded numeric member like a limit member or a radius, refused by the same
+/// [`RangeMemberRule`] over the fractional degrees this one admits.
+pub const REVERSE_GEOCODE_HEADING: RangeMemberRule =
+    RangeMemberRule::new("Heading", HEADING_MIN, HEADING_MAX);
 
 /// The inclusive maximum of Suggest's modeled `MaxQueryRefinements` range
 /// (`range 1..10`), which is also the maximum length of the `QueryRefinementList`
@@ -3487,6 +3521,14 @@ pub fn fingerprint_coordinates(values: &[f64]) -> String {
 /// dimension's value is written [length-first](length_delimited) rather than
 /// pasted between separators the value itself may carry; a list dimension's own
 /// entries are written the same way ([`fingerprint_list`]).
+///
+/// A query's DIMENSIONS are every part of the request that decides which records
+/// the operation selects, or the order it selects them in — the term and the kind
+/// of term, the search area, the filters, and the political view, which decides
+/// which country each record is in and so which of them a country filter admits
+/// ([`PlaceRecord::in_countries`]). What only decides how a selected record is
+/// RENDERED (the result language, the additional features asked for) is no
+/// dimension: it leaves the sequence an offset indexes into untouched.
 pub fn query_fingerprint(dimensions: &[(&str, String)]) -> String {
     let canonical = dimensions
         .iter()

@@ -882,8 +882,9 @@ async fn the_service_software_of_a_domain_being_provisioned_is_the_empty_version
         status["ServiceSoftwareOptions"]
     );
 
-    tokio::time::sleep(SETTLE_WAIT).await;
-    let settled = emulator.describe(name).await.body["DomainStatus"].clone();
+    // Wait for the CONDITION the clock owes the domain — a cluster that is up — rather than
+    // for the span itself, so the case reads the settled record whatever the host's pace.
+    let settled = settled_domain(&emulator, name).await;
     let current = settled["ServiceSoftwareOptions"]["CurrentVersion"]
         .as_str()
         .unwrap_or_default()
@@ -897,8 +898,8 @@ async fn the_service_software_of_a_domain_being_provisioned_is_the_empty_version
     assert_eq!(
         settled["ServiceSoftwareOptions"]["NewVersion"].as_str(),
         Some(""),
-        "case DescribeDomain({name:?}, settled): a domain with no update available has no \
-         release to move onto, got {:?}",
+        "case DescribeDomain({name:?}, settled): a domain created on the newest release the \
+         service publishes has nothing later to move onto, got {:?}",
         settled["ServiceSoftwareOptions"]
     );
 }

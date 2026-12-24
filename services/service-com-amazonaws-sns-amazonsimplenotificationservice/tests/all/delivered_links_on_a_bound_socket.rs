@@ -51,9 +51,12 @@ const SQS_PROTOCOL: &str = "sqs";
 const SNS_API_VERSION: &str = "2010-03-31";
 
 /// One answer read back off the socket: the status line's code and the body.
-struct Answered {
-    status: u16,
-    body: String,
+///
+/// `pub(crate)` with the helpers below: a sibling suite that drives this same bound socket
+/// reads its answers through them rather than opening a second reading of one.
+pub(crate) struct Answered {
+    pub(crate) status: u16,
+    pub(crate) body: String,
 }
 
 /// One request written onto the socket this emulator is bound on, with the whole answer read
@@ -131,7 +134,7 @@ async fn exchanged(
 
 /// One SNS awsQuery call written onto the socket as a client that reached this process at
 /// `host` and whatever a front end `stated` about where its client dialled, requiring HTTP 200.
-async fn sns(
+pub(crate) async fn sns(
     port: u16,
     case: &str,
     host: &str,
@@ -169,7 +172,14 @@ async fn sns(
 }
 
 /// One Amazon SQS call written onto the same socket, requiring HTTP 200.
-async fn sqs(port: u16, case: &str, host: &str, region: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn sqs(
+    port: u16,
+    case: &str,
+    host: &str,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let headers = vec![
         (
             "content-type".to_string(),
@@ -195,14 +205,14 @@ async fn sqs(port: u16, case: &str, host: &str, region: &str, operation: &str, b
 /// A credential-less GET of an announced URL, written onto the socket exactly as the holder of
 /// that URL dials it: the authority it names as the `Host`, its path and query as the target,
 /// and no `Authorization` at all.
-async fn followed(port: u16, url: &str) -> Answered {
+pub(crate) async fn followed(port: u16, url: &str) -> Answered {
     let (authority, target) = announced_parts(url);
     exchanged(port, "GET", &target, &authority, Vec::new(), "").await
 }
 
 /// The authority and the request target (path and query) of an announced absolute URL, which is
 /// how a client addresses it.
-fn announced_parts(url: &str) -> (String, String) {
+pub(crate) fn announced_parts(url: &str) -> (String, String) {
     let without_scheme = url.split_once("://").map_or(url, |(_scheme, rest)| rest);
     match without_scheme.find('/') {
         Some(at) => (
@@ -234,7 +244,7 @@ fn element(body: &str, tag: &str) -> String {
 /// The base a served emulator publishes for itself is the one the long-lived serve path hands
 /// the router when it binds (`EmulatorService::serving_at`), and that path terminates TLS on
 /// every listener, so the base is the `https` URL of the port bound here.
-async fn served_on_a_socket() -> (u16, String, MultiServiceRouter) {
+pub(crate) async fn served_on_a_socket() -> (u16, String, MultiServiceRouter) {
     let emulator = built(false, None);
     let (endpoint, mut router) = emulator_server::serve_on_ephemeral_port(emulator.router).await;
     let port: u16 = endpoint

@@ -5,7 +5,8 @@
 //! Reports one data source run of a domain, read off the record `StartDataSourceRun`
 //! persisted and settled to the status the clock already owes it, so a caller that starts
 //! a run reads back the very run it started. A `DataSourceRunId` the domain holds no run
-//! for is a lookup miss, answered with the modelled 404 `ResourceNotFoundException`.
+//! for is a lookup miss, answered with the modelled 404 `ResourceNotFoundException` naming
+//! the domain and the run the request addressed.
 //!
 //! ## Shape of an operation
 //!
@@ -173,7 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::{now_ms, ResourceKind};
+        use crate::state::{data_source_run_not_found_message, now_ms, ResourceKind};
         let _ = ctx;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -204,12 +205,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: ResourceKind::Domain.not_found_message(),
             })
         })?;
+        // A run this domain holds no record of is reported the way the service words that
+        // miss: the sentence names the domain the read was scoped to and the run it
+        // addressed, both taken from the request's path
+        // (`crate::state::data_source_run_not_found_message`).
         let run = domain
             .data_source_runs
             .get(&input.identifier)
             .ok_or_else(|| {
                 GetDataSourceRunErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: ResourceKind::DataSourceRun.not_found_message(),
+                    message: data_source_run_not_found_message(
+                        &input.domain_identifier,
+                        &input.identifier,
+                    ),
                 })
             })?;
 

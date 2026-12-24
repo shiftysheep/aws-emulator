@@ -44,9 +44,9 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::{
-    applicable_tags, call_rest_json, percent_encoded, Created, Readiness, Refusal, Removal,
+    call_rest_json, percent_encoded, storable_tags, Created, Readiness, Refusal, Removal,
 };
-use crate::state::provisioner::{tags_as_map, tags_of};
+use crate::state::provisioner::tags_as_map;
 use crate::state::StoredResource;
 
 /// The resource types this module provisions.
@@ -219,10 +219,14 @@ async fn create_domain_name(
         Value::String(resource.physical_resource_id.clone()),
     );
     // The domain carries the tags its declaration asks for plus the ones CloudFormation gives
-    // the resource, as the `TagMap` `CreateDomainName`'s own `tags` member takes — less the
-    // keys in AWS's reserved namespace, which `TagKey`'s own pattern refuses (`^(?!aws:)`), so
-    // the three records CloudFormation keeps of its own accord are not sent to be refused.
-    let tags = tags_as_map(&applicable_tags(&tags_of(&resource.properties, propagated)));
+    // the resource, as the `TagMap` `CreateDomainName`'s own `tags` member takes — the three
+    // records CloudFormation keeps about a resource it provisioned among them
+    // ([`super::storable_tags`]). Those three sit in AWS's reserved namespace, which `TagKey`'s
+    // own pattern refuses a CALLER (`^(?!aws:)`), and that is exactly why they travel: the
+    // namespace is refused to a client, while these are CloudFormation's to set and the create
+    // this provider makes is the request they are set through. Every OTHER reserved key is left
+    // off.
+    let tags = tags_as_map(&storable_tags(&resource.properties, propagated));
     if !tags.is_empty() {
         request.insert("tags".to_string(), Value::Object(tags));
     }
@@ -853,11 +857,12 @@ mod tests {
         );
     }
 
-    /// The tag map carries the declaration's own tags and the ones CloudFormation propagates,
-    /// and never a key in the reserved namespace: `TagKey`'s own pattern refuses one, so a
-    /// deployment must not fail over the records CloudFormation keeps of its own accord.
+    /// The tag map carries the declaration's own tags, the ones CloudFormation propagates and
+    /// the three records CloudFormation keeps about a resource it provisioned — AppSync tells an
+    /// in-process provisioning call from a client's request, so the namespace it refuses a
+    /// caller is the namespace those three travel in. Every OTHER reserved key is left off.
     #[test]
-    fn the_tag_map_leaves_the_reserved_namespace_alone() {
+    fn the_tag_map_carries_cloudformations_own_records_and_no_other_reserved_key() {
         let declared = serde_json::json!({"Tags": [{"Key": "tier", "Value": "edge"}]});
         let propagated = vec![
             ("Stack".to_string(), "appsync-domains".to_string()),
@@ -865,14 +870,15 @@ mod tests {
                 "aws:cloudformation:logical-id".to_string(),
                 "Domain".to_string(),
             ),
+            ("aws:created-by".to_string(), "someone".to_string()),
         ];
-        let tags = tags_as_map(&applicable_tags(&tags_of(&declared, &propagated)));
+        let tags = tags_as_map(&storable_tags(&declared, &propagated));
         let keys: Vec<&str> = tags.keys().map(String::as_str).collect();
         assert_eq!(
             keys,
-            vec!["tier", "Stack"],
-            "case \"a declaration beside the propagated tags\": expected the declared and \
-             stack keys alone, in declaration order, got {keys:?}"
+            vec!["tier", "Stack", "aws:cloudformation:logical-id"],
+            "case \"a declaration beside the propagated tags\": expected the declared, stack and \
+             CloudFormation keys, in declaration order, got {keys:?}"
         );
     }
 }

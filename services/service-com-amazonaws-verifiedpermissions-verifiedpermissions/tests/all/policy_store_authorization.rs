@@ -1906,3 +1906,379 @@ async fn list_policies_bounds_the_page_it_builds() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The quotas an authorization request is judged against
+// ---------------------------------------------------------------------------
+
+/// `MAX_ENTITY_PARENTS` in `src/state/cedar/entity_parents.rs`: the published
+/// Verified Permissions quota *parents per entity*, written out here so the test
+/// states the figure independently of the code that enforces it.
+const MAX_ENTITY_PARENTS: usize = 100;
+
+/// The sentence the entity-parent quota refusal carries, written out here for the
+/// same reason.
+const TOO_MANY_PARENTS: &str =
+    "Could not process the given entities: Entity Id has too many parents, up to 100 allowed";
+
+/// An `entityList` describing a CHAIN of `tiers` entities, each naming the next
+/// as its parent — so the deepest entity has exactly `tiers` transitive parents
+/// (the topmost names one more tier, which the list does not have to declare).
+fn parent_chain(tiers: usize) -> Vec<Value> {
+    (0..tiers)
+        .map(|tier| {
+            json!({
+                "identifier": { "entityType": "Tier", "entityId": format!("t{tier}") },
+                "parents": [{ "entityType": "Tier", "entityId": format!("t{}", tier + 1) }],
+            })
+        })
+        .collect()
+}
+
+/// An `entityList` of ONE entity naming `parents` parents directly.
+fn parent_fan_out(parents: usize) -> Vec<Value> {
+    vec![json!({
+        "identifier": { "entityType": "User", "entityId": "alice" },
+        "parents": (0..parents)
+            .map(|n| json!({ "entityType": "Group", "entityId": format!("g{n}") }))
+            .collect::<Vec<_>>(),
+    })]
+}
+
+/// The same entity set as a Cedar-JSON entity store, so a row is sent through
+/// BOTH arms of `EntitiesDefinition` and the rule is shown to be the hierarchy's
+/// rather than one arm's spelling.
+fn as_cedar_json(items: &[Value]) -> String {
+    let store: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            json!({
+                "uid": {
+                    "type": item["identifier"]["entityType"],
+                    "id": item["identifier"]["entityId"],
+                },
+                "attrs": {},
+                "parents": item["parents"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|parent| json!({
+                        "type": parent["entityType"],
+                        "id": parent["entityId"],
+                    }))
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Value::Array(store).to_string()
+}
+
+/// RULE: an entity an authorization request describes may have at most
+/// [`MAX_ENTITY_PARENTS`] TRANSITIVE parents; a hierarchy that gives one more is
+/// refused 400 `ValidationException` with the quota's own sentence, while one
+/// exactly at the quota is evaluated.
+///
+/// The rows span what the rule generalises over: how the parents are reached (a
+/// chain of tiers, one entity's direct parent list, parents of parents), and
+/// each row is sent at the quota and one past it. Every row goes through both
+/// arms of `entities`, because the quota is about the hierarchy and not about the
+/// member that spelled it.
+#[tokio::test]
+async fn an_entity_past_the_parent_quota_is_refused_with_the_quotas_own_sentence() {
+    let router = router();
+    let store_id = store_with_validation_off(&router).await;
+
+    // Parents of parents: two parents, each itself carrying half the quota, so
+    // the closure is two past it while no single list is anywhere near it.
+    let half = MAX_ENTITY_PARENTS / 2;
+    let mut layered: Vec<Value> = vec![json!({
+        "identifier": { "entityType": "User", "entityId": "alice" },
+        "parents": [
+            { "entityType": "Group", "entityId": "left" },
+            { "entityType": "Group", "entityId": "right" },
+        ],
+    })];
+    for side in ["left", "right"] {
+        layered.push(json!({
+            "identifier": { "entityType": "Group", "entityId": side },
+            "parents": (0..half)
+                .map(|n| json!({ "entityType": "Group", "entityId": format!("{side}-{n}") }))
+                .collect::<Vec<_>>(),
+        }));
+    }
+
+    let cases: Vec<(String, Vec<Value>, bool)> = vec![
+        (
+            format!("a chain of {MAX_ENTITY_PARENTS} tiers"),
+            parent_chain(MAX_ENTITY_PARENTS),
+            false,
+        ),
+        (
+            format!("a chain of {} tiers", MAX_ENTITY_PARENTS + 1),
+            parent_chain(MAX_ENTITY_PARENTS + 1),
+            true,
+        ),
+        (
+            format!("one entity naming {MAX_ENTITY_PARENTS} parents"),
+            parent_fan_out(MAX_ENTITY_PARENTS),
+            false,
+        ),
+        (
+            format!("one entity naming {} parents", MAX_ENTITY_PARENTS + 1),
+            parent_fan_out(MAX_ENTITY_PARENTS + 1),
+            true,
+        ),
+        (
+            "parents of parents summing past the quota".to_string(),
+            layered,
+            true,
+        ),
+    ];
+
+    for (case, items, refused) in &cases {
+        for (arm, entities) in [
+            ("entityList", json!({ "entityList": items })),
+            ("cedarJson", json!({ "cedarJson": as_cedar_json(items) })),
+        ] {
+            let request = json!({
+                "policyStoreId": store_id,
+                "principal": { "entityType": "Tier", "entityId": "t0" },
+                "action": { "actionType": "PhotoApp::Action", "actionId": "view" },
+                "resource": { "entityType": "PhotoApp::Photo", "entityId": "vacation" },
+                "entities": entities,
+            });
+            let (status, body) = call(&router, "IsAuthorized", &request).await;
+            if !*refused {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?} through {arm}: a hierarchy inside the quota must be \
+                     evaluated, got {status} {body}"
+                );
+                continue;
+            }
+            assert_eq!(
+                status, 400,
+                "case {case:?} through {arm}: expected HTTP 400, got {status} {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?} through {arm}: unexpected error code, got {body}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message, TOO_MANY_PARENTS,
+                "case {case:?} through {arm}: expected {TOO_MANY_PARENTS:?}, got {message:?}"
+            );
+        }
+    }
+}
+
+/// A Cedar schema whose namespace declares `groups` action groups and one action
+/// that is `memberOf` all of them.
+fn schema_with_action_groups(groups: usize) -> String {
+    let mut actions = serde_json::Map::new();
+    for group in 0..groups {
+        actions.insert(format!("g{group}"), json!({}));
+    }
+    actions.insert(
+        "view".to_string(),
+        json!({
+            "memberOf": (0..groups).map(|group| json!({ "id": format!("g{group}") }))
+                .collect::<Vec<_>>(),
+            "appliesTo": {
+                "principalTypes": ["User"],
+                "resourceTypes": ["Photo"],
+            },
+        }),
+    );
+    json!({
+        "PhotoApp": {
+            "entityTypes": { "User": {}, "Photo": {} },
+            "actions": Value::Object(actions),
+        }
+    })
+    .to_string()
+}
+
+/// RULE (the same quota, over the entities the SCHEMA contributes): the actions a
+/// policy store's schema declares are entities of the hierarchy an evaluation
+/// walks, so an action in more action groups than [`MAX_ENTITY_PARENTS`] makes
+/// EVERY authorization request in that store answer the quota's refusal — while
+/// the schema itself stays stored and readable.
+///
+/// The rows are the store at the quota and one past it, and each is asked both
+/// about the action that carries the groups and about an action in none, because
+/// the quota is a property of the hierarchy rather than of the action a request
+/// names.
+#[tokio::test]
+async fn a_schema_action_past_the_parent_quota_refuses_every_decision_in_its_store() {
+    let router = router();
+
+    for (case, groups, refused) in [
+        (
+            format!("an action in {MAX_ENTITY_PARENTS} groups"),
+            MAX_ENTITY_PARENTS,
+            false,
+        ),
+        (
+            format!("an action in {} groups", MAX_ENTITY_PARENTS + 1),
+            MAX_ENTITY_PARENTS + 1,
+            true,
+        ),
+    ] {
+        let store_id = store_with_validation_off(&router).await;
+        let schema = schema_with_action_groups(groups);
+        ok(
+            &router,
+            "PutSchema",
+            &json!({
+                "policyStoreId": store_id,
+                "definition": { "cedarJson": schema },
+            }),
+        )
+        .await;
+
+        // The write stands whatever the evaluation then answers: the schema is
+        // stored and still read back.
+        let stored = ok(&router, "GetSchema", &json!({ "policyStoreId": store_id })).await;
+        assert!(
+            stored["schema"].as_str().is_some_and(|text| text.contains("\"view\"")),
+            "case {case:?}: GetSchema must still report the stored schema, got {stored}"
+        );
+
+        for action in ["view", "ungrouped"] {
+            let request = json!({
+                "policyStoreId": store_id,
+                "principal": { "entityType": "PhotoApp::User", "entityId": "alice" },
+                "action": { "actionType": "PhotoApp::Action", "actionId": action },
+                "resource": { "entityType": "PhotoApp::Photo", "entityId": "vacation" },
+            });
+            let (status, body) = call(&router, "IsAuthorized", &request).await;
+            if !refused {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}, action {action:?}: a store inside the quota must decide, \
+                     got {status} {body}"
+                );
+                continue;
+            }
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}, action {action:?}: expected a 400 ValidationException, got \
+                 {status} {body}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message, TOO_MANY_PARENTS,
+                "case {case:?}, action {action:?}: expected {TOO_MANY_PARENTS:?}, got \
+                 {message:?}"
+            );
+        }
+    }
+}
+
+/// `MAX_AUTHORIZATION_REQUEST_BYTES` in `src/service/request_size.rs`: the
+/// published Verified Permissions quota on an authorization request's size.
+const MAX_AUTHORIZATION_REQUEST_BYTES: usize = 1024 * 1024;
+
+/// The sentence a request past that size is refused with.
+const REQUEST_TOO_LARGE: &str = "Request too large";
+
+/// An `IsAuthorized` request against `store` whose serialized body is EXACTLY
+/// `size` bytes, padded through a context string — the one member of the request
+/// that carries caller-sized text the model puts no bound on.
+fn sized_request(store: &str, size: usize) -> Value {
+    let mut request = json!({
+        "policyStoreId": store,
+        "principal": { "entityType": "PhotoApp::User", "entityId": "alice" },
+        "action": { "actionType": "PhotoApp::Action", "actionId": "view" },
+        "resource": { "entityType": "PhotoApp::Photo", "entityId": "vacation" },
+        "context": { "contextMap": { "pad": { "string": "" } } },
+    });
+    let empty = serde_json::to_vec(&request)
+        .expect("a test request body always serializes")
+        .len();
+    let padding = size
+        .checked_sub(empty)
+        .expect("the request without padding is smaller than the size asked for");
+    // Each padding character serializes as one byte, so the body lands on `size`.
+    request["context"]["contextMap"]["pad"]["string"] = json!("p".repeat(padding));
+    request
+}
+
+/// RULE: an authorization request whose serialized body is larger than
+/// [`MAX_AUTHORIZATION_REQUEST_BYTES`] is refused 400 `ValidationException` with
+/// the size refusal's own sentence; a body at the bound is evaluated.
+///
+/// The rows walk the bound itself — well inside it, exactly on it, one byte past
+/// it, and far past it — because a bound is what the rule generalises over, and a
+/// small request after the refused one shows the refusal left nothing behind.
+#[tokio::test]
+async fn an_authorization_request_past_the_published_body_size_is_refused() {
+    let router = router();
+    let store_id = store_with_validation_off(&router).await;
+    ok(
+        &router,
+        "CreatePolicy",
+        &json!({
+            "policyStoreId": store_id,
+            "definition": { "static": { "statement": "permit(principal, action, resource);" } },
+        }),
+    )
+    .await;
+
+    let cases: &[(&str, usize, bool)] = &[
+        ("a body well inside the bound", 1_024, false),
+        (
+            "a body exactly on the bound",
+            MAX_AUTHORIZATION_REQUEST_BYTES,
+            false,
+        ),
+        (
+            "a body one byte past the bound",
+            MAX_AUTHORIZATION_REQUEST_BYTES + 1,
+            true,
+        ),
+        (
+            "a body far past the bound",
+            MAX_AUTHORIZATION_REQUEST_BYTES * 2,
+            true,
+        ),
+    ];
+
+    for (case, size, refused) in cases {
+        let request = sized_request(&store_id, *size);
+        let (status, body) = call(&router, "IsAuthorized", &request).await;
+        if !*refused {
+            assert_eq!(
+                (status, body["decision"].as_str()),
+                (200, Some("ALLOW")),
+                "case {case:?}: a {size}-byte body must be evaluated, got {status} {body}"
+            );
+            continue;
+        }
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected a 400 ValidationException for a {size}-byte body, got \
+             {status} {body}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, REQUEST_TOO_LARGE,
+            "case {case:?}: expected {REQUEST_TOO_LARGE:?}, got {message:?}"
+        );
+
+        // The refusal left nothing behind: the next small request is served.
+        let (status, body) = call(&router, "IsAuthorized", &sized_request(&store_id, 1_024)).await;
+        assert_eq!(
+            (status, body["decision"].as_str()),
+            (200, Some("ALLOW")),
+            "case {case:?}: a small request after the refusal must still decide, got {status} \
+             {body}"
+        );
+    }
+}

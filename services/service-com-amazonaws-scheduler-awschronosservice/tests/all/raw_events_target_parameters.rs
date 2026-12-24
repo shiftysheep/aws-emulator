@@ -311,23 +311,27 @@ fn seeded_body() -> Value {
     })
 }
 
-/// `POST /schedules/{name}`.
-async fn create(router: &MultiServiceRouter, name: &str, body: Value) -> (u16, Value) {
+/// `POST /schedules/{name}`. `pub(crate)` for the reason [`stored_metadata`] is.
+pub(crate) async fn create(router: &MultiServiceRouter, name: &str, body: Value) -> (u16, Value) {
     call(router, "POST", &format!("/schedules/{name}"), Some(body)).await
 }
 
-/// `PUT /schedules/{name}`.
-async fn update(router: &MultiServiceRouter, name: &str, body: Value) -> (u16, Value) {
+/// `PUT /schedules/{name}`. `pub(crate)` for the reason [`stored_metadata`] is.
+pub(crate) async fn update(router: &MultiServiceRouter, name: &str, body: Value) -> (u16, Value) {
     call(router, "PUT", &format!("/schedules/{name}"), Some(body)).await
 }
 
-/// `GET /schedules/{name}`.
-async fn read(router: &MultiServiceRouter, name: &str) -> (u16, Value) {
+/// `GET /schedules/{name}`. `pub(crate)` for the reason [`stored_metadata`] is.
+pub(crate) async fn read(router: &MultiServiceRouter, name: &str) -> (u16, Value) {
     call(router, "GET", &format!("/schedules/{name}"), None).await
 }
 
 /// The `Metadata` the stored target reports, as the (key, value) pairs it holds.
-fn stored_metadata(read: &Value) -> Option<Vec<(String, String)>> {
+///
+/// `pub(crate)` because the sibling suite about this same block's map VALUES states the same
+/// reading of the same member (`tests/all/map_value_constraint_clauses.rs`), and the two may
+/// not disagree about what "the stored metadata" is.
+pub(crate) fn stored_metadata(read: &Value) -> Option<Vec<(String, String)>> {
     let map = read
         .get("Target")?
         .get("EventBridgePutRawEventsParameters")?
@@ -346,14 +350,21 @@ fn stored_metadata(read: &Value) -> Option<Vec<(String, String)>> {
 }
 
 /// Both pair lists in one order, so a comparison does not depend on an order a map never
-/// promises.
-fn in_key_order(mut pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+/// promises. `pub(crate)` for the reason [`stored_metadata`] is.
+pub(crate) fn in_key_order(mut pairs: Vec<(String, String)>) -> Vec<(String, String)> {
     pairs.sort_by(|left, right| left.0.cmp(&right.0));
     pairs
 }
 
-/// A refusal: the status, the code and the whole sentence.
-fn assert_refusal(case: &str, operation: &str, status: u16, answer: &Value, expected: &str) {
+/// A refusal: the status, the code and the whole sentence. `pub(crate)` for the reason
+/// [`stored_metadata`] is: one statement of what a refusal of a write of this block is.
+pub(crate) fn assert_refusal(
+    case: &str,
+    operation: &str,
+    status: u16,
+    answer: &Value,
+    expected: &str,
+) {
     let message = error_message(answer);
     assert_eq!(
         (status, error_code(answer).as_str(), message.as_str()),

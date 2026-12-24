@@ -16,7 +16,8 @@
 //! the date is rounded the way EC2 rounds it
 //! ([`deprecation_instant`]), it has to be in the future, it cannot be further out than
 //! the limit the image's own visibility fixes ([`image_deprecation_limit`]), and only the
-//! account that OWNS the AMI may change it at all ([`require_own_image`]).
+//! account that OWNS the AMI may change it at all ([`require_own_image`], the crate's resolver
+//! for every owner-only change to ONE image, which `DisableImage` and `EnableImage` reach too).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -111,16 +112,17 @@ pub fn image_deprecation_limit(image: &Image, now: SystemTime) -> Option<i64> {
 }
 
 /// Refuse an AMI id this surface can read but the account can see no image for: HTTP 400
-/// `InvalidAMIID.NotFound`, worded the way the deprecation operations word that code.
+/// `InvalidAMIID.NotFound`, worded the way the AMI-CHANGE operations word that code.
 ///
 /// EC2's per-operation validators do not agree about how they WORD an id they cannot
 /// resolve: the describes of the account's images answer the bracketed-list sentence
 /// ([`super::invalid_ami_id_not_found`]) and the strict readers answer their own
 /// ([`super::unresolvable_image_id`]). Which one an operation answers is a fact of that
-/// operation, recorded by its caller — the recorded `DisableImageDeprecation` of a
-/// fabricated long-form id is answered THIS sentence — so it lives beside the two
-/// operations that answer it. Its one variable part is the id the request sent.
-pub fn image_id_not_found_for_deprecation<E>(image_id: &str) -> Scaffolded<E> {
+/// operation, recorded by its caller — the recorded `DisableImageDeprecation` and the recorded
+/// `DisableImage` of a fabricated long-form id are both answered THIS sentence — so it lives
+/// beside the first operations that were found to answer it, and every later one reaches it
+/// through [`require_own_image`]. Its one variable part is the id the request sent.
+pub fn image_id_not_found_for_image_change<E>(image_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_AMI_ID_NOT_FOUND,
         400,
@@ -176,18 +178,20 @@ pub fn not_authorized_for_image<E>(image_id: &str) -> Scaffolded<E> {
     ))
 }
 
-/// Resolve the AMI a deprecation change names, refusing one this account may not change.
+/// Resolve the AMI an OWNER-ONLY change to one image names, refusing one this account may not
+/// change.
 ///
-/// "Only the AMI owner can enable or disable AMI deprecation" (Deprecate an Amazon EC2 AMI):
-/// the crate's one owner rule ([`super::require_own_image_by`], where its three causes and
-/// their order are worded), answered with the NOT-FOUND sentence the deprecation operations
-/// were recorded answering ([`image_id_not_found_for_deprecation`]).
+/// "Only the AMI owner can enable or disable AMI deprecation" (Deprecate an Amazon EC2 AMI) and
+/// "only the AMI owner can disable an AMI" (`DisableImage`) are one rule: the crate's one owner
+/// rule ([`super::require_own_image_by`], where its three causes and their order are worded),
+/// answered with the NOT-FOUND sentence those operations were recorded answering
+/// ([`image_id_not_found_for_image_change`]).
 pub fn require_own_image<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
     region: &str,
     image_id: &str,
 ) -> Result<&'store Image, Scaffolded<E>> {
-    super::require_own_image_by(store, region, image_id, image_id_not_found_for_deprecation)
+    super::require_own_image_by(store, region, image_id, image_id_not_found_for_image_change)
 }
 
 impl ComAmazonawsEc2Amazonec2State {

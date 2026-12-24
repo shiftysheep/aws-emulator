@@ -45,11 +45,16 @@ use super::*;
 pub const SIMULATED_UPLINK_PAYLOAD: &[u8] = b"Hello";
 
 /// The `Result` a served `TestWirelessDevice` answers: "the result returned by the test",
-/// which is the sentence AWS answers for a test that sent its one uplink.
+/// which is the sentence AWS answers for a test it has ACCEPTED and started.
 ///
-/// Fixed text: the test sends one frame whatever the device and the destination are, so
-/// nothing of the request or of the store is interpolated into it.
-pub const UPLINK_TEST_RESULT: &str = "Test succeeded. one message is sent";
+/// The call only starts the test, so what it reports is that the test is running — never
+/// that it finished, and never that a message was delivered: whether the uplink was received
+/// is the device's own record (`LastUplinkReceivedAt`) and what reached the destination's
+/// target, which later reads project, not this answer.
+///
+/// Fixed text: the answer says the same thing whatever the device, the destination and the
+/// frame are, so nothing of the request or of the store is interpolated into it.
+pub const UPLINK_TEST_ACCEPTED_RESULT: &str = "Testing in progress";
 
 /// `ExpressionType` `RuleName`: the destination's `Expression` names an AWS IoT topic rule.
 pub const EXPRESSION_TYPE_RULE_NAME: &str = "RuleName";
@@ -430,6 +435,7 @@ mod tests {
                 positioning: DEFAULT_POSITIONING_CONFIG_STATUS.to_string(),
                 thing_name: None,
                 thing_arn: None,
+                thing_id: None,
                 fuota_task_id: None,
                 multicast_group_id: None,
                 event_configuration: ResourceEventConfiguration::default(),

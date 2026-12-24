@@ -26,8 +26,11 @@
 //!
 //! The set CLOUDFORMATION is the source of. What the resource is to carry is the declaration's
 //! own `Tags` plus the tags the stack propagates ([`tags_of`]), less the reserved namespace the
-//! tagging call's own tag-key rule refuses ([`applicable_tags`]), which is the same set the
-//! create submitted. What may be taken AWAY is narrower: only a key CloudFormation itself gave
+//! tagging call's own tag-key rule refuses ([`applicable_tags`]) — or, for a service that tells an
+//! in-process provisioning call from a client's request, less every reserved key BUT the three
+//! CloudFormation keeps of its own accord ([`Surface::provenance_tags_travel`]). Either way it is
+//! the same set that service's CREATE submitted. What may be taken AWAY is narrower: only a key
+//! CloudFormation itself gave
 //! the resource before this deployment (`applied_before`, [`super::tag_keys_applied_before`]) —
 //! every other key on the live resource was written through that service's own `TagResource` on
 //! the resource's ARN and is none of a deployment's to remove.
@@ -65,6 +68,17 @@ pub(super) struct Surface {
     /// The error code that service answers for a resource it does not hold, which is what says
     /// there is no tag set left to reconcile.
     pub(super) not_found: &'static str,
+    /// Whether the three records CloudFormation keeps about a resource it provisioned
+    /// ([`super::is_stack_provenance_tag`]) are part of the set this reconciliation is the
+    /// source of.
+    ///
+    /// They sit in the namespace a tagging call refuses a CALLER, so they travel only to a
+    /// service that tells an in-process provisioning call from a client's request — the same
+    /// split the CREATE of such a resource is made under ([`super::storable_tags`], against
+    /// [`applicable_tags`]). The two halves have to agree: a create that sent them and a
+    /// reconciliation that did not would take them away again on the first update that
+    /// reaches it.
+    pub(super) provenance_tags_travel: bool,
 }
 
 /// Bring the tags of the resource `resource_arn` names to the set this deployment gives it,
@@ -83,7 +97,11 @@ pub(super) async fn reconcile(
     propagated: &[(String, String)],
     applied_before: &BTreeSet<String>,
 ) -> Result<(), Refusal> {
-    let desired = tags_of(declared, &applicable_tags(propagated));
+    let desired = if surface.provenance_tags_travel {
+        super::storable_tags(declared, propagated)
+    } else {
+        tags_of(declared, &applicable_tags(propagated))
+    };
     let answered = match call(ctx, surface, region, "GET", &tags_uri(surface, resource_arn), None)
         .await
     {

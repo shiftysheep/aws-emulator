@@ -28,7 +28,7 @@ pub struct Domain {
     ///
     /// This is the PUBLIC host, which only a domain provisioned OUTSIDE a VPC is
     /// reachable on; a VPC-access domain is reached on the hosts
-    /// [`Self::vpc_access_endpoints`] names instead. It sits in a zone AWS serves, so it is
+    /// [`Self::vpc_access_hosts`] names instead. It sits in a zone AWS serves, so it is
     /// not what the control plane PUBLISHES: what it publishes is the address this emulator
     /// answers the domain at ([`Self::published_endpoint`]), and this host is SERVED beside
     /// it, for a client that resolves AWS's own hosts.
@@ -944,9 +944,13 @@ impl Domain {
             self.advanced_options.extend(advanced_options);
             // The nodes now run the service software built for the version they were
             // upgraded onto, so the release the domain reports follows its engine
-            // ([`service_software_release`]) rather than naming the engine it left.
+            // ([`service_software_release`]) rather than naming the engine it left — and so
+            // does the release it can be moved onto next, which is a property of the line it
+            // now runs ([`available_service_software_release`]).
             self.service_software.current_version =
                 service_software_release(&self.engine_version);
+            self.service_software.available_version =
+                available_service_software_release(&self.engine_version);
         }
         let Some(due) = self.processing_until else {
             return;
@@ -1134,18 +1138,24 @@ impl Domain {
         })
     }
 
-    /// The hosts a VPC-access domain is reachable on, as `DomainStatus$Endpoints`
-    /// reports them — or `None` for a domain reached on a public endpoint, which
-    /// publishes no such map.
+    /// The hosts AWS NAMES a VPC-access domain's endpoints by, keyed as
+    /// `DomainStatus$Endpoints` keys them — or `None` for a domain reached on a public
+    /// endpoint, which has no such endpoint at all.
     ///
     /// `Endpoints` is "the key-value pair that exists if the OpenSearch Service domain
     /// uses VPC endpoints": the IPv4 host under `vpc`, and beside it the dual-stack
     /// host under `vpcv2` for a domain whose `IPAddressType` is `dualstack`, which is
     /// the setting that gives a domain a dual-stack host at all.
     ///
-    /// Ordered by key, so two reads of one domain publish the hosts in the same order:
+    /// These are names in a zone AWS serves, so they are not what the control plane
+    /// PUBLISHES: what it publishes under each of those keys is an address this emulator
+    /// answers that endpoint at ([`Self::vpc_access_endpoints`]), and these hosts are SERVED
+    /// beside it ([`crate::service::domain_rest`]), for a client that resolves AWS's own
+    /// hosts.
+    ///
+    /// Ordered by key, so two reads of one domain report the hosts in the same order:
     /// what a caller sees of a stored record cannot depend on how the map was built.
-    pub fn vpc_access_endpoints(&self) -> Option<BTreeMap<String, String>> {
+    pub fn vpc_access_hosts(&self) -> Option<BTreeMap<String, String>> {
         // A domain is VPC-access exactly when it holds `VPCOptions`; the suffix is the
         // host id minted for it when it came to hold them.
         let suffix = match (self.vpc_options.as_ref(), self.vpc_access_suffix.as_deref()) {
@@ -1164,6 +1174,58 @@ impl Domain {
             );
         }
         Some(endpoints)
+    }
+
+    /// The addresses the control plane PUBLISHES for a VPC-access domain's data plane, as
+    /// `DomainStatus$Endpoints` reports them — or `None` for a domain reached on a public
+    /// endpoint, which publishes no such map.
+    ///
+    /// Which KEYS the map carries is AWS's ([`Self::vpc_access_hosts`]); each value is an
+    /// address this emulator answers THAT endpoint of the domain at, for the reason the member
+    /// publishes an address at all: a client builds its index and search requests on the value
+    /// it was handed and opens a connection to it. The endpoint the domain is reached on over
+    /// IPv4 is the listener this emulator opened for the domain
+    /// ([`Self::published_endpoint`]); the DUAL-STACK endpoint beside it is a second endpoint
+    /// of the same cluster, so it is the other address this emulator answers that domain at
+    /// ([`Self::further_endpoint_address`]) — a distinct address per endpoint, as AWS gives
+    /// each of them a host of its own, each answered by this one domain's data plane.
+    pub fn vpc_access_endpoints(&self) -> Option<BTreeMap<String, String>> {
+        Some(
+            self.vpc_access_hosts()?
+                .into_keys()
+                .map(|key| {
+                    let address = if key == ENDPOINTS_KEY_VPC {
+                        self.published_endpoint()
+                    } else {
+                        self.further_endpoint_address()
+                    };
+                    (key, address)
+                })
+                .collect(),
+        )
+    }
+
+    /// The address this emulator answers ONE FURTHER endpoint of this domain at, beside the one
+    /// its own listener answers ([`Self::published_endpoint`]).
+    ///
+    /// A domain reached over both address families has TWO endpoints of one cluster, and a
+    /// client is configured with whichever of them it can reach, so each has to be an address
+    /// of its own: publishing one value twice tells a client that the second endpoint is the
+    /// first. This emulator opens ONE listener per domain, so the second address is the other
+    /// address it answers that domain at — its own endpoint with the domain named in the
+    /// reserved path ([`published_domain_address`]), which a client of this emulator routes to
+    /// and the data plane resolves back to this domain ([`crate::service::domain_rest`]).
+    ///
+    /// A domain this emulator could open NO listener for has only that one address, which its
+    /// IPv4 endpoint publishes too: an address this emulator answers, published twice, rather
+    /// than a second one nothing answers. A record that never recorded an emulator endpoint
+    /// falls back to the announced name, as [`Self::published_endpoint`] does, rather than to a
+    /// path naming no host at all.
+    fn further_endpoint_address(&self) -> String {
+        if self.published_at.is_empty() {
+            return self.announced_host();
+        }
+        published_domain_address(&self.published_at, &self.domain_name)
     }
 
     /// The address the control plane PUBLISHES for this domain's public data plane —
@@ -1188,10 +1250,7 @@ impl Domain {
         if let Some(authority) = self.plane_authority.clone() {
             return authority;
         }
-        if self.published_at.is_empty() {
-            return self.announced_host();
-        }
-        published_domain_address(&self.published_at, &self.domain_name)
+        self.further_endpoint_address()
     }
 
     /// The NAME this emulator also answers this domain at, host-style: the labels AWS gives
@@ -1221,28 +1280,53 @@ impl Domain {
         }
     }
 
-    /// The DUAL-STACK host a domain reached on a PUBLIC endpoint is also reachable on,
-    /// as `DomainStatus$EndpointV2` reports it — or `None` for a domain that has no
-    /// version 2 endpoint.
+    /// The address the control plane PUBLISHES for the DUAL-STACK endpoint of a domain
+    /// reached on a PUBLIC one, as `DomainStatus$EndpointV2` reports it — or `None` for a
+    /// domain that has no version 2 endpoint.
     ///
     /// "If `IPAddressType` [is] set to `dualstack`, a version 2 domain endpoint is
     /// provisioned. This endpoint functions like a normal endpoint, except that it works
-    /// with both IPv4 and IPv6 IP addresses": so the domains that have one are exactly
-    /// the `dualstack` ones, and the host is the IPv4 endpoint's own label under the
-    /// service's dual-stack domain ([`dual_stack_host`]) — the same endpoint, reached
-    /// over both families, rather than a second one.
+    /// with both IPv4 and IPv6 IP addresses": so the domains that have one are exactly the
+    /// `dualstack` ones, and what it publishes is an address this emulator answers THAT
+    /// endpoint at — the other address it answers this domain at
+    /// ([`Self::further_endpoint_address`]) — because the member is a value a client opens a
+    /// connection to and a second endpoint of the cluster is a second address, never the
+    /// first one repeated. The host AWS names this endpoint by
+    /// ([`Self::endpoint_v2_host`]) is answered host-style beside it, for a client that
+    /// resolves AWS's own hosts.
     ///
-    /// A VPC-access domain has no public host of either version: it publishes both of
-    /// its hosts in [`Self::vpc_access_endpoints`] instead, the dual-stack one under
+    /// A VPC-access domain has no public endpoint of either version: it publishes its
+    /// addresses in [`Self::vpc_access_endpoints`] instead, the dual-stack one under
     /// `vpcv2`.
     pub fn public_endpoint_v2(&self) -> Option<String> {
-        if self.vpc_options.is_some()
-            || self.ip_address_type.as_deref() != Some(IP_ADDRESS_TYPE_DUALSTACK)
-        {
+        self.has_public_endpoint_v2()
+            .then(|| self.further_endpoint_address())
+    }
+
+    /// The DUAL-STACK host AWS NAMES this domain's version 2 endpoint by, which the data
+    /// plane answers beside the address the control plane publishes
+    /// ([`crate::service::domain_rest`]) — or `None` for a domain that has no version 2
+    /// endpoint.
+    ///
+    /// The host is the IPv4 endpoint's own label under the service's dual-stack domain
+    /// ([`dual_stack_host`]): the same endpoint reached over both families, rather than a
+    /// second one. It sits in a zone AWS serves, so it is answered for a client that resolves
+    /// AWS's own hosts and never published as the address a client dials.
+    pub fn endpoint_v2_host(&self) -> Option<String> {
+        if !self.has_public_endpoint_v2() {
             return None;
         }
         let label = self.endpoint.split('.').next()?;
         (!label.is_empty()).then(|| dual_stack_host(label, &self.region))
+    }
+
+    /// Whether this domain HAS a version 2 endpoint at all: a `dualstack` domain reached on a
+    /// public endpoint, which is the one setting that provisions one
+    /// (`DomainStatus$EndpointV2`). Stated once, so what publishes the address and what
+    /// answers AWS's own host for it cannot disagree about which domains have one.
+    fn has_public_endpoint_v2(&self) -> bool {
+        self.vpc_options.is_none()
+            && self.ip_address_type.as_deref() == Some(IP_ADDRESS_TYPE_DUALSTACK)
     }
 
     /// The NAME OF THE CALLER'S OWN this domain's data plane also answers on — the host
@@ -1272,12 +1356,19 @@ impl Domain {
     /// This domain as `DomainStatus` — what `CreateDomain`, `DescribeDomain` and
     /// `DeleteDomain` answer with.
     ///
-    /// The value it publishes for the domain's PUBLIC data plane is the ADDRESS this emulator
-    /// answers that domain at ([`Self::published_endpoint`]), whoever is reading, because that
-    /// member is a value a client opens a connection to. `EndpointV2` and the VPC-access hosts
-    /// beside it are the names AWS gives the SAME cluster reached over both address families
-    /// or from INSIDE a VPC, and the data plane serves those hosts too, for a caller that
-    /// resolves AWS's own names.
+    /// EVERY value it publishes for the domain's data plane — the public endpoint, the version
+    /// 2 endpoint beside it and each entry of the VPC-access map — is an ADDRESS this emulator
+    /// answers that endpoint of that domain at, whoever is reading, because each of those
+    /// members is a value a client opens a connection to: the listener this emulator opened for
+    /// the domain for the endpoint it is reached on over IPv4
+    /// ([`Self::published_endpoint`]), and the other address it answers that domain at for each
+    /// endpoint beside it ([`Self::further_endpoint_address`]) — so a domain with two endpoints
+    /// publishes two addresses, as AWS gives each of them a host of its own. WHICH of those
+    /// members a domain
+    /// reports is AWS's: the public endpoint for a domain reached on one, the version 2
+    /// endpoint for a `dualstack` one, the map for a domain reached inside a VPC. The HOSTS AWS
+    /// names those endpoints by are answered beside the addresses, for a caller that resolves
+    /// AWS's own names ([`crate::service::domain_rest`]).
     pub fn to_status(&self) -> DomainStatus {
         // Where this domain is reachable decides which endpoint members it reports:
         // the map is present exactly for a VPC-access domain, and the public endpoint
@@ -1307,11 +1398,10 @@ impl Domain {
             // `Endpoints` below carries instead.
             endpoint: (publishes_address && vpc_access_endpoints.is_none())
                 .then(|| self.published_endpoint()),
-            // `EndpointV2` is the dual-stack PUBLIC endpoint, which a domain whose
-            // `IPAddressType` is `dualstack` is provisioned beside its IPv4 one
-            // ([`Self::public_endpoint_v2`]); a VPC-access domain has no public host of
-            // either version and reports its dual-stack host in `Endpoints` below,
-            // under `vpcv2`.
+            // `EndpointV2` is the dual-stack endpoint a domain whose `IPAddressType` is
+            // `dualstack` is provisioned beside its IPv4 one ([`Self::public_endpoint_v2`]); a
+            // VPC-access domain has no public endpoint of either version and reports its
+            // dual-stack address in `Endpoints` below, under `vpcv2`.
             endpoint_v2: publishes_address
                 .then(|| self.public_endpoint_v2())
                 .flatten(),
@@ -1320,12 +1410,12 @@ impl Domain {
             // A service-managed VPC endpoint is a resource of its own, reported by
             // `DescribeVpcEndpoints` rather than here.
             // Collected into the map type the member is modelled as; the record itself
-            // keeps the hosts key-ordered, so what is published is the same set of pairs
+            // keeps the entries key-ordered, so what is published is the same set of pairs
             // on every read.
             endpoints: publishes_address
                 .then_some(vpc_access_endpoints)
                 .flatten()
-                .map(|hosts| hosts.into_iter().collect()),
+                .map(|addresses| addresses.into_iter().collect()),
             // The dual-stack hosted zone is a Route 53 zone of the service's own,
             // published by a part of AWS this emulator does not model, so its id stays
             // absent rather than being invented.

@@ -61,6 +61,30 @@
 //! Both writes that state a schedule's whole configuration ask it, because both have the
 //! service encrypt that schedule's data under the key they name, and both leave the store
 //! untouched when the answer is a refusal.
+//!
+//! ## Reading the schedule back opens it again
+//!
+//! The data key the write drew is kept in its WRAPPED form ([`SealedDataKey`]), which only the
+//! customer managed key it was drawn from opens again. A read that reports the schedule's data
+//! therefore has the key service OPEN it first, as the very caller asking for it
+//! ([`schedule_unsealing_denial`]) and under the same encryption context the write sealed it
+//! under — so the second half of what AWS documents a schedule's key is for, "encrypt and
+//! decrypt your data", is charged against the caller's authority over the key just as the first
+//! half is. A caller the key's authorities do not let open it is refused and is told nothing of
+//! the schedule.
+//!
+//! That refusal is worded as this service words EVERY refusal of a key it cannot use for the
+//! schedule a request addresses ([`super::kms_key_refusal`]): one sentence, naming both
+//! possibilities — a key that is not there, and a principal whose permission on it does not
+//! cover the use — with the key the schedule names as its one variable part, which is the same
+//! sentence a write naming such a key is refused with, under the same modelled class. EventBridge
+//! Scheduler draws no distinction between the two halves of "encrypt and decrypt your data" in
+//! what it tells the caller.
+//!
+//! Everything that is not the key service refusing the operation — no key on the schedule, no
+//! wrapped data key to open, an emulator carrying no key service, a fault, an answer about the
+//! ciphertext rather than about the authority over the key — establishes nothing and serves the
+//! read, for the same reason a write is refused on nothing else.
 
 use ::aws_sdk_kms::error::ProvideErrorMetadata;
 
@@ -86,34 +110,71 @@ pub fn via_service(region: &str) -> String {
     format!("scheduler.{region}.amazonaws.com")
 }
 
-/// Refuse a write whose `KmsKeyArn` names a key the key service will not let this service
-/// encrypt THIS schedule's data under, with this service's own sentence for a key it cannot
-/// use ([`super::kms_key_refusal`], see the module docs).
+/// The data key a schedule's data is sealed under, as the key service handed it back: the
+/// WRAPPED copy of it, which only the customer managed key it was drawn from opens again.
 ///
-/// `schedule_arn` is the ARN of the schedule the write addresses, which the operation is
-/// performed for and which the encryption context names.
+/// The schedule keeps this and never the plaintext copy, which is dropped with the call that
+/// drew it — so reading the schedule's data back is a cryptographic operation on the key all
+/// over again ([`schedule_unsealing_denial`]) rather than a lookup here.
+#[derive(Clone)]
+pub struct SealedDataKey(Vec<u8>);
+
+impl SealedDataKey {
+    /// The wrapped bytes, as the key service answered them.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Names how much wrapped material the schedule carries and never the material itself, so a
+/// record rendered into a log line carries no ciphertext.
+impl ::std::fmt::Debug for SealedDataKey {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("SealedDataKey")
+            .field("bytes", &self.0.len())
+            .finish()
+    }
+}
+
+/// Draw the data key the schedule `schedule_arn`'s data is sealed under, from the key a write
+/// names.
 ///
-/// `None` for a write that states no key, for a value that names no key the key service could
-/// hold (nothing to perform an operation on), for a key of another account, which is not this
-/// emulator's to hold, and for every answer that is not the key service refusing the operation.
-pub async fn kms_key_use_violation<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+/// `Err` is a write the key service will not let this service encrypt THIS schedule's data
+/// under, carrying this service's own sentence for a key it cannot use
+/// ([`super::kms_key_refusal`], see the module docs); the write persists nothing.
+///
+/// `Ok(Some(..))` is the WRAPPED data key the operation produced, which the schedule keeps so
+/// that reading its data back opens it again; `Ok(None)` is a write with no data key to keep —
+/// one stating no key, a value that names no key the key service could hold (nothing to perform
+/// an operation on), a key of another account, which is not this emulator's to hold, an answer
+/// that is not the key service refusing the operation, and an answer carrying no wrapped copy.
+pub async fn seal_schedule_data<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     kms_key_arn: Option<&str>,
     schedule_arn: &str,
-) -> Option<String> {
-    let key_arn = kms_key_arn.filter(|arn| !arn.is_empty())?;
+) -> Result<Option<SealedDataKey>, String> {
+    let Some(key_arn) = kms_key_arn.filter(|arn| !arn.is_empty()) else {
+        return Ok(None);
+    };
     if !::service_common::kms_key::could_name_a_key(key_arn) {
-        return None;
+        return Ok(None);
     }
-    let key_region = key_endpoint_region(region, key_arn)?;
+    let Some(key_region) = key_endpoint_region(region, key_arn) else {
+        return Ok(None);
+    };
     // Held for exactly as long as the call is in flight: dropping it forgets the record and
     // deletes the credential the call was signed with.
     let session =
         ::service_common::forward_access_sessions::open(engine, ctx, &via_service(key_region));
-    let client =
-        ::service_common::kms_key::kms_client_in_session(ctx, key_region, session.as_ref())?;
+    let Some(client) =
+        ::service_common::kms_key::kms_client_in_session(ctx, key_region, session.as_ref())
+    else {
+        return Ok(None);
+    };
     let answered = client
         .generate_data_key()
         .key_id(key_arn)
@@ -122,8 +183,63 @@ pub async fn kms_key_use_violation<Eng: ::std::marker::Send + ::std::marker::Syn
         .send()
         .await;
     match answered {
-        // The data key is the service's own and is dropped with this call: what the write
-        // keeps is the key the schedule names, which every later read reports.
+        // The plaintext copy is the service's own and is dropped with this call: what the write
+        // keeps is the key the schedule names, which every later read reports, and the wrapped
+        // copy of the data key, which every later read of its data has to open.
+        Ok(drawn) => Ok(drawn
+            .ciphertext_blob()
+            .map(|wrapped| SealedDataKey(wrapped.as_ref().to_vec()))),
+        Err(error) => {
+            if refused_the_operation(&error) {
+                Err(super::kms_key_refusal(key_arn))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Why a read of the schedule `schedule_arn`'s data is refused: the key service will not let
+/// this caller OPEN the data key that data is sealed under — `None` when it does, and for every
+/// answer that establishes nothing (see the module docs).
+///
+/// `sealed` is the wrapped data key the schedule carries ([`seal_schedule_data`]), opened under
+/// the same encryption context it was sealed under, so an authority scoped to one schedule
+/// decides the read of that schedule and of no other. The sentence is this service's own for a
+/// key it cannot use ([`super::kms_key_refusal`]), which is the sentence a write naming such a
+/// key is refused with.
+///
+/// `None` for every answer that is not the key service refusing the operation: a schedule
+/// sealed under no customer managed key, one carrying no wrapped data key to open, a key of
+/// another account, an emulator carrying no key service to ask, a fault, and an answer about
+/// the ciphertext rather than about the authority over the key.
+pub async fn schedule_unsealing_denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kms_key_arn: Option<&str>,
+    sealed: Option<&SealedDataKey>,
+    schedule_arn: &str,
+) -> Option<String> {
+    let key_arn = kms_key_arn.filter(|arn| !arn.is_empty())?;
+    let sealed = sealed?;
+    let key_region = key_endpoint_region(region, key_arn)?;
+    // As short-lived as the write's own session: the read's one call is made in it and the
+    // credential it was signed with is deleted with it.
+    let session =
+        ::service_common::forward_access_sessions::open(engine, ctx, &via_service(key_region));
+    let client =
+        ::service_common::kms_key::kms_client_in_session(ctx, key_region, session.as_ref())?;
+    let answered = client
+        .decrypt()
+        .key_id(key_arn)
+        .ciphertext_blob(::aws_sdk_kms::primitives::Blob::new(sealed.bytes()))
+        .set_encryption_context(Some(encryption_context(schedule_arn)))
+        .send()
+        .await;
+    match answered {
+        // The opened data key is the service's own and is dropped with this call: the read
+        // reports the schedule, never the key material its data is sealed under.
         Ok(_) => None,
         Err(error) => refused_the_operation(&error).then(|| super::kms_key_refusal(key_arn)),
     }
@@ -164,20 +280,26 @@ fn key_endpoint_region<'value>(
         .or_else(|| ::service_common::arn::region_label(request_region))
 }
 
-/// Whether the key service REFUSED the operation for want of authority, which is the one
-/// answer a write is refused on.
+/// Whether the key service REFUSED the cryptographic operation for want of authority, which is
+/// the one answer a schedule's write or read is decided on.
 ///
 /// `false` for everything that is not such an answer: a call that reached no key service at all
 /// because this emulator carries none (the in-process transport's own refusal, which names no
-/// `kms:` action), a fault, an answer about the key rather than about the authority over it,
-/// and an error that reached no answer — none of which establishes anything about the
-/// operation.
-fn refused_the_operation(
+/// `kms:` action), a fault, an answer about the key or the ciphertext rather than about the
+/// authority over the key, and an error that reached no answer — none of which establishes
+/// anything about the operation.
+///
+/// One filter for both operations a schedule's key is used in, so a write and a read are
+/// refused on exactly the same class of answer.
+fn refused_the_operation<Failure>(
     error: &::aws_sdk_kms::error::SdkError<
-        ::aws_sdk_kms::operation::generate_data_key::GenerateDataKeyError,
+        Failure,
         ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
     >,
-) -> bool {
+) -> bool
+where
+    Failure: ::std::error::Error + ProvideErrorMetadata + 'static,
+{
     let Some(answered) = error.as_service_error() else {
         ::tracing::debug!(
             error = %::aws_smithy_types::error::display::DisplayErrorContext(error),
@@ -190,7 +312,7 @@ fn refused_the_operation(
 }
 
 /// The error code the key service answers a cryptographic operation no authority in force
-/// reaches for, which is the one class of answer a write is refused on.
+/// reaches for, which is the one class of answer a write or a read is refused on.
 const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 
 #[cfg(test)]

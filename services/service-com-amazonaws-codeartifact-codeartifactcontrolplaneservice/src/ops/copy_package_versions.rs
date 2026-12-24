@@ -17,7 +17,9 @@
 //!   destination already holds at a DIFFERENT revision is `ALREADY_EXISTS` unless
 //!   `allowOverwrite` is set. A version the destination already holds at the source's own
 //!   revision holds exactly what the copy would write, so a copy that does not allow
-//!   overwriting succeeds for it at that unchanged revision without writing anything; and a
+//!   overwriting writes nothing for it and reports it in NEITHER map — `successfulVersions`
+//!   names the versions this call moved — unless the call moved no version at all, where
+//!   the already-held version is reported at its unchanged revision; and a
 //!   package's origin configuration is not consulted on the destination side at all, because
 //!   its `publish` and `upstream` restrictions cover publishing into the package and
 //!   ingesting it from an upstream source, and a copy between two repositories of the domain
@@ -529,7 +531,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
         let allow_overwrite = input.allow_overwrite.unwrap_or(false);
         // The versions the destination already holds AT THE SOURCE'S REVISION: the copy they
         // ask for has already happened, so there is nothing to write for them and nothing to
-        // refuse — they are reported as they stand.
+        // refuse — what the answer says about them is settled below, once it is known whether
+        // this call moved anything.
         let mut unchanged: Vec<(String, SuccessfulPackageVersionInfo)> = Vec::new();
         let mut to_write: Vec<(String, crate::state::PackageVersion)> = Vec::new();
         // How many of the versions to write the destination does not hold yet — the count the
@@ -539,9 +542,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
             let destination_record = held.and_then(|package| package.versions.get(&version));
             if let Some(stored) = destination_record.filter(|_| !allow_overwrite) {
                 // A revision identifies a version's CONTENT, so a destination version at the
-                // source's revision holds exactly what the copy would write: the call
-                // succeeds at that unchanged revision without writing anything, which is what
-                // makes a re-run of a promotion idempotent.
+                // source's revision holds exactly what the copy would write: nothing is
+                // written for it and nothing is refused, which is what makes a re-run of a
+                // promotion idempotent.
                 let destination_revision = stored.revision();
                 if destination_revision == record.revision() {
                     unchanged.push((
@@ -637,8 +640,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
             }
         }
 
+        // `successfulVersions` is how a caller learns which versions THIS call moved, so a
+        // version the destination already held at the source's revision — one this call did
+        // not write — is left out of it, and out of `failedVersions` too: it is no failure.
+        // The one answer such a version does get is when the call moved nothing at all: with
+        // no copy to report, the already-held version is reported as it stands, at its
+        // unchanged revision and status.
         let mut successful: ::std::collections::HashMap<String, SuccessfulPackageVersionInfo> =
-            unchanged.into_iter().collect();
+            if to_write.is_empty() {
+                unchanged.into_iter().collect()
+            } else {
+                ::std::collections::HashMap::new()
+            };
         // Which versions the copy wrote, and whether each one came to exist in the
         // destination or replaced a version it already held — the state change each write
         // announces, recorded below off the stored records.

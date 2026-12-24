@@ -756,7 +756,7 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
     /// The ONE place that decides a domain needs one, so a domain reaches it however
     /// it came to hold `VPCOptions` — created with them, or given them by a later
     /// update — and a domain that already holds one keeps it, which is what makes the
-    /// hosts [`Domain::vpc_access_endpoints`] publishes stable across calls. A domain
+    /// hosts [`Domain::vpc_access_hosts`] names stable across calls. A domain
     /// with no `VPCOptions` is reached on its public endpoint and gets none.
     pub fn provision_vpc_access_host(&mut self, domain: &mut Domain) {
         if domain.vpc_options.is_some() && domain.vpc_access_suffix.is_none() {

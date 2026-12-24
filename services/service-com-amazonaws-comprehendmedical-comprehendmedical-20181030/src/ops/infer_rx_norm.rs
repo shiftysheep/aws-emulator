@@ -1003,16 +1003,16 @@ pub fn infer_rx_norm(text: &str) -> Vec<RxNormEntity> {
     // attributes sharing the one sequence (see [`span_ids`]), so a part of a prescription
     // written in front of the medication it belongs to carries the lower id.
     let ids = span_ids(entities.iter().flat_map(|entity| {
-        std::iter::once(entity.span.start)
+        std::iter::once((entity.span.start, entity.span.end))
             .chain(
                 entity
                     .attributes
                     .iter()
-                    .map(|attribute| attribute.span.start),
+                    .map(|attribute| (attribute.span.start, attribute.span.end)),
             )
             .collect::<Vec<_>>()
     }));
-    let id_of = |start: usize| ids.get(&start).copied().unwrap_or(FIRST_ID);
+    let id_of = |span: &Span| ids.get(&(span.start, span.end)).copied().unwrap_or(FIRST_ID);
     let mut reported = Vec::with_capacity(entities.len());
     for entity in entities {
         let written = &text[entity.span.start..entity.span.end];
@@ -1020,14 +1020,14 @@ pub fn infer_rx_norm(text: &str) -> Vec<RxNormEntity> {
             term_confidence(entity.medication.term.split(' ').count()),
             written,
         );
-        let id = id_of(entity.span.start);
+        let id = id_of(&entity.span);
         let traits = entity_traits(&tokens, &entity.span, &family_cues);
         let mut attributes = entity.attributes;
         attributes.sort_by_key(|attribute| attribute.span.start);
         let attributes = attributes
             .into_iter()
             .map(|attribute| {
-                let attribute_id = id_of(attribute.span.start);
+                let attribute_id = id_of(&attribute.span);
                 let relationship_score = (WEIGHT_RELATIONSHIP
                     - RELATIONSHIP_DISTANCE_PENALTY * attribute.distance as f32)
                     .clamp(RELATIONSHIP_SCORE_FLOOR, WEIGHT_RELATIONSHIP);

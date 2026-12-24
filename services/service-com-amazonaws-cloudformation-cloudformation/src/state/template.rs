@@ -1964,11 +1964,22 @@ pub fn direct_dependencies(template: &Template) -> BTreeMap<String, BTreeSet<Str
 
 /// The dependency relation of a whole template, built ONCE: one entry per resource, in
 /// declaration order, carrying the logical ids that resource depends on.
+///
+/// The set of DECLARED logical ids is built once here and handed to every resource's own pass
+/// ([`dependencies_of`]), so deciding whether a referenced name is a resource of this template is
+/// one lookup rather than a scan of every declaration: the relation costs one walk of the body
+/// (itself bounded before anything reads it, [`quota_violation`]) and nothing quadratic in how
+/// many resources that body declares.
 fn dependency_map(template: &Template) -> Vec<BTreeSet<String>> {
+    let declared: BTreeSet<&str> = template
+        .resources
+        .iter()
+        .map(|resource| resource.logical_id.as_str())
+        .collect();
     template
         .resources
         .iter()
-        .map(|resource| dependencies_of(resource, template))
+        .map(|resource| dependencies_of(resource, &declared))
         .collect()
 }
 
@@ -1977,8 +1988,12 @@ fn dependency_map(template: &Template) -> Vec<BTreeSet<String>> {
 /// `Fn::Sub` variable inside its declaration resolves against.
 ///
 /// Only names the template declares as RESOURCES count: a `Ref` to a parameter or to a
-/// pseudo parameter is not a dependency on anything that has to be created first.
-fn dependencies_of(resource: &DeclaredResource, template: &Template) -> BTreeSet<String> {
+/// pseudo parameter is not a dependency on anything that has to be created first. `declared` is
+/// that set of logical ids, built once per template by [`dependency_map`].
+fn dependencies_of(
+    resource: &DeclaredResource,
+    declared: &BTreeSet<&str>,
+) -> BTreeSet<String> {
     let mut referenced: BTreeSet<String> = references(&resource.declaration)
         .names()
         .into_iter()
@@ -2002,12 +2017,7 @@ fn dependencies_of(resource: &DeclaredResource, template: &Template) -> BTreeSet
     referenced.remove(&resource.logical_id);
     referenced
         .into_iter()
-        .filter(|name| {
-            template
-                .resources
-                .iter()
-                .any(|declared| &declared.logical_id == name)
-        })
+        .filter(|name| declared.contains(name.as_str()))
         .collect()
 }
 
@@ -2023,12 +2033,12 @@ fn dependencies_of(resource: &DeclaredResource, template: &Template) -> BTreeSet
 /// ([`crate::state::wait_conditions`]).
 ///
 /// ONE pass over the template, whatever `roots` holds: the dependency relation is built
-/// once ([`dependency_map`]), and each resource is visited once in CREATION order — which
-/// puts it after everything it depends on — taking the union of what those wait on plus
-/// any root among them. The work is charged to the deployment's [`Budget`], like every
-/// other evaluation over a caller-supplied body, and a template that exhausts it is
-/// answered with what the pass had reached: fewer resources reported as waiting, never
-/// unbounded work.
+/// once ([`dependency_map`], one walk of a body the per-template quotas already bound), and
+/// each resource is visited once in CREATION order — which puts it after everything it
+/// depends on — taking the union of what those wait on plus any root among them. The walk of
+/// that relation is charged to the deployment's [`Budget`], like every other evaluation over
+/// a caller-supplied body, and a template that exhausts it is answered with what the pass had
+/// reached: fewer resources reported as waiting, never unbounded work.
 pub fn waits_on_each(
     template: &Template,
     roots: &BTreeSet<String>,
@@ -3503,6 +3513,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The Amazon Detective behavior graph, publishing the one value its type returns: the ARN
     // Detective draws for it, which is also what its `Ref` resolves to.
     DETECTIVE_GRAPH,
+    // The Amazon CodeGuru Profiler profiling group, publishing the one value its type returns:
+    // the ARN that service identifies the group by, beside the `Ref` that carries its name.
+    CODEGURUPROFILER_PROFILING_GROUP,
     // The three Security Hub V2 resources, each publishing what that service reports for it:
     // the subscription's ARN, the aggregator's ARN beside the Region it aggregates into, and
     // the rule's ARN and identifier beside the two instants of its clock.
@@ -3666,10 +3679,12 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_WORKGROUP,
     crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_SNAPSHOT,
     // The Amazon AppFlow connector profile, publishing the ARN that service mints for it and
-    // the handle it holds the profile's credentials under, and the FLOW, publishing the ARN that
-    // service mints for it.
+    // the handle it holds the profile's credentials under, the FLOW, publishing the ARN that
+    // service mints for it, and the registered CONNECTOR, publishing the ARN it mints for the
+    // registration.
     crate::state::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE,
     crate::state::provisioner::appflow_flows::APPFLOW_FLOW,
+    crate::state::provisioner::appflow_connectors::APPFLOW_CONNECTOR,
     // The Amazon AppIntegrations data integration, publishing the ARN that service builds
     // around the id it mints for the integration and that id itself, and the APPLICATION,
     // publishing the ARN it builds around the id it mints for the application and that id. (The

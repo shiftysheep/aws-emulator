@@ -184,7 +184,10 @@ fn message_of(response: &Value) -> &str {
 /// failed, in ASCENDING order over that set and with NO value echoed back — the two
 /// renderings this service's own wire shows for an enumerated type (see
 /// `src/service/validation.rs`), which hold for every enum member of every operation.
-fn expected_message(member: &str, allowed: &[&str]) -> String {
+///
+/// Reached by `listing_filter_operator_backstop.rs` as well, which holds the HANDLER's
+/// own check for one of these members to the same sentence: one wording, one home.
+pub(crate) fn expected_message(member: &str, allowed: &[&str]) -> String {
     let mut stated: Vec<&str> = allowed.to_vec();
     stated.sort_unstable();
     format!(
@@ -307,7 +310,10 @@ async fn drive(
 /// (`DayOfWeek`'s `MONDAY`, which none of these catalogs holds), and a value far longer
 /// than the ceiling the emulator's refusals echo a value at ([`LONGER_THAN_ANY_ECHO`]) —
 /// which an enum refusal of this service states nothing of either way.
-fn off_catalog(allowed: &[&str]) -> Vec<(&'static str, String)> {
+///
+/// Reached by `listing_filter_operator_backstop.rs` as well, so the handler layer is
+/// driven over the same rows as the wire: one statement of how a value misses a catalog.
+pub(crate) fn off_catalog(allowed: &[&str]) -> Vec<(&'static str, String)> {
     let first = allowed[0];
     vec![
         ("a value no catalog of this service holds", "NOT_MODELLED".to_string()),

@@ -339,8 +339,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UnlinkIdentity<En
         // `DeveloperProviderName`. A `Logins` map naming no public provider at all —
         // carrying only developer-provider entries, the pool's own among them
         // ([`crate::state::IdentityPool::names_a_developer_provider`]) — therefore presents
-        // nothing this operation can act for, which is a bad input parameter.
-        if !pool.logins_name_a_public_provider(&input.logins) {
+        // nothing this operation can act for, which is a bad input parameter. So does a
+        // `LoginsToRemove` entry no provider name could be: one longer than the maximum the
+        // element shape of that list declares
+        // ([`crate::state::IDENTITY_PROVIDER_NAME_LENGTH`]), which this endpoint admits past
+        // the constraint walk ([`crate::service::unapplied_element_bounds`]) and answers HERE
+        // — a name past that maximum names no public provider, whatever the login index
+        // holds.
+        let unlinks_an_impossible_provider = input
+            .logins_to_remove
+            .iter()
+            .any(|provider| !crate::state::names_a_possible_provider(provider));
+        if !pool.logins_name_a_public_provider(&input.logins) || unlinks_an_impossible_provider {
             return Err(UnlinkIdentityErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(crate::state::NO_PUBLIC_PROVIDER_MESSAGE.to_string()),

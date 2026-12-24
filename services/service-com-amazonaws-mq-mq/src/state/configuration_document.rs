@@ -50,6 +50,55 @@ pub fn stored_configuration_data(data: &str) -> String {
     }
 }
 
+/// What a write LEAVES on the configuration: the `Data` the revision stores, and the
+/// element each sanitization removed from the document on the way there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredConfigurationDocument {
+    pub data: String,
+    pub removed_elements: Vec<String>,
+}
+
+/// The document a revision of a configuration of `engine_type` stores for the `Data` a
+/// request sent, and what sanitizing it removed.
+///
+/// An ActiveMQ document is SANITIZED against the elements the service permits
+/// ([`super::sanitized_activemq_document`]) and then stored in its canonical form, so the
+/// revision holds the configuration a broker would actually run; a RabbitMQ Cuttlefish
+/// configuration carries no element to remove and is stored as it was sent.
+pub fn stored_configuration_document(
+    engine_type: &str,
+    data: &str,
+) -> StoredConfigurationDocument {
+    let unsanitized = || StoredConfigurationDocument {
+        data: stored_configuration_data(data),
+        removed_elements: Vec::new(),
+    };
+    if engine_type.eq_ignore_ascii_case(super::ENGINE_TYPE_RABBITMQ) {
+        return unsanitized();
+    }
+    let Ok(bytes) = ::aws_smithy_types::base64::decode(data) else {
+        return unsanitized();
+    };
+    let Ok(document) = String::from_utf8(bytes) else {
+        return unsanitized();
+    };
+    let Ok(sanitized) = super::sanitized_activemq_document(&document) else {
+        return unsanitized();
+    };
+    // The canonical serialization of what is left; a document sanitized down to no
+    // element at all has no canonical form, so what is left is stored as it stands.
+    let kept = canonical_xml_document(&sanitized.document)
+        .unwrap_or_else(|_| sanitized.document.clone());
+    StoredConfigurationDocument {
+        data: if kept == document {
+            data.to_string()
+        } else {
+            ::aws_smithy_types::base64::encode(kept)
+        },
+        removed_elements: sanitized.removed_elements,
+    }
+}
+
 /// The canonical serialization of an XML configuration document: the same document
 /// with every content-free element written self-closed.
 ///

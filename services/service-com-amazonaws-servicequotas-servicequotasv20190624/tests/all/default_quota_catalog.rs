@@ -23,6 +23,7 @@
 //! already uses, so both suites speak to the emulator the same way.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_servicequotas_servicequotasv20190624::state::LEVEL_PER_RESOURCE;
 
 use crate::quota_workflow::{client, emulator, walk_pages, Client, ACCOUNT};
 
@@ -296,7 +297,21 @@ async fn an_aws_default_quota_arn_names_no_account_and_the_applied_one_does() {
                      {single}"
                 );
 
-                let applied = client.ok("GetServiceQuota", pair.clone()).await;
+                // The APPLIED record of the same pair carries the account — on the plane
+                // the quota HAS: a quota the service publishes as adjustable only for an
+                // individual resource has no account-wide applied record, so the read that
+                // names no resource is refused instead.
+                let per_resource_only =
+                    quota["QuotaContext"]["AdjustableAtLevel"] == json!(LEVEL_PER_RESOURCE);
+                let applied_pair = if per_resource_only {
+                    let mut scoped = pair.clone();
+                    scoped["ContextId"] =
+                        json!(format!("arn:aws:{service_code}:{region}:{ACCOUNT}:probe"));
+                    scoped
+                } else {
+                    pair.clone()
+                };
+                let applied = client.ok("GetServiceQuota", applied_pair).await;
                 assert_eq!(
                     applied["Quota"]["QuotaArn"].as_str(),
                     Some(

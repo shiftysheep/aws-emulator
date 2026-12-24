@@ -739,6 +739,29 @@ pub(crate) fn refusing_violations_with_echoes_read(
     echoed(violations_read(read, schema, protocol, req, Echoes::Renderings))
 }
 
+/// [`refusing_violations_with_echoes_quoting_up_to`] for a caller holding the operation's READ
+/// and input schema as VALUES, and the one body of that pairing.
+///
+/// Why it exists beside the generic entry point: a caller that wraps every operation of a
+/// service pays one copy of whatever body it calls PER OPERATION, and a body that takes the read
+/// as a value is compiled once for the whole fleet instead ([`MAX_VIOLATIONS`]'s note says why
+/// that matters). Everything else is the generic entry point's.
+pub(crate) fn refusing_violations_with_echoes_read_quoting_up_to(
+    read: ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_echo: usize,
+) -> Vec<(Violation, SubmittedEcho)> {
+    violations_echoed(
+        read,
+        schema,
+        protocol,
+        req,
+        Echoes::RenderingsQuotingUpTo(max_echo),
+    )
+}
+
 /// As [`refusing_violations_with_echoes`], with the member POSITIONS the walk may visit
 /// stated by the SERVICE rather than taken from this module's own [`MAX_RECORDED_LEAVES`].
 ///
@@ -2909,6 +2932,35 @@ pub fn with_submitted_echoes_over(
     )
 }
 
+/// [`with_submitted_echoes_over`], with the rendering the caller states for an INSTANT
+/// inside the value a clause quotes ([`InstantRendering`]).
+///
+/// The seam exists for the same reason the one on the collecting walks does
+/// ([`refusing_violations_with_mapped_echoes_printing`]): a clause quoting a COLLECTION of
+/// STRUCTURES quotes their instant members too, and which of AWS's two renderings one
+/// carries is a fact about the layer a service reproduces rather than about the model.
+/// Everything else is [`with_submitted_echoes_over`]'s — the same walk, the same path
+/// spelling and the same echo bounds.
+#[must_use]
+pub fn with_submitted_echoes_over_printing_instants(
+    violations: Vec<Violation>,
+    input: &dyn SerializableStruct,
+    schema: &Schema,
+    max_positions: usize,
+    instants: InstantRendering,
+) -> Vec<(Violation, SubmittedEcho)> {
+    echoed_over(
+        violations,
+        input,
+        schema,
+        max_positions,
+        StructureForm::MembersSet,
+        MapForm::Unrendered,
+        MAX_RESTORED_ECHO,
+        Some(instants),
+    )
+}
+
 /// [`with_submitted_echoes_over`], with the STRUCTURE and MAP forms the caller states, and
 /// the ceiling one LEAF value is quoted up to. A composite's rendering keeps this module's
 /// own ceiling; [`echoed_over_rendering_up_to`] is the form that states that one too.
@@ -3783,6 +3835,33 @@ pub fn unanchored_at_the_open(regex: &str) -> String {
         Some(inner) => inner.to_string(),
         None => regex.to_string(),
     }
+}
+
+/// [`unanchored`] for the EXPRESSIONS a service publishes that way, and the model's own
+/// text for every other — the opt-in mirror of
+/// [`unanchored_unless_published_as_declared`]'s opt-out list.
+///
+/// Same reading of the pair as [`unanchored`], and the same reference data as
+/// [`unanchored_at_the_open_where_published`], which keys the one-ended drop: a service's
+/// `@pattern` clause quotes the expression that service publishes for the member's SHAPE,
+/// one API can publish both forms, and which of the two a shape takes cannot be read off the
+/// text, because both are spelled `^…$` in the model. `published_unanchored` is the
+/// service's list of the expressions it publishes WITHOUT that pair, keyed by the
+/// EXPRESSION, since what is published belongs to the shape and so holds for every member
+/// targeting it — in any operation, in whatever binding carried the value, and inside the
+/// constraint set stated at a collection of them.
+///
+/// Which way round a service states its list is the direction its OWN recordings take: an
+/// API recorded quoting the model's text for most of its shapes names the few it publishes
+/// unanchored here, and one recorded dropping the pair for most of them names its exceptions
+/// to [`unanchored_unless_published_as_declared`] instead. The DROP is [`unanchored`]'s,
+/// called rather than restated, and the CHECK is always the model's pattern as written.
+#[must_use]
+pub fn unanchored_where_published(regex: &str, published_unanchored: &[&str]) -> String {
+    if published_unanchored.contains(&regex) {
+        return unanchored(regex);
+    }
+    regex.to_string()
 }
 
 /// [`unanchored_at_the_open`] for the EXPRESSIONS a service publishes that way, and the

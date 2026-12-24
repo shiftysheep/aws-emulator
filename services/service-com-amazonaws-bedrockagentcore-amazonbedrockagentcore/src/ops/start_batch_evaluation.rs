@@ -220,6 +220,18 @@ fn refused(member: &str, message: String) -> StartBatchEvaluationErrorModeled {
     })
 }
 
+/// Refuse a start whose `kmsKeyArn` names a key this job may not be started under, naming that
+/// member both in the message and in the `fieldList` a client reads programmatically.
+///
+/// ONE class for every way the key cannot be used — a key in a state that admits no
+/// cryptographic operation, and a key the authorities in force on it do not let this job's data
+/// be encrypted under: what failed is the `kmsKeyArn` the request carried, which is the member a
+/// caller has to correct, so both are the invalid parameter this operation reports as
+/// `ValidationException` ([`crate::state::KeyUnusable`]).
+fn key_refusal(unusable: &crate::state::KeyUnusable) -> StartBatchEvaluationError {
+    refused("kmsKeyArn", unusable.message().to_string()).into()
+}
+
 /// Where the results of a job may be written, as the model documents the three limits on an
 /// output configuration — each one a restriction this call is what enforces, since a request
 /// that breaks it is a configuration AWS starts no job for:
@@ -445,19 +457,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let store = state.lock();
         // `clientToken` is an `@idempotencyToken` whose documented effect is that a token
         // matching an earlier request is ignored rather than refused: answer with the job
         // that token already started, so no second job is started.
+        //
+        // The store is read inside a block of its own: the dataset run and the job's key are
+        // resolved against the services that own them, so no guard of this plane's store is
+        // held while either is read.
         if let Some(token) = input.client_token.as_deref() {
-            if let Some(started) = store.batch_evaluation_for_token(token) {
-                return Ok(started_output(started, ::std::time::SystemTime::now()));
+            let replayed = {
+                let store = state.lock();
+                store
+                    .batch_evaluation_for_token(token)
+                    .map(|started| started_output(started, ::std::time::SystemTime::now()))
+            };
+            if let Some(output) = replayed {
+                return Ok(output);
             }
         }
-        // The dataset run is resolved against the CONTROL plane, which owns both the
-        // dataset and the agent runtime endpoint, so this plane's own store is not held
-        // while that one is read.
-        drop(store);
 
         // What a start that asks for a dataset run has to carry beside it.
         dataset_run_companions(&input)?;
@@ -501,10 +518,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let sessions_to_evaluate = dataset_run.as_ref().map_or(0, |run| run.sessions);
         let dataset_execution_details = dataset_run.map(|run| run.details);
 
-        let mut store = state.lock();
-        let seq = store.next_seq();
+        let seq = {
+            let mut store = state.lock();
+            store.next_seq()
+        };
         let created_at = ::std::time::SystemTime::now();
-        let record = crate::state::BatchEvaluationRecord::started(
+        let mut record = crate::state::BatchEvaluationRecord::started(
             seq,
             &region,
             input.batch_evaluation_name.clone(),
@@ -520,12 +539,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.kms_key_arn.clone(),
             created_at,
         );
+        // The customer managed key this job would encrypt its data under is judged BEFORE the
+        // job is stored, by the service that owns the key: the data key the job's data is
+        // sealed under is drawn for THIS job, under an encryption context naming it, and a key
+        // that admits no cryptographic operation or whose authorities do not reach that
+        // operation is refused rather than started as a job whose results could never be
+        // encrypted ([`crate::state::data_key_for`]).
+        if let Some(kms_key_arn) = input
+            .kms_key_arn
+            .as_deref()
+            .filter(|named| !named.is_empty())
+        {
+            match crate::state::data_key_for(
+                &*self.engine,
+                ctx,
+                &region,
+                kms_key_arn,
+                crate::state::BATCH_EVALUATION_ARN_CONTEXT_KEY,
+                &record.batch_evaluation_arn,
+            )
+            .await
+            {
+                // The WRAPPED data key is what the job keeps, so a later read of its report
+                // opens the very key this start drew.
+                Ok(wrapped) => record.data_key_ciphertext = wrapped,
+                Err(unusable) => return Err(key_refusal(&unusable)),
+            }
+        }
+
         // Built from what is about to be stored, so the response and the store cannot
         // disagree.
         let output = started_output(&record, created_at);
         let started_id = record.batch_evaluation_id.clone();
-        store.insert_batch_evaluation(record, input.client_token);
-        drop(store);
+        {
+            let mut store = state.lock();
+            store.insert_batch_evaluation(record, input.client_token);
+        }
 
         // The job RUNS, and this call does not wait for it: the response is 202 Accepted and a
         // client polls `GetBatchEvaluation` for where the run got to. So the run is a task of

@@ -591,7 +591,12 @@ fn asset_template_shape(seed: &AssetTemplateSeed) -> CampaignAssetTemplate {
 }
 
 /// One editable slot as the wire `CampaignAssetTemplateField` shape.
-fn field_shape(seed: &FieldSeed) -> CampaignAssetTemplateField {
+///
+/// The ONE projection of a slot's schema: an asset pins the schema of the blueprint it was
+/// instantiated from and reports it through this same function
+/// ([`super::assets::campaign_asset_shape`]), so the form a client reads on the template
+/// and the form it reads on the asset cannot disagree.
+pub fn field_shape(seed: &FieldSeed) -> CampaignAssetTemplateField {
     CampaignAssetTemplateField {
         field_id: seed.field_id.to_string(),
         label: Some(seed.label.to_string()),

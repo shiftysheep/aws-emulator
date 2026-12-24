@@ -961,17 +961,19 @@ async fn an_unresolvable_id_is_refused_with_that_resources_own_code() {
     }
 
     // The report, the modify and the delete resolve the policy table the same way, so an id
-    // none of them can resolve is refused rather than read as "no entries".
+    // none of them can resolve is refused rather than read as "no entries". Each is sent the
+    // parameters IT declares — the report names the table alone — because a parameter the
+    // operation does not declare is refused as unknown before the id is resolved at all.
     let unknown = "tgw-ptb-0123456789abcdef0";
-    for action in [
-        "GetTransitGatewayPolicyTableEntries",
-        "ModifyTransitGatewayPolicyTableEntry",
-        "DeleteTransitGatewayPolicyTableEntry",
+    for (action, names_an_entry) in [
+        ("GetTransitGatewayPolicyTableEntries", false),
+        ("ModifyTransitGatewayPolicyTableEntry", true),
+        ("DeleteTransitGatewayPolicyTableEntry", true),
     ] {
-        let params = vec![
-            param("TransitGatewayPolicyTableId", unknown),
-            param("PolicyRuleNumber", "1"),
-        ];
+        let mut params = vec![param("TransitGatewayPolicyTableId", unknown)];
+        if names_an_entry {
+            params.push(param("PolicyRuleNumber", "1"));
+        }
         let (status, body) = invoke(&fixtures.router, action, &params).await;
         assert_eq!(
             status, REFUSED_STATUS,

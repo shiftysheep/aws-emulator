@@ -220,6 +220,23 @@ async fn each_provided_definition_is_readable_by_name() {
             "{_communicationRecord.SmsStop}",
             "LAST_OCCURRENCE",
         ),
+        (
+            "_campaign_sms_last_stop_carrier",
+            "{_communicationRecord.SmsStopCarrier}",
+            "LAST_OCCURRENCE",
+        ),
+        // The case entries aggregate the standard object type the service defines for a case
+        // raised for a customer: the date its sentence says it returns, the status the
+        // counting entry's own name states, and the case's own identifier for the entry that
+        // counts the cases themselves.
+        (
+            "_case_first_occurrence",
+            "{_case.CreatedDate}",
+            "FIRST_OCCURRENCE",
+        ),
+        ("_case_last_occurrence", "{_case.CreatedDate}", "LAST_OCCURRENCE"),
+        ("_cases_closed_status_count", "{_case.Status}", "COUNT"),
+        ("_cases_count", "{_case.CaseId}", "COUNT"),
     ];
     assert_eq!(
         rows.len(),
@@ -414,10 +431,43 @@ async fn the_provided_definitions_report_the_display_metadata_of_the_service() {
             "Email delivery count",
             Some("Returns the number of times emails were delivered to a customer."),
         ),
-        ("_campaign_email_last_open", "Last email open date", None),
-        ("_campaign_email_open_count", "Email open count", None),
-        ("_campaign_sms_delivery_count", "SMS delivered count", None),
-        ("_campaign_sms_last_stop", "Last SMS blocked date", None),
+        (
+            "_campaign_email_last_open",
+            "Last email open date",
+            Some("Returns the last email open date of the customer."),
+        ),
+        (
+            "_campaign_email_open_count",
+            "Email open count",
+            Some("Returns the number of times emails were opened by a customer."),
+        ),
+        (
+            "_campaign_sms_delivery_count",
+            "SMS delivered count",
+            Some("Returns the number of times SMS were delivered to a customer."),
+        ),
+        (
+            "_campaign_sms_last_stop",
+            "Last SMS blocked date",
+            Some("Returns the last SMS blocked date of the customer."),
+        ),
+        (
+            "_campaign_sms_last_stop_carrier",
+            "Last SMS carrier blocked date",
+            Some("Returns the last SMS carrier blocked date of the customer."),
+        ),
+        (
+            "_case_first_occurrence",
+            "First case created date",
+            Some("Returns created date of the customer's first case."),
+        ),
+        (
+            "_case_last_occurrence",
+            "Last case created date",
+            Some("Returns created date of the customer's last case."),
+        ),
+        ("_cases_closed_status_count", "Count of closed cases", None),
+        ("_cases_count", "Count of cases", None),
     ];
     assert_eq!(
         rows.len(),

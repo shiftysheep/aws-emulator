@@ -16,6 +16,11 @@ pub use channel_playback::*;
 mod alerts;
 pub use alerts::*;
 
+/// The functions this service holds, and the one statement of which
+/// `FunctionType` is defined by which configuration.
+mod functions;
+pub use functions::*;
+
 /// The continuation token every paginated read of this service issues.
 mod page_token;
 pub use page_token::*;
@@ -25,6 +30,12 @@ pub use page_token::*;
 #[cfg(test)]
 #[path = "state/alerts_read_over_the_wire.rs"]
 mod alerts_read_over_the_wire;
+
+/// What the function writes store and the function reads report, driven through
+/// the router with this service mounted on it.
+#[cfg(test)]
+#[path = "state/functions_over_the_wire.rs"]
+mod functions_over_the_wire;
 
 /// The number of playback configurations this emulator will hold at once.
 ///
@@ -231,6 +242,12 @@ pub struct ComAmazonawsMediatailorMediatailorState {
     /// removes it, so the store holds at most one entry per stored resource.
     /// See [`AlertRecord`] for what raises an alert and what does not.
     pub alerts: BTreeMap<String, BTreeMap<String, AlertRecord>>,
+    /// Every function this emulator holds, keyed by its `FunctionId` — the
+    /// identifier `PUT /function/{FunctionId}` stores it under and every other
+    /// function route addresses it by. A `BTreeMap` so `ListFunctions` walks
+    /// the functions in one stable order and a continuation token can name the
+    /// page boundary.
+    pub functions: BTreeMap<String, FunctionRecord>,
 }
 
 impl ComAmazonawsMediatailorMediatailorState {
@@ -286,6 +303,10 @@ impl ComAmazonawsMediatailorMediatailorState {
                 .get(name)
                 .map(|record| record.arn.as_str()),
             Some(("channel", name)) => self.channels.get(name).map(|record| record.arn.as_str()),
+            Some(("function", function_id)) => self
+                .functions
+                .get(function_id)
+                .map(|record| record.arn.as_str()),
             _ => None,
         };
         stored_arn == Some(arn)

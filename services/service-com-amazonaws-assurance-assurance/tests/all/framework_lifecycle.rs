@@ -413,7 +413,6 @@ async fn a_name_reserved_for_aws_managed_frameworks_resolves_to_a_framework_that
 async fn a_framework_name_and_version_pair_is_claimed_only_once() {
     let emulator = Assurance::new();
     let environment_arn = emulator.environment("framework-conflicts").await;
-    let environment_id = state::environment_id_of(&environment_arn).to_string();
     let case = "a framework version the environment already holds";
 
     let first = CreateFrameworkInput {
@@ -439,7 +438,7 @@ async fn a_framework_name_and_version_pair_is_claimed_only_once() {
         &again,
         409,
         "ConflictException",
-        &state::framework_conflict_message(&environment_id, &first.framework, "5"),
+        &state::framework_conflict_message(&first.framework, "5"),
     );
 
     let read = get_ok(
@@ -557,11 +556,8 @@ fn the_fixed_text_of_every_framework_message_is_pinned() {
         ),
         (
             "a framework version the environment already holds",
-            state::framework_conflict_message(environment_id, "iso.27001", "2024.1"),
-            format!(
-                "A framework named iso.27001 version 2024.1 already exists in environment \
-                 {environment_id}."
-            ),
+            state::framework_conflict_message("iso.27001", "2024.1"),
+            "Framework already exists: iso.27001 version 2024.1".to_string(),
         ),
         (
             "an environment that holds as many frameworks as it may",

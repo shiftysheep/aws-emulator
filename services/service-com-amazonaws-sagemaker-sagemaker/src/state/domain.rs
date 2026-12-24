@@ -165,9 +165,9 @@ pub fn studio_domain_path(domain_id: &str) -> String {
 }
 
 /// Where the Studio domain `domain_id` is served: the endpoint the request arrived on
-/// ([`::smithy_server_runtime::OperationContext::endpoint`]) plus that domain's landing
-/// path, which `CreateDomain`, `DescribeDomain` and `ListDomains` all report as the
-/// domain's `Url`.
+/// (`::service_common::data_plane_addressing`'s one reading of the address this emulator
+/// announces for a plane served at its front door) plus that domain's landing path, which
+/// `CreateDomain`, `DescribeDomain` and `ListDomains` all report as the domain's `Url`.
 ///
 /// The host is NEVER one of AWS's own names: a caller handed this address FOLLOWS it, and
 /// a Studio DNS name of AWS's (`studio-d-<id>.studio.<region>.sagemaker.aws`) resolves to
@@ -176,13 +176,25 @@ pub fn studio_domain_path(domain_id: &str) -> String {
 /// what the one endpoint this emulator serves can carry — derived from the domain's own id, so
 /// it is stable across reads and distinct per domain, and minted ONCE by the create so every
 /// later reader replays the same address.
+///
+/// Which address of this emulator's the URL names is the shared reading's to answer, not this
+/// service's: the endpoint the request REACHED this process at leads
+/// (`announced_bound_emulator_authority`, the reading for an address that is stored and handed
+/// to later callers, which takes a stated host only where this process answers on it), and the
+/// base this process reports for itself stands behind it. An address published on the bind
+/// address while the caller dialled another name this process answers on is one that caller
+/// cannot follow back, which is the whole point of publishing it.
 pub fn studio_domain_url(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     domain_id: &str,
 ) -> String {
     format!(
-        "{endpoint}{path}",
-        endpoint = ctx.endpoint().as_str().trim_end_matches('/'),
+        "{scheme}://{authority}{path}",
+        scheme = ::service_common::data_plane_addressing::ANNOUNCED_SCHEME,
+        authority = ::service_common::data_plane_addressing::announced_bound_emulator_authority(
+            ctx.parts(),
+            ctx.endpoint().as_str(),
+        ),
         path = studio_domain_path(domain_id),
     )
 }
@@ -438,6 +450,11 @@ pub fn domain_not_updatable(arn: &str, status: &str) -> String {
 /// i.e. the value an update cannot move away from.
 pub const HOME_EFS_FILE_SYSTEM_CREATION_ENABLED: &str = DEFAULT_HOME_EFS_FILE_SYSTEM_CREATION;
 
+/// The member's other value, i.e. what a create that asks for NO home file system names
+/// ("you can change from Disabled to Enabled to provision EFS on demand, but you cannot
+/// change from Enabled to Disabled").
+pub const HOME_EFS_FILE_SYSTEM_CREATION_DISABLED: &str = "Disabled";
+
 /// How `UpdateDomain` states the one change its `HomeEfsFileSystemCreation` member does not
 /// admit: that member's own doc states the rule — "you can change from Disabled to Enabled
 /// to provision EFS on demand, but you cannot change from Enabled to Disabled" — so a
@@ -448,7 +465,7 @@ pub const HOME_EFS_FILE_SYSTEM_CREATION_ENABLED: &str = DEFAULT_HOME_EFS_FILE_SY
 pub fn home_efs_file_system_cannot_be_disabled() -> String {
     format!(
         "HomeEfsFileSystemCreation cannot be changed from \
-         {HOME_EFS_FILE_SYSTEM_CREATION_ENABLED} to Disabled."
+         {HOME_EFS_FILE_SYSTEM_CREATION_ENABLED} to {HOME_EFS_FILE_SYSTEM_CREATION_DISABLED}."
     )
 }
 

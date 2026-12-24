@@ -1029,20 +1029,20 @@ async fn a_duplicate_trigger_create_is_a_mismatch_only_when_the_definition_diffe
 }
 
 // ---------------------------------------------------------------------------
-// The business catalog's JSON-wrapped refusals
+// What the business catalog's refusals say
 // ---------------------------------------------------------------------------
 
 /// `GetAssetType` for an identifier this catalog defines no asset type under is
-/// `EntityNotFoundException` whose `Message` is a JSON DOCUMENT carrying the sentence under
-/// a `Message` key — the way every refusal of this surface is put on the wire, so a client
-/// that parses `Message` as JSON reads the sentence.
+/// `EntityNotFoundException` whose `Message` is the SENTENCE naming that identifier — the way
+/// every refusal of this surface is put on the wire, so a client reads a sentence and not a
+/// nested document.
 ///
 /// The rows differ along how the identifier misses: never defined, the name of an asset type
 /// the store no longer holds, a recased name, a name that only prefixes a defined one, and
 /// one with a character too many. The catalog's asset types are seeded into the store,
 /// because the model binds no operation that writes one (see `crate::asset_types`).
 #[tokio::test]
-async fn the_asset_type_miss_is_a_json_document_naming_the_identifier() {
+async fn the_asset_type_miss_names_the_identifier_in_a_sentence() {
     let engine: std::sync::Arc<engine::InMemoryEngine> =
         std::sync::Arc::new(engine::InMemoryEngine::new());
     let router = crate::wire::emulator_on(std::sync::Arc::clone(&engine));
@@ -1092,18 +1092,14 @@ async fn the_asset_type_miss_is_a_json_document_naming_the_identifier() {
         let message = error_message(&body);
         assert_eq!(
             message,
-            format!(r#"{{"Message":"Asset type {identifier} not found."}}"#),
+            format!("Asset type {identifier} not found."),
             "case {case}: unexpected refusal wording, got {body}"
         );
-        // The wording is a document a client can parse, not a sentence that merely looks
-        // like one.
-        let parsed: Value = serde_json::from_str(&message).unwrap_or_else(|error| {
-            panic!("case {case}: Message must be JSON ({error}): {message}")
-        });
-        assert_eq!(
-            parsed["Message"].as_str(),
-            Some(format!("Asset type {identifier} not found.").as_str()),
-            "case {case}: the document must carry the sentence, got {parsed}"
+        // The wording is a sentence, not a document a client has to parse a second time to
+        // reach it.
+        assert!(
+            serde_json::from_str::<Value>(&message).is_err(),
+            "case {case}: Message must be a sentence, not a nested document: {message}"
         );
     }
 

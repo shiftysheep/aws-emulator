@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDBClusterGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDBClusterGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation persists a new DB cluster group — "a set of Aurora DB
+//! clusters that Amazon RDS backs up, restores, and upgrades together" — in this service's
+//! store, which is what `DescribeDBClusterGroups` reports, together with the tags
+//! `TagSpecifications` assigns to the resources associated with it, which is what
+//! `DescribeDBClusterGroupAutomatedBackups` reports for its automated backups. It is the ONLY
+//! file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDBClusterGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! broken".
 //!
 //! ## Shape of an operation
 //!
@@ -201,18 +201,391 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDBClusterGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDBClusterGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDBClusterGroup"))
+        // RDS is regional: a DB cluster group is created in, and visible from, the Region
+        // the request was signed for, and its ARN names that Region.
+        let region =
+            crate::state::request_region(ctx).map_err(CreateDBClusterGroupError::validation)?;
+        // "This parameter is stored as a lowercase string", so the identifier is folded
+        // before it is stored, echoed or looked up — which is what makes
+        // `DescribeDBClusterGroups`'s case-insensitive lookup agree with this write. Its
+        // shape ("must contain from 1 to 63 letters, numbers, or hyphens. First character
+        // must be a letter. Can't end with a hyphen or contain two consecutive hyphens") is
+        // exactly what the member's own `@length` and `@pattern` state, so it is already
+        // refused before this handler runs.
+        let identifier = crate::state::db_cluster_group_key(&input.db_cluster_group_identifier);
+        // "The database engine to use for the DB cluster group. All member DB clusters must
+        // use this engine": a value outside the pair the model publishes names no engine a
+        // DB cluster group runs.
+        crate::state::check_db_cluster_group_engine(&input.engine)
+            .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+        if let Some(period) = input.backup_retention_period {
+            crate::state::check_backup_retention_period(
+                period,
+                &crate::state::DB_CLUSTER_GROUP_BACKUP_RETENTION_RANGE,
+            )
+            .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+        }
+        // Nothing caller-sized reaches the store unchecked: every free-form value this
+        // request stores is length-bounded here.
+        for (member, value) in [
+            ("AdminUsername", input.admin_username.as_deref()),
+            ("PreferredBackupWindow", input.preferred_backup_window.as_deref()),
+            (
+                "PreferredMaintenanceWindow",
+                input.preferred_maintenance_window.as_deref(),
+            ),
+        ] {
+            if let Some(value) = value {
+                crate::state::check_free_form(member, value)
+                    .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+            }
+        }
+        // `Tags` publishes no bound of its own and every tag is STORED, so the list is
+        // bounded before anything is resolved or stored, the same way this service bounds
+        // every other stored request list.
+        let tags = input.tags.unwrap_or_default();
+        crate::state::check_tags(&tags)
+            .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+        // `TagSpecifications` tags "resources associated with the DB cluster group", and
+        // `TagSpecification$ResourceType` is "the type of resource to tag on creation" —
+        // written as that resource's ARN resource type, which is what every value the member
+        // publishes is (`auto-backup` for a DB instance's automated backup,
+        // `cluster-auto-backup` for a DB cluster's). The one associated resource a DB cluster
+        // group HAS from the moment it is created is its automated backups, whose tags
+        // `DBClusterGroupAutomatedBackup$TagList` reports, so the specifications are stored by
+        // resource type and each report reads its own key. Every tag here is request data that
+        // is STORED, so the list and each specification's tags are bounded first; a
+        // specification carrying no resource type names no resource to tag — "when you specify
+        // a tag, you must specify the resource type to tag, otherwise the request will fail".
+        let tag_specifications = input.tag_specifications.unwrap_or_default();
+        crate::state::check_request_list_len(
+            "TagSpecifications",
+            tag_specifications.len(),
+            crate::state::MAX_TAG_SPECIFICATIONS_PER_REQUEST,
+        )
+        .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+        let mut associated_resource_tags: ::std::collections::BTreeMap<String, Vec<Tag>> =
+            ::std::collections::BTreeMap::new();
+        for specification in tag_specifications {
+            let Some(resource_type) = specification.resource_type else {
+                return Err(CreateDBClusterGroupError::invalid_parameter_combination(
+                    "TagSpecifications.ResourceType must be specified for each tag specification"
+                        .to_string(),
+                ));
+            };
+            crate::state::check_free_form("TagSpecifications.ResourceType", &resource_type)
+                .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+            let specified = specification.tags.unwrap_or_default();
+            crate::state::check_tags(&specified)
+                .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+            // A second specification for one resource type tags the one resource, so its tags
+            // join the ones already named for it rather than replacing them.
+            associated_resource_tags
+                .entry(resource_type)
+                .or_default()
+                .extend(specified);
+        }
+        for tags in associated_resource_tags.values() {
+            crate::state::check_tags(tags)
+                .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+        }
+
+        // The admin user the ROUTING endpoint logs in to the member DB clusters as. Both
+        // halves or neither: "If you specify AdminUsername, you must also specify
+        // AdminUserPassword", and the converse. The password is `@sensitive` and no member
+        // reports it, so it is validated here and never stored.
+        for (named, named_present, missing, missing_present) in [
+            (
+                "AdminUsername",
+                input.admin_username.is_some(),
+                "AdminUserPassword",
+                input.admin_user_password.is_some(),
+            ),
+            (
+                "AdminUserPassword",
+                input.admin_user_password.is_some(),
+                "AdminUsername",
+                input.admin_username.is_some(),
+            ),
+        ] {
+            if named_present && !missing_present {
+                return Err(CreateDBClusterGroupError::invalid_parameter_combination(
+                    crate::state::admin_user_pair_message(named, missing),
+                ));
+            }
+        }
+        // `EnableRouting`: "Default: false" — routing is something the request asks for.
+        let enable_routing = input.enable_routing.unwrap_or(false);
+        // `RoutingEndpointConfiguration`: "Specify this parameter only when EnableRouting is
+        // true", so a configuration for a routing endpoint this create makes none of names
+        // nothing.
+        if !enable_routing && input.routing_endpoint_configuration.is_some() {
+            return Err(CreateDBClusterGroupError::invalid_parameter_combination(
+                "RoutingEndpointConfiguration can be specified only when EnableRouting is true"
+                    .to_string(),
+            ));
+        }
+        let requested_routing = input.routing_endpoint_configuration.unwrap_or_default();
+        let routing_subnet_ids = requested_routing.vpc_subnet_ids.unwrap_or_default();
+        let mut routing_security_groups = requested_routing.vpc_security_group_ids.unwrap_or_default();
+        let routing_parameters: ::std::collections::BTreeMap<String, String> = requested_routing
+            .parameters
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if enable_routing {
+            // "When you enable routing, you must specify VpcSubnetIds in
+            // RoutingEndpointConfiguration, and you must specify AdminUsername and
+            // AdminUserPassword."
+            for (member, named) in [
+                (
+                    "RoutingEndpointConfiguration.VpcSubnetIds",
+                    !routing_subnet_ids.is_empty(),
+                ),
+                ("AdminUsername", input.admin_username.is_some()),
+                ("AdminUserPassword", input.admin_user_password.is_some()),
+            ] {
+                if !named {
+                    return Err(CreateDBClusterGroupError::invalid_parameter_combination(
+                        crate::state::routing_requires_message(member),
+                    ));
+                }
+            }
+            crate::state::check_request_list_len(
+                "RoutingEndpointConfiguration.VpcSubnetIds",
+                routing_subnet_ids.len(),
+                crate::state::MAX_SUBNETS_PER_DB_SUBNET_GROUP,
+            )
+            .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+            crate::state::check_security_group_memberships(
+                "RoutingEndpointConfiguration.VpcSecurityGroupIds",
+                &routing_security_groups,
+            )
+            .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+            // The routing parameters are STORED and reported back, so the map and every
+            // name and value in it are bounded here — the count by the bound the model's own
+            // map states.
+            crate::state::check_request_list_len(
+                "RoutingEndpointConfiguration.Parameters",
+                routing_parameters.len(),
+                crate::state::MAX_ROUTING_ENDPOINT_PARAMETERS,
+            )
+            .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+            for (name, value) in &routing_parameters {
+                crate::state::check_free_form("RoutingEndpointConfiguration.Parameters", name)
+                    .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+                crate::state::check_free_form("RoutingEndpointConfiguration.Parameters", value)
+                    .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+            }
+            // "The IDs of the subnets in which to create the routing endpoint": a value that
+            // is not a subnet id names no subnet, which is the modelled `InvalidSubnet`.
+            for subnet_id in &routing_subnet_ids {
+                if let Err(message) = crate::state::check_subnet_id(subnet_id) {
+                    return Err(CreateDBClusterGroupErrorModeled::InvalidSubnet(InvalidSubnet {
+                        message: Some(message),
+                    })
+                    .into());
+                }
+            }
+            // "Specify subnets in at least two Availability Zones of the same VPC": a set
+            // naming fewer than two subnets cannot cover two zones, whichever subnets they
+            // are. The COUNT is a statement about the request's own parameters — no
+            // identifier is resolved and none is at fault — so it is decided here, ahead of
+            // the resolution below.
+            if routing_subnet_ids.len() < crate::state::MIN_ROUTING_ENDPOINT_SUBNETS {
+                return Err(CreateDBClusterGroupError::invalid_parameter_combination(
+                    crate::state::too_few_routing_subnets_message(routing_subnet_ids.len()),
+                ));
+            }
+        }
+        // WHICH VPC and WHICH Availability Zone each named subnet belongs to are the facts of
+        // the service that OWNS subnets, so they are read off its records
+        // (`crate::state::ec2_subnets`) before anything is written: a request this service
+        // refuses leaves no DB cluster group behind for a later describe to find. A hop that
+        // could not be answered establishes nothing, so it refuses nothing.
+        let mut routing_vpc_id = None;
+        if enable_routing {
+            let zones = crate::state::subnet_zones(ctx, &region, &routing_subnet_ids).await;
+            // A subnet is EC2's resource, so whether one EXISTS is EC2's answer: an
+            // identifier it answered it holds no subnet for names no subnet of the account,
+            // and a routing endpoint cannot answer in one. That is the modelled
+            // `InvalidSubnet` — "the requested subnet is invalid".
+            if let Some(subnet_id) =
+                crate::state::last_absent_subnet(&routing_subnet_ids, &zones)
+            {
+                return Err(CreateDBClusterGroupErrorModeled::InvalidSubnet(InvalidSubnet {
+                    message: Some(crate::state::subnet_does_not_exist_message(&subnet_id)),
+                })
+                .into());
+            }
+            // "... of the same VPC": a set spanning several names no VPC to place the
+            // endpoint in, which is what the modelled `InvalidSubnet` also covers ("multiple
+            // subnets were requested that are not all in a common VPC").
+            let vpcs = zones.vpcs(routing_subnet_ids.iter().map(String::as_str));
+            if vpcs.len() > 1 {
+                return Err(CreateDBClusterGroupErrorModeled::InvalidSubnet(InvalidSubnet {
+                    message: Some(crate::state::subnets_span_several_vpcs_message(
+                        vpcs.iter().map(String::as_str),
+                    )),
+                })
+                .into());
+            }
+            // ... and in at least two zones of it. A subnet EC2 answered for no zone may lie
+            // in any of them, so it is no evidence of a shortfall and is counted as a zone
+            // that could be missing one.
+            let covered = zones.covered(routing_subnet_ids.iter().map(String::as_str));
+            let unknown = zones.unresolved(routing_subnet_ids.iter().map(String::as_str));
+            if covered.len().saturating_add(unknown) < crate::state::MIN_ROUTING_ENDPOINT_SUBNETS {
+                return Err(CreateDBClusterGroupError::invalid_parameter_combination(
+                    crate::state::too_few_routing_zones_message(
+                        covered.iter().map(String::as_str),
+                    ),
+                ));
+            }
+            // An endpoint that answers on IPv6 can only be placed in subnets that are
+            // addressed in IPv6, which is what `EndpointNetworkType` publishes for every
+            // endpoint of this service that carries it; WHETHER a subnet carries an IPv6
+            // block is read off the same records.
+            if crate::state::endpoint_network_type_needs_ipv6(
+                requested_routing.network_type.as_deref(),
+            ) {
+                if let Some(subnet_id) = zones.first_without_ipv6_cidr(&routing_subnet_ids) {
+                    return Err(CreateDBClusterGroupError::invalid_parameter_combination(
+                        crate::state::not_a_dual_stack_subnet_message(&subnet_id),
+                    ));
+                }
+            }
+            routing_vpc_id = vpcs.into_iter().next();
+            // "The IDs of the VPC security groups to associate with the routing endpoint.
+            // The default is the default security group for the VPC": a request that names
+            // none does not leave the endpoint outside every security group. WHICH group
+            // that is is the owner of security groups' own fact, read off its records like
+            // the VPC above, so the identifier the group reports is one EC2 minted. A VPC
+            // this service could not establish has no default group to read, and the
+            // endpoint then reports the groups the request named — none.
+            if routing_security_groups.is_empty() {
+                if let Some(vpc_id) = routing_vpc_id.as_deref() {
+                    routing_security_groups =
+                        crate::state::default_vpc_security_group(ctx, &region, vpc_id)
+                            .await
+                            .into_iter()
+                            .collect();
+                }
+            }
+        }
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a fabricated DB cluster group.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let key = (region.clone(), identifier.clone());
+        let mut store = state.lock();
+        // A create materialises the transitions the clock already made due first, so the
+        // identifier of a group whose removal was owed is free again here.
+        store.settle_due_transitions(&region);
+        // "Must be unique for all DB cluster groups owned by your Amazon Web Services account
+        // in the current Amazon Web Services Region", so a second create under one identifier
+        // is the modelled already-exists fault rather than a silent overwrite of the first.
+        // Read and written under ONE hold of the store's guard — every value this request
+        // names was resolved above with no guard held — so of N creates racing on one
+        // identifier exactly one is admitted.
+        if store.db_cluster_groups.contains_key(&key) {
+            return Err(
+                CreateDBClusterGroupErrorModeled::DBClusterGroupAlreadyExistsFault(
+                    DBClusterGroupAlreadyExistsFault {
+                        message: Some(crate::state::db_cluster_group_already_exists_message(
+                            &identifier,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The Region's DB cluster group allowance: the store cannot be grown without bound,
+        // and the modelled fault says exactly this ("the request would result in you
+        // exceeding the allowed number of DB cluster groups").
+        if store.db_cluster_groups_in(&region).len()
+            >= crate::state::DB_CLUSTER_GROUP_QUOTA_PER_REGION
+            || !store.has_room_for_region(&region)
+        {
+            return Err(
+                CreateDBClusterGroupErrorModeled::DBClusterGroupQuotaExceededFault(
+                    DBClusterGroupQuotaExceededFault {
+                        message: Some(crate::state::db_cluster_group_quota_message(&region)),
+                    },
+                )
+                .into(),
+            );
+        }
+        let mint = store.next_mint();
+        // A new DB cluster group is not ready to use yet: RDS answers `creating` and the
+        // group reaches `available` on its own. The due instant is stored on the record, so
+        // nothing sleeps on this thread, and a caller reading straight after the create sees
+        // the transient status the real service reports.
+        let (provisioning, _ready_at) = crate::state::provisioning_to(
+            crate::state::DB_CLUSTER_GROUP_STATUS_AVAILABLE,
+            None,
+        );
+        let record = crate::state::DbClusterGroupRecord {
+            identifier: identifier.clone(),
+            region: region.clone(),
+            resource_id: crate::state::mint_db_cluster_group_resource_id(mint),
+            status: crate::state::DB_CLUSTER_GROUP_STATUS_CREATING.to_string(),
+            engine: input.engine.clone(),
+            // `PreferredMaintenanceWindow` is stored with its day names folded, the form the
+            // service reports it in whatever case the request used
+            // ([`crate::state::stored_maintenance_window`]); a request that names neither
+            // window gets the one this service picks for every resource of this front door.
+            preferred_maintenance_window: input
+                .preferred_maintenance_window
+                .as_deref()
+                .map(crate::state::stored_maintenance_window)
+                .unwrap_or_else(|| {
+                    crate::state::DEFAULT_PREFERRED_MAINTENANCE_WINDOW.to_string()
+                }),
+            preferred_backup_window: input
+                .preferred_backup_window
+                .unwrap_or_else(|| crate::state::DEFAULT_PREFERRED_BACKUP_WINDOW.to_string()),
+            // `BackupRetentionPeriod`: "Default: 1".
+            backup_retention_period: input
+                .backup_retention_period
+                .unwrap_or(crate::state::DEFAULT_DB_CLUSTER_GROUP_BACKUP_RETENTION_PERIOD),
+            // `CopyTagsToSnapshot` / `DeletionProtection` each turn something ON that the
+            // request asks for, so a group created without them has it off.
+            copy_tags_to_snapshot: input.copy_tags_to_snapshot.unwrap_or(false),
+            deletion_protection: input.deletion_protection.unwrap_or(false),
+            admin_username: input.admin_username,
+            routing_enabled: enable_routing,
+            routing_endpoint: enable_routing.then(|| crate::state::RoutingEndpointRecord {
+                vpc_subnet_ids: routing_subnet_ids,
+                vpc_security_group_ids: routing_security_groups,
+                // `NetworkType`: "Default: IPV4".
+                network_type: requested_routing
+                    .network_type
+                    .unwrap_or_else(|| crate::state::NETWORK_TYPE_IPV4.to_string()),
+                vpc_id: routing_vpc_id,
+                parameters: routing_parameters,
+                endpoint_label: crate::state::mint_endpoint_host(mint),
+                // The endpoint is created WITH the group and reaches its own `available`
+                // when the group does ([`crate::state::DbClusterGroupRecord::settle`]).
+                status: crate::state::ROUTING_ENDPOINT_STATUS_CREATING.to_string(),
+            }),
+            create_time: crate::state::now_as_wire_timestamp(),
+            // "After you create a DB cluster group, use AddDBClusterToDBClusterGroup to add
+            // DB clusters to it", so a group this create has just made holds no member —
+            // reported as an EMPTY member list rather than an invented member.
+            member_cluster_arns: Vec::new(),
+            tags,
+            associated_resource_tags,
+            pending_status: Some(provisioning),
+        };
+        let db_cluster_group = record.to_wire();
+        store.db_cluster_groups.insert(key, record);
+
+        Ok(CreateDBClusterGroupOutput {
+            db_cluster_group: Some(db_cluster_group),
+        })
     }
 }

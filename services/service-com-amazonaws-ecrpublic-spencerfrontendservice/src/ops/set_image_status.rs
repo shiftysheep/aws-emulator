@@ -229,9 +229,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request that is wrong about the tier is told so rather than told that the
         // repository or the image it named cannot be found.
         if input.repository_type != crate::state::PREMIUM_REPOSITORY_TYPE {
-            return Err(invalid_parameter(
-                FREE_TIER_CARRIES_NO_IMAGE_STATUS.to_string(),
-            ));
+            return Err(invalid_parameter(tier_carries_no_image_status(
+                &input.repository_type,
+            )));
         }
 
         // The tag an identifier names is held to the grammar this registry admits a tag from
@@ -249,14 +249,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let deprecating = input.status == crate::state::IMAGE_STATUS_DEPRECATED;
         let deprecation_period = match (deprecating, input.deprecation_period_days) {
             (true, None) => {
-                return Err(invalid_parameter(
-                    DEPRECATION_PERIOD_REQUIRED.to_string(),
-                ))
+                return Err(invalid_parameter(deprecation_period_required(
+                    &input.status,
+                )))
             }
             (false, Some(_)) => {
-                return Err(invalid_parameter(
-                    DEPRECATION_PERIOD_NOT_FOR_ACTIVE.to_string(),
-                ))
+                return Err(invalid_parameter(deprecation_period_not_for(
+                    &input.status,
+                )))
             }
             (true, Some(days)) => Some(::std::time::Duration::from_secs(
                 u64::try_from(days).unwrap_or_default() * crate::state::SECONDS_PER_DEPRECATION_DAY,
@@ -392,28 +392,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// What this service tells a caller that asked to set an image status in the FREE tier.
+/// What this service tells a caller that asked to set an image status in a tier that carries
+/// none.
 ///
 /// The rule the model states for the member — "you can set the image status only in a
 /// `PREMIUM` repository" (`smithy_query(query="doc", shape="SetImageStatusRequest",
-/// member="repositoryType")`) — as a sentence, with nothing from the request interpolated:
-/// what is wrong with such a request is the tier it named, which is a statement about the
-/// API rather than about any repository, image or registry.
-const FREE_TIER_CARRIES_NO_IMAGE_STATUS: &str =
-    "You can set the image status only in a PREMIUM repository.";
+/// member="repositoryType")`) — in the one clause every tier-gated operation of this
+/// service refuses with ([`crate::state::tier_does_not_support_message`]), over what THIS
+/// operation does: the member path and the rejected tier are both read off the request, so
+/// the refusal states WHICH parameter it refused and which value it refused.
+fn tier_carries_no_image_status(requested_type: &str) -> String {
+    crate::state::tier_does_not_support_message(SETTING_IMAGE_STATUS, requested_type)
+}
 
-/// The clause for a `DEPRECATED` request that named no deprecation period: the service's
-/// `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'` template over
-/// the member the status requires, and nothing from the request interpolated.
-const DEPRECATION_PERIOD_REQUIRED: &str =
-    "Invalid parameter at 'deprecationPeriodDays' failed to satisfy constraint: 'Member must \
-     not be null when status is DEPRECATED'";
+/// What this operation does, as its refusal clause names it
+/// ([`tier_carries_no_image_status`]).
+const SETTING_IMAGE_STATUS: &str = "setting image status";
 
-/// The same template for the other half of that pair: an `ACTIVE` request schedules no
-/// deletion, so it may carry no deprecation period.
-const DEPRECATION_PERIOD_NOT_FOR_ACTIVE: &str =
-    "Invalid parameter at 'deprecationPeriodDays' failed to satisfy constraint: 'Member must \
-     be null when status is ACTIVE'";
+/// The member the status requires, as this service spells that member path in a refusal
+/// clause: the wire member `deprecationPeriodDays` (`smithy_query(query="operation",
+/// operation="SetImageStatus")`).
+const DEPRECATION_PERIOD_PARAMETER: &str = "deprecationPeriodDays";
+
+/// The clause for a request that named no deprecation period where its status requires one:
+/// the service's `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'`
+/// template over that member, stating the requirement the model states —
+/// `deprecationPeriodDays` "is required when you set status to `DEPRECATED`"
+/// (`smithy_query(query="doc", shape="SetImageStatusRequest",
+/// member="deprecationPeriodDays")`) — and then what the caller is to do about it. The
+/// status the request named is quoted from the request; nothing else is.
+fn deprecation_period_required(status: &str) -> String {
+    format!(
+        "Invalid parameter at '{DEPRECATION_PERIOD_PARAMETER}' failed to satisfy constraint: \
+         '{DEPRECATION_PERIOD_PARAMETER} is required when status is '{status}'. Add \
+         {DEPRECATION_PERIOD_PARAMETER} and retry.'"
+    )
+}
+
+/// The other half of that pair, in the same template: a status that schedules no deletion
+/// takes no deprecation period — "Don't specify it when you set status to `ACTIVE`" — so the
+/// clause states that requirement over the same member, with the status read off the
+/// request, and the remediation its sibling states.
+fn deprecation_period_not_for(status: &str) -> String {
+    format!(
+        "Invalid parameter at '{DEPRECATION_PERIOD_PARAMETER}' failed to satisfy constraint: \
+         '{DEPRECATION_PERIOD_PARAMETER} can't be specified when status is '{status}'. Remove \
+         {DEPRECATION_PERIOD_PARAMETER} and retry.'"
+    )
+}
 
 /// The clause for an `imageId` that names neither a digest nor a tag, stated over the
 /// member this operation carries it in — the same rule `DescribeImages` states for the

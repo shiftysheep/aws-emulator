@@ -23,18 +23,16 @@
 //! refuses the request is model-driven and runs inside the framework's own
 //! deserialize -> validate -> handle -> serialize sequence, before any handler is reached,
 //! so no handler can admit a list that walk rejects. The only layer that can is one in
-//! FRONT of that sequence — [`super::WithSubmittedValues`], the door this service already
-//! takes its pre-handler decisions at. The two steps taken there are the shared ones
-//! ([`service_common::past_the_walk`]); what this module states is only WHICH requirement
+//! FRONT of that sequence — [`super::WithSubmittedValues`], reached through the one seam
+//! [`super::serving_past_the_walk`] holds; what this module states is only WHICH requirement
 //! goes unapplied, and it stands BEHIND the authorization decision, so a call the caller
 //! may not make is refused rather than served.
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::path;
 use aws_smithy_schema_server::{Violation, ViolationKind};
-use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
 use std::sync::Arc;
 
+use super::serving_past_the_walk::PastTheWalk;
 use crate::ops::describe_configuration_aggregators::DescribeConfigurationAggregators;
 
 /// The member the unapplied bound belongs to, as the model declares it
@@ -54,72 +52,27 @@ fn is_unapplied(violation: &Violation) -> bool {
         && violation.path == path::member(DECLARED_MEMBER)
 }
 
-/// Serving one request past the walk: the judgement over the violations the walk finds,
-/// and the three steps that serve the request when every one of them goes unapplied.
-///
-/// Held by the ONE operation this applies to and by no other
-/// ([`super::WithSubmittedValues`] carries `None` everywhere else), so no other operation
-/// pays a walk for a requirement it cannot break.
-pub(super) struct PastTheWalk {
-    /// Whether the walk refuses this request and everything it found goes unapplied,
-    /// read off the operation's own input ([`service_common::past_the_walk`]).
-    judge: fn(&dyn ServerHttpProtocol, &RtRequest) -> bool,
-    /// The same read -> handle -> serialize the framework's own sequence runs, with the
-    /// walk between the read and the handler left out, over the operation built from the
-    /// shared engine.
-    serve: Arc<Serving>,
-}
-
-/// [`PastTheWalk::serve`]'s answer for one request: `None` for a body that does not read
-/// as the operation's input at all, which the framework's own sequence answers.
-type Serving = dyn for<'r> Fn(
-        &'r dyn Service,
-        &'r RtRequest,
-        &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, Option<RtResponse>>
-    + Send
-    + Sync;
-
-impl PastTheWalk {
-    /// The seam for `DescribeConfigurationAggregators`, over the engine every operation of
-    /// this service shares — so the aggregators the handler resolves the names against are
-    /// the ones every other operation reads and writes.
-    pub(super) fn resolving_the_names_first<Eng: Send + Sync + 'static>(
-        engine: &Arc<Eng>,
-    ) -> Self {
-        let engine = Arc::clone(engine);
-        Self {
-            judge: |protocol, req| {
-                ::service_common::past_the_walk::only_unapplied_requirements::<
-                    DescribeConfigurationAggregators<Eng>,
-                >(protocol, req, is_unapplied)
-            },
-            serve: Arc::new(move |svc, req, ctx| {
-                let operation = DescribeConfigurationAggregators::new(Arc::clone(&engine));
-                Box::pin(async move {
-                    ::service_common::past_the_walk::served_past_the_walk(
-                        &operation, svc, req, ctx,
-                    )
+/// The seam for `DescribeConfigurationAggregators`, over the engine every operation of this
+/// service shares — so the aggregators the handler resolves the names against are the ones
+/// every other operation reads and writes.
+pub(super) fn resolving_the_names_first<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+) -> PastTheWalk {
+    let engine = Arc::clone(engine);
+    PastTheWalk::of(
+        |protocol, req| {
+            ::service_common::past_the_walk::only_unapplied_requirements::<
+                DescribeConfigurationAggregators<Eng>,
+            >(protocol, req, is_unapplied)
+        },
+        Arc::new(move |svc, req, ctx| {
+            let operation = DescribeConfigurationAggregators::new(Arc::clone(&engine));
+            Box::pin(async move {
+                ::service_common::past_the_walk::served_past_the_walk(&operation, svc, req, ctx)
                     .await
-                })
-            }),
-        }
-    }
-
-    /// Whether this request is one to serve past the walk.
-    pub(super) fn judges(&self, protocol: &dyn ServerHttpProtocol, req: &RtRequest) -> bool {
-        (self.judge)(protocol, req)
-    }
-
-    /// The operation's own answer to a request served past the walk.
-    pub(super) fn serving<'r>(
-        &'r self,
-        svc: &'r dyn Service,
-        req: &'r RtRequest,
-        ctx: &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, Option<RtResponse>> {
-        (self.serve)(svc, req, ctx)
-    }
+            })
+        }),
+    )
 }
 
 #[cfg(test)]

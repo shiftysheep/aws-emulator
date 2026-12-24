@@ -500,7 +500,7 @@ async fn an_ml_configuration_not_found_is_worded_for_its_kind() {
 }
 
 /// The sentence belongs to the KIND that was looked for, so another kind keeps its own: a
-/// membership Clean Rooms does not hold is stated `Membership <identifier> does not exist.`
+/// membership Clean Rooms does not hold is stated `Membership: <identifier> not found.`
 /// by the assignment that cannot resolve it, not as a missing ML configuration.
 #[tokio::test]
 async fn another_kinds_not_found_keeps_its_own_wording() {
@@ -527,7 +527,7 @@ async fn another_kinds_not_found_keeps_its_own_wording() {
         );
         assert_eq!(
             refused.message(),
-            format!("Membership {membership} does not exist."),
+            format!("Membership: {membership} not found."),
             "membership {membership:?}: the membership kind keeps its own not-found wording, \
              got {:?}",
             refused.message()

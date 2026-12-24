@@ -30,9 +30,10 @@
 //! row below is such a request.
 //!
 //! The message is a property of the resource KIND. Some kinds ARE named in the prose, with
-//! the addressed id in it — `sse_connect_not_found_refusals_name_the_kind_and_the_id`
-//! below tables the SSE connect family, whose recorded refusals read
-//! "SSE Connect <id> not found." — so what every row asserts is the text ITS kind carries
+//! the addressed id in it — `sse_connect_not_found_refusals_name_the_kind_and_the_id` and
+//! `network_scope_not_found_refusals_name_the_kind_and_the_id` below table the two families
+//! whose recorded refusals read "SSE Connect <id> not found." and "Network scope <id> not
+//! found." — so what every row asserts is the text ITS kind carries
 //! ([`expected_not_found_message`]), which for the kinds above is the constant.
 
 use serde_json::{json, Value};
@@ -52,15 +53,18 @@ const NOT_FOUND_MESSAGE: &str = "Resource not found.";
 ///
 /// The recorded refusals of the SSE connect family name their subject and the id addressed —
 /// "SSE Connect <id> not found." for a connect and "SSE Connect transit gateway attachment
-/// <id> not found." for one of its transit gateway attachments — while every other kind
-/// recorded for this service answers [`NOT_FOUND_MESSAGE`]. Which text a refusal carries is
-/// therefore decided by the KIND alone, never by the operation that refused.
+/// <id> not found." for one of its transit gateway attachments — and so does the recorded
+/// refusal of a request addressed at a NETWORK SCOPE by an id that names none ("Network scope
+/// <id> not found."), while every other kind recorded for this service answers
+/// [`NOT_FOUND_MESSAGE`]. Which text a refusal carries is therefore decided by the KIND alone,
+/// never by the operation that refused.
 fn expected_not_found_message(resource_type: &str, resource_id: &str) -> String {
     match resource_type {
         SSE_CONNECT => format!("SSE Connect {resource_id} not found."),
         SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT => {
             format!("SSE Connect transit gateway attachment {resource_id} not found.")
         }
+        NETWORK_SCOPE => format!("Network scope {resource_id} not found."),
         _ => NOT_FOUND_MESSAGE.to_string(),
     }
 }
@@ -81,6 +85,9 @@ const CORE_NETWORK: &str = "core-network";
 const SSE_CONNECT: &str = "sse-connect";
 /// See [`SSE_CONNECT`].
 const SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT: &str = "sse-connect-tgw-attachment";
+/// See [`GLOBAL_NETWORK`]: the ARN resource type of a network scope, which is also the prefix
+/// of its id (`network-scope-<hex>`).
+const NETWORK_SCOPE: &str = "network-scope";
 
 /// The request member `GetCoreNetwork` addresses a core network through, in the
 /// lowerCamelCase spelling this service names its members in — which is the identifying
@@ -497,4 +504,112 @@ async fn sse_connect_not_found_refusals_name_the_kind_and_the_id() {
         },
     )
     .await;
+}
+
+/// The ids below are of the form this service mints for a network scope and name nothing
+/// stored. The model gives `NetworkScopeId` no form of its own (length 1 to 50 and the
+/// all-permissive `^[\s\S]*$`, `smithy_query shape=NetworkScopeId`), so the form is the one
+/// this service's ids are drawn over — the `network-scope-` prefix and 8 to 17 lowercase hex
+/// digits, the band every id pattern the model DOES publish uses (`smithy_query
+/// shape=CoreNetworkId,ContextStoreId`) — and the rows differ in the WIDTH of that hex as well
+/// as in the kind the operation is addressed at.
+const UNKNOWN_SCOPE_WIDEST: &str = "network-scope-0123456789abcdef0";
+/// See [`UNKNOWN_SCOPE_WIDEST`]: the narrowest id the service's own band allows.
+const UNKNOWN_SCOPE_NARROWEST: &str = "network-scope-0a1b2c3d";
+
+/// An AWS account id for the principal routes to carry: "the 12-digit ID of the AWS account to
+/// associate with the network scope" (`smithy_query query="doc"
+/// shape="AssociateNetworkScopePrincipalRequest" member="Principal"`). The scope is resolved
+/// ahead of it, so what it names is immaterial to the refusal under test.
+const SOME_ACCOUNT: &str = "210987654321";
+
+#[tokio::test]
+async fn network_scope_not_found_refusals_name_the_kind_and_the_id() {
+    let emulator = Emulator::new();
+
+    // Every row addresses a network scope the store does not hold — through a different
+    // operation, carrying the id in a different place: a path label, and the id inside the ARN
+    // a tagging route carries.
+    let rows = vec![
+        NotFoundCase {
+            case: "GetNetworkScope on a scope that never existed",
+            method: "GET",
+            uri: format!("/network-scopes/{UNKNOWN_SCOPE_WIDEST}"),
+            body: None,
+            resource_id: UNKNOWN_SCOPE_WIDEST.to_string(),
+            resource_type: NETWORK_SCOPE,
+        },
+        NotFoundCase {
+            case: "GetNetworkScope on the narrowest id the form allows",
+            method: "GET",
+            uri: format!("/network-scopes/{UNKNOWN_SCOPE_NARROWEST}"),
+            body: None,
+            resource_id: UNKNOWN_SCOPE_NARROWEST.to_string(),
+            resource_type: NETWORK_SCOPE,
+        },
+        NotFoundCase {
+            case: "UpdateNetworkScope on a scope that never existed",
+            method: "PATCH",
+            uri: format!("/network-scopes/{UNKNOWN_SCOPE_WIDEST}"),
+            body: Some(json!({ "Name": "renamed" })),
+            resource_id: UNKNOWN_SCOPE_WIDEST.to_string(),
+            resource_type: NETWORK_SCOPE,
+        },
+        NotFoundCase {
+            case: "DeleteNetworkScope on a scope that never existed",
+            method: "DELETE",
+            uri: format!("/network-scopes/{UNKNOWN_SCOPE_NARROWEST}"),
+            body: None,
+            resource_id: UNKNOWN_SCOPE_NARROWEST.to_string(),
+            resource_type: NETWORK_SCOPE,
+        },
+        NotFoundCase {
+            case: "ListNetworkScopePrincipals of a scope that never existed",
+            method: "GET",
+            uri: format!("/network-scopes/{UNKNOWN_SCOPE_WIDEST}/principals"),
+            body: None,
+            resource_id: UNKNOWN_SCOPE_WIDEST.to_string(),
+            resource_type: NETWORK_SCOPE,
+        },
+        NotFoundCase {
+            case: "ListNetworkScopePrincipals of a scope that never existed, with a selector",
+            method: "GET",
+            uri: format!(
+                "/network-scopes/{UNKNOWN_SCOPE_NARROWEST}/principals?principals={SOME_ACCOUNT}"
+            ),
+            body: None,
+            resource_id: UNKNOWN_SCOPE_NARROWEST.to_string(),
+            resource_type: NETWORK_SCOPE,
+        },
+        NotFoundCase {
+            case: "AssociateNetworkScopePrincipal with a scope that never existed",
+            method: "POST",
+            uri: format!("/network-scopes/{UNKNOWN_SCOPE_WIDEST}/principals"),
+            body: Some(json!({ "Principal": SOME_ACCOUNT })),
+            resource_id: UNKNOWN_SCOPE_WIDEST.to_string(),
+            resource_type: NETWORK_SCOPE,
+        },
+        NotFoundCase {
+            case: "DisassociateNetworkScopePrincipal from a scope that never existed",
+            method: "DELETE",
+            uri: format!("/network-scopes/{UNKNOWN_SCOPE_WIDEST}/principals/{SOME_ACCOUNT}"),
+            body: None,
+            resource_id: UNKNOWN_SCOPE_WIDEST.to_string(),
+            resource_type: NETWORK_SCOPE,
+        },
+        // The id travels inside the ARN this route carries rather than in a label of its own:
+        // the refusal still names the scope the way every refusal about one does.
+        NotFoundCase {
+            case: "ListTagsForResource on the ARN of a scope that never existed",
+            method: "GET",
+            uri: tags_uri(&expected_arn(NETWORK_SCOPE, UNKNOWN_SCOPE_NARROWEST)),
+            body: None,
+            resource_id: UNKNOWN_SCOPE_NARROWEST.to_string(),
+            resource_type: NETWORK_SCOPE,
+        },
+    ];
+
+    for row in &rows {
+        assert_not_found(&emulator, row).await;
+    }
 }

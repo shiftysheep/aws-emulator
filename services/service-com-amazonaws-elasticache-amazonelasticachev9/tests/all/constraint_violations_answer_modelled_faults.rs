@@ -658,11 +658,12 @@ async fn a_source_tls_mode_is_read_as_the_mode_it_names() {
 async fn an_access_string_that_names_no_rule_is_served_and_states_no_rule() {
     let emulator = Emulator::new();
 
-    // The command baseline the service stores a rule list under when the list names no command
-    // rule of its own, which is the whole of the EMPTY list: every command denied. (Source: the
-    // expanded form this service stores every access string in — a new user starts with no
-    // permission at all and a list's rules are applied on top of that.)
-    const EMPTY_LIST: &str = "-@all";
+    // The form the service stores the EMPTY rule list in: a user a whole rule list has just
+    // been applied to is disabled with every command denied until a rule of that list says
+    // otherwise, so the list that names no rule is exactly those two terms. (Source: the
+    // expanded form this service stores every access string in — a new user starts disabled
+    // with no permission at all and a list's rules are applied on top of that.)
+    const EMPTY_LIST: &str = "off -@all";
 
     // The axis: which member carries the rule list — the one that STATES the whole list and the
     // one that ADDS to it — and what the value is made of, where every row names no ACL rule at

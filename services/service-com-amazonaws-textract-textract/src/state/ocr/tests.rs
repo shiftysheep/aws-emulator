@@ -13,6 +13,9 @@ fn reading(named_ink: f32, page_ink: f32, agreement: f32) -> PageRead {
         score_total: agreement,
         score_count: 1,
         named_ink,
+        // The same ink: these readings are about the measure [`PageRead::strength`] takes,
+        // and every word of them is a word of several characters.
+        read_ink: named_ink,
         page_ink,
         lines: Vec::new(),
         rotation: 0.0,

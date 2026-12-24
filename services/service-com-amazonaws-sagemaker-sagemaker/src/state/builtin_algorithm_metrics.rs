@@ -182,10 +182,13 @@ const BALANCED_ACCURACY_TOKEN: &str = "balanced_accuracy";
 /// metric it is published under names the two (`binary_log_loss`).
 const BINARY_LOG_LOSS_TOKEN: &str = "binary_logloss";
 
-/// The token the container LOGS the log loss of a MULTICLASS classifier as, written the way the
-/// binary classifier's is ([`BINARY_LOG_LOSS_TOKEN`]): the published metric name with its two
-/// words run together, because the metric is the same measurement of another task family.
-const MULTICLASS_LOG_LOSS_TOKEN: &str = "multiclass_logloss";
+/// The token the container LOGS the log loss of a MULTICLASS classifier as.
+///
+/// A logged token is what that container WRITES on the line, which is not the published metric
+/// name reshaped: this one abbreviates the task family, rather than running the published name's
+/// two words together the way the binary classifier's log loss does
+/// ([`BINARY_LOG_LOSS_TOKEN`]).
+const MULTICLASS_LOG_LOSS_TOKEN: &str = "multi_logloss";
 
 /// The token the container LOGS the accuracy of a binary classifier as.
 const BINARY_ACCURACY_TOKEN: &str = "binary_classification_accuracy";
@@ -316,7 +319,8 @@ const fn progress(channel: &'static str) -> PublishedMetric {
 /// classifier, a multiclass classifier and a regressor alike, so it publishes the binary metrics,
 /// the multiclass ones and the regression losses together. The token is the metric's own name
 /// except where the container logs it differently ([`BINARY_LOG_LOSS_TOKEN`],
-/// [`BALANCED_ACCURACY_TOKEN`]) or logs a value the run configured into it
+/// [`MULTICLASS_LOG_LOSS_TOKEN`], [`BALANCED_ACCURACY_TOKEN`]) or logs a value the run configured
+/// into it
 /// ([`BINARY_F_SCORE_TOKEN`], [`MACRO_F_SCORE_TOKEN`], [`TOP_K_ACCURACY_TOKEN`],
 /// [`OBJECTIVE_LOGGED_TOKEN`]), and the kind is the one the metric's value IS — a loss or an
 /// error is a loss; an accuracy, a precision, a recall or a gain is a score.
@@ -326,10 +330,11 @@ const fn progress(channel: &'static str) -> PublishedMetric {
 /// is a metric the other is measured on too, and a metric is read off the line its container
 /// writes it on under the token it logs it as. Two entries stand at a position fixed by that
 /// symmetry rather than by a statement — `validation:macro_f_beta` and `validation:mse`, each the
-/// counterpart of a metric the recording states on the other evaluation channel — and one entry's
-/// EXPRESSION stands on it: `validation:multiclass_log_loss`'s logged token, written the way the
-/// binary classifier's log loss is written ([`MULTICLASS_LOG_LOSS_TOKEN`]), because no source
-/// available here states the token that container writes a multiclass log loss under.
+/// counterpart of a metric the recording states on the other evaluation channel. No entry's
+/// EXPRESSION rests on that symmetry: the token a metric is logged as is a fact about the lines
+/// the container writes rather than one derivable from the published name, so every token here is
+/// the one that container writes — `validation:multiclass_log_loss`'s included
+/// ([`MULTICLASS_LOG_LOSS_TOKEN`]), which is not the published name's two words run together.
 const LINEAR_MODELS_PUBLISHED: &[PublishedMetric] = &[
     quality(VALIDATION, "binary_log_loss", BINARY_LOG_LOSS_TOKEN, NO_VALUE_KIND),
     quality(TEST, "dcg", "dcg", SCORE_VALUE),
@@ -922,6 +927,112 @@ mod tests {
                 Some(value),
                 "case {case:?}: expected the value {value:?} out of {line:?}, got {captured:?}"
             );
+        }
+    }
+
+    /// RULE: the token a published expression reads is the one that algorithm's CONTAINER writes
+    /// the measurement under, which is a fact about its log lines rather than something derived
+    /// from the published metric name — so where the two differ, the expression carries the logged
+    /// token and reads nothing off a line written with the published name instead.
+    #[test]
+    fn a_published_expression_names_the_token_its_container_logs_the_metric_under() {
+        let definitions = builtin_image_metric_definitions(LINEAR_MODELS_IMAGE)
+            .expect("the linear models algorithm's published metric set");
+        // Rows differ along how the logged token relates to the published metric name: the same
+        // word, the published name's words run together, the published name with its task family
+        // abbreviated, one token published under the name of two task families, and a token
+        // carrying a value the run configured into it. The last element is a spelling the
+        // container does NOT write, which therefore no entry of the set may read — left unstated
+        // for a token that spans the run's own values, since a configured value may be spelled
+        // anything.
+        let rows: [(&str, &str, &str, &str, Option<&str>); 5] = [
+            (
+                "a metric logged under its own name",
+                "validation:mae",
+                "mae",
+                LOSS_VALUE,
+                None,
+            ),
+            (
+                "a log loss whose published name runs together into the logged token",
+                "validation:binary_log_loss",
+                "binary_logloss",
+                NO_VALUE_KIND,
+                Some("binary_log_loss"),
+            ),
+            (
+                "a log loss whose logged token abbreviates the task family instead",
+                "validation:multiclass_log_loss",
+                "multi_logloss",
+                NO_VALUE_KIND,
+                Some("multiclass_logloss"),
+            ),
+            (
+                "one logged token published under the name of each task family that has it",
+                "validation:multiclass_balanced_accuracy",
+                "balanced_accuracy",
+                SCORE_VALUE,
+                Some("multiclass_balanced_accuracy"),
+            ),
+            (
+                "a token carrying the beta the F-score was computed for",
+                "test:binary_f_beta",
+                "binary_f_\\S+",
+                SCORE_VALUE,
+                None,
+            ),
+        ];
+        for (case, metric, token, kind, unwritten) in rows {
+            let entry = definitions
+                .iter()
+                .find(|entry| entry.name == metric)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected {metric:?} in {definitions:?}")
+                });
+            let channel = metric
+                .split(':')
+                .next()
+                .unwrap_or_else(|| panic!("case {case:?}: {metric:?} names no channel"));
+            assert_eq!(
+                entry.regex,
+                format!("#quality_metric: host=\\S+, {channel} {token} <{kind}>=(\\S+)"),
+                "case {case:?}: expected the logged token {token:?}, got {:?}",
+                entry.regex
+            );
+            let expression = ::regex::Regex::new(&entry.regex)
+                .unwrap_or_else(|_| panic!("case {case:?}: {:?} is no expression", entry.regex));
+            let line = |written: &str| {
+                format!("#quality_metric: host=algo-1, {channel} {written} <{kind}>=0.5")
+            };
+            // The line that container really writes is read.
+            let logged = token.replace("\\S+", "2.0");
+            assert_eq!(
+                expression
+                    .captures(&line(&logged))
+                    .and_then(|found| found.get(1))
+                    .map(|value| value.as_str()),
+                Some("0.5"),
+                "case {case:?}: expected {metric:?} to read the line logged as {logged:?}, got \
+                 {:?}",
+                entry.regex
+            );
+            // A line spelled the way the metric is PUBLISHED, rather than the way that container
+            // logs it, is read by nothing — the published name is no source of the token.
+            if let Some(unwritten) = unwritten {
+                let read: Vec<&str> = definitions
+                    .iter()
+                    .filter(|entry| {
+                        ::regex::Regex::new(&entry.regex)
+                            .is_ok_and(|expression| expression.is_match(&line(unwritten)))
+                    })
+                    .map(|entry| entry.name.as_str())
+                    .collect();
+                assert!(
+                    read.is_empty(),
+                    "case {case:?}: a line logged as {unwritten:?} is written by no container, \
+                     yet {read:?} read it"
+                );
+            }
         }
     }
 

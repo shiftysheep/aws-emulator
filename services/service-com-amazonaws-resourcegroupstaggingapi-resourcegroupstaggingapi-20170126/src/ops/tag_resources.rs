@@ -26,6 +26,12 @@
 //! tags are kept in this service's own store instead. That is the emulator's
 //! linkage boundary, not an AWS rule — see that module.
 //!
+//! A write that landed in an OWNING service's own tag map leaves this store
+//! remembering only that the ARN has been tagged
+//! (`crate::state::…::remember_tagged`), never a second copy of its tags: that is
+//! what keeps `GetResources` reporting the resource, with an empty tag set, once
+//! its last tag is removed again.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -254,6 +260,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ARNs whose tags this service is the home for, written below under
         // the store's own lock — never while an owning service's lock is held.
         let mut ours: Vec<&crate::state::ParsedArn> = Vec::new();
+        // The ARNs whose tags the OWNING service holds and whose write landed
+        // there: this store keeps no tags for them, only that they have been
+        // tagged, which is what keeps the resource in `GetResources`' answers
+        // once its last tag is removed again.
+        let mut remembered: Vec<&crate::state::ParsedArn> = Vec::new();
         for parsed in &addressed {
             match owners::visit(&*self.engine, parsed, Some(&change)) {
                 owners::Resolution::Absent(failure) => {
@@ -265,14 +276,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::too_many_tags_failure(&parsed.arn, would_hold),
                     );
                 }
-                owners::Resolution::Present { tags: Some(_) } => {}
+                owners::Resolution::Present { tags: Some(_) } => remembered.push(parsed),
                 owners::Resolution::Present { tags: None } | owners::Resolution::Unowned => {
                     ours.push(parsed);
                 }
             }
         }
 
-        if !ours.is_empty() {
+        if !ours.is_empty() || !remembered.is_empty() {
             let Some(state) = crate::state::service_state(&*self.engine) else {
                 return Err(TagResourcesErrorModeled::InternalServiceException(
                     InternalServiceException {
@@ -306,6 +317,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::too_many_tags_failure(&parsed.arn, would_hold),
                     );
                 }
+            }
+            for parsed in remembered {
+                state.remember_tagged(parsed);
             }
         }
 

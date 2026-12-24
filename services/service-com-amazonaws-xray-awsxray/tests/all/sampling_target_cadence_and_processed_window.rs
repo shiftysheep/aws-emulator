@@ -66,9 +66,14 @@ enum Path {
 /// How many target documents the path must produce.
 fn expected_documents(path: Path) -> usize {
     match path {
-        // One document per RULE, whichever service reported for it and however
-        // many reports it carried, so every other path answers exactly one.
+        // One document per ACCEPTED STATISTICS DOCUMENT, so a call carrying one
+        // report per rule is answered one document per rule, and two services
+        // reporting for ONE rule are answered one document each — the
+        // allocation a document carries is the reporting service's own.
         Path::ManyRulesAtOnce => 3,
+        Path::TwoServicesSharingOneReservoir => 2,
+        // The paths that report once, and the boost-only path, whose single
+        // document exists for the boost alone.
         _ => 1,
     }
 }

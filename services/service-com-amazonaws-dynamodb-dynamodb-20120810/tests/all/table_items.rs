@@ -12,11 +12,10 @@
 //! item can hold — rather than one recorded example.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_dynamodb_dynamodb_20120810::state::{NumberKey, STATUS_TRANSITION};
+use service_com_amazonaws_dynamodb_dynamodb_20120810::state::NumberKey;
 use service_com_amazonaws_dynamodb_dynamodb_20120810::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -109,9 +108,12 @@ pub(crate) async fn create_active_table(
     wait_until_active(router, name).await
 }
 
-/// Wait out the transient status and report the table, which must now be `ACTIVE`.
+/// Report the table once the `CREATING` -> `ACTIVE` transition the clock owes it has been
+/// settled, which must be `ACTIVE`.
+///
+/// ONE call: `DescribeTable` answers a create's poll once that transition has fallen due
+/// (see that handler), so nothing here waits on the clock itself.
 async fn wait_until_active(router: &MultiServiceRouter, name: &str) -> Value {
-    std::thread::sleep(STATUS_TRANSITION + Duration::from_millis(200));
     let described = ok(router, "DescribeTable", json!({"TableName": name})).await;
     assert_eq!(
         described["Table"]["TableStatus"],
@@ -549,12 +551,8 @@ async fn table_and_item_round_trip_reports_what_was_written() {
         json!("DELETING"),
         "case delete table: expected TableStatus DELETING, got {dropped}"
     );
-    let deleting = ok(&router, "DescribeTable", json!({"TableName": "Music"})).await;
-    assert_eq!(
-        deleting["Table"]["TableStatus"],
-        json!("DELETING"),
-        "case describe while deleting: expected DELETING, got {deleting}"
-    );
+    // An item call on a table whose removal is still owed is already refused: the delete
+    // has been accepted, so the name serves no item.
     let (status, while_deleting) = call(
         &router,
         "GetItem",
@@ -570,7 +568,9 @@ async fn table_and_item_round_trip_reports_what_was_written() {
         "case get while deleting: expected 400 ResourceNotFoundException, got {status} {while_deleting}"
     );
 
-    std::thread::sleep(STATUS_TRANSITION + Duration::from_millis(200));
+    // ...and the reader a client POLLS answers that poll once the removal the clock owes has
+    // fallen due, which for a completed delete is the not-found below, so nothing waits for
+    // the span here.
     for (operation, body) in [
         ("DescribeTable", json!({"TableName": "Music"})),
         (

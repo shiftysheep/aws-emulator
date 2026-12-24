@@ -296,12 +296,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             store.mint_domain_name_id()
         };
-        // The NAME this record publishes for the endpoint that serves it, composed once here and
-        // stored, so every later read of the record reports the same one. The zone it is written
-        // under is the one this emulator may announce a name of its own in, read off the address
-        // THIS request reached it at
+        // The NAME API Gateway gives the endpoint that serves this record, composed once here and
+        // kept beside the address the record publishes, so every later reader of either reports
+        // the one the create composed. The zone it is written under is the one this emulator may
+        // announce a name of its own in, read off the address THIS request reached it at
         // (`::service_common::regional_custom_domain_host::announced_zone`).
-        let api_gateway_domain_name = crate::state::published_regional_endpoint_host(
+        let minted_endpoint_host = crate::state::published_regional_endpoint_host(
             &domain_id,
             &region,
             &::service_common::regional_custom_domain_host::announced_zone(ctx),
@@ -318,12 +318,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let socket = match opened {
             Ok(opened) => Some(opened),
             Err(reason) => {
-                // An emulator that could open no socket for this domain name still publishes the
-                // same NAME for its endpoint: the record is answered at this emulator's own front
-                // door either way, for a client that states the domain name as the `Host` of a
-                // request made there (`crate::service::invoke::custom_domain_arrival`), and the
-                // address the published name stands for is that door's. Its whole control plane is
-                // unaffected.
+                // An emulator that could open no socket for this domain name publishes the NAME
+                // minted for its endpoint instead: the record is answered at this emulator's own
+                // front door either way, for a client that states the domain name as the `Host` of
+                // a request made there (`crate::service::invoke::custom_domain_arrival`). Its whole
+                // control plane is unaffected.
                 ::tracing::warn!(
                     domain_name = %input.domain_name,
                     %reason,
@@ -367,17 +366,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .remember(&input.domain_name, socket.listener);
             authority
         });
-        // Both of the record's addresses are recorded as ones this emulator ANSWERS at: the NAME
-        // it PUBLISHES, which is where a resolver reads whether a name a caller pointed a record
-        // of its own at names a plane of this emulator — and so which address it resolves that
-        // record to — and the `host:port` the core says the socket is dialable at, so a client in
-        // this process handed either is routed to this service
+        // BOTH of the record's addresses are recorded as ones this emulator ANSWERS at: the NAME
+        // minted for its endpoint, which is where a resolver reads whether a name a caller pointed
+        // a record of its own at names a plane of this emulator — and so which address it resolves
+        // that record to — and the `host:port` the core says the socket is dialable at, so a client
+        // in this process handed either is routed to this service
         // (`::service_common::published_data_planes`). The holds are kept beside the record,
         // so the delete releases them and nothing accumulates; records that publish the SAME
         // address share one hold, so it is withdrawn when the last of them is deleted. The
-        // published name is recorded whether or not a socket was opened above: this emulator's
+        // minted name is recorded whether or not a socket was opened above: this emulator's
         // own front door answers the record for a client that states its name either way.
-        let announced: Vec<&str> = [Some(api_gateway_domain_name.as_str()), served_at.as_deref()]
+        let announced: Vec<&str> = [Some(minted_endpoint_host.as_str()), served_at.as_deref()]
             .into_iter()
             .flatten()
             .collect();
@@ -386,6 +385,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &announced,
             ::service_common::published_data_planes::PublishedPlanes::of(&*self.engine).as_ref(),
             crate::state::EXECUTE_API_LABEL,
+        );
+        // WHAT the record publishes for its endpoint: the `host:port` of the socket it is served
+        // on, which is the address a client that was handed the value dials, and the name minted
+        // for the endpoint only where this emulator could open none
+        // (`crate::state::published_api_gateway_domain_name`).
+        let api_gateway_domain_name = crate::state::published_api_gateway_domain_name(
+            served_at.as_deref(),
+            &minted_endpoint_host,
         );
         let record = crate::state::DomainName {
             domain_name_arn: crate::state::domain_name_arn(&input.domain_name, &region),

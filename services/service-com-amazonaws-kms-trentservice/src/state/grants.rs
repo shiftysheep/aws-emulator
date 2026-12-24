@@ -273,8 +273,8 @@ impl Grant {
     /// context" — so an operation that takes none is judged without them.
     ///
     /// A `SourceArn` constraint restricts "an Amazon Web Services resource on behalf
-    /// of which the request is made"; nothing in a direct request names such a
-    /// resource, so it narrows nothing here.
+    /// of which the request is made", which is a question about the REQUEST rather
+    /// than about the key, so it is judged beside this ([`Self::covers_resource`]).
     pub fn permits(
         &self,
         key_id: &str,
@@ -301,6 +301,31 @@ impl Grant {
         self.constraints
             .as_ref()
             .is_none_or(|constraints| encryption_context_allows(constraints, context))
+    }
+
+    /// Whether this grant covers a request made ON BEHALF OF the resource `made_for` names.
+    ///
+    /// A `SourceArn` constraint restricts the grant to "an Amazon Web Services resource on
+    /// behalf of which the request is made"
+    /// (`smithy_query(query="doc",shape="GrantConstraints")` and
+    /// `smithy_query(query="doc",shape="CreateGrantRequest",member="GranteeServicePrincipal")`,
+    /// which is why a grant to a SERVICE principal must carry one) — so a request another
+    /// service makes for a resource the constraint does not name is not a request this grant
+    /// permits, whatever operations it lists.
+    ///
+    /// A request that names NO such resource is not narrowed by it: nothing about such a
+    /// request says it was made for another resource, so the constraint decides nothing about
+    /// it — the same ground every other judgement of this tree stands on.
+    #[must_use]
+    pub fn covers_resource(&self, made_for: Option<&str>) -> bool {
+        let Some(named) = self
+            .constraints
+            .as_ref()
+            .and_then(|constraints| constraints.source_arn.as_deref())
+        else {
+            return true;
+        };
+        made_for.is_none_or(|made_for| made_for == named)
     }
 }
 

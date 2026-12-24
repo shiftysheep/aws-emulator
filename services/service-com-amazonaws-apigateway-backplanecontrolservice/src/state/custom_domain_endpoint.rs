@@ -60,7 +60,10 @@ use ::smithy_server_runtime::EmbeddedEmulator;
 /// SERVES it at where it has one, and the name minted for its endpoint where this emulator
 /// could open no socket at all.
 ///
-/// THE one reading of that choice, so the create and the migration cannot drift on it.
+/// Read by the tree's ONE reading of that choice
+/// ([`::service_common::regional_custom_domain_host::published_endpoint_address`], shared with
+/// API Gateway V2's `ApiGatewayDomainName`), so neither the two surfaces nor the create and the
+/// migration can drift on it.
 /// `served` is the `host:port` of the record's own socket
 /// ([`CustomDomainEndpoint::authority`]) and `minted_host` the name composed for its endpoint
 /// ([`super::regional_endpoint_domain_name`]), which is kept beside the published value either
@@ -68,7 +71,7 @@ use ::smithy_server_runtime::EmbeddedEmulator;
 /// is what a client is handed.
 #[must_use]
 pub fn published_regional_domain_name(served: Option<&str>, minted_host: &str) -> String {
-    served.unwrap_or(minted_host).to_string()
+    ::service_common::regional_custom_domain_host::published_endpoint_address(served, minted_host)
 }
 
 /// Whether `record` is served by the Region's API Gateway endpoint — the one kind of custom

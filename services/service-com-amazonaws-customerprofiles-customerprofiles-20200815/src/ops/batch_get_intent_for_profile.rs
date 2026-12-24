@@ -1,25 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetIntentForProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetIntentForProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports, per requested intent type, the Predictive Intent the domain holds for one
+//! profile: "Returns intents for a profile ... The profile is identified using a search
+//! key, which consists of a KeyName and a KeyValues list. The search key must match exactly
+//! one profile."
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetIntentForProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A reporting operation: the answer is read off the domain's own records — the profiles its
+//! key index resolves the search key to, the intent definition stored for the request's
+//! intent domain, and the web clickstream activity ingested onto the resolved profile — and
+//! nothing is written.
 //!
-//! WHAT THIS ONE WAITS FOR. The answer IS the inference: "Predictive Intent analyzes the
-//! recent web clickstream activity of the profile to generate the requested intents", and
-//! every member of an `IntentResult` is that model's output — a natural-language summary or
-//! a classification of the profile's behaviour. Nothing in this process can run that model,
-//! and text or a classification assembled from the request and the stored object count
-//! would only look computed, so this operation keeps answering 501 until an engine that
-//! generates intents is available. The intent DEFINITION this operation reads the enabled
-//! types from is implemented: `PutIntentDefinition`, `GetIntentDefinition` and
-//! `DeleteIntentDefinition` store and serve it.
+//! The call is refused only where the SEARCH KEY cannot be resolved to one profile: a domain
+//! the emulator does not hold and a key no profile matches are
+//! `ResourceNotFoundException` (404), and a key more than one profile matches is
+//! `BadRequestException` (400). Everything else is per intent type, because "[t]he operation
+//! supports partial success": each requested type is either generated into `Intents` or
+//! reported in `Errors` with the `IntentErrorCode` that classifies why it was not
+//! ([`crate::state::ungenerated_intent`] is that classification, stated once).
+//!
+//! WHAT IS NOT GENERATED HERE. Every member of an `IntentResult` is the output of the
+//! Predictive Intent model over the profile's recent web clickstream activity — a natural
+//! language summary or a classification of the profile's behaviour — and nothing in this
+//! process runs that model; text or a classification assembled from the request and the
+//! stored objects would only LOOK computed. So an enabled intent type is reported in
+//! `Errors`: as `INSUFFICIENT_DATA` for a profile whose domain holds no recent web
+//! clickstream activity to analyse, and as `INTERNAL_SERVER_ERROR` for one that does, which
+//! is the failure class the model declares for an intent the service could not generate.
+//! `Intents` therefore carries only what a generator produces, which is nothing until one is
+//! available.
 //!
 //! ## Shape of an operation
 //!
@@ -178,18 +187,107 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetIntentForProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetIntentForProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // A domain is a regional resource, so it is read only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        // A reporting operation: every part of the answer is DERIVED from records the domain
+        // already holds, so nothing here writes to the store.
+        let store = state.lock();
+        let domain = store
+            .domain(&region, &input.domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+
+        // "The search key must match exactly one profile. If no profile matches the search
+        // key, the operation returns a ResourceNotFoundException. If more than one profile
+        // matches the search key, the operation returns a BadRequestException." Both
+        // refusals name the `KeyName` and withhold the searched values, which the model
+        // marks `@sensitive`.
+        let mut matched = domain
+            .profiles_matching_search_key(&input.key_name, &input.key_values)
+            .into_iter();
+        let profile_id = match (matched.next(), matched.next()) {
+            (Some(profile_id), None) => profile_id,
+            (None, _) => {
+                return Err(not_found(crate::state::intent_search_key_matched_nothing(
+                    &input.key_name,
+                )))
+            }
+            (Some(_), Some(_)) => {
+                return Err(bad_request(crate::state::intent_search_key_matched_many(
+                    &input.key_name,
+                )))
+            }
+        };
+
+        // The two pieces of state an intent type is classified against: the types the
+        // domain's intent definition for this intent domain ENABLES — none at all for an
+        // intent domain the domain holds no definition for, so every requested type is
+        // then one that "isn't enabled in the intent definition" — and whether the domain
+        // holds recent web clickstream activity for the resolved profile.
+        let enabled = domain
+            .intent_definitions
+            .get(&input.intent_domain)
+            .map(crate::state::StoredIntentDefinition::enabled_intent_types)
+            .unwrap_or_default();
+        let recent_activity = domain.has_recent_web_analytics_activity(&profile_id, now);
+
+        // One entry per DISTINCT requested type, in the order the request named them, so a
+        // caller can line the answers up with its input and a type named twice is answered
+        // once.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetIntentForProfile"))
+        // The WORK one request costs is bounded by the model and by the state it reads: the
+        // search key probes the index once per value (`KeyValues`, at most ten), the
+        // classification walks the requested types (`Intents`, at most ten), and the one
+        // activity reading walks the objects the domain holds
+        // ([`crate::state::MAX_PROFILE_OBJECTS_PER_DOMAIN`]) once in total rather than once
+        // per requested type.
+        let mut seen = ::std::collections::BTreeSet::new();
+        let mut errors = Vec::with_capacity(input.intents.len());
+        for intent_type in &input.intents {
+            if !seen.insert(intent_type.as_str()) {
+                continue;
+            }
+            let (code, message) =
+                crate::state::ungenerated_intent(enabled.contains(intent_type), recent_activity);
+            errors.push(IntentError {
+                intent_type: intent_type.clone(),
+                code: code.to_string(),
+                message: Some(message.to_string()),
+            });
+        }
+
+        // `Intents` carries the intents that were GENERATED — "[t]he list is empty if no
+        // intent could be generated" — and every requested type is accounted for in one list
+        // or the other.
+        Ok(BatchGetIntentForProfileOutput {
+            intents: Vec::new(),
+            errors,
+        })
     }
+}
+
+/// The search key the request carried matches more than one profile — HTTP 400, the status
+/// the model binds this operation's `BadRequestException` to.
+fn bad_request(message: String) -> BatchGetIntentForProfileError {
+    BatchGetIntentForProfileErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// A domain the request names is not stored, or its search key matches no profile.
+fn not_found(message: String) -> BatchGetIntentForProfileError {
+    BatchGetIntentForProfileErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> BatchGetIntentForProfileError {
+    BatchGetIntentForProfileErrorModeled::InternalServerException(crate::state::store_unavailable())
+        .into()
 }

@@ -162,6 +162,62 @@ impl PublishedPlanes {
     }
 }
 
+/// Whether the address a request was SENT TO is one this emulator published for the data plane
+/// of a service OTHER than `own_signing_name` — which makes the request that service's to
+/// answer, whatever the request's method, path or headers spell.
+///
+/// The reading the module docs name as the second kind of reader, written once here: a claim
+/// drawn over an address of this emulator rather than over a service NAME cannot tell, from the
+/// request alone, that the address belongs to another service's resource — nobody can read a
+/// service off a `host:port`
+/// ([`crate::data_plane_addressing::names_a_service`] answers `false` for every one of them) —
+/// so it asks this register, and a claim that did not would make one request have two
+/// claimants. The router keeps no claimant then and answers a routing failure in place of the
+/// answer the addressed plane owed, which is the whole cost of not asking.
+///
+/// The service's OWN published addresses are not another's: a request sent to one of them is
+/// that service's, exactly as a request to its own endpoint host is.
+///
+/// `parts` is what `Service::can_handle` is handed, and the address read off it is the one
+/// RFC 9112 points at ([`crate::data_plane_addressing::addressed_authority_of`]), so the
+/// address this resolves is the address the request was sent to rather than the host a relay's
+/// own client stated. A request naming no host at all addressed nothing and is left alone.
+#[must_use]
+pub fn answered_by_another_service<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    parts: &::http::request::Parts,
+    own_signing_name: &str,
+) -> bool {
+    let addressed = crate::data_plane_addressing::addressed_authority_of(
+        parts.uri.authority().map(::http::uri::Authority::as_str),
+        parts
+            .headers
+            .get(::http::header::HOST)
+            .and_then(|value| value.to_str().ok()),
+    );
+    address_answers_another_service(engine, addressed, own_signing_name)
+}
+
+/// [`answered_by_another_service`] over the address a request was SENT TO, already read: the
+/// same rule, for a seam holding a shape the register's `Parts` reading cannot be made over
+/// (the runtime-API request the serving seams are handed).
+///
+/// `addressed` is that address ([`crate::data_plane_addressing::addressed_authority`]), and
+/// `None` — a request naming no host at all — addressed nothing and is left alone.
+#[must_use]
+pub fn address_answers_another_service<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    addressed: Option<&str>,
+    own_signing_name: &str,
+) -> bool {
+    let Some(addressed) = addressed else {
+        return false;
+    };
+    PublishedPlanes::of(engine)
+        .and_then(|published| published.answering_service(addressed))
+        .is_some_and(|answering| answering != own_signing_name)
+}
+
 impl PublishedPlanes {
     /// Record that `signing_name`'s service answers at `authority` for as long as the answer
     /// is HELD: the record is withdrawn when it drops, so a resource whose plane has been
@@ -377,6 +433,89 @@ mod tests {
             PublishedPlanes::of(&Elsewhere).is_none(),
             "expected no records for an engine of another kind"
         );
+    }
+
+    /// RULE: a request SENT TO an address this emulator published for another service's data
+    /// plane is that service's — so a claim drawn over an address of this emulator reads
+    /// `true` here and declines — while a request sent to the asking service's OWN published
+    /// address, to an address nothing published, or to no address at all is not another
+    /// service's.
+    ///
+    /// The rows span what the reading generalises over: which service published the address,
+    /// the address forms a core listener is published at (an IPv4 literal with a port, a
+    /// bracketed IPv6 one, a name), the case and the trailing form a client writes it in, where
+    /// the request states it (the `Host` header, an absolute-form target, and both at once,
+    /// where RFC 9112 points at the target), another port of a published host, and a request
+    /// naming no host at all.
+    #[test]
+    fn a_request_sent_to_another_services_published_address_is_that_services() {
+        let engine = ::engine::InMemoryEngine::new();
+        let planes = PublishedPlanes::of(&engine).expect("the engine vends the records");
+        planes.publish("127.0.0.1:37333", "apigateway");
+        planes.publish("[::1]:40127", "rds");
+        planes.publish("plane.localhost:8443", "lambda");
+        planes.publish("127.0.0.1:37999", "ec2");
+
+        // (case, the request target, the `Host` it carries, whether the address is another
+        // service's as far as a claim signing as `ec2` is concerned)
+        let rows: &[(&str, &str, Option<&str>, bool)] = &[
+            (
+                "an address another service published, named in the Host",
+                "/",
+                Some("127.0.0.1:37333"),
+                true,
+            ),
+            (
+                "the same address in another case",
+                "/",
+                Some("PLANE.LOCALHOST:8443"),
+                true,
+            ),
+            (
+                "a bracketed IPv6 listener of another service",
+                "/anything",
+                Some("[::1]:40127"),
+                true,
+            ),
+            (
+                "an absolute-form target naming another service's address",
+                "https://127.0.0.1:37333/",
+                None,
+                true,
+            ),
+            (
+                "an absolute-form target the Host disagrees with",
+                "https://127.0.0.1:37333/",
+                Some("127.0.0.1:9297"),
+                true,
+            ),
+            (
+                "this service's own published address",
+                "/",
+                Some("127.0.0.1:37999"),
+                false,
+            ),
+            (
+                "another port of a published host",
+                "/",
+                Some("127.0.0.1:37334"),
+                false,
+            ),
+            ("an address nothing published", "/", Some("127.0.0.1:9297"), false),
+            ("a request naming no host at all", "/", None, false),
+        ];
+        for (case, target, host, expected) in rows {
+            let mut builder = ::http::Request::builder().method("GET").uri(*target);
+            if let Some(host) = host {
+                builder = builder.header(::http::header::HOST, *host);
+            }
+            let (parts, ()) = builder.body(()).expect("a well-formed request").into_parts();
+            let answered = answered_by_another_service(&engine, &parts, "ec2");
+            assert_eq!(
+                answered, *expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
     }
 
     /// RULE: an address announced on a HELD record answers for as long as that record is held,

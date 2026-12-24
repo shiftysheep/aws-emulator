@@ -7,11 +7,14 @@
 //!
 //! The upgrade itself is started by `UpgradeElasticsearchDomain` with
 //! `DeploymentStrategy` `ClonedBlueGreen`, and this operation is how a caller moves it
-//! on: every call changes ONE of the three settings — "Specify exactly one of
-//! TrafficSplitOptions, CutoverOptions, or RetentionOptions in each request" — records a
-//! configuration change, and answers with the whole state of the upgrade as it then
-//! stands (`crate::state::CloneUpgrade`), every part of it computed from the instants
-//! that record holds.
+//! on: a call shifts the read traffic, cuts over, or ends the retention period. The three
+//! option blocks are validated as a SET, each rule with its own refusal: at least one block
+//! must be there, a traffic shift and a cutover cannot be asked for together, and the
+//! retention PERIOD is a parameter of the cutover onto the cloned cluster, so it is set with
+//! that cutover and is valid in no other request. Each call records a configuration change
+//! and answers with the whole state of the upgrade as it then stands
+//! (`crate::state::CloneUpgrade`), every part of it computed from the instants that record
+//! holds.
 //!
 //! ## Shape of an operation
 //!
@@ -185,8 +188,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(validation(message));
         }
 
-        // Then the operation's own rules: exactly one setting per request, and a retention
-        // period the service accepts.
+        // Then the operation's own rules about the REQUEST: which settings may be named
+        // together, and a retention period the service accepts. These are decided from the
+        // request alone, so they are answered before the domain is resolved.
         let requested = match Requested::of(&input) {
             Ok(requested) => requested,
             Err(message) => return Err(validation(message)),
@@ -226,78 +230,80 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             };
 
-            // THE STATE RULES of the upgrade, and then the change itself. Each arm moves
-            // ONE setting; everything the response reports is computed from the record
-            // afterwards, so what a caller is told is what the next read will say.
-            let property = match requested {
-                Requested::TrafficSplit(clone_read_traffic_percent) => {
-                    if clone.provisioning(now) {
-                        return Err(validation(format!(
-                            "The cloned cluster of domain {} is not ready to take search \
-                             traffic yet",
-                            input.domain_name
-                        )));
-                    }
-                    if clone.cutover.is_some() {
-                        return Err(validation(format!(
-                            "The traffic split of domain {} cannot be changed once a \
-                             cutover has been requested",
-                            input.domain_name
-                        )));
-                    }
-                    clone.current_clone_percent = clone.live_clone_percent(now);
-                    clone.target_clone_percent = clone_read_traffic_percent;
-                    clone.split_due_at = settled;
-                    crate::state::TRAFFIC_SPLIT_PROPERTY
+            // THE STATE RULES of the upgrade, and then the change itself. Each setting the
+            // request named is moved under its own rule; everything the response reports is
+            // computed from the record afterwards, so what a caller is told is what the next
+            // read will say.
+            let mut properties: Vec<&str> = Vec::new();
+            if let Some(clone_read_traffic_percent) = requested.traffic_split {
+                if clone.provisioning(now) {
+                    return Err(validation(format!(
+                        "The cloned cluster of domain {} is not ready to take search \
+                         traffic yet",
+                        input.domain_name
+                    )));
                 }
-                Requested::Cutover(target) => {
-                    if clone.provisioning(now) {
-                        return Err(validation(format!(
-                            "The cloned cluster of domain {} is not ready to be cut over \
-                             to yet",
-                            input.domain_name
-                        )));
-                    }
-                    if clone.cutover.is_some() {
-                        return Err(validation(format!(
-                            "A cutover has already been requested for domain {}",
-                            input.domain_name
-                        )));
-                    }
-                    // Cutting over moves the WHOLE of the search traffic onto the cluster
-                    // it targets, which lands with the cutover itself.
-                    clone.current_clone_percent = clone.live_clone_percent(now);
-                    clone.target_clone_percent =
-                        if target == crate::state::CUTOVER_TARGET_CLONED_CLUSTER {
-                            crate::state::WHOLE_TRAFFIC_PERCENT
-                        } else {
-                            0
-                        };
-                    clone.split_due_at = settled;
-                    clone.cutover = Some(crate::state::CloneCutover {
-                        target,
-                        due_at: settled,
-                    });
-                    crate::state::CUTOVER_PROPERTY
+                if clone.cutover.is_some() {
+                    return Err(validation(format!(
+                        "The traffic split of domain {} cannot be changed once a \
+                         cutover has been requested",
+                        input.domain_name
+                    )));
                 }
-                Requested::RetentionInHours(hours) => {
+                clone.current_clone_percent = clone.live_clone_percent(now);
+                clone.target_clone_percent = clone_read_traffic_percent;
+                clone.split_due_at = settled;
+                properties.push(crate::state::TRAFFIC_SPLIT_PROPERTY);
+            }
+            if let Some(target) = requested.cutover {
+                if clone.provisioning(now) {
+                    return Err(validation(format!(
+                        "The cloned cluster of domain {} is not ready to be cut over \
+                         to yet",
+                        input.domain_name
+                    )));
+                }
+                if clone.cutover.is_some() {
+                    return Err(validation(format!(
+                        "A cutover has already been requested for domain {}",
+                        input.domain_name
+                    )));
+                }
+                // Cutting over moves the WHOLE of the search traffic onto the cluster
+                // it targets, which lands with the cutover itself.
+                clone.current_clone_percent = clone.live_clone_percent(now);
+                clone.target_clone_percent =
+                    if target == crate::state::CUTOVER_TARGET_CLONED_CLUSTER {
+                        crate::state::WHOLE_TRAFFIC_PERCENT
+                    } else {
+                        0
+                    };
+                clone.split_due_at = settled;
+                clone.cutover = Some(crate::state::CloneCutover {
+                    target,
+                    due_at: settled,
+                });
+                properties.push(crate::state::CUTOVER_PROPERTY);
+                // The period the cutover was asked for WITH replaces the one the upgrade
+                // was started with, so the change moves both settings.
+                if let Some(hours) = requested.retention_in_hours {
                     clone.retention_in_hours = Some(hours);
-                    crate::state::RETENTION_PROPERTY
+                    properties.push(crate::state::RETENTION_PROPERTY);
                 }
-                Requested::RetentionAction(action) => {
-                    // "Ends the retention period now. Valid only after cutover completes."
-                    if clone.version_effective_at().is_none_or(|at| now < at) {
-                        return Err(validation(format!(
-                            "RetentionAction is valid for domain {} only after the cutover \
-                             to the cloned cluster completes",
-                            input.domain_name
-                        )));
-                    }
-                    clone.retention_action = Some(action);
-                    clone.retention_ended_at = Some(now);
-                    crate::state::RETENTION_PROPERTY
+            }
+            if let Some(action) = requested.retention_action {
+                // "Ends the retention period now. Valid only after cutover completes."
+                if clone.version_effective_at().is_none_or(|at| now < at) {
+                    return Err(validation(format!(
+                        "RetentionAction is valid for domain {} only after the cutover \
+                         to the cloned cluster completes",
+                        input.domain_name
+                    )));
                 }
-            };
+                clone.retention_action = Some(action);
+                clone.retention_ended_at = Some(now);
+                properties.push(crate::state::RETENTION_PROPERTY);
+            }
 
             // The upgrade as it now stands, read back out of the record just written.
             let reported = clone.clone();
@@ -306,7 +312,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 change_id: change_id.clone(),
                 started_at: now,
                 due_at: settled,
-                properties: vec![property.to_string()],
+                properties: properties.iter().map(|property| property.to_string()).collect(),
                 clone_change: true,
                 starts_clone_upgrade: false,
             });
@@ -338,84 +344,93 @@ fn validation(message: impl Into<String>) -> UpdateCloneError {
 /// before the union's own member.
 const RETENTION_OPTIONS_MEMBERS: &[&str] = &["RetentionOptions"];
 
-/// The ONE setting a request asks to change.
-enum Requested {
+/// The settings a request asks to change — the option blocks it named, read out of the
+/// request once its own rules hold.
+struct Requested {
     /// The share of the read traffic the cloned cluster is to take.
-    TrafficSplit(i32),
+    traffic_split: Option<i32>,
     /// The cluster the domain is to be cut over to.
-    Cutover(String),
-    /// How long the cluster cut over from is to be kept.
-    RetentionInHours(i32),
-    /// Ending that period now.
-    RetentionAction(String),
+    cutover: Option<String>,
+    /// How long the cluster the domain cuts over FROM is to be kept, which only a request
+    /// making that cutover carries.
+    retention_in_hours: Option<i32>,
+    /// Ending the retention period now.
+    retention_action: Option<String>,
 }
 
 impl Requested {
     /// What `input` asks to change, or the message refusing it.
     ///
-    /// "Specify exactly one of `TrafficSplitOptions`, `CutoverOptions`, or
-    /// `RetentionOptions` in each request" — so a request naming none, or more than one,
-    /// is refused rather than part-applied, and a retention period shorter than the
-    /// published minimum is refused at the member that carries it.
+    /// The three option blocks are validated as a SET, with one refusal per rule a request
+    /// breaks:
     ///
-    /// The `RetentionAction`'s own value set is an INPUT constraint, checked ahead of this
+    /// * the retention PERIOD is a parameter of the cutover onto the cloned cluster — it
+    ///   counts "the number of hours to keep the cluster that you cut over from" and
+    ///   "starts when cutover completes" (`RetentionOptions$RetentionInHours`) — so a
+    ///   request carrying it must be the one making that cutover
+    ///   (`crate::state::RETENTION_IN_HOURS_NEEDS_CLONE_CUTOVER`), and the period it
+    ///   carries must reach the published minimum;
+    /// * at least one of the three must be there, or the call has nothing to manage
+    ///   (`crate::state::ONE_CLONE_SETTING_REQUIRED`);
+    /// * a traffic shift and a cutover cannot be asked for together
+    ///   (`crate::state::TRAFFIC_SPLIT_AND_CUTOVER_TOGETHER`): the cutover carries the
+    ///   whole of the read traffic itself, so the two moves contradict each other;
+    /// * a retention ACTION ends the period and with it the upgrade, so no other setting
+    ///   may be asked for beside it (`crate::state::ONE_CLONE_SETTING_ONLY`).
+    ///
+    /// Every rule here reads the REQUEST alone, so each is answered before the domain is
+    /// resolved. What a request may still be refused for once it is — a move the upgrade's
+    /// own state does not admit — is the handler's, not this. The `RetentionAction`'s own
+    /// value set is an input constraint checked ahead of this
     /// (`crate::state::retention_action_refusal`), so an action reaching here is one the
     /// model's enum declares.
     fn of(input: &UpdateCloneInput) -> Result<Self, String> {
-        let named: Vec<&str> = [
-            input
-                .traffic_split_options
-                .as_ref()
-                .map(|_| crate::state::TRAFFIC_SPLIT_PROPERTY),
-            input
-                .cutover_options
-                .as_ref()
-                .map(|_| crate::state::CUTOVER_PROPERTY),
-            input
-                .retention_options
-                .as_ref()
-                .map(|_| crate::state::RETENTION_PROPERTY),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if named.len() != 1 {
-            return Err(format!(
-                "Specify exactly one of TrafficSplitOptions, CutoverOptions, or \
-                 RetentionOptions, got [{named}]",
-                named = named.join(", ")
-            ));
-        }
-        if let Some(split) = input.traffic_split_options.as_ref() {
-            // `Strategy` is `@required` and `TrafficStrategy` declares exactly ONE value
-            // (`ShiftReadTrafficPercent`, `smithy_query(query="shape",shape="TrafficStrategy")`),
-            // which the boundary validator enforces before this handler runs — so the
-            // strategy a request carries is always "shift this percentage of the read
-            // traffic", which is what the percent below is read as. A model that adds a
-            // second strategy has to be read HERE rather than ignored.
-            return Ok(Self::TrafficSplit(split.clone_read_traffic_percent));
-        }
-        if let Some(cutover) = input.cutover_options.as_ref() {
-            return Ok(Self::Cutover(cutover.target.clone()));
-        }
-        match input.retention_options.as_ref() {
-            Some(RetentionOptions::RetentionInHours(hours))
-                if *hours < crate::state::MIN_RETENTION_HOURS =>
-            {
-                Err(format!(
+        let cutover = input.cutover_options.as_ref();
+        let cuts_over_to_clone = cutover
+            .is_some_and(|cutover| cutover.target == crate::state::CUTOVER_TARGET_CLONED_CLUSTER);
+        let (retention_in_hours, retention_action) = match input.retention_options.as_ref() {
+            Some(RetentionOptions::RetentionInHours(hours)) => (Some(*hours), None),
+            Some(RetentionOptions::RetentionAction(action)) => (None, Some(action.clone())),
+            None => (None, None),
+        };
+        if let Some(hours) = retention_in_hours {
+            if !cuts_over_to_clone {
+                return Err(crate::state::RETENTION_IN_HOURS_NEEDS_CLONE_CUTOVER.to_string());
+            }
+            if hours < crate::state::MIN_RETENTION_HOURS {
+                return Err(format!(
                     "RetentionOptions.RetentionInHours value {hours} failed to satisfy \
                      constraint: the minimum retention period is {minimum} hour",
                     minimum = crate::state::MIN_RETENTION_HOURS
-                ))
+                ));
             }
-            Some(RetentionOptions::RetentionInHours(hours)) => Ok(Self::RetentionInHours(*hours)),
-            Some(RetentionOptions::RetentionAction(action)) => {
-                Ok(Self::RetentionAction(action.clone()))
-            }
-            // Unreachable: exactly one setting is named, and the two above returned.
-            None => Err("Specify exactly one of TrafficSplitOptions, CutoverOptions, or \
-                         RetentionOptions"
-                .to_string()),
         }
+        // `Strategy` is `@required` and `TrafficStrategy` declares exactly ONE value
+        // (`ShiftReadTrafficPercent`, `smithy_query(query="shape",shape="TrafficStrategy")`),
+        // which the boundary validator enforces before this handler runs — so the strategy a
+        // request carries is always "shift this percentage of the read traffic", which is
+        // what the percent below is read as. A model that adds a second strategy has to be
+        // read HERE rather than ignored.
+        let traffic_split = input
+            .traffic_split_options
+            .as_ref()
+            .map(|split| split.clone_read_traffic_percent);
+        if traffic_split.is_none() && cutover.is_none() && input.retention_options.is_none() {
+            return Err(crate::state::ONE_CLONE_SETTING_REQUIRED.to_string());
+        }
+        if traffic_split.is_some() && cutover.is_some() {
+            return Err(crate::state::TRAFFIC_SPLIT_AND_CUTOVER_TOGETHER.to_string());
+        }
+        // A retention ACTION "ends the retention period now" and with it the upgrade, so
+        // there is nothing left for another setting of the same request to move.
+        if retention_action.is_some() && (traffic_split.is_some() || cutover.is_some()) {
+            return Err(crate::state::ONE_CLONE_SETTING_ONLY.to_string());
+        }
+        Ok(Self {
+            traffic_split,
+            cutover: cutover.map(|cutover| cutover.target.clone()),
+            retention_in_hours,
+            retention_action,
+        })
     }
 }

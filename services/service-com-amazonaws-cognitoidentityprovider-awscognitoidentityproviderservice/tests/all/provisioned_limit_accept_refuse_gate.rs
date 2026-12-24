@@ -88,12 +88,12 @@ async fn assert_refused(
 }
 
 #[tokio::test]
-async fn the_rate_the_limit_stands_at_is_refused_and_every_other_rate_in_range_is_stored() {
+async fn the_rate_the_account_provisioned_is_refused_and_every_other_rate_in_range_is_stored() {
     // Each cell brings the limit to one rate, then asks for it again: a write of
-    // a rate of the account's range the limit does not stand at is stored, and
-    // the repeat of the rate it then stands at is refused — as is the write of
-    // the floor of the range on an account that has adjusted nothing, because a
-    // limit no adjustment has moved already stands there.
+    // a rate of the account's range the account has not provisioned is stored —
+    // the floor of the range on an account that has adjusted nothing included,
+    // because such an account holds no rate of its own for the limit — and the
+    // repeat of the rate it then holds is refused.
     // The cells differ along where the rate sits
     // in the account's range and how wide that range is — the narrow one holds
     // the included rate alone, so the refusal is asserted on an account with no
@@ -134,26 +134,9 @@ async fn the_rate_the_limit_stands_at_is_refused_and_every_other_rate_in_range_i
                 );
 
                 // The write that brings the limit to that rate: every rate of
-                // the range the limit does not stand at is stored and answered
-                // as the limit. The floor of the range is the rate a limit no
-                // adjustment has moved already stands at, so a write of IT is
-                // the refusal instead, and the limit is read on where it stood.
-                let published = if requested == category.free_rate {
-                    let after = assert_refused(
-                        &router,
-                        &format!("{case} (the rate the limit already stands at)"),
-                        category,
-                        requested,
-                        "InvalidParameterException",
-                        SAME_AS_PROVISIONED_MESSAGE,
-                    )
-                    .await;
-                    assert_eq!(
-                        after, before,
-                        "case {case:?}: the refusal must store nothing, got {after}"
-                    );
-                    after
-                } else {
+                // the range is one the account has not provisioned yet, so it is
+                // stored and answered as the limit.
+                let published = {
                     let (status, answered) = provision(&router, category.name, requested).await;
                     assert_eq!(
                         (status, answered.get("Limit")),

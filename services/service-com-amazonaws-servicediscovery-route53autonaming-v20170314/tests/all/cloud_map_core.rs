@@ -349,7 +349,12 @@ async fn the_cloud_map_core_loop_reads_back_everything_it_persisted() {
         "a service id is minted with the srv- prefix, got {service_id:?}"
     );
     assert_eq!(svc["NamespaceId"], json!(namespace_id), "got {svc}");
-    assert_eq!(svc["InstanceCount"], json!(0), "got {svc}");
+    // `InstanceCount` counts "the instances that are currently associated with the
+    // service": a service that holds none reports no count at all.
+    assert!(
+        svc["InstanceCount"].is_null(),
+        "a service with no instances reports no InstanceCount, got {svc}"
+    );
     assert_eq!(svc["Description"], json!("core loop"), "got {svc}");
     assert_eq!(
         svc["Arn"],

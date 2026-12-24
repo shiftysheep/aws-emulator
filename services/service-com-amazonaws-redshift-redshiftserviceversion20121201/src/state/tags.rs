@@ -204,6 +204,10 @@ pub const TAGS_PER_RESOURCE_QUOTA: usize = 50;
 /// so the guide is the only published bound.
 pub const TAG_KEY_MAX_LEN: usize = 128;
 
+/// The shortest a tag key may be, in characters: a tag is keyed by its key, so an
+/// empty one names no tag. See [`TAG_KEY_MAX_LEN`].
+pub const TAG_KEY_MIN_LEN: usize = 1;
+
 /// The longest a tag value may be, in characters. See [`TAG_KEY_MAX_LEN`].
 pub const TAG_VALUE_MAX_LEN: usize = 256;
 
@@ -253,6 +257,31 @@ pub fn duplicate_tag_key_message(key: &str) -> String {
     )
 }
 
+/// Why a tag key whose length falls outside its published bounds is refused.
+///
+/// Amazon Redshift's own wording for this error class reports the two published
+/// bounds of the member and the LENGTH of the value the request carried — the
+/// sentence's one variable part — and never the key itself, so a refusal of an
+/// arbitrarily long key stays a sentence about a number.
+pub fn tag_key_length_message(length: usize) -> String {
+    format!(
+        "Tag key(s) must have a length of {TAG_KEY_MIN_LEN} to {TAG_KEY_MAX_LEN} unicode \
+         characters. Received key of length {length}."
+    )
+}
+
+/// Why a tag value whose length falls outside its published bounds is refused.
+///
+/// The same rule as [`tag_key_length_message`], for the other half of the pair,
+/// which Amazon Redshift words its own way: the value's published MAXIMUM and the
+/// length the request carried, with nothing of the value in it.
+pub fn tag_value_length_message(length: usize) -> String {
+    format!(
+        "Tag value(s) are allowed a max length of {TAG_VALUE_MAX_LEN} unicode characters. \
+         Received value of length {length}."
+    )
+}
+
 /// Check one request's tags against the published restrictions, reporting which
 /// class of refusal the first offending tag earns ([`TagRefusal`]).
 ///
@@ -278,8 +307,8 @@ pub fn check_tags(tags: &[crate::ops::types::Tag]) -> Result<(), TagRefusal> {
             ));
         }
         if key.chars().count() > TAG_KEY_MAX_LEN {
-            return Err(TagRefusal::InvalidTag(format!(
-                "Invalid tag key '{key}': a tag key cannot be longer than {TAG_KEY_MAX_LEN} characters."
+            return Err(TagRefusal::InvalidTag(tag_key_length_message(
+                key.chars().count(),
             )));
         }
         if key.to_lowercase().starts_with(RESERVED_TAG_PREFIX) {
@@ -287,8 +316,8 @@ pub fn check_tags(tags: &[crate::ops::types::Tag]) -> Result<(), TagRefusal> {
         }
         let value = tag.value.as_deref().unwrap_or_default();
         if value.chars().count() > TAG_VALUE_MAX_LEN {
-            return Err(TagRefusal::InvalidTag(format!(
-                "Invalid tag value for key '{key}': a tag value cannot be longer than {TAG_VALUE_MAX_LEN} characters."
+            return Err(TagRefusal::InvalidTag(tag_value_length_message(
+                value.chars().count(),
             )));
         }
         if value.to_lowercase().starts_with(RESERVED_TAG_PREFIX) {

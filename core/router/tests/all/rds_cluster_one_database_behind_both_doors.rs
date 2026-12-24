@@ -304,15 +304,40 @@ pub(crate) struct Session {
     conn: TcpStream,
 }
 
+/// The `host`, `port` a client DIALS out of a published endpoint member and the `Port` published
+/// beside it: the member's OWN authority where it carries one — a resource whose plane this
+/// emulator answers on a socket of its own publishes that socket's `host:port`, the modelled
+/// `Port` reporting the port its engine is CONFIGURED on — and otherwise the member beside the
+/// port published with it.
+///
+/// `pub(crate)` so every router suite that dials a published pair reads it the same way; an IPv6
+/// literal keeps the brackets its own colons live in.
+pub(crate) fn dialable_pair(member: &str, port: u16) -> (String, u16) {
+    let (host, own) = match member.starts_with('[') {
+        true => match member.rsplit_once("]:") {
+            Some((inside, port)) => (format!("{inside}]"), port.parse::<u16>().ok()),
+            None => (member.to_string(), None),
+        },
+        false => match member.rsplit_once(':') {
+            Some((host, port)) => (host.to_string(), port.parse::<u16>().ok()),
+            None => (member.to_string(), None),
+        },
+    };
+    (host, own.unwrap_or(port))
+}
+
 impl Session {
     /// Open a session on `address:port` as libpq does: the startup message naming the user and
     /// the database, the cleartext password, and then the parameters the server reports.
     pub(crate) async fn open(case: &str, address: &str, port: u16, database: &str) -> Self {
         // The endpoint the control plane published is the ADDRESS this emulator answers the
-        // cluster's engine wire at, with the published `Port` beside it: a client of the
-        // emulator dials what it was handed, so what it was handed has to be an address this
-        // process answers on — the rule the sibling suite
-        // [`crate::rds_engine_log_export_to_cloudwatch_logs`] pins beside this one.
+        // cluster's engine wire at: a client of the emulator dials what it was handed, so what it
+        // was handed has to be an address this process answers on — the rule the sibling suite
+        // [`crate::rds_engine_log_export_to_cloudwatch_logs`] pins beside this one. The pair is
+        // read through [`dialable_pair`], the member's own authority taking precedence over the
+        // `Port` published beside it. The resolution below is what pins it to this machine.
+        let (address, port) = dialable_pair(address, port);
+        let address = address.as_str();
         let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((address, port))
             .await
             .unwrap_or_else(|error| {
@@ -602,9 +627,11 @@ pub(crate) async fn provisioned(
 
     // The endpoint a client reads off the control plane is THIS cluster's: a published name
     // carries the identifier of the cluster it belongs to, which is what tells two clusters'
-    // endpoints apart, while an address literal names the interface alone.
+    // endpoints apart, while an address of this emulator's own names the socket that cluster's
+    // plane is answered on.
+    let (host, _) = dialable_pair(&address, port);
     assert!(
-        address.parse::<std::net::IpAddr>().is_ok()
+        host.parse::<std::net::IpAddr>().is_ok()
             || address.starts_with(&format!("{identifier}.")),
         "the published endpoint must name the cluster {identifier:?}, got {address:?}"
     );

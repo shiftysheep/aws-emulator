@@ -247,11 +247,11 @@ async fn an_aurora_mysql_clusters_two_endpoints_report_which_of_them_writes() {
             text(&settled, "Port")
         )
     });
-    let writer = (text(&settled, "Endpoint"), writer_port);
+    let writer = crate::db_clusters::dialable_endpoint(&text(&settled, "Endpoint"), writer_port);
     // The READ path is answered on a SECOND socket of its own, which the cluster's one `Port`
-    // does not name — that port is the writer's — so the read path's own port travels in the
-    // member the control plane publishes for it, and the host beside it is the one address the
-    // cluster's listeners are bound on.
+    // does not name — that port is the one the cluster's engine is CONFIGURED on — so the read
+    // path's own port travels in the member the control plane publishes for it, and the host
+    // beside it is the one address the cluster's listeners are bound on.
     let reader_member = text(&settled, "ReaderEndpoint");
     let reader = crate::db_clusters::dialable_endpoint(&reader_member, writer_port);
     assert_eq!(

@@ -12,9 +12,9 @@
 //!
 //! * a read of a configuration set reports an option object ONLY where a write
 //!   configured it, and once a write configures it the read reports exactly the members
-//!   that write carried — with one exception the service makes: every set has delivery
-//!   options, so a set nobody configured delivery for reports an EMPTY `DeliveryOptions`
-//!   rather than no member, and never the policy a send would fall back to;
+//!   that write carried — with the `DeliveryOptions` structure reported for every existing
+//!   set, EMPTY for a set nobody configured delivery for, and never carrying the policy a
+//!   send would fall back to;
 //! * each per-option write persists what it carried under the set it names, is refused
 //!   with the modelled `NotFoundException` for a name the account holds no set under (and
 //!   for a dedicated IP pool the account does not hold), and leaves every option it does
@@ -137,7 +137,8 @@ async fn read_set(ses: &Ses, name: &str) -> Reply {
 }
 
 /// One row of the delivery-options table: the body the write carries, and the
-/// `DeliveryOptions` a read must report afterwards.
+/// `DeliveryOptions` a read must report afterwards — exactly the members that write
+/// carried, and the empty structure for a set no write configured delivery for.
 struct DeliveryCase {
     case: &'static str,
     set: &'static str,
@@ -153,19 +154,26 @@ fn delivery_cases() -> Vec<DeliveryCase> {
             case: "the delivery bound alone, at the published minimum",
             set: "delivery-min",
             body: json!({"MaxDeliverySeconds": MIN_DELIVERY_SECONDS}),
-            reported: json!({"MaxDeliverySeconds": MIN_DELIVERY_SECONDS}),
+            reported: json!({
+                "MaxDeliverySeconds": MIN_DELIVERY_SECONDS,
+            }),
         },
         DeliveryCase {
             case: "the delivery bound alone, at the published maximum",
             set: "delivery-max",
             body: json!({"MaxDeliverySeconds": MAX_DELIVERY_SECONDS}),
-            reported: json!({"MaxDeliverySeconds": MAX_DELIVERY_SECONDS}),
+            reported: json!({
+                "MaxDeliverySeconds": MAX_DELIVERY_SECONDS,
+            }),
         },
         DeliveryCase {
             case: "both members together",
             set: "delivery_both_9",
             body: json!({"TlsPolicy": "REQUIRE", "MaxDeliverySeconds": 1800}),
-            reported: json!({"TlsPolicy": "REQUIRE", "MaxDeliverySeconds": 1800}),
+            reported: json!({
+                "TlsPolicy": "REQUIRE",
+                "MaxDeliverySeconds": 1800,
+            }),
         },
     ];
     // One row per declared `TlsPolicy`, so the whole value set is written and read back
@@ -185,21 +193,21 @@ fn delivery_cases() -> Vec<DeliveryCase> {
 }
 
 #[tokio::test]
-async fn delivery_options_are_reported_only_where_a_write_configured_them() {
+async fn delivery_options_are_reported_as_the_members_a_write_configured() {
     let ses = Ses::new();
 
     for case in delivery_cases() {
         create_set(&ses, case.set).await;
 
         // Before any write of the delivery configuration the set carries nothing of its
-        // own, so the read reports an EMPTY structure — not the policy a send would fall
-        // back to, and not no member at all.
+        // own, so the read reports the structure EMPTY — never the policy a send would fall
+        // back to.
         let before = read_set(&ses, case.set).await;
         assert_eq!(
             before.member("DeliveryOptions"),
             json!({}),
             "case {:?}: a set nobody configured delivery for must report an empty \
-             DeliveryOptions, got {:?}",
+             DeliveryOptions structure, got {:?}",
             case.case,
             before.member("DeliveryOptions")
         );
@@ -293,14 +301,16 @@ async fn a_delivery_write_carrying_no_members_resets_the_ones_it_stored() {
     );
     assert_eq!(
         read_set(&ses, set).await.member("DeliveryOptions"),
-        json!({"TlsPolicy": "REQUIRE", "MaxDeliverySeconds": 900}),
+        json!({
+            "TlsPolicy": "REQUIRE",
+            "MaxDeliverySeconds": 900,
+        }),
         "the written delivery configuration must be read back"
     );
 
     // The members are the whole state this write owns, so a write that states none of
-    // them RESETS the ones an earlier write stored — and the write is what gave the set
-    // its delivery options, so the set still carries them: the read reports the member,
-    // with nothing configured in it.
+    // them RESETS the ones an earlier write stored, leaving the set configured with no
+    // delivery options at all — which a read reports as the empty structure.
     let cleared = ses.put_delivery_options(set, json!({})).await;
     assert_eq!(
         cleared.status,
@@ -312,11 +322,11 @@ async fn a_delivery_write_carrying_no_members_resets_the_ones_it_stored() {
     assert_eq!(
         read_set(&ses, set).await.member("DeliveryOptions"),
         json!({}),
-        "a write carrying no members must reset the members and keep the DeliveryOptions"
+        "a write carrying no members must leave the set with no delivery options"
     );
 
     // The same reading on the create path: a set created with an option object that
-    // configures nothing carries delivery options with nothing configured in them.
+    // configures nothing configures no delivery options.
     let created = ses
         .create_set(json!({"ConfigurationSetName": "delivery-empty", "DeliveryOptions": {}}))
         .await;
@@ -330,7 +340,8 @@ async fn a_delivery_write_carrying_no_members_resets_the_ones_it_stored() {
     assert_eq!(
         read_set(&ses, "delivery-empty").await.member("DeliveryOptions"),
         json!({}),
-        "a create whose delivery object configures nothing must report an empty DeliveryOptions"
+        "a create whose delivery object configures nothing must report an empty \
+         DeliveryOptions structure"
     );
 }
 
@@ -386,7 +397,10 @@ async fn the_sending_pool_a_write_names_must_be_one_the_account_holds() {
     let read = read_set(&ses, set).await;
     assert_eq!(
         read.member("DeliveryOptions"),
-        json!({"TlsPolicy": "REQUIRE", "SendingPoolName": pool}),
+        json!({
+            "TlsPolicy": "REQUIRE",
+            "SendingPoolName": pool,
+        }),
         "the association must be read back, got {:?}",
         read.member("DeliveryOptions")
     );
@@ -436,8 +450,8 @@ async fn reputation_metrics_are_collected_until_a_write_turns_them_off() {
     );
     let fresh_start = created.pointer("/ReputationOptions/LastFreshStart");
     assert!(
-        fresh_start.is_some(),
-        "a stored set must report when its reputation metrics were last given a fresh start, \
+        fresh_start.is_none(),
+        "a set whose reputation metrics have never been given a fresh start must report none, \
          got {:?}",
         created.member("ReputationOptions")
     );
@@ -465,8 +479,8 @@ async fn reputation_metrics_are_collected_until_a_write_turns_them_off() {
             "case {case:?}: expected ReputationMetricsEnabled {enabled}, got {:?}",
             read.member("ReputationOptions")
         );
-        // The switch is not a fresh start: the instant the metrics were last given one
-        // does not move because collection was turned on or off.
+        // The switch is not a fresh start: turning collection on or off is not what gives
+        // the metrics one, so the set still reports none.
         assert_eq!(
             read.pointer("/ReputationOptions/LastFreshStart"),
             fresh_start,

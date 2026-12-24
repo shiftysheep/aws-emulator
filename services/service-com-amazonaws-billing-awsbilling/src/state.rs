@@ -1465,6 +1465,33 @@ impl ComAmazonawsBillingAwsbillingState {
         self.billing_view_segments.range(low..high)
     }
 
+    /// The segment timeline a read answers for the billing view `arn`, oldest
+    /// first, each record beside the key it is walked under.
+    ///
+    /// The records this store HOLDS for the view, and — for a view this store
+    /// records no timeline of — the ones `derived` projects for it off the
+    /// service that owns the resource the view is the face of (the timelines of
+    /// the `BILLING_GROUP` views, resolved by the caller BEFORE this store was
+    /// locked; see [`billing_group_view_segments`]). A stored timeline wins over
+    /// a projected one, exactly as a stored view wins over a projected one under
+    /// the same ARN ([`Self::visible_view`]).
+    ///
+    /// Empty for a view neither holds a timeline for, which is a view with no
+    /// segments rather than a missing resource: whether the view EXISTS is
+    /// decided from the views themselves.
+    pub fn visible_segments<'segments>(
+        &'segments self,
+        arn: &str,
+        derived: &'segments BTreeMap<String, BillingViewSegment>,
+    ) -> Vec<(&'segments String, &'segments BillingViewSegment)> {
+        let stored: Vec<_> = self.billing_view_segments_of(arn).collect();
+        if !stored.is_empty() {
+            return stored;
+        }
+        let (low, high) = BillingViewSegment::arn_key_bounds(arn);
+        derived.range(low..high).collect()
+    }
+
     /// Whether `needle` is `start` itself or is reachable from `start` by
     /// following source-view links, i.e. whether making `start` a source of
     /// `needle` would put `needle` in its own source chain.

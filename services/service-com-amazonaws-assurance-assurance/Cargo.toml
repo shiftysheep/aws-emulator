@@ -33,6 +33,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `aws-smithy-cbor`: reads an ANSWERED `rpcv2Cbor` error envelope back as a CBOR map, so a
+# suite asserts on the WHOLE message a refusal states rather than on a substring of the body.
+aws-smithy-cbor = "0.62.2"
 
 [lints]
 workspace = true

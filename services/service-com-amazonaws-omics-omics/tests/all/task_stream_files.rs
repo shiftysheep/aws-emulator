@@ -227,15 +227,28 @@ async fn a_tasks_stream_files_hold_the_bytes_its_command_wrote() {
         );
 
         // What the run left at its own output location, read through the service that owns it.
+        // The CONDITION is the object's existence, so it is polled for under the same deadline
+        // rather than read once: a run reports its terminal status as its own record settles.
         let key = format!("{OUTPUT_PREFIX}/{run_id}/{RUN_OUTPUTS_OBJECT_KEY}");
-        let object = emulator
-            .s3()
-            .get_object()
-            .bucket(BUCKET)
-            .key(&key)
-            .send()
-            .await
-            .unwrap_or_else(|error| panic!("case {case:?}: {key} must exist: {error}"));
+        let object = loop {
+            match emulator
+                .s3()
+                .get_object()
+                .bucket(BUCKET)
+                .key(&key)
+                .send()
+                .await
+            {
+                Ok(object) => break object,
+                Err(error) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "case {case:?}: {key} must exist within {POLL_DEADLINE:?}: {error}"
+                    );
+                    tokio::time::sleep(POLL_PAUSE).await;
+                }
+            }
+        };
         let bytes = object
             .body
             .collect()

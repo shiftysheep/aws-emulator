@@ -44,9 +44,10 @@ const SEEDED_VERSIONS: &[i64] = &[2, 3, 4, 5, 6];
 
 /// The whole `Message` a `Versions` value the operation cannot act on is refused with,
 /// written out here rather than read from the crate's own constructor so this suite pins
-/// the wording and the member it names: the member spells NUMBERS, so a value that spells none
-/// is refused as an invalid number.
-const VERSIONS_NOT_VALID: &str = "Invalid Number. Parameter Name: Versions";
+/// the wording and the member it names: the member carries NUMBERS and the range separator, so
+/// a value outside that set is refused for the characters it carries.
+const VERSIONS_NOT_VALID: &str = "The parameter value contains one or more characters that are \
+                                  not valid. Parameter Name: Versions";
 
 /// The whole `Message` a `SchemaId` resolving to no schema set is refused with: fixed text
 /// naming neither the schema addressed nor the registry it was addressed in. Written out

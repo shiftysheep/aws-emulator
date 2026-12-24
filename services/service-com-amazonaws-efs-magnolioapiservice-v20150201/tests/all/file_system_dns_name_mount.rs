@@ -480,7 +480,10 @@ async fn the_published_name_resolves_to_the_mount_target_of_the_clients_own_zone
             },
         );
         let reached = client.export_named(&named);
-        let expected = expected.map(|mount_target| (file_system.as_str(), mount_target));
+        // The mount target serving the export the name reaches, which is what a client that
+        // has to report the mount it made reads; a name nothing of this client's VPC
+        // publishes reaches no export at all.
+        let expected = expected.map(|mount_target| (file_system.as_str(), Some(mount_target)));
         assert_eq!(
             reached, expected,
             "case {case:?}: expected {named:?} to reach {expected:?}, got {reached:?}"

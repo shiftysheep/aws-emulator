@@ -1020,6 +1020,10 @@ impl PlatformBranch {
 pub(super) const SUPPORTED: &str = BRANCH_LIFECYCLE_SUPPORTED;
 /// See [`SUPPORTED`].
 pub(super) const RETIRED: &str = BRANCH_LIFECYCLE_RETIRED;
+/// See [`SUPPORTED`]: the announced-retirement window between the two, which a
+/// branch stands in once the release it runs has reached its supplier's end of
+/// life and before Elastic Beanstalk withdraws it.
+pub(super) const DEPRECATED: &str = BRANCH_LIFECYCLE_DEPRECATED;
 
 /// The managed platform branches an account can see in a region, as
 /// `(PlatformName, BranchName, LifecycleState, BranchOrder, SupportedTierList)`.
@@ -1072,10 +1076,15 @@ pub(super) const RETIRED: &str = BRANCH_LIFECYCLE_RETIRED;
 /// published supported, and a branch whose generation has reached end of life is
 /// published [`RETIRED`], the state under which no environment can be launched
 /// and which therefore publishes no solution stack ([`SOLUTION_STACKS`]) and no
-/// platform version. The state between the two, which the documented value set
-/// spells `deprecated`, is the announced-retirement window a branch passes
-/// through on its way there; the inventory this catalog is transcribed from
-/// publishes no branch standing in that window, so no row carries it.
+/// platform version.
+///
+/// Between the two stands [`DEPRECATED`], the announced-retirement window: a
+/// branch whose runtime release has reached ITS SUPPLIER's end of life, while
+/// Elastic Beanstalk still offers a version of it, is published deprecated until
+/// the service withdraws it, which is why a deprecated branch still publishes a
+/// solution stack and a platform version. The catalog therefore stands branches
+/// in several states at one time, the way the published inventory does, and the
+/// window is where a branch is read from before it is read as retired.
 ///
 /// The life-cycle state is held in the documented lower-case spelling, which is
 /// the value set a `LifecycleState` filter draws from; it reaches the wire
@@ -1589,12 +1598,17 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         12200,
         BOTH_TIERS,
     ),
-    // The oldest PHP release this platform still publishes a version of, which
-    // is a release still under support.
+    // The oldest PHP release this platform still publishes a version of. PHP
+    // supports a release for two years of bug fixes and a third of security
+    // fixes only, retiring one release a year, so this platform's two oldest
+    // releases stand one window apart: the release below has passed its end of
+    // security support and is withdrawn (retired), and this one has reached it
+    // and is in the announced-retirement window — still launchable, so it keeps
+    // its solution stack and its platform version.
     (
         "PHP",
         "PHP 8.2 running on 64bit Amazon Linux 2023",
-        SUPPORTED,
+        DEPRECATED,
         12100,
         BOTH_TIERS,
     ),

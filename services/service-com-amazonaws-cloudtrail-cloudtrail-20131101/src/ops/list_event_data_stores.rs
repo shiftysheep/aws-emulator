@@ -177,20 +177,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // walk — names no resume position in this one. The rule is
         // `crate::state::page_token`, stated once for every listing of this service;
         // what is this operation's own is the shape of a resume key it could have
-        // issued (a store id it minted) and the error it refuses with.
+        // issued (a store id it minted). The member's own modelled `@pattern` is
+        // satisfied by the time a token is read here: it is applied to the WHOLE value
+        // before any handler of this service runs
+        // (`crate::service::whole_value_patterns`).
         let resume_at = match input.next_token.as_deref() {
             Some(token) => Some(
                 crate::state::page_token::decode(
                     token,
                     page_size,
                     &region,
-                    Self::NAME,
                     crate::state::is_event_data_store_id,
                 )
-                .map_err(|message| {
+                .ok_or_else(|| {
                     ListEventDataStoresErrorModeled::InvalidNextTokenException(
                         InvalidNextTokenException {
-                            message: Some(message),
+                            message: Some(crate::state::page_token::NOT_VALID_MESSAGE.to_string()),
                         },
                     )
                 })?,

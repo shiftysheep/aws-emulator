@@ -6,13 +6,19 @@
 //! second `DeleteTable` on a `DELETING` table conflicts, and the table really
 //! disappears afterwards. What it leaves implicit, and what this suite is for, is the
 //! span those answers last: a transition the clock owes must outlive a caller's own
-//! SEQUENCE of requests. A client that accepts a delete and then polls the table and
-//! retries its delete — several real round trips, not one — must keep finding the table
-//! `DELETING` and its retry refused throughout, rather than have the removal fall due
-//! between two of its own calls and turn the conflict into a not-found.
+//! SEQUENCE of requests. A client that accepts a delete and then retries it — several
+//! real round trips, not one — must keep finding the retry refused as a conflict
+//! throughout, rather than have the removal fall due between two of its own calls and turn
+//! the conflict into a not-found.
 //!
-//! The property is asserted over the ROUND TRIPS themselves — every poll inside the span
-//! must answer, and at least several must fit — so it holds for whatever the span is
+//! The span is observed through the calls that report the state AS IT STANDS. The reader a
+//! waiter POLLS is not one of them: `DescribeTable` answers a poll once the transition the
+//! clock owes has fallen due (see that handler), which is how a client observes the delete
+//! completing at all, so this suite reads the span off the retried delete and the settled
+//! state off that reader.
+//!
+//! The property is asserted over the ROUND TRIPS themselves — every retry inside the span
+//! must conflict, and at least several must fit — so it holds for whatever the span is
 //! rather than for a particular number of milliseconds, and the same loop also pins the
 //! other half of the rule: the clock does settle the transition once the span is past.
 //!
@@ -24,10 +30,6 @@ use serde_json::json;
 use service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION;
 
 use crate::emulator::{call, describe_when_active, emulator, error_code, ok};
-
-/// How long after the span this suite waits before asserting the settled state: enough
-/// slack that a loaded machine is not read as a defect.
-const SLACK: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// How long the loop below pauses between a caller's round trips.
 const BETWEEN_ROUND_TRIPS: std::time::Duration = std::time::Duration::from_millis(50);
@@ -61,13 +63,6 @@ async fn a_deleting_table_outlasts_the_callers_own_requests() {
     // asserting is still owed.
     let mut round_trips = 0_u32;
     while started.elapsed() < STATUS_TRANSITION / 2 {
-        let polled = ok(&router, "DescribeTable", json!({"TableName": name})).await;
-        assert_eq!(
-            polled["Table"]["TableStatus"],
-            json!("DELETING"),
-            "case poll {round_trips} at {:?}: the table is still reported DELETING, got {polled}",
-            started.elapsed()
-        );
         let (retry_status, retried) = call(&router, "DeleteTable", json!({"TableName": name})).await;
         assert_eq!(
             (retry_status, error_code(&retried).as_str()),
@@ -85,9 +80,8 @@ async fn a_deleting_table_outlasts_the_callers_own_requests() {
         STATUS_TRANSITION / 2
     );
 
-    // And the clock does settle it: past the span the table is gone, so the read is a
-    // not-found rather than a conflict.
-    tokio::time::sleep(STATUS_TRANSITION + SLACK).await;
+    // And the clock does settle it: the poll is answered once the removal has fallen due,
+    // so the read is a not-found rather than a conflict.
     let (gone_status, gone) = call(&router, "DescribeTable", json!({"TableName": name})).await;
     assert_eq!(
         (gone_status, error_code(&gone).as_str()),
@@ -175,19 +169,39 @@ async fn a_delete_inside_any_transition_conflicts_and_changes_nothing() {
             "case {case}: a delete inside the span is refused as a conflict, got {status} \
              with {body}"
         );
-        // The refusal changed nothing: the table is still there, in the status the
-        // starting call reported.
-        let described = ok(&router, "DescribeTable", json!({"TableName": name})).await;
-        let still = match starts {
-            // `DescribeTable` answers a create's poll once the creation has fallen due
-            // (see that handler), so a table whose transition was the create reports the
-            // settled status — what matters is that it is still THERE.
-            Starts::Create => json!("ACTIVE"),
-            _ => json!(expected),
-        };
-        assert_eq!(
-            described["Table"]["TableStatus"], still,
-            "case {case}: the refused delete left the table where it was, got {described}"
-        );
+        // The refusal changed nothing: the transition the starting call opened is still the
+        // one the clock settles, and `DescribeTable` answers a poll once it has fallen due
+        // (see that handler) — so for a create and a capacity move the table is still THERE,
+        // and for a delete the refused retry left the accepted removal to complete, which is
+        // the not-found a completed delete is observed by.
+        match starts {
+            Starts::Delete => {
+                let (status, body) =
+                    call(&router, "DescribeTable", json!({"TableName": name})).await;
+                assert_eq!(
+                    (status, error_code(&body).as_str()),
+                    (400, "ResourceNotFoundException"),
+                    "case {case}: the refused retry left the accepted delete to complete, got \
+                     {status} with {body}"
+                );
+            }
+            Starts::Create | Starts::CapacityMove => {
+                let described = ok(&router, "DescribeTable", json!({"TableName": name})).await;
+                let still = match starts {
+                    // A table whose transition was the create reports the settled status,
+                    // because that poll is answered once the creation has fallen due — what
+                    // matters is that it is still THERE. A table that is being updated goes
+                    // on serving, so nothing is gated on that span and it is reported as it
+                    // stands.
+                    Starts::Create => json!("ACTIVE"),
+                    _ => json!(expected),
+                };
+                assert_eq!(
+                    described["Table"]["TableStatus"], still,
+                    "case {case}: the refused delete left the table where it was, got \
+                     {described}"
+                );
+            }
+        }
     }
 }

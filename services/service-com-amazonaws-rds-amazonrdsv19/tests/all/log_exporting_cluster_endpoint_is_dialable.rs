@@ -193,6 +193,11 @@ async fn available_member(
 /// RULE: the published pair is an address this emulator answers the cluster's engine wire at —
 /// it resolves to the interface the core binds its listeners on, and the register an in-process
 /// client dials through finds this service's plane at it.
+///
+/// `host` is read as a published member rather than as a bare name: one carrying the authority
+/// of the socket its plane is answered on is read there, and one that leaves its port to the
+/// `port` published beside it is read at that port — the one reading of a published pair this
+/// test target shares ([`crate::db_clusters::dialable_endpoint`]).
 async fn assert_reaches_this_emulator(
     engine: &std::sync::Arc<engine::InMemoryEngine>,
     case: &str,
@@ -200,6 +205,8 @@ async fn assert_reaches_this_emulator(
     host: &str,
     port: u16,
 ) {
+    let (host, port) = crate::db_clusters::dialable_endpoint(host, port);
+    let host = host.as_str();
     let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .unwrap_or_else(|error| {

@@ -710,9 +710,14 @@ async fn an_invoke_action_waits_for_the_result_its_function_reports() {
         json!("InProgress"),
         "case {case:?}: an action nobody reported a result for is still running, got {detail}"
     );
-    assert!(
-        detail["output"].is_null(),
-        "case {case:?}: an action that has reported nothing has no output, got {detail}"
+    assert_eq!(
+        (
+            detail["output"]["outputArtifacts"].clone(),
+            detail["output"]["outputVariables"].clone(),
+        ),
+        (json!([]), json!({})),
+        "case {case:?}: an action that has reported nothing has produced nothing — both \
+         output collections are present and empty, got {detail}"
     );
     assert_eq!(
         detail["input"]["actionTypeId"]["provider"],

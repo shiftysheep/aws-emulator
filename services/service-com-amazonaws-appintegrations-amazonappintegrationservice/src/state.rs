@@ -129,6 +129,16 @@ pub const ADDRESSED_BY_NAME: &str = "name";
 /// What a resource addressed by an opaque `Identifier` is called in one.
 pub const ADDRESSED_BY_IDENTIFIER: &str = "identifier";
 
+/// The `Name` member a create identifies the resource it is making by, named as the
+/// model spells it — which is how a refusal about the REQUEST (rather than about a
+/// resource the account holds) points at the member the caller sent, see
+/// [`client_token_minted_other_resource`].
+pub const NAME_MEMBER: &str = "Name";
+
+/// The `Namespace` member that, together with [`NAME_MEMBER`], identifies an
+/// application.
+pub const NAMESPACE_MEMBER: &str = "Namespace";
+
 /// What the PARENT identifier of a data integration association is called in the
 /// two-part not-found message of that association (see
 /// [`data_integration_association_not_found`]).
@@ -210,6 +220,31 @@ pub fn data_integration_association_not_found(
     )
 }
 
+/// The sentence a create gives a `ClientToken` that is NOT a retry of the request
+/// carrying it: the resource TYPE the token already minted something else of, then every
+/// member this request identifies its resource by, each with the value the request sent.
+///
+/// An `@idempotencyToken` makes a create repeatable, so a second call carrying the token
+/// of a resource this service already minted is answered with that resource. That holds
+/// only for a RETRY — a call addressing the SAME resource. A token replayed against
+/// another resource asks for one the earlier call never created, so it is refused with
+/// the invalid-request error every create of this service models, rather than answered
+/// with a resource the caller did not name. One template, so all of them word it alike.
+pub fn client_token_minted_other_resource(
+    resource_type: &str,
+    addressed_by: &[(&str, &str)],
+) -> String {
+    let addressed = addressed_by
+        .iter()
+        .map(|(label, value)| format!("{label}: {value}"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    format!(
+        "The ClientToken of this request already created another {resource_type} than the \
+         one with {addressed}."
+    )
+}
+
 /// The persisted tags as the modelled `TagMap`.
 ///
 /// An untagged resource reports an EMPTY map, never an absent member: "this resource
@@ -282,6 +317,45 @@ pub fn assigned_application_type(is_service: bool) -> &'static str {
 /// [`assigned_application_type`]); the other two are only ever a caller's choice.
 pub const APPLICATION_TYPE_STANDARD: &str = "STANDARD";
 pub const APPLICATION_TYPE_SERVICE: &str = "SERVICE";
+
+/// Whether this `ApplicationType` is one [`assigned_application_type`] derives from the
+/// service flag, rather than one only a caller can have named: `STANDARD` and `SERVICE`
+/// are the two the service assigns itself, so they are the service's to keep in step
+/// with the flag, while `MCP_SERVER` and `A2A_SERVER` are never derived from it and stay
+/// as stored until a request names a type itself.
+pub fn is_assigned_application_type(application_type: &str) -> bool {
+    application_type == APPLICATION_TYPE_STANDARD || application_type == APPLICATION_TYPE_SERVICE
+}
+
+/// The `ApplicationType` an application carries once an update's members are applied.
+///
+/// `IsService` and `ApplicationType` name ONE fact about an application — the model
+/// deprecates the flag "in favor of ApplicationType" — and the type is the half this
+/// SERVICE derives from it ([`assigned_application_type`]), so a write that MOVES the
+/// flag and names no type of its own re-derives the type from the new flag instead of
+/// leaving the two halves pointing opposite ways. A type the request names is stored as
+/// sent, exactly as the create prefers a named type over the derived one; a flag that is
+/// re-sent unchanged derives nothing, and neither does one sent to an application whose
+/// stored type is one only a caller can have named
+/// ([`is_assigned_application_type`]), because that type was never derived from the flag.
+pub fn updated_application_type<'a>(
+    requested_type: Option<&'a str>,
+    requested_is_service: Option<bool>,
+    stored_is_service: bool,
+    stored_type: &'a str,
+) -> &'a str {
+    if let Some(requested_type) = requested_type {
+        return requested_type;
+    }
+    match requested_is_service {
+        Some(is_service)
+            if is_service != stored_is_service && is_assigned_application_type(stored_type) =>
+        {
+            assigned_application_type(is_service)
+        }
+        _ => stored_type,
+    }
+}
 
 /// The `IntegrationType` this service assigns an integration that `CreateDataIntegration`
 /// minted: that operation creates an integration which PULLS data from an external
@@ -873,6 +947,56 @@ pub const EXECUTION_MODE_SCHEDULED: &str = "SCHEDULED";
 pub const AUTH_TYPE_API_KEY: &str = "API_KEY";
 pub const AUTH_TYPE_CONNECT_JWT: &str = "CONNECT_JWT";
 
+/// The `ApplicationType` a caller names itself when the application must authenticate
+/// to an external endpoint, beside the two [`assigned_application_type`] assigns — from
+/// the modelled enum (`smithy_query(query="shape", shape="ApplicationType")`: STANDARD |
+/// SERVICE | MCP_SERVER | A2A_SERVER).
+pub const APPLICATION_TYPE_A2A_SERVER: &str = "A2A_SERVER";
+
+/// Whether an application of this type can only exist with an authentication type.
+///
+/// `AuthType`'s own documentation keys that requirement to the application's TYPE —
+/// "you must specify an authentication type for `A2A_SERVER` applications"
+/// (`smithy_query(query="doc", shape="AuthConfig", member="AuthType")`) — and names
+/// exactly one of the four modelled types, so the other three may be stored with no
+/// authentication setting at all.
+pub fn requires_auth_type(application_type: &str) -> bool {
+    application_type == APPLICATION_TYPE_A2A_SERVER
+}
+
+/// How this service refuses an application whose type demands an authentication type
+/// its authentication setting does not name: the member the caller has to fill in, and
+/// the application type that demands it, read from the request rather than fixed, so
+/// every type [`requires_auth_type`] covers is reported about itself.
+fn auth_type_required(application_type: &str) -> String {
+    format!("AuthConfig.AuthType must be specified when ApplicationType is {application_type}.")
+}
+
+/// Why an application that would be STORED with this `ApplicationType` and this
+/// `AuthConfig` is not one this service can hold, or `None` when it is.
+///
+/// Both sentences of the `AuthConfig` member documentation apply to the RESOURCE, not
+/// to one request: the type-keyed one ([`requires_auth_type`]), which is about the
+/// application's type and so cannot be judged from an authentication setting alone, and
+/// the member-combination one ([`auth_config_problem`]). Every write path that persists
+/// an application judges the pair it would leave behind through this one helper — the
+/// create from the type and setting it is about to store, the update from the type and
+/// setting the application carries once the request's members are applied — so no
+/// sequence of calls can leave a stored application the documentation says cannot exist.
+pub fn application_auth_problem(
+    application_type: &str,
+    config: Option<&AuthConfig>,
+) -> Option<String> {
+    if requires_auth_type(application_type)
+        && config
+            .and_then(|config| config.auth_type.as_deref())
+            .is_none()
+    {
+        return Some(auth_type_required(application_type));
+    }
+    config.and_then(auth_config_problem)
+}
+
 /// The host an `AudienceOverride` may not name, from the member's own documentation
 /// (`smithy_query(query="doc", shape="AuthConfig", member="AudienceOverride")`): the
 /// audience of a token this service issues is the application's, never the service's own.
@@ -892,10 +1016,12 @@ const RESERVED_AUDIENCE_SUBSTRING: &str = "connect.amazonaws.com";
 /// `AudienceOverride` names the audience of that token, so it may not name this service
 /// itself ("the value can't contain `connect.amazonaws.com`").
 ///
-/// A configuration that names no `AuthType` at all is left to the caller: the model makes
-/// the member optional, and the two rules keyed to a type then name none — except
+/// A configuration that names no `AuthType` at all is legal HERE: the model makes the
+/// member optional and the two rules keyed to a type then name none — except
 /// `AudienceOverride`, which is allowed ONLY alongside `CONNECT_JWT` and so has no type
-/// to travel with.
+/// to travel with. Whether the application it belongs to may be stored without an
+/// authentication type is the one sentence of the same member-doc block that is keyed to
+/// the APPLICATION's type instead, which [`application_auth_problem`] judges.
 ///
 /// The returned sentence is built from the request (the member and the constraint it
 /// broke), which is what the caller needs to fix it; the operations report it as the

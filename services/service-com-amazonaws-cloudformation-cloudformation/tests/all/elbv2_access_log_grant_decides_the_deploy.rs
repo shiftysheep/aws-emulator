@@ -21,16 +21,40 @@
 //! undeletable by a load balancer still holding it. The sibling suite
 //! ([`crate::elbv2_refused_follow_on_call_undoes_its_create`]) states that rule on its own and
 //! owns the fixtures this one borrows.
+//!
+//! The ACCEPTED deployment is asserted all the way into Amazon S3: the destination it accepted
+//! is verified the way Elastic Load Balancing verifies one, by the file it writes into the
+//! destination's own folder, read back out of the bucket through Amazon S3's own wire — the
+//! three services are mounted on one engine here ([`crate::harness::router_with_engine`]), so
+//! the bucket the attributes name is the bucket the stack created.
 
 use crate::elbv2_refused_follow_on_call_undoes_its_create::{
     assert_absent, load_balancer_arn, reason_for, reported_failures, Absent, BUCKET_ATTRIBUTE,
     ENABLED_ATTRIBUTE, NETWORK, PREFIX_ATTRIBUTE,
 };
 use crate::harness::quoted_and_class;
+use crate::provisioned_resources::s3;
 use crate::stack_lifecycle::{
     create_stack, elbv2, member, router, settled_stack, xml_blocks, xml_text, ACCOUNT_ID,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status, status};
+
+/// The segment the delivery itself writes into every key, under whatever prefix the attributes
+/// name, and the name Elastic Load Balancing gives the file it verifies a destination with.
+const DELIVERED_LOGS_SEGMENT: &str = "AWSLogs";
+const TEST_FILE_NAME: &str = "ELBAccessLogTestFile";
+
+/// Where the file that verifies a destination lands for a row: the destination's own folder,
+/// `<prefix>/AWSLogs/<account-id>/ELBAccessLogTestFile`, with no prefix segment at all for a
+/// row whose prefix attribute is empty.
+fn verification_key(prefix: &str) -> String {
+    let opening = if prefix.is_empty() {
+        String::new()
+    } else {
+        format!("{prefix}/")
+    };
+    format!("{opening}{DELIVERED_LOGS_SEGMENT}/{ACCOUNT_ID}/{TEST_FILE_NAME}")
+}
 
 /// One attribute of a reported attribute collection, or `None` where the collection carries no
 /// such key. The value of a key reported with an empty one is the empty string.
@@ -226,6 +250,32 @@ async fn an_access_log_deployment_settles_whether_the_destination_is_granted_or_
             arn.contains(ACCOUNT_ID),
             "case {case:?}: expected the load balancer's ARN to carry the account the grant \
              names, got {arn:?}"
+        );
+
+        // And the destination the deployment accepted was VERIFIED: the one file Elastic Load
+        // Balancing writes for that is in the bucket, in the destination's own folder, where a
+        // client reading the bucket finds it.
+        let (code, _, listed) = s3(
+            &router,
+            "GET",
+            &format!("/{}?list-type=2", row.bucket),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: ListObjectsV2({}) must answer 200, got {code} with {listed}",
+            row.bucket
+        );
+        let held: Vec<String> = xml_blocks(&listed, "Contents")
+            .into_iter()
+            .filter_map(|block| xml_text(&block, "Key"))
+            .collect();
+        assert_eq!(
+            held,
+            vec![verification_key(row.prefix)],
+            "case {case:?}: enabling the delivery at deploy must leave exactly the file that \
+             verifies the destination, got {held:?}"
         );
     }
 }

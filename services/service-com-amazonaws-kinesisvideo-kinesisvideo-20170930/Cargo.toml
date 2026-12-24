@@ -56,6 +56,14 @@ automod = { workspace = true }
 # HTTP exchange on the transport the announced scheme names. Both are the versions this
 # workspace already builds.
 tokio = { workspace = true, features = ["io-util", "net", "time"] }
+# A stock HTTP client for `tests/all/announced_api_authority_serves_its_route.rs`, which
+# dials an announced data endpoint exactly as a client handed that string does.
+reqwest = { workspace = true }
+# The family's two media planes, which serve the routes the announced endpoints bind: the
+# suite above mounts them beside this control plane on one engine, the way
+# `core/router/src/lib.rs` mounts them.
+service-com-amazonaws-kinesisvideoarchivedmedia-awsacuityreader = { workspace = true }
+service-com-amazonaws-kinesisvideomedia-awsacuityinletservice = { workspace = true }
 
 [lints]
 workspace = true

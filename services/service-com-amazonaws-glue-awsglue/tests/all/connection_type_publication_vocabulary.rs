@@ -28,6 +28,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::ops::types::CONNECTION_TYPE_VALUES;
+use service_com_amazonaws_glue_awsglue::state::is_published_rest_connector;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{emulator, ok, string_list};
@@ -250,11 +251,22 @@ async fn every_listed_type_publishes_token_categories_and_its_connectors_vendor_
             .get("Vendor")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        assert!(
-            vendor == CONNECTOR_VENDOR_SELF || vendor == connection_type,
-            "case {case}: a brief publishes the vendor id of its connector, which is the \
-             service's own id or the id the connector is published under, got {brief}"
-        );
+        // A connector the catalog publishes as a REST INTEGRATION is published by the PROTOCOL
+        // its connector speaks, so it carries no vendor id of its own; every other type is
+        // published under the service's own id or the id its connector is published under.
+        if is_published_rest_connector(connection_type) {
+            assert!(
+                brief.get("Vendor").is_none(),
+                "case {case}: a connector published by its protocol publishes no vendor id, got \
+                 {brief}"
+            );
+        } else {
+            assert!(
+                vendor == CONNECTOR_VENDOR_SELF || vendor == connection_type,
+                "case {case}: a brief publishes the vendor id of its connector, which is the \
+                 service's own id or the id the connector is published under, got {brief}"
+            );
+        }
         assert!(
             !categories.is_empty(),
             "case {case}: a brief publishes the categories the type belongs to, got {brief}"

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutEnvironmentBlueprintConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutEnvironmentBlueprintConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutEnvironmentBlueprintConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Writes the configuration of ONE environment blueprint of one domain, keyed by that
+//! blueprint's own identifier: a first write creates the configuration, a later write
+//! replaces what it stated (the operation is a PUT, and the model marks it `@idempotent`),
+//! and the record keeps the instant it was created beside the instant it was last written.
+//! The configuration is reported back from the stored record, so
+//! `GetEnvironmentBlueprintConfiguration` answers exactly what the write answered.
 //!
 //! ## Shape of an operation
 //!
@@ -193,18 +191,136 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutEnvironmentBlueprintConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutEnvironmentBlueprintConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutEnvironmentBlueprintConfiguration"))
+        let _ = ctx;
+        use crate::state::{
+            now_ms, EnvironmentBlueprintConfiguration, ResourceKind, DOMAIN_STATUS_AVAILABLE,
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            PutEnvironmentBlueprintConfigurationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a caller
+        // holds none on an identifier this store serves no domain for, and the write is
+        // denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(
+                PutEnvironmentBlueprintConfigurationErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::not_permitted_message(Self::NAME),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The check above read this same store under this same lock, so the domain is
+        // there; what is read here is the state it is in, whether it holds the blueprint
+        // the write addresses, and what that blueprint's configuration already says.
+        let domain = store.domains.get(&input.domain_identifier).ok_or_else(|| {
+            PutEnvironmentBlueprintConfigurationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store lost the domain mid-request".to_string(),
+                },
+            )
+        })?;
+        // A domain still being created, or already being deleted, cannot take a
+        // configuration: the write conflicts with the domain's current state.
+        if domain.status != DOMAIN_STATUS_AVAILABLE {
+            return Err(
+                PutEnvironmentBlueprintConfigurationErrorModeled::ConflictException(
+                    ConflictException {
+                        message: format!(
+                            "Domain {} is {}, so it cannot accept an environment blueprint \
+                             configuration",
+                            input.domain_identifier, domain.status
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The configuration is the configuration OF a blueprint, so an identifier this
+        // domain holds no blueprint under configures nothing.
+        if !domain
+            .environment_blueprints
+            .contains_key(&input.environment_blueprint_identifier)
+        {
+            return Err(
+                PutEnvironmentBlueprintConfigurationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::EnvironmentBlueprint.not_found_message(),
+                    },
+                )
+                .into(),
+            );
+        }
+        // What the blueprint's configuration already says, when one has been written: the
+        // instant it was created, and the identifiers already minted for the resource
+        // configurations it holds — both of which this write keeps.
+        let held = domain
+            .environment_blueprint_configurations
+            .get(&input.environment_blueprint_identifier)
+            .cloned();
+
+        let resource_configurations = crate::state::resource_configurations_after_write(
+            &mut store,
+            held.as_ref()
+                .and_then(|configuration| configuration.resource_configurations.as_deref()),
+            input.resource_configurations.as_deref(),
+            now,
+        );
+        let configuration = EnvironmentBlueprintConfiguration {
+            domain_id: input.domain_identifier.clone(),
+            environment_blueprint_id: input.environment_blueprint_identifier.clone(),
+            // A write states the WHOLE configuration of the blueprint, so every member
+            // below is what this request said and a member it did not carry is absent
+            // however the previous write left it.
+            enabled_regions: input.enabled_regions,
+            provisioning_role_arn: input.provisioning_role_arn,
+            manage_access_role_arn: input.manage_access_role_arn,
+            environment_role_permission_boundary: input.environment_role_permission_boundary,
+            regional_parameters: input.regional_parameters,
+            global_parameters: input.global_parameters,
+            resource_configurations,
+            provisioning_configurations: input.provisioning_configurations,
+            allow_user_provided_configurations: input.allow_user_provided_configurations,
+            // The creation instant is the FIRST write's, which a rewrite keeps.
+            created_at_ms: held.map_or(now, |configuration| configuration.created_at_ms),
+            updated_at_ms: now,
+        };
+
+        // The answer is read off the record that is stored, so the write cannot report a
+        // configuration differing from the one the next read resolves.
+        let output = configuration.put_output();
+        // The domain was read under this same lock a few lines up, so it is still there; if
+        // it somehow were not, the configuration would be dropped while the response said it
+        // had been written, so that impossible case is answered as a server fault rather
+        // than silently.
+        let Some(stored) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(
+                PutEnvironmentBlueprintConfigurationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: format!(
+                            "Domain {} disappeared while the environment blueprint \
+                             configuration was being stored",
+                            input.domain_identifier
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        stored
+            .environment_blueprint_configurations
+            .insert(input.environment_blueprint_identifier, configuration);
+        Ok(output)
     }
 }

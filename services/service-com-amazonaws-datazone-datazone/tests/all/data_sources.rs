@@ -103,6 +103,14 @@ fn next_token(body: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The environment every create body names unless a case replaces it.
+///
+/// A data source imports THROUGH an environment or a connection, and `CreateDataSource`
+/// refuses a request naming neither (`crate::data_source_source_requirement`), so a body
+/// about anything else still has to name one of the two. An opaque identifier the request
+/// carries (`^[a-zA-Z0-9_-]{1,36}$`, smithy_query operation="CreateDataSource").
+pub(crate) const DEFAULT_ENVIRONMENT: &str = "env-default";
+
 /// A data source create body: the members every case needs, so a case states only what it
 /// is about.
 fn create_body(name: &str, project: &str, source_type: &str) -> Value {
@@ -110,6 +118,7 @@ fn create_body(name: &str, project: &str, source_type: &str) -> Value {
         "name": name,
         "projectIdentifier": project,
         "type": source_type,
+        "environmentIdentifier": DEFAULT_ENVIRONMENT,
     })
 }
 
@@ -393,8 +402,15 @@ async fn fixture(dz: &Emulator, name: &str) -> Fixture {
     for (source_name, source_type, environment, connection) in FIXTURE_SOURCES {
         let mut body = create_body(source_name, &project, source_type);
         let object = body.as_object_mut().expect("the create body is an object");
-        if let Some(environment) = environment {
-            object.insert("environmentIdentifier".to_string(), json!(environment));
+        match environment {
+            Some(environment) => {
+                object.insert("environmentIdentifier".to_string(), json!(environment));
+            }
+            // The row names a CONNECTION instead, which is the other source a data source
+            // may import through, so the default environment comes off the body.
+            None => {
+                object.remove("environmentIdentifier");
+            }
         }
         if let Some(connection) = connection {
             object.insert("connectionIdentifier".to_string(), json!(connection));
@@ -590,8 +606,10 @@ async fn a_listing_reports_only_the_addressed_projects_data_sources() {
         }
     }
 
-    // A project of the domain holding no data sources answers an empty page; a project the
-    // domain has no record of, and a domain this store serves none of, are refusals.
+    // A project of the domain holding no data sources answers an empty page, and so does a
+    // project the domain has no record of: `projectIdentifier` is bound to the QUERY STRING,
+    // so it narrows the listing rather than naming a resource the request addresses. A
+    // domain this store serves none of is a refusal.
     let empty_project = dz.project(&first.domain, "data source empty project").await;
     let empty = list(&dz, &first.domain, &empty_project, "").await;
     assert_eq!(
@@ -603,9 +621,9 @@ async fn a_listing_reports_only_the_addressed_projects_data_sources() {
     );
     let unknown_project = list(&dz, &first.domain, "nosuchproject", "").await;
     assert_eq!(
-        (unknown_project.status, unknown_project.error_code.as_str()),
-        (404, "ResourceNotFoundException"),
-        "a project the domain has no record of expected a 404, got {} {:?}",
+        (unknown_project.status, listed_ids(&unknown_project.body)),
+        (200, Vec::<String>::new()),
+        "a project the domain has no data source for expected an empty page, got {} {:?}",
         unknown_project.status,
         unknown_project.body
     );

@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! Two rules of the Data Catalog's business-metadata surface, over every operation that
+//! states them.
+//!
+//! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
+//! asserted is HTTP behaviour and not a direct call into a handler.
+//!
+//! RULE 1 — a refusal this surface words carries the SENTENCE itself in the modelled
+//! `Message`: `EntityNotFoundException$Message`, `AlreadyExistsException$Message` and
+//! `InvalidInputException$Message` all target `MessageString`, a string
+//! (`smithy_query(query="shape", shape="EntityNotFoundException,AlreadyExistsException")`),
+//! and the flat `{"Message": …}` object a client reads is the error BODY the protocol writes
+//! around that member — so no refusal carries a second copy of that object inside the member.
+//!
+//! RULE 2 — a description an update names as the EMPTY STRING is CLEARED, and every later
+//! read omits the member: the business-glossary update takes a description under a member
+//! that admits the empty string and reports it under one that does not
+//! (`UpdateGlossaryDescription` `length 0..2048` against `MetadataDescription`
+//! `length 1..2048`, `UpdateGlossaryTermShortDescription` `length 0..1024` against
+//! `GlossaryTermShortDescription` `length 1..1024`, and
+//! `UpdateGlossaryTermLongDescription` `length 0..4096` against
+//! `GlossaryTermLongDescription` `length 1..4096`, from
+//! `smithy_query(query="operation", operation="UpdateGlossary,GetGlossary,
+//! UpdateGlossaryTerm,GetGlossaryTerm")`), so the empty value is not a description the record
+//! can hold: it is the request to hold none. Where BOTH members are the same shape — an
+//! asset's `Description` is `AssetDescription` (`length 0..2048`) on the write and on the read
+//! — the empty string is a value this surface stores and reports, which is the row that shows
+//! the rule is keyed on the shapes and not on the empty string alone.
+//!
+//! The suites are tables whose rows differ along what the rules generalise over: the
+//! operation stating the refusal and the kind of entity it is about (rule 1), and which
+//! description member is cleared, what the record held before and what the update sends
+//! (rule 2).
+
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use crate::wire::{call, emulator, error_code, error_message, ok};
+
+/// The `Id` of a created record, which every row addresses the record by afterwards.
+fn id_of(operation: &str, body: &Value) -> String {
+    body.get("Id")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{operation} must report an Id, got {body}"))
+        .to_string()
+}
+
+/// Create one glossary and return the `GlossaryId` the catalog minted.
+async fn glossary(router: &MultiServiceRouter, name: &str, description: Option<&str>) -> String {
+    let mut request = json!({ "Name": name });
+    if let Some(text) = description {
+        request["Description"] = json!(text);
+    }
+    id_of("CreateGlossary", &ok(router, "CreateGlossary", &request).await)
+}
+
+/// Create one glossary term under `glossary_id` and return the `GlossaryTermId`.
+async fn glossary_term(
+    router: &MultiServiceRouter,
+    glossary_id: &str,
+    name: &str,
+    short_description: Option<&str>,
+    long_description: Option<&str>,
+) -> String {
+    let mut request = json!({ "GlossaryIdentifier": glossary_id, "Name": name });
+    if let Some(text) = short_description {
+        request["ShortDescription"] = json!(text);
+    }
+    if let Some(text) = long_description {
+        request["LongDescription"] = json!(text);
+    }
+    id_of(
+        "CreateGlossaryTerm",
+        &ok(router, "CreateGlossaryTerm", &request).await,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Rule 1: the refusal's Message is the sentence
+// ---------------------------------------------------------------------------
+
+/// One refusal row: the operation, the request that earns the refusal, the modelled error it
+/// must be answered with, and the whole `Message` that refusal carries.
+struct RefusalRow {
+    case: &'static str,
+    operation: &'static str,
+    request: Value,
+    error: &'static str,
+    message: String,
+}
+
+/// Every refusal this surface words states its sentence as the WHOLE value of the modelled
+/// `Message` — never a JSON object carrying that sentence under a `Message` key, which is the
+/// body the protocol writes and not a value a member holds.
+///
+/// The rows differ along the operation that states the refusal (a read, an update, an
+/// association and two creates), along the kind of entity the refusal is about (a glossary, a
+/// glossary term, an asset, an asset type, a metadata form type) and along the class of
+/// refusal (an entity that does not exist, a name already taken, a reference that resolves to
+/// nothing).
+#[tokio::test]
+async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
+    let router = emulator();
+
+    // The records the collision rows below collide with, and the asset the association rows
+    // address.
+    let taken_glossary = glossary(&router, "TakenGlossary", Some("as created")).await;
+    let taken_term = glossary_term(&router, &taken_glossary, "TakenTerm", None, None).await;
+    ok(
+        &router,
+        "PutAsset",
+        &json!({
+            "Identifier": "stored-asset",
+            "Name": "StoredAsset",
+            "AssetTypeIdentifier": "catalog::Table",
+            "Forms": {},
+        }),
+    )
+    .await;
+
+    let absent_glossary = "nosuchglossary";
+    let absent_term = "nosuchglossaryterm";
+    let absent_asset = "no-such-asset";
+
+    let rows: Vec<RefusalRow> = vec![
+        RefusalRow {
+            case: "a glossary term an update addresses that does not exist",
+            operation: "UpdateGlossaryTerm",
+            request: json!({ "Identifier": absent_term, "Name": "Renamed" }),
+            error: "EntityNotFoundException",
+            message: format!("Business glossary term {absent_term} not found."),
+        },
+        RefusalRow {
+            case: "a glossary term a read addresses that does not exist",
+            operation: "GetGlossaryTerm",
+            request: json!({ "Identifier": absent_term }),
+            error: "EntityNotFoundException",
+            message: format!("Business glossary term {absent_term} not found."),
+        },
+        RefusalRow {
+            case: "a glossary an update addresses that does not exist",
+            operation: "UpdateGlossary",
+            request: json!({ "Identifier": absent_glossary, "Name": "Renamed" }),
+            error: "EntityNotFoundException",
+            message: format!("Business glossary {absent_glossary} not found."),
+        },
+        RefusalRow {
+            case: "a glossary a read addresses that does not exist",
+            operation: "GetGlossary",
+            request: json!({ "Identifier": absent_glossary }),
+            error: "EntityNotFoundException",
+            message: format!("Business glossary {absent_glossary} not found."),
+        },
+        RefusalRow {
+            case: "an asset a disassociation addresses that does not exist",
+            operation: "DisassociateGlossaryTerms",
+            request: json!({
+                "AssetIdentifier": absent_asset,
+                "GlossaryTermIdentifiers": [&taken_term],
+            }),
+            error: "EntityNotFoundException",
+            message: format!("Asset not found: {absent_asset}"),
+        },
+        RefusalRow {
+            case: "an asset an association addresses that does not exist",
+            operation: "AssociateGlossaryTerms",
+            request: json!({
+                "AssetIdentifier": absent_asset,
+                "GlossaryTermIdentifiers": [&taken_term],
+            }),
+            error: "EntityNotFoundException",
+            message: format!("Asset not found: {absent_asset}"),
+        },
+        RefusalRow {
+            case: "an asset a read addresses that does not exist",
+            operation: "GetAsset",
+            request: json!({ "Identifier": absent_asset }),
+            error: "EntityNotFoundException",
+            message: format!("Asset not found: {absent_asset}"),
+        },
+        RefusalRow {
+            case: "a glossary term an association names that resolves to nothing",
+            operation: "AssociateGlossaryTerms",
+            request: json!({
+                "AssetIdentifier": "stored-asset",
+                "GlossaryTermIdentifiers": [absent_term],
+            }),
+            error: "InvalidInputException",
+            message: format!("Glossary term not found: {absent_term}"),
+        },
+        RefusalRow {
+            case: "a metadata form type a read addresses that is not registered",
+            operation: "GetFormType",
+            request: json!({ "Identifier": "NoSuchFormType" }),
+            error: "EntityNotFoundException",
+            message: "Metadata form type NoSuchFormType not found.".to_string(),
+        },
+        RefusalRow {
+            case: "an asset type a read addresses that the catalog does not define",
+            operation: "GetAssetType",
+            request: json!({ "Identifier": "NoSuchAssetType" }),
+            error: "EntityNotFoundException",
+            message: "Asset type NoSuchAssetType not found.".to_string(),
+        },
+        RefusalRow {
+            case: "a glossary name this account already holds a glossary under",
+            operation: "CreateGlossary",
+            request: json!({ "Name": "TakenGlossary" }),
+            error: "AlreadyExistsException",
+            message: "A glossary with name 'TakenGlossary' already exists.".to_string(),
+        },
+        RefusalRow {
+            case: "a term name the addressed glossary already holds a term under",
+            operation: "CreateGlossaryTerm",
+            request: json!({ "GlossaryIdentifier": &taken_glossary, "Name": "TakenTerm" }),
+            error: "AlreadyExistsException",
+            message: format!(
+                "A glossary term with name 'TakenTerm' already exists in glossary \
+                 '{taken_glossary}'."
+            ),
+        },
+    ];
+
+    for row in &rows {
+        let RefusalRow {
+            case,
+            operation,
+            request,
+            error,
+            message,
+        } = row;
+        let (status, body) = call(&router, operation, request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: {operation} must be refused with 400, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).ends_with(error),
+            "case {case:?}: expected {error}, got {} in {body}",
+            error_code(&body)
+        );
+        assert_eq!(
+            error_message(&body),
+            *message,
+            "case {case:?}: expected Message {message:?}, got {:?}",
+            error_message(&body)
+        );
+        // The member carries a SENTENCE: parsing it again must not yield the body's own
+        // `{"Message": …}` object, which is what a double-encoded refusal reads as.
+        let nested = serde_json::from_str::<Value>(&error_message(&body))
+            .ok()
+            .and_then(|parsed| parsed.get("Message").cloned());
+        assert!(
+            nested.is_none(),
+            "case {case:?}: Message must not carry a nested refusal body, got {:?}",
+            nested
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 2: an empty description clears the member
+// ---------------------------------------------------------------------------
+
+/// One glossary-description row: what the create stored, what the update sends, and the
+/// `Description` the update and every later read must report.
+struct GlossaryDescriptionRow {
+    case: &'static str,
+    created_with: Option<&'static str>,
+    sent: Value,
+    expected: Option<&'static str>,
+}
+
+/// An `UpdateGlossary` that names `Description` as the empty string CLEARS it, so the update's
+/// own answer and every later `GetGlossary` omit the member; one that names a non-empty value
+/// stores it, and one that names no description at all leaves the stored one where it was.
+///
+/// The rows differ along what the record held before the update (a description, none), along
+/// what the update sends (the empty string, one character — the published minimum of the
+/// member the answer reports — a longer value, nothing at all) and along whether the update
+/// also renames the glossary.
+#[tokio::test]
+async fn an_empty_glossary_description_clears_it_and_later_reads_omit_it() {
+    let router = emulator();
+
+    let rows: Vec<GlossaryDescriptionRow> = vec![
+        GlossaryDescriptionRow {
+            case: "the empty string over a stored description",
+            created_with: Some("as created"),
+            sent: json!({ "Description": "" }),
+            expected: None,
+        },
+        GlossaryDescriptionRow {
+            case: "the empty string over a record that held none",
+            created_with: None,
+            sent: json!({ "Description": "" }),
+            expected: None,
+        },
+        GlossaryDescriptionRow {
+            case: "the empty string beside a rename",
+            created_with: Some("as created"),
+            sent: json!({ "Description": "", "Name": "RenamedGlossary" }),
+            expected: None,
+        },
+        GlossaryDescriptionRow {
+            // One character is the minimum `MetadataDescription` admits, so this is the
+            // shortest description the answer can report.
+            case: "a one-character description, the shortest the answer reports",
+            created_with: Some("as created"),
+            sent: json!({ "Description": "x" }),
+            expected: Some("x"),
+        },
+        GlossaryDescriptionRow {
+            case: "a longer description over a stored one",
+            created_with: Some("as created"),
+            sent: json!({ "Description": "the finance domain's own concepts" }),
+            expected: Some("the finance domain's own concepts"),
+        },
+        GlossaryDescriptionRow {
+            case: "no description at all, leaving the stored one",
+            created_with: Some("as created"),
+            sent: json!({ "Name": "KeptDescription" }),
+            expected: Some("as created"),
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let GlossaryDescriptionRow {
+            case,
+            created_with,
+            sent,
+            expected,
+        } = row;
+        let identifier = glossary(&router, &format!("Glossary{index}"), *created_with).await;
+        let mut request = sent.clone();
+        request["Identifier"] = json!(&identifier);
+        let updated = ok(&router, "UpdateGlossary", &request).await;
+        assert_eq!(
+            updated.get("Description").and_then(Value::as_str),
+            *expected,
+            "case {case:?}: UpdateGlossary must report {expected:?}, got {updated}"
+        );
+        let read = ok(
+            &router,
+            "GetGlossary",
+            &json!({ "Identifier": &identifier }),
+        )
+        .await;
+        assert_eq!(
+            read.get("Description").and_then(Value::as_str),
+            *expected,
+            "case {case:?}: GetGlossary must report {expected:?}, got {read}"
+        );
+    }
+}
+
+/// One glossary-term row: what the create stored for each description, what the update sends,
+/// and the two descriptions the update and every later read must report.
+struct TermDescriptionRow {
+    case: &'static str,
+    created_short: Option<&'static str>,
+    created_long: Option<&'static str>,
+    sent: Value,
+    expected_short: Option<&'static str>,
+    expected_long: Option<&'static str>,
+}
+
+/// The same rule over BOTH of a glossary term's descriptions: an `UpdateGlossaryTerm` that
+/// names one as the empty string clears that one and leaves the other where it was, and every
+/// later `GetGlossaryTerm` omits the cleared member.
+///
+/// The rows differ along which member the update names (the short one, the long one, both,
+/// neither), along what the term held before and along what the update sends (the empty
+/// string, one character, a longer value).
+#[tokio::test]
+async fn an_empty_glossary_term_description_clears_that_member_alone() {
+    let router = emulator();
+    let glossary_id = glossary(&router, "TermDescriptions", None).await;
+
+    let rows: Vec<TermDescriptionRow> = vec![
+        TermDescriptionRow {
+            case: "the long description cleared, the short one left alone",
+            created_short: Some("short as created"),
+            created_long: Some("long as created"),
+            sent: json!({ "LongDescription": "" }),
+            expected_short: Some("short as created"),
+            expected_long: None,
+        },
+        TermDescriptionRow {
+            case: "the short description cleared, the long one left alone",
+            created_short: Some("short as created"),
+            created_long: Some("long as created"),
+            sent: json!({ "ShortDescription": "" }),
+            expected_short: None,
+            expected_long: Some("long as created"),
+        },
+        TermDescriptionRow {
+            case: "both cleared at once",
+            created_short: Some("short as created"),
+            created_long: Some("long as created"),
+            sent: json!({ "ShortDescription": "", "LongDescription": "" }),
+            expected_short: None,
+            expected_long: None,
+        },
+        TermDescriptionRow {
+            case: "the long one cleared over a term that held none",
+            created_short: None,
+            created_long: None,
+            sent: json!({ "LongDescription": "" }),
+            expected_short: None,
+            expected_long: None,
+        },
+        TermDescriptionRow {
+            case: "one cleared and the other written in the same update",
+            created_short: Some("short as created"),
+            created_long: Some("long as created"),
+            sent: json!({ "ShortDescription": "", "LongDescription": "rewritten" }),
+            expected_short: None,
+            expected_long: Some("rewritten"),
+        },
+        TermDescriptionRow {
+            // One character is the minimum `GlossaryTermShortDescription` and
+            // `GlossaryTermLongDescription` admit.
+            case: "one-character descriptions, the shortest the answer reports",
+            created_short: Some("short as created"),
+            created_long: Some("long as created"),
+            sent: json!({ "ShortDescription": "s", "LongDescription": "l" }),
+            expected_short: Some("s"),
+            expected_long: Some("l"),
+        },
+        TermDescriptionRow {
+            case: "neither named, leaving both as created",
+            created_short: Some("short as created"),
+            created_long: Some("long as created"),
+            sent: json!({ "Name": "RenamedTerm" }),
+            expected_short: Some("short as created"),
+            expected_long: Some("long as created"),
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let TermDescriptionRow {
+            case,
+            created_short,
+            created_long,
+            sent,
+            expected_short,
+            expected_long,
+        } = row;
+        let identifier = glossary_term(
+            &router,
+            &glossary_id,
+            &format!("Term{index}"),
+            *created_short,
+            *created_long,
+        )
+        .await;
+        let mut request = sent.clone();
+        request["Identifier"] = json!(&identifier);
+        let updated = ok(&router, "UpdateGlossaryTerm", &request).await;
+        let read = ok(
+            &router,
+            "GetGlossaryTerm",
+            &json!({ "Identifier": &identifier }),
+        )
+        .await;
+        for (label, body) in [("UpdateGlossaryTerm", &updated), ("GetGlossaryTerm", &read)] {
+            assert_eq!(
+                body.get("ShortDescription").and_then(Value::as_str),
+                *expected_short,
+                "case {case:?}: {label} must report ShortDescription {expected_short:?}, \
+                 got {body}"
+            );
+            assert_eq!(
+                body.get("LongDescription").and_then(Value::as_str),
+                *expected_long,
+                "case {case:?}: {label} must report LongDescription {expected_long:?}, got {body}"
+            );
+        }
+    }
+}
+
+/// The other side of the rule: where the member a write takes a description in and the member
+/// a read reports it in are the SAME shape, the empty string is a description this surface
+/// stores and reports rather than a request to hold none.
+///
+/// An asset's `Description` is `AssetDescription` (`length 0..2048`) on `UpdateAsset`'s input
+/// and on `GetAsset`'s output alike, so an update naming it empty leaves the asset carrying
+/// the empty description. The rows differ along what the put stored and what the update sends.
+#[tokio::test]
+async fn an_empty_asset_description_is_stored_because_the_read_reports_one() {
+    let router = emulator();
+
+    // (case, the description the put stored, the description the update sends, what is read)
+    let rows: Vec<(&str, Option<&str>, &str, &str)> = vec![
+        ("the empty string over a stored description", Some("as put"), "", ""),
+        ("the empty string over an asset that held none", None, "", ""),
+        ("a value over the empty string", Some(""), "described", "described"),
+    ];
+
+    for (index, (case, stored, sent, expected)) in rows.iter().enumerate() {
+        let identifier = format!("asset-{index}");
+        let mut put = json!({
+            "Identifier": &identifier,
+            "Name": "DescribedAsset",
+            "AssetTypeIdentifier": "catalog::Table",
+            "Forms": {},
+        });
+        if let Some(description) = stored {
+            put["Description"] = json!(description);
+        }
+        ok(&router, "PutAsset", &put).await;
+        let updated = ok(
+            &router,
+            "UpdateAsset",
+            &json!({ "Identifier": &identifier, "Description": sent }),
+        )
+        .await;
+        assert_eq!(
+            updated.get("Description").and_then(Value::as_str),
+            Some(*expected),
+            "case {case:?}: UpdateAsset must report {expected:?}, got {updated}"
+        );
+        let read = ok(&router, "GetAsset", &json!({ "Identifier": &identifier })).await;
+        assert_eq!(
+            read.get("Description").and_then(Value::as_str),
+            Some(*expected),
+            "case {case:?}: GetAsset must report {expected:?}, got {read}"
+        );
+    }
+}

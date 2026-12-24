@@ -90,6 +90,7 @@
 //! shared by reference for every call of it.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use ::service_common::iam_authorization::{self as iam, Decision};
 
@@ -137,6 +138,11 @@ pub struct ServiceRole {
     /// a grant is not refused on it ([`Self::refusal_without_a_grant`]); an explicit `Deny` in
     /// a document that CAN be read still refuses.
     unreadable_attachment: bool,
+    /// The SESSION of the role the deployment's calls are made as, for a deployment that has
+    /// a role to act as — the identity CloudTrail attributes those calls to
+    /// ([`acting_session`]). `None` where there is no role, which leaves such a call recorded
+    /// under the principal that asked for the deployment.
+    session: Option<::service_common::management_events::RecordedSession>,
     /// The permissions boundary attached to the role, when it carries one this emulator holds
     /// the document of: the ARN of the managed policy that is the boundary, and that document.
     ///
@@ -175,6 +181,13 @@ impl ServiceRole {
             return Self::unspecified();
         };
         let role_name = role.role_name.clone();
+        // The role's own unique id and the longest session it admits, which the session a
+        // deployment acts as is built from: both are IAM's own record of the role.
+        let role_id = role.role_id.clone();
+        let max_session_duration = role
+            .max_session_duration
+            .filter(|duration| MAX_SESSION_DURATION_RANGE.contains(duration))
+            .unwrap_or(DEFAULT_SESSION_SECONDS);
         // The documents are IAM's OWN collection of what an identity carries — its inline
         // policies plus the documents of the policies attached to it — called rather than
         // re-derived, so this gate reads exactly what IAM itself judges that role on. An
@@ -192,6 +205,13 @@ impl ServiceRole {
         }
         Arc::new(Self {
             principal: Some(session_principal(role_arn, &role_name)),
+            session: Some(assumed_session(
+                role_arn,
+                &role_name,
+                &role_id,
+                max_session_duration,
+                SystemTime::now(),
+            )),
             documents: carried.documents,
             unreadable_attachment: !carried.uncarried.is_empty(),
             boundary,
@@ -317,6 +337,81 @@ fn session_principal(role_arn: &str, role_name: &str) -> String {
     format!("arn:{partition}:sts::{account}:assumed-role/{role_name}/{SESSION_NAME}")
 }
 
+/// How long a session of a stack's service role lasts.
+///
+/// `sts:AssumeRole` documents 3600 seconds as the default duration of a role session
+/// ("`DurationSeconds` … Default: 3600 seconds"), and no session is for longer than the role
+/// itself admits (`Role$MaxSessionDuration`).
+const DEFAULT_SESSION_SECONDS: i32 = 3_600;
+
+/// The range `Role$MaxSessionDuration` may carry: "Minimum value of 3600. Maximum value of
+/// 43200" (`UpdateRole`'s own documentation of the member). A stored value outside it is not
+/// a maximum AWS could have recorded, so the default duration stands for it.
+const MAX_SESSION_DURATION_RANGE: ::std::ops::RangeInclusive<i32> = 3600..=43_200;
+
+/// The session a deployment acting as the role `role_arn` makes its calls as, as the account's
+/// event history names it.
+///
+/// Every value is the account's own record of that role: the session principal this module
+/// already names a refusal by ([`session_principal`]), the role's unique id and name as IAM
+/// holds them, the account off the role's ARN, and the session's own lifetime from the
+/// documented default capped by `Role$MaxSessionDuration`. `created_at` is the instant the
+/// deployment took the role on, which is when the session begins.
+fn assumed_session(
+    role_arn: &str,
+    role_name: &str,
+    role_id: &str,
+    duration_seconds: i32,
+    now: SystemTime,
+) -> ::service_common::management_events::RecordedSession {
+    use ::service_common::management_events::{
+        RecordedSession, RecordedSessionIssuer, PRINCIPAL_TYPE_ASSUMED_ROLE,
+        SESSION_ISSUER_TYPE_ROLE,
+    };
+
+    let account = ::service_common::arn::parse(role_arn)
+        .map_or_else(String::new, |arn| arn.account.to_string());
+    RecordedSession {
+        principal_type: PRINCIPAL_TYPE_ASSUMED_ROLE.to_string(),
+        // The unique id of an assumed-role session is `<RoleId>:<RoleSessionName>`, which is
+        // what the token service's own mint builds one from.
+        principal_id: format!("{role_id}:{SESSION_NAME}"),
+        arn: session_principal(role_arn, role_name),
+        account_id: account.clone(),
+        // The friendly name an assumed-role session speaks under is the session name; the
+        // ROLE's name belongs to the session's issuer.
+        user_name: Some(SESSION_NAME.to_string()),
+        issuer: Some(RecordedSessionIssuer {
+            principal_type: SESSION_ISSUER_TYPE_ROLE.to_string(),
+            principal_id: role_id.to_string(),
+            arn: role_arn.to_string(),
+            account_id: account,
+            user_name: role_name.to_string(),
+        }),
+        // A session an AWS service assumed for its own work carries neither a source identity
+        // nor a web identity it was federated from.
+        source_identity: None,
+        web_identity_federation: None,
+        created_at: now,
+        // A duration IAM could not have recorded carries no session at all, which is a
+        // session that has already ended rather than one of unbounded length.
+        expires_at: now
+            + ::std::time::Duration::from_secs(u64::try_from(duration_seconds).unwrap_or(0)),
+    }
+}
+
+/// The session the deployment running in this task makes its calls as, or `None` for a
+/// deployment that has no role to act as and for a call made outside one.
+///
+/// Read by the in-process call helpers, which state it on every call they make
+/// ([`super::provisioning`]): the service that serves such a call records it under the
+/// identity it was made as, which for a stack naming a service role is that role's session —
+/// "CloudFormation uses the role's credentials to make calls on your behalf" — and not the
+/// principal that asked for the deployment.
+pub fn acting_session() -> Option<::service_common::management_events::RecordedSession> {
+    ROLE.try_with(|role| role.session.clone()).ok().flatten()
+}
+
 tokio::task_local! {
     /// The service role the deployment running in this task makes its calls under, set by
     /// [`acting_as`] around the whole of that deployment.
@@ -426,6 +521,83 @@ mod tests {
     const PROVIDER: &str = "arn:aws:lambda:us-east-1:000000000000:function:provider";
     const INVOKE: &str = "lambda:InvokeFunction";
 
+    /// RULE: the identity a deployment acting as a role makes its calls as is a SESSION of
+    /// that role — the session principal of the role's own partition and account, named by the
+    /// session name CloudFormation opens one under, issued by the role itself, and lasting the
+    /// duration the role admits. The rows differ along the role's partition, its account, its
+    /// name and the session length IAM holds for it.
+    #[test]
+    fn the_identity_a_deployment_acts_as_is_a_session_of_its_role() {
+        for (case, role_arn, role_name, role_id, seconds) in [
+            (
+                "a role of this account",
+                "arn:aws:iam::000000000000:role/deployer",
+                "deployer",
+                "AROADEPLOYER000000000",
+                DEFAULT_SESSION_SECONDS,
+            ),
+            (
+                "a role of another account",
+                "arn:aws:iam::111111111111:role/cross-account-deployer",
+                "cross-account-deployer",
+                "AROACROSSACCOUNT00000",
+                DEFAULT_SESSION_SECONDS,
+            ),
+            (
+                "a role of another partition, admitting the longest session",
+                "arn:aws-cn:iam::222222222222:role/partitioned",
+                "partitioned",
+                "AROAPARTITIONED000000",
+                43_200,
+            ),
+        ] {
+            let now = SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(1_700_000_000);
+            let session = assumed_session(role_arn, role_name, role_id, seconds, now);
+            let account = ::service_common::arn::parse(role_arn)
+                .map(|arn| arn.account.to_string())
+                .unwrap_or_default();
+            let partition = ::service_common::arn::parse(role_arn)
+                .map(|arn| arn.partition.to_string())
+                .unwrap_or_default();
+            assert_eq!(
+                session.arn,
+                format!("arn:{partition}:sts::{account}:assumed-role/{role_name}/{SESSION_NAME}"),
+                "case {case:?}: expected the role's own session principal, got {session:?}"
+            );
+            assert_eq!(
+                session.principal_type,
+                ::service_common::management_events::PRINCIPAL_TYPE_ASSUMED_ROLE,
+                "case {case:?}: a session of a role is an assumed role, got {session:?}"
+            );
+            assert_eq!(
+                session.principal_id,
+                format!("{role_id}:{SESSION_NAME}"),
+                "case {case:?}: expected the role id and the session name, got {session:?}"
+            );
+            assert_eq!(
+                session.user_name.as_deref(),
+                Some(SESSION_NAME),
+                "case {case:?}: a session speaks under its session name, got {session:?}"
+            );
+            let issuer = session
+                .issuer
+                .as_ref()
+                .unwrap_or_else(|| panic!("case {case:?}: the session names its issuer"));
+            assert_eq!(
+                (issuer.arn.as_str(), issuer.user_name.as_str()),
+                (role_arn, role_name),
+                "case {case:?}: the issuer is the role itself, got {issuer:?}"
+            );
+            assert_eq!(
+                session.expires_at.duration_since(session.created_at).ok(),
+                Some(::std::time::Duration::from_secs(
+                    u64::try_from(seconds).unwrap_or_default()
+                )),
+                "case {case:?}: expected a session lasting {seconds}s, got {session:?}"
+            );
+        }
+    }
+
     /// A role whose session is named and whose documents are `documents`, carrying no
     /// permissions boundary.
     fn role(documents: &[String], unreadable_attachment: bool) -> ServiceRole {
@@ -437,6 +609,7 @@ mod tests {
             documents: documents.to_vec(),
             unreadable_attachment,
             boundary: None,
+            ..ServiceRole::default()
         }
     }
 

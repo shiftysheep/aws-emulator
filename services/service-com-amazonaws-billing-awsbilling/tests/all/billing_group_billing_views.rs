@@ -421,6 +421,9 @@ async fn a_group_view_is_no_resource_this_surface_writes() {
     let (router, _engine) = world(&held);
     let arn = group_view_arn(held[0].id);
 
+    // Only the WRITES of this surface are refusals: a read of a group's view is
+    // answered from the group — its segment timeline in
+    // `non_primary_billing_view_segments.rs`, its own record above.
     // (case, operation, request, the sentence the refusal carries)
     let refusals: Vec<(&str, &str, Value, &str)> = vec![
         (
@@ -446,13 +449,6 @@ async fn a_group_view_is_no_resource_this_surface_writes() {
             "AssociateSourceViews",
             json!({ "arn": arn, "sourceViews": [PRIMARY_ARN] }),
             "Managed billing views cannot be modified",
-        ),
-        (
-            "list the segments of a group's view",
-            "ListBillingViewSegments",
-            json!({ "arn": arn }),
-            "The ARN must reference a primary billing view. Custom billing views aren't \
-             supported.",
         ),
     ];
 

@@ -105,6 +105,18 @@ pub const REPOSITORY_TRIGGERS_LIST_REQUIRED_MESSAGE: &str =
 pub const TRIGGER_DESTINATION_ARN_MALFORMED_MESSAGE: &str =
     "Repository trigger destination arn is incorrectly formatted";
 
+/// `InvalidRepositoryTriggerRegionException`'s message: the text the service itself
+/// answers a destination in another Region with, which is entirely FIXED — it names
+/// neither the Region of the destination, nor the repository's own, nor the trigger,
+/// so nothing about it is read off the request.
+///
+/// Like [`TRIGGER_DESTINATION_ARN_MALFORMED_MESSAGE`] it is not the error shape's
+/// documented sentence: that sentence is prose about the error class for a reader of
+/// the API reference, and a client branching on the message a trigger refusal carries
+/// matches this one.
+pub const TRIGGER_DESTINATION_REGION_MESSAGE: &str =
+    "Repository trigger destination arn must be for the same region as your repository";
+
 /// Why a trigger in a `RepositoryTriggersList` cannot be stored for a
 /// repository. Each variant is the modelled error the trigger operations answer
 /// for it, and [`TriggerProblem::message`] is the text that comes with it.
@@ -186,12 +198,7 @@ impl TriggerProblem {
             Self::DestinationArnInvalid => {
                 TRIGGER_DESTINATION_ARN_MALFORMED_MESSAGE.to_string()
             }
-            Self::DestinationRegion => {
-                "The Amazon Web Services Region for the trigger target does not match the Amazon \
-                 Web Services Region for the repository. Triggers must be created in the same \
-                 Amazon Web Services Region as the target for the trigger."
-                    .to_string()
-            }
+            Self::DestinationRegion => TRIGGER_DESTINATION_REGION_MESSAGE.to_string(),
             Self::EventsMissing => {
                 "At least one event for the trigger is required, but was not specified."
                     .to_string()

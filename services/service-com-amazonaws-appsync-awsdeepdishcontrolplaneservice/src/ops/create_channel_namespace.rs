@@ -232,7 +232,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `TagMap`). Judged AFTER the API this namespace would be created under is resolved,
         // because the resource the URI addresses is what a request naming no such API is
         // refused for, whatever its body carries.
-        if let Some(message) = crate::state::added_tags_refusal(input.tags.as_ref()) {
+        if let Some(message) = crate::state::added_tags_refusal(
+            input.tags.as_ref(),
+            crate::state::tag_key_origin(ctx),
+        ) {
             return Err(CreateChannelNamespaceErrorModeled::BadRequestException(
                 BadRequestException {
                     message: Some(message),

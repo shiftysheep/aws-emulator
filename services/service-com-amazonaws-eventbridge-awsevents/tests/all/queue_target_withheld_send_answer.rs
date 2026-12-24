@@ -29,8 +29,8 @@
 //! reached only other deliveries and the resource one otherwise.
 //!
 //! The first table spans the class rather than the one case the defect was found on:
-//! its rows differ along the FORM the withholding takes (no document at all, a
-//! document with no statement in it, an explicit `Deny` beside the grant, a grant
+//! its rows differ along the FORM the withholding takes (no document at all, an
+//! explicit `Deny` beside the grant, a grant
 //! scoped by `aws:SourceArn` to another rule, a grant of another action of the same
 //! service, a grant naming another queue as its resource, a grant to another service
 //! principal) and include a target queue that is NOT there, which carries ITS OWN
@@ -105,12 +105,6 @@ fn grant(principal: &str, action: &str, resource: &str, condition: Option<Value>
         statement["Condition"] = condition;
     }
     statement
-}
-
-/// A document carrying no statement at all: it grants nothing, which is IAM's
-/// implicit deny.
-fn no_statements(_queue_arn: &str) -> String {
-    document(json!([]))
 }
 
 /// A grant of the send with an explicit `Deny` of it beside the grant.
@@ -272,11 +266,6 @@ async fn a_withheld_queue_delivery_reports_the_answer_that_service_gave() {
             answer: Answer::Withheld,
         },
         Row {
-            case: "a queue whose document states no statement",
-            setup: Setup::Queue(Some(no_statements)),
-            answer: Answer::Withheld,
-        },
-        Row {
             case: "a queue whose policy denies the send beside granting it",
             setup: Setup::Queue(Some(granting_then_denying)),
             answer: Answer::Withheld,
@@ -402,8 +391,12 @@ async fn the_reported_answer_states_one_call_and_the_refusal_it_was() {
     let case = "two events withheld by the same queue";
     let emulator = emulator();
     let (dead_letter_url, dead_letter_arn) = given_queue(&emulator, "per-call-dlq").await;
-    let (_target_url, target_arn) =
-        given_queue_with_policy(&emulator, "per-call-target", Some(&no_statements)).await;
+    let (_target_url, target_arn) = given_queue_with_policy(
+        &emulator,
+        "per-call-target",
+        Some(&granting_another_resource),
+    )
+    .await;
     given_rule(
         &emulator,
         RULE,

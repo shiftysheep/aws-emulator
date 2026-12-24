@@ -29,10 +29,10 @@
 use std::collections::BTreeMap;
 
 use super::{
-    attribute_sort_key, date_time, lineage_node_type_form, AssetType, Domain, FormType,
-    ATTRIBUTE_CREATION_TIME, ATTRIBUTE_LAST_UPDATED_TIME, ATTRIBUTE_NAME,
+    attribute_sort_key, date_time, lineage_node_type_form, lineage_node_type_revision, AssetType,
+    Domain, FormType, ATTRIBUTE_CREATION_TIME, ATTRIBUTE_LAST_UPDATED_TIME, ATTRIBUTE_NAME,
     ATTRIBUTE_OWNING_PROJECT_ID, FIRST_REVISION, LINEAGE_NODE_TYPE_DATASET, LINEAGE_NODE_TYPE_JOB,
-    LINEAGE_NODE_TYPE_JOB_RUN, LINEAGE_NODE_TYPE_REVISION,
+    LINEAGE_NODE_TYPE_JOB_RUN,
 };
 use crate::ops::types::{
     AssetTypeItem, FormEntryOutput, FormTypeData, LineageNodeTypeItem, Model,
@@ -279,9 +279,10 @@ fn form_type_entry(form_type: &FormType) -> Option<TypeEntry> {
 
 /// One lineage node type as a searchable entry.
 ///
-/// The node types are the service's own, defined once and for every domain, so each carries
-/// the first revision and the instant the DOMAIN was created — the instant the domain came
-/// to hold the service's types, which is also the one its managed form types carry
+/// The node types are the service's own and every domain holds them, so each carries the
+/// revision that managed type stands at ([`super::lineage_node_type_revision`], the same
+/// revision a node of the type reports) and the instant the DOMAIN was created — the instant
+/// the domain came to hold the service's types, which is also the one its managed form types carry
 /// ([`super::managed_form_types`]) — and no user created it. Which form a node type defines
 /// is read from the one place that states it ([`super::lineage_node_type_form`]), the same
 /// place a read of a node of that type reads it from.
@@ -292,7 +293,9 @@ fn lineage_node_type_entry(domain: &Domain, type_name: &str) -> TypeEntry {
                 form_name.to_string(),
                 FormEntryOutput {
                     type_name: form_type_name.to_string(),
-                    type_revision: LINEAGE_NODE_TYPE_REVISION.to_string(),
+                    // The revision of the managed FORM type the entry names, which the
+                    // service has not revised — not the node type's own revision.
+                    type_revision: FIRST_REVISION.to_string(),
                     // The service attached the form rather than a create, so the type
                     // records no requirement for it and none is reported.
                     required: None,
@@ -308,7 +311,7 @@ fn lineage_node_type_entry(domain: &Domain, type_name: &str) -> TypeEntry {
         created_by: None,
         updated_at: Some(date_time(domain.created_at_ms)),
         updated_by: None,
-        revision: FIRST_REVISION.to_string(),
+        revision: lineage_node_type_revision(type_name).to_string(),
         forms_output: forms,
     };
     let mut entry = TypeEntry {
@@ -322,7 +325,7 @@ fn lineage_node_type_entry(domain: &Domain, type_name: &str) -> TypeEntry {
     put(
         &mut entry,
         ATTRIBUTE_REVISION,
-        Some(FIRST_REVISION.to_string()),
+        Some(lineage_node_type_revision(type_name).to_string()),
     );
     entry
         .numbers

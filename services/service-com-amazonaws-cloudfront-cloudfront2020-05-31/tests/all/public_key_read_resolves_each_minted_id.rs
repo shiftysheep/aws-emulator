@@ -292,10 +292,9 @@ fn values_of_no_identifier_shape() -> Vec<(String, String, &'static str)> {
 /// opaque body a distribution tenant carries — with NO record of either kind held under them:
 /// `(case, value, the sentence the one code carries)`.
 ///
-/// A public key route reads the FORM a value is written in: the UUID is a form those other kinds
-/// have their identifiers issued in and a public key is issued none of, so it is the identifier the
-/// route cannot READ, while a namespace label over an opaque body is no form of either mint and is
-/// the store's to answer for.
+/// A public key route reads the FORM a value is written in: neither the UUID nor a namespace label
+/// over an opaque body claims a namespace of the mint a public key is issued from, so both are the
+/// store's to answer for.
 fn identifiers_of_another_mint() -> Vec<(String, String, &'static str)> {
     vec![
         (
@@ -306,7 +305,7 @@ fn identifiers_of_another_mint() -> Vec<(String, String, &'static str)> {
         (
             "a UUID of the shape the policy kinds' ids take, never minted".to_string(),
             "00000000-0000-0000-0000-000000000000".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
     ]
 }

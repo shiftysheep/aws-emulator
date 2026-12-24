@@ -268,10 +268,10 @@ async fn modify_db_cluster_writes_every_named_setting_onto_the_stored_cluster() 
     create_available_cluster(&router, "emu-modify-cluster", &[]).await;
     // The address the cluster publishes before any modification: its own engine listener's,
     // which a `Port` modification does not move (the core owns the port the listener was
-    // assigned, and the configured port the request names is not what is published).
+    // assigned, while the configured port the request names is what `Port` reports).
     let published = {
         let reported = describe_cluster(&router, "emu-modify-cluster").await;
-        (text(&reported, "Endpoint"), text(&reported, "Port"))
+        text(&reported, "Endpoint")
     };
 
     for ModifyCase {
@@ -328,9 +328,10 @@ async fn modify_db_cluster_writes_every_named_setting_onto_the_stored_cluster() 
             );
         }
         // Whatever the modification was, the cluster still publishes the address a client
-        // dials it at: the engine listener it was created with is the one it keeps.
+        // dials it at: the engine listener it was created with is the one it keeps, whichever
+        // port the configuration a modification moved now reports.
         assert_eq!(
-            (text(&reported, "Endpoint"), text(&reported, "Port")),
+            text(&reported, "Endpoint"),
             published,
             "case {case:?}: a modification must leave the cluster on the endpoint it \
              published, got {reported}"

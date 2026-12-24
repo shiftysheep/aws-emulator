@@ -326,6 +326,10 @@ emulator-core-build-support = { workspace = true }
 # `tests/all/<name>.rs`, so a new suite is a new file and nothing lists it.
 automod = { workspace = true }
 sha2 = { workspace = true }
+# `proptest`: the generator behind the drawn documents of the json-key selection invariant in
+# `state::container_secrets` — which key of a retrieved document a `secrets` reference exposes,
+# and which selector exposes nothing at all, over documents drawn rather than tabulated.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # `flate2`: one row of the agent-configuration carrier suite launches a host whose user data
 # arrives GZIP-COMPRESSED, as cloud-init accepts it, so the test builds that gzip member with
 # the one deflate implementation this workspace already locks. The start-ability suite builds

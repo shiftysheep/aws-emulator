@@ -33,6 +33,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_docdbelastic_chimeradblionfishservicelambda::ops::types::PendingMaintenanceActionDetails;
 use service_com_amazonaws_docdbelastic_chimeradblionfishservicelambda::state;
 use smithy_server_runtime::MultiServiceRouter;
+
+// The store-key accessor is the one the crate's test crate already exposes.
+use crate::error_type_header_form::store_token_key;
 use std::sync::Arc;
 
 /// The region every suite here signs with.
@@ -309,7 +312,11 @@ async fn fetch_page(
 /// request's filters SELECT, and its cursor is this listing's own tag at the key of the
 /// next selected record — the first one the page had no room for, which the walk may only
 /// have reached by carrying on past records the filters exclude. Returns that cursor.
-async fn assert_first_page(router: &MultiServiceRouter, listing: &Listing<'_>) -> String {
+async fn assert_first_page(
+    router: &MultiServiceRouter,
+    token_key: &state::PageTokenKey,
+    listing: &Listing<'_>,
+) -> String {
     let case = listing.case;
     let page_size = listing.page_size as usize;
     assert!(
@@ -327,7 +334,7 @@ async fn assert_first_page(router: &MultiServiceRouter, listing: &Listing<'_>) -
          order, got {items:?}"
     );
     let boundary = listing.selected[page_size].clone();
-    let expected = state::encode_page_token(listing.tag, &boundary);
+    let expected = state::encode_page_token(token_key, listing.tag, &boundary);
     assert_eq!(
         cursor.as_deref(),
         Some(expected.as_str()),
@@ -415,7 +422,7 @@ async fn the_cluster_listing_pages_through_the_shared_walk() {
             walked: walked.clone(),
             selected: walked.clone(),
         };
-        let cursor = assert_first_page(&router, &listing).await;
+        let cursor = assert_first_page(&router, &store_token_key(&engine), &listing).await;
         // Asserted BEFORE the cursor is followed: the next page visits records of its
         // own, so what THIS page left behind is only observable here.
         assert_visited_clusters_are_settled(&engine, &listing);
@@ -484,7 +491,7 @@ async fn the_snapshot_listing_pages_through_the_shared_walk() {
         walked,
         selected,
     };
-    let cursor = assert_first_page(&router, &listing).await;
+    let cursor = assert_first_page(&router, &store_token_key(&engine), &listing).await;
 
     // Every snapshot the walk looked at — the page, the ones the filter excluded along
     // the way, and the one the cursor names — is left settled, and the snapshots past it
@@ -555,7 +562,7 @@ async fn the_pending_action_listing_pages_through_the_shared_walk() {
         walked,
         selected,
     };
-    let cursor = assert_first_page(&router, &listing).await;
+    let cursor = assert_first_page(&router, &store_token_key(&engine), &listing).await;
     assert_visited_clusters_are_settled(&engine, &listing);
     assert_cursor_page(&router, &listing, &cursor).await;
 }

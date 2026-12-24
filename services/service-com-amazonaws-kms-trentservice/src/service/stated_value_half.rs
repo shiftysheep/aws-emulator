@@ -21,9 +21,15 @@
 //! * a value with NO text rendering is stated as no value at all — `Value at '<member>'
 //!   failed to satisfy constraint: <requirement>`. A blob's bytes are such a value: the walk
 //!   has no text for them and summarises the member as `<n> bytes`, which is again text no
-//!   caller sent. This is the same half a COLLECTION's own `@length` clause drops, for the
-//!   same reason, and it is NOT the `Value null` half an ABSENT member is stated with — a
-//!   member that was there and a member that was not are different findings.
+//!   caller sent — whatever count that summary names, the `0 bytes` of an EMPTY blob
+//!   included. Which text is that summary and which is a caller's own string that merely
+//!   READS like one is decided by the clause's own bound
+//!   ([`::service_common::validation_message::stated_blob_byte_count`]): the value a clause is
+//!   about is a value that BROKE the bound it states, so text satisfying that bound is not
+//!   the value and is the walk's summary of one. This is the same half a COLLECTION's own
+//!   `@length` clause drops, for the same reason, and it is NOT the `Value null` half an
+//!   ABSENT member is stated with — a member that was there and a member that was not are
+//!   different findings.
 //!
 //! A member the model marks `@sensitive` states no value either, which is its own rule and
 //! its own module ([`super::sensitive_members`]): there the value exists and is withheld,
@@ -37,7 +43,11 @@
 //! name is past the member's maximum carries the whole name
 //! (`kms-update-custom-key-store-name-length-bound#task#2`), and an import whose token is
 //! past its blob maximum carries no value at all
-//! (`kms-import-key-material-import-token-length-bound#task#4`).
+//! (`kms-import-key-material-import-token-length-bound#task#4`). A blob is stated that way at
+//! either bound and at any size: the recorded refusals of a `Mac` past its maximum and of an
+//! EMPTY one below its minimum both carry no value
+//! (`kms-verify-mac-mac-length-bounds#task#5`, `#task#6`), as does the one of an over-long
+//! `Signature` (`kms-verify-signature-length-bound#task#5`).
 //!
 //! # Where each half is decided
 //!
@@ -47,22 +57,22 @@
 //! and so is stated on both paths.
 
 use ::service_common::validation::SubmittedEcho;
-use ::service_common::validation_message::{blob_byte_count, quoting_the_whole_submitted_value};
+use ::service_common::validation_message::{
+    quoting_the_whole_submitted_value, stated_blob_byte_count,
+};
 use smithy_server_runtime::{Refusal, Violation};
 
 /// `violation` with the value half this service states for it: no value at all where the
-/// framework's walk stored its summary of a value that has no text rendering.
+/// framework's walk stored its summary of a value that has no text rendering, whatever size
+/// that summary names.
 ///
 /// The framework's own flag for a clause that states no value is what carries it
 /// (`Violation::sensitive`, which renders `Value at '<member>' …`), so the clause itself
 /// stays the framework's text and this decides only which half it has. Every other violation
-/// — including an ABSENT member, whose clause states `Value null` — comes back untouched.
+/// — including an ABSENT member, whose clause states `Value null`, and a caller's own string
+/// that reads like the walk's summary — comes back untouched.
 pub(super) fn as_this_service_states(violation: &Violation) -> Violation {
-    let summarised = violation
-        .value
-        .as_deref()
-        .is_some_and(|stored| blob_byte_count(stored).is_some());
-    if !summarised {
+    if stated_blob_byte_count(violation).is_none() {
         return violation.clone();
     }
     Violation {
@@ -153,8 +163,9 @@ mod tests {
                 "Value null at 'keyId' failed to satisfy constraint: Member must not be null",
             ),
             (
-                // A caller's own string that reads like a count is a value, not a summary:
-                // the count a summary states always exceeds the text stating it.
+                // A caller's own string that reads like a count is a value, not a summary: it
+                // names no count larger than its own width AND it breaks the bound the
+                // clause states, which is what a submitted value does.
                 "a string whose text reads like a byte count",
                 broke("description", ViolationKind::MaxLength(4), Some("5 bytes")),
                 "Value '5 bytes' at 'description' failed to satisfy constraint: Member must \
@@ -167,6 +178,111 @@ mod tests {
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// A clause about a blob states no value WHATEVER size the walk summarised, which is
+    /// what distinguishes the walk's summary from a caller's own text: the value a clause is
+    /// about broke the bound the clause states, so a summary satisfying that bound cannot be
+    /// the value.
+    ///
+    /// The rows span the sizes that generalises over — an empty blob, one short of a floor,
+    /// one past a ceiling, one far past it — at both bounds and at more than one member, each
+    /// against the caller's own string of the same shape at a member whose bound that string
+    /// really does break.
+    #[test]
+    fn a_blob_states_no_value_whatever_size_the_walk_summarised() {
+        // (case, the member, the constraint it broke, the size the walk summarised)
+        let blobs: [(&str, &str, ViolationKind, usize); 6] = [
+            ("an empty blob below its floor", "mac", ViolationKind::MinLength(1), 0),
+            (
+                "another member's empty blob below its floor",
+                "signature",
+                ViolationKind::MinLength(1),
+                0,
+            ),
+            (
+                "a blob one byte short of a floor above the width of its summary",
+                "importToken",
+                ViolationKind::MinLength(16),
+                15,
+            ),
+            (
+                "a blob one byte past its ceiling",
+                "mac",
+                ViolationKind::MaxLength(6144),
+                6145,
+            ),
+            (
+                "a blob far past its ceiling",
+                "encryptedKeyMaterial",
+                ViolationKind::MaxLength(6144),
+                1_048_576,
+            ),
+            (
+                "a blob whose summary is as wide as the ceiling it broke",
+                "signature",
+                ViolationKind::MaxLength(9),
+                10,
+            ),
+        ];
+
+        for (case, member, kind, size) in blobs {
+            // The walk's own rendering of a blob it length-checked
+            // (`vendor/smithy-schema-server/src/constraints.rs`'s blob leaf).
+            let summary = format!("{size} bytes");
+            let reported = broke(member, kind.clone(), Some(&summary));
+            // The clause the framework writes, with the value half it wrote for the summary
+            // removed: everything else about the clause stays the framework's text.
+            let expected = reported
+                .message()
+                .replacen(&format!("Value '{summary}' "), "Value ", 1);
+            let stated = as_this_service_states(&reported).message();
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+            assert!(
+                !stated.contains(&summary),
+                "case {case:?}: expected no value half, got {stated:?}"
+            );
+        }
+
+        // The contrast: a caller's own string of exactly that shape, at a member whose
+        // bound the string itself breaks. It is a submitted value and the clause quotes it.
+        let submitted: [(&str, &str, ViolationKind, &str); 3] = [
+            (
+                "a string below a floor above its own width",
+                "cloudHsmClusterId",
+                ViolationKind::MinLength(19),
+                "0 bytes",
+            ),
+            (
+                "a string past a ceiling below its own width",
+                "policyName",
+                ViolationKind::MaxLength(4),
+                "0 bytes",
+            ),
+            (
+                "a string outside the expression its shape declares",
+                "policyName",
+                ViolationKind::Pattern(r"[\w]+".to_string()),
+                "6145 bytes",
+            ),
+        ];
+
+        for (case, member, kind, value) in submitted {
+            let reported = broke(member, kind, Some(value));
+            let stated = as_this_service_states(&reported).message();
+            assert_eq!(
+                stated,
+                reported.message(),
+                "case {case:?}: expected the caller's own value quoted, got {stated:?}"
+            );
+            assert!(
+                stated.contains(&format!("Value '{value}' at '{member}'")),
+                "case {case:?}: expected the value quoted at the member, got {stated:?}"
             );
         }
     }

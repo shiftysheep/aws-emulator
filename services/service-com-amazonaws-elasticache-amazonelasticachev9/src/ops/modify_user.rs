@@ -245,9 +245,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service cannot read. What that leaves differs with the member, and
         // each follows from what the member SAYS: the one that states the whole
         // list states an EMPTY one (stored in the expanded form every list is
-        // stored in, which for a list naming no command rule is the deny-all
-        // baseline `crate::state::ACCESS_STRING_DENY_ALL`), while the one that
-        // adds to the list adds nothing and leaves it exactly as it was.
+        // stored in, which for a list naming neither a user state nor a command
+        // rule is the disabled, deny-all baseline
+        // `crate::state::canonical_access_string` expands it to), while the one
+        // that adds to the list adds nothing and leaves it exactly as it was.
         let stated = input
             .access_string
             .as_deref()

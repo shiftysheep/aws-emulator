@@ -24,6 +24,13 @@ use std::collections::{BTreeMap, VecDeque};
 mod projects;
 pub use projects::*;
 
+/// Data products: the stored record of one, the data assets it packages, and the views every
+/// operation that reports one renders it with. A concern of its own, so it lives in its own
+/// module beside this one; everything it declares is re-exported here, so a handler reaches it
+/// as `crate::state::…` like the rest of the store.
+mod data_products;
+pub use data_products::*;
+
 /// Subscription requests: their stored record and the view every operation reports one
 /// with. A concern of its own, so it lives in its own module beside this one rather than
 /// growing this file; everything it declares is re-exported here, so a handler reaches
@@ -178,6 +185,13 @@ pub use environment_blueprints::*;
 /// so a handler reaches it as `crate::state::…` like the rest of the store.
 mod environment_profiles;
 pub use environment_profiles::*;
+
+/// Environment blueprint CONFIGURATIONS: what a domain has been configured to provision one
+/// of its blueprints with. A concern of its own, so it lives in its own module beside this
+/// one; everything it declares is re-exported here, so a handler reaches it as
+/// `crate::state::…` like the rest of the store.
+mod environment_blueprint_configurations;
+pub use environment_blueprint_configurations::*;
 
 /// Notebooks: the record one collaborative document of a project keeps, and the create
 /// request a `clientToken` stands for. A concern of its own, so it lives in its own module
@@ -524,6 +538,10 @@ pub struct Domain {
     /// The catalog assets stored in this domain, keyed by their `AssetId`, so they go
     /// with the domain when it is deleted. Bounded by [`MAX_ASSETS_PER_DOMAIN`].
     pub assets: BTreeMap<String, Asset>,
+    /// The data products stored in this domain, keyed by their `DataProductId` — the
+    /// identifier `GetDataProduct`/`DeleteDataProduct` address one by — so they go with the
+    /// domain when it is deleted. Bounded by [`MAX_DATA_PRODUCTS_PER_DOMAIN`].
+    pub data_products: BTreeMap<String, DataProduct>,
     /// The policy grants stored in this domain, keyed by `grantId`, so they go with it
     /// when it is deleted. A `BTreeMap` so every `ListPolicyGrants` iterates in one
     /// stable order and a pagination token can resume from a key. Bounded by
@@ -664,6 +682,16 @@ pub struct Domain {
     /// `BTreeMap` so every listing iterates in one stable order and a pagination token can
     /// resume from a key. Bounded by [`MAX_ENVIRONMENT_PROFILES_PER_DOMAIN`].
     pub environment_profiles: BTreeMap<String, EnvironmentProfile>,
+    /// The environment blueprint configurations written in this domain, keyed by the
+    /// `EnvironmentBlueprintId` of the blueprint each configures — the identifier
+    /// `PutEnvironmentBlueprintConfiguration` writes one under and
+    /// `GetEnvironmentBlueprintConfiguration` addresses it by — so they go with the domain
+    /// when it is deleted and a blueprint carries at most one configuration.
+    ///
+    /// Bounded without a ceiling of its own: a configuration is written only for a
+    /// blueprint this domain holds, so this map holds at most one entry per stored
+    /// blueprint and inherits [`MAX_ENVIRONMENT_BLUEPRINTS_PER_DOMAIN`].
+    pub environment_blueprint_configurations: BTreeMap<String, EnvironmentBlueprintConfiguration>,
 }
 
 impl Domain {
@@ -4397,11 +4425,11 @@ pub enum ResourceKind {
     MetadataGenerationRun,
     LineageEvent,
     LineageNode,
-    DataSourceRun,
     Notebook,
     EnvironmentBlueprint,
     ProjectProfile,
     EnvironmentProfile,
+    EnvironmentBlueprintConfiguration,
 }
 
 impl ResourceKind {
@@ -4427,7 +4455,6 @@ impl ResourceKind {
             Self::MetadataGenerationRun => "Metadata generation run",
             Self::LineageEvent => "Lineage event",
             Self::LineageNode => "Lineage node",
-            Self::DataSourceRun => "Data source run",
             Self::Notebook => "Notebook",
             // An environment blueprint, named by its own API type name the way every kind
             // reported with the generic sentence is.
@@ -4436,6 +4463,7 @@ impl ResourceKind {
             // capitalised, as for an account pool, rather than only the first.
             Self::ProjectProfile => "Project Profile",
             Self::EnvironmentProfile => "Environment profile",
+            Self::EnvironmentBlueprintConfiguration => "Environment blueprint configuration",
         }
     }
 

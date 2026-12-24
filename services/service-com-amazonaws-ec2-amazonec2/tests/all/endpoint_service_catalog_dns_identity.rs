@@ -17,9 +17,10 @@
 //! a DNS domain Amazon Web Services publishes its services in and never a label of a zone this
 //! emulator invented, which matches no DNS contract a consumer could hold the service to.
 //!
-//! The address an ENDPOINT is dialled at follows the same reading as the base name: the entries
-//! an endpoint a consumer created announces (`DnsEntry$DnsName`) carry the host this emulator is
-//! reached at — the suites that rule belongs to are `vpc_endpoint_announced_dns_entries.rs` and
+//! The names an ENDPOINT answers on are a different reading: the entries an endpoint a consumer
+//! created reports (`DnsEntry$DnsName`) name THAT ENDPOINT under the service's endpoint domain,
+//! or are the service's own published names — the suites that rule belongs to are
+//! `vpc_endpoint_announced_dns_entries.rs` and
 //! `endpoint_service_published_dns_identity.rs`.
 //!
 //! Each row of the table below differs along what the rule generalises over: the published name

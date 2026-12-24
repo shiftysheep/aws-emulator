@@ -170,13 +170,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A retry carrying the `ClientToken` of an integration this service already
         // created answers with the ARN it minted then: an @idempotencyToken makes the
-        // call repeatable, so it neither creates a second resource nor fails.
+        // call repeatable, so it neither creates a second resource nor fails. The replay
+        // is SCOPED to the resource the request addresses — an event integration is
+        // identified by its `Name` — so a token that minted an integration under another
+        // name is not a retry of this request and is refused rather than answered with a
+        // resource the caller did not ask about.
         if let Some(token) = input.client_token.as_deref() {
             if let Some(existing) = state
                 .idempotency
                 .get(token)
                 .and_then(|name| state.event_integrations.get(name))
             {
+                if existing.name != input.name {
+                    return Err(CreateEventIntegrationErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(crate::state::client_token_minted_other_resource(
+                                crate::state::EVENT_INTEGRATION_RESOURCE,
+                                &[(crate::state::NAME_MEMBER, &input.name)],
+                            )),
+                        },
+                    )
+                    .into());
+                }
                 return Ok(CreateEventIntegrationOutput {
                     event_integration_arn: Some(existing.arn.clone()),
                 });

@@ -169,6 +169,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::state::job_not_found());
         };
 
+        // A job that has ENDED admits no change: its priority decided when its
+        // tasks would be run against the other jobs of the account, and there is
+        // no run left to order. The refusal is the one this job surface answers
+        // a change the job's status does not admit with — the same one
+        // `UpdateJobStatus` answers a move it will not make with.
+        if crate::state::job_terminal(&job.status) {
+            return Err(crate::state::job_status_not_updatable());
+        }
+
         // The modelled `JobPriority` range (0..2147483647) is refused at the
         // boundary before this handler runs, so what arrives here is a priority
         // the job can hold. The priority is REPLACED, not combined with the one

@@ -31,7 +31,7 @@ use service_com_amazonaws_rds_amazonrdsv19::state as st;
 use crate::db_instance_engine_endpoint::{
     available_instance, postgres_login, Transport, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
-use crate::db_instances::{call, expect_ok};
+use crate::db_instances::{call, expect_ok, text};
 use crate::postgres_snapshot_export_system_catalog::{
     available_snapshot, destination, listed_keys, object_bytes,
 };
@@ -142,6 +142,16 @@ async fn a_skipped_database_is_reported_as_a_nested_warning() {
             .await,
         );
 
+        // The export writes its objects while it RUNS, so the task is polled to the status it
+        // stopped in before what it wrote is read back
+        // ([`crate::rds_s3_integration::settled_export`]).
+        let settled = crate::rds_s3_integration::settled_export(&router, row.case, &task).await;
+        assert_eq!(
+            text(&settled, "Status"),
+            st::EXPORT_TASK_STATUS_COMPLETE,
+            "case {:?}: an export that was performed stops at COMPLETE, got {settled}",
+            row.case
+        );
         let keys = listed_keys(&router, &destination.bucket).await;
         let manifest_key = keys
             .iter()

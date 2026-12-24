@@ -29,6 +29,8 @@
 //!
 //! Every assertion goes over the wire through the same router the production emulator mounts.
 
+use service_com_amazonaws_elasticache_amazonelasticachev9::state;
+
 use crate::harness::{
     assert_refusal, hold_pending_changes, params, poll_until, release_pending_changes, Emulator,
     Reply, REGION,
@@ -152,7 +154,11 @@ async fn a_description_change_is_applied_as_the_modify_answers() {
             pairs: &[("EngineVersion", "7.1")],
             answered_status: "modifying",
             read_back: "EngineVersion",
-            expected: "7.1",
+            // The version a request NAMES is the line ElastiCache publishes it under, and
+            // the datastore reports the RELEASE its members then run — the very string the
+            // member cache clusters publish for themselves; see
+            // [`crate::global_datastore_engine_version_is_the_primarys`].
+            expected: state::patch_release("redis", "7.1"),
         },
         Row {
             case: "the node type, which ElastiCache carries out on the nodes",

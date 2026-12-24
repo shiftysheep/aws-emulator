@@ -393,8 +393,15 @@ async fn a_request_the_listing_will_not_take_is_refused_with_its_own_message() {
     let range = format!("MaxResults must be an integer between {min} and {max}.");
     let rows = vec![
         Refusal {
-            case: "a page size asking for no result at all",
-            request: json!({"QueueUrl": dead_letter, "MaxResults": min - 1}),
+            case: "a page size one below the published minimum",
+            request: json!({"QueueUrl": dead_letter, "MaxResults": min - 2}),
+            status: 400,
+            code: "InvalidParameterValue",
+            message: invalid_parameter_message_without_value("MaxResults", &range),
+        },
+        Refusal {
+            case: "a page size far below the published minimum",
+            request: json!({"QueueUrl": dead_letter, "MaxResults": i32::MIN}),
             status: 400,
             code: "InvalidParameterValue",
             message: invalid_parameter_message_without_value("MaxResults", &range),
@@ -402,6 +409,13 @@ async fn a_request_the_listing_will_not_take_is_refused_with_its_own_message() {
         Refusal {
             case: "a page size one past the published maximum",
             request: json!({"QueueUrl": dead_letter, "MaxResults": max + 1}),
+            status: 400,
+            code: "InvalidParameterValue",
+            message: invalid_parameter_message_without_value("MaxResults", &range),
+        },
+        Refusal {
+            case: "a page size far past the published maximum",
+            request: json!({"QueueUrl": dead_letter, "MaxResults": i32::MAX}),
             status: 400,
             code: "InvalidParameterValue",
             message: invalid_parameter_message_without_value("MaxResults", &range),
@@ -487,5 +501,66 @@ async fn a_request_the_listing_will_not_take_is_refused_with_its_own_message() {
             vec![expected_url("refusing-source")],
             "case MaxResults {accepted}: expected the one source queue, got {reply}"
         );
+    }
+}
+
+/// A `MaxResults` of ZERO asks for no page of its own: the member is boxed, so a request
+/// zeroing it names no page size at all and is served the page a request naming none is
+/// served — the whole listing, up to this listing's default — rather than refused for a
+/// value outside the range the member publishes.
+///
+/// The rows span what the rule generalises over: the COUNT of source queues the listing
+/// holds (none, one, several), each listed with the zeroed page size and with no page size
+/// at all, which must answer the same set.
+#[tokio::test]
+async fn a_zeroed_page_size_names_no_page_size_and_is_served() {
+    let router = emulator();
+    let dead_letter = create_ok(&router, "zero-page-dlq", &json!({})).await;
+    let target = expected_arn("zero-page-dlq");
+
+    let mut expected: Vec<String> = Vec::new();
+    // Nothing redriving here yet, then one source, then several: the zeroed page size must
+    // answer every one of them.
+    for index in 0..4 {
+        let unpaged = sources(&router, &dead_letter).await;
+        assert_eq!(
+            unpaged, expected,
+            "case {} source queue(s) with no MaxResults: got {unpaged:?}",
+            expected.len()
+        );
+
+        let reply = ok(
+            &router,
+            OPERATION,
+            json!({"QueueUrl": &dead_letter, "MaxResults": 0}),
+        )
+        .await;
+        assert_eq!(
+            source_urls(&reply),
+            expected,
+            "case {} source queue(s) with MaxResults 0: expected the same listing a request \
+             naming no page size is served, got {reply}",
+            expected.len()
+        );
+        assert_eq!(
+            reply.get("NextToken"),
+            None,
+            "case {} source queue(s) with MaxResults 0: a listing that reached its end \
+             carries no NextToken, got {reply}",
+            expected.len()
+        );
+        // A listing holding nothing carries the member not at all, so a caller cannot tell
+        // an empty page from a missing one by the body alone.
+        if expected.is_empty() {
+            assert_eq!(
+                reply,
+                json!({}),
+                "case no source queue with MaxResults 0: expected an empty body, got {reply}"
+            );
+        }
+
+        let name = format!("zero-page-source-{index}");
+        expected.push(create_ok(&router, &name, &json!({"RedrivePolicy": policy(&target)})).await);
+        expected.sort();
     }
 }

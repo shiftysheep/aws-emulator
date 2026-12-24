@@ -28,7 +28,9 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sqs_amazonsqs::state::{
-    queue_name_from_url, ComAmazonawsSqsAmazonsqsState, MAX_BATCH_ENTRIES,
+    batch_entry_reason, queue_name_from_url, receipt_handle_of_another_queue_message,
+    ComAmazonawsSqsAmazonsqsState, MAX_BATCH_ENTRIES, NO_MESSAGE_FOR_VISIBILITY_CHANGE_REASON,
+    RECEIPT_HANDLE_IS_INVALID_CODE, RECEIPT_HANDLE_IS_INVALID_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -698,6 +700,153 @@ async fn every_entry_naming_a_lapsed_handle_is_applied_and_the_last_one_wins() {
         "case 'a lapsed handle named twice': the last entry released the message, so it is \
          available again, got {available} available"
     );
+}
+
+/// A batch entry whose receipt handle names no message the queue can change the visibility
+/// of reports the fault of the ACTION — the message is not there to be hidden again — while
+/// an entry whose value names no message of this queue at all keeps the sentence its value's
+/// own form earns.
+///
+/// The rows span what the rule generalises over: HOW the message a handle issued for went
+/// away (deleted on its own, deleted in a batch, purged with the whole queue), and the
+/// values that name no message of this queue (one written as no handle at all, and a handle
+/// another queue issued). Each row rides in the same batch as an entry naming a live
+/// message, which must still be served.
+#[tokio::test]
+async fn a_batch_entry_whose_message_is_gone_reports_the_message_and_not_the_handle() {
+    /// How the row makes the message its handle named go away.
+    #[derive(Clone, Copy)]
+    enum Gone {
+        Deleted,
+        DeletedInBatch,
+        Purged,
+    }
+
+    let rows: &[(&str, Gone)] = &[
+        ("a handle whose message a delete consumed", Gone::Deleted),
+        (
+            "a handle whose message a batched delete consumed",
+            Gone::DeletedInBatch,
+        ),
+        ("a handle whose message a purge removed", Gone::Purged),
+    ];
+
+    // The sentence AWS states for a message that is not there to be hidden again: fixed
+    // text, with nothing of the request in it, written out here so a row pins the wording.
+    let gone_message = "Message does not exist or is not available for visibility timeout change";
+    assert_eq!(
+        batch_entry_reason(NO_MESSAGE_FOR_VISIBILITY_CHANGE_REASON),
+        gone_message,
+        "case the availability sentence: the service must state AWS's own fixed text"
+    );
+    let gone_message = gone_message.to_string();
+
+    for (index, (case, gone)) in rows.iter().enumerate() {
+        let (router, _engine) = emulator_over_engine();
+        let url = create_ok(
+            &router,
+            &format!("visibility-batch-gone-{index}"),
+            &json!({"VisibilityTimeout": QUEUE_TIMEOUT}),
+        )
+        .await;
+        let gone_handle = in_flight_handle(&router, &url, case).await;
+        match gone {
+            Gone::Deleted => {
+                ok(
+                    &router,
+                    "DeleteMessage",
+                    json!({"QueueUrl": &url, "ReceiptHandle": &gone_handle}),
+                )
+                .await;
+            }
+            Gone::DeletedInBatch => {
+                ok(
+                    &router,
+                    "DeleteMessageBatch",
+                    json!({
+                        "QueueUrl": &url,
+                        "Entries": [{"Id": "only", "ReceiptHandle": &gone_handle}],
+                    }),
+                )
+                .await;
+            }
+            Gone::Purged => {
+                ok(&router, "PurgeQueue", json!({"QueueUrl": &url})).await;
+            }
+        }
+
+        // A message of this queue that is still in flight, so the batch is a PARTIAL
+        // failure: the entry naming it must be served whatever the other entries name.
+        let live_handle = in_flight_handle(&router, &url, case).await;
+        // A queue of its own, whose handle names a message of ANOTHER queue.
+        let their_url = create_ok(
+            &router,
+            &format!("visibility-batch-gone-other-{index}"),
+            &json!({"VisibilityTimeout": QUEUE_TIMEOUT}),
+        )
+        .await;
+        let foreign_handle = in_flight_handle(&router, &their_url, case).await;
+        // A value no receive can have issued, because it is written as no handle at all.
+        let not_a_handle = "no-such-handle";
+
+        let answered = ok(
+            &router,
+            "ChangeMessageVisibilityBatch",
+            json!({
+                "QueueUrl": &url,
+                "Entries": [
+                    {"Id": "gone", "ReceiptHandle": &gone_handle, "VisibilityTimeout": 30},
+                    {"Id": "live", "ReceiptHandle": &live_handle, "VisibilityTimeout": 30},
+                    {"Id": "foreign", "ReceiptHandle": &foreign_handle, "VisibilityTimeout": 30},
+                    {"Id": "unreadable", "ReceiptHandle": not_a_handle, "VisibilityTimeout": 30},
+                ],
+            }),
+        )
+        .await;
+
+        assert_eq!(
+            reported_ids(&answered, "Successful"),
+            vec!["live".to_string()],
+            "case {case:?}: only the entry naming a message this queue holds is served, got \
+             {answered}"
+        );
+        let failed: Vec<(String, String, String)> = answered
+            .get("Failed")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["Id"].as_str().unwrap_or_default().to_string(),
+                    entry["Code"].as_str().unwrap_or_default().to_string(),
+                    entry["Message"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        let expected = vec![
+            (
+                "gone".to_string(),
+                RECEIPT_HANDLE_IS_INVALID_CODE.to_string(),
+                gone_message.clone(),
+            ),
+            (
+                "foreign".to_string(),
+                RECEIPT_HANDLE_IS_INVALID_CODE.to_string(),
+                receipt_handle_of_another_queue_message(&foreign_handle),
+            ),
+            (
+                "unreadable".to_string(),
+                RECEIPT_HANDLE_IS_INVALID_CODE.to_string(),
+                RECEIPT_HANDLE_IS_INVALID_MESSAGE.to_string(),
+            ),
+        ];
+        assert_eq!(
+            failed, expected,
+            "case {case:?}: expected each refused entry to carry the fault its own value \
+             earns, got {answered}"
+        );
+    }
 }
 
 /// The instant a change is counted from is the CALL's, not the receive's: a message changed

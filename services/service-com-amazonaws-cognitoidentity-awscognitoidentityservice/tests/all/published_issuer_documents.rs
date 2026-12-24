@@ -2,25 +2,29 @@
 
 //! WHERE a holder of a token this service minted finds the key that signed it.
 //!
-//! RULE: the `iss` claim of a minted token is an address the issuer SERVES: a GET of
-//! `<iss>/.well-known/openid-configuration` answers that issuer's OpenID Connect discovery
-//! document, which names the same issuer and locates its key set at
-//! `<iss>/.well-known/jwks.json`, and a GET of that locator answers the JSON Web Key Set
-//! holding the public half of the key the token's own `kid` names — so the RFC 7515 §5.2
-//! signature check every consumer makes (read `iss`, fetch the discovery document, fetch
-//! `jwks_uri`, verify under the key named by `kid`) completes against the issuer the token
-//! itself names. Both documents are fetched ANONYMOUSLY, as a relying party holding no
-//! credential of this service fetches them.
+//! RULE: a minted token's `iss` claim is the issuer AWS documents for this service
+//! (`crate::state::OIDC_TOKEN_ISSUER`, the name every consumer matches such a token by), and
+//! this emulator SERVES that issuer's documents: a GET of
+//! `/.well-known/openid-configuration` answers an OpenID Connect discovery document naming the
+//! issuer it was fetched under and locating its key set at `/.well-known/jwks.json`, and a GET
+//! of that locator answers the JSON Web Key Set holding the public half of the key the token's
+//! own `kid` names — so the RFC 7515 §5.2 signature check every consumer makes (read `iss`,
+//! fetch the discovery document, fetch `jwks_uri`, verify under the key named by `kid`)
+//! completes against this emulator, whether the holder dereferences the documented issuer or
+//! the address of this emulator it dialled. Both documents are fetched ANONYMOUSLY, as a
+//! relying party holding no credential of this service fetches them.
 //!
-//! Why it matters: verifying the token offline is the whole point of the basic flow. An issuer
-//! announced at an address the holder of the token cannot reach leaves every pool-issued token
-//! unverifiable.
+//! Why it matters: verifying the token offline is the whole point of the basic flow. A token
+//! whose `iss` names something else than the issuer this service is known by is matched by no
+//! `Logins` entry, no role trust policy and no Security Token Service provider, and a key set
+//! served at no address its holder can reach leaves every pool-issued token unverifiable.
 //!
 //! The rows differ along what the rule generalises over: which mint issued the token
 //! (`GetOpenIdToken` for a guest, `GetOpenIdToken` for a federated login,
-//! `GetOpenIdTokenForDeveloperIdentity`), and the form the document request's target takes
-//! (origin form with a `Host`, and the absolute form a client built from the issuer URL
-//! sends).
+//! `GetOpenIdTokenForDeveloperIdentity`), the address the document request is sent to (this
+//! emulator's own endpoint and the documented issuer's host), and the form that request's
+//! target takes (origin form with a `Host`, and the absolute form a client built from the
+//! issuer URL sends).
 
 use serde_json::{json, Value};
 
@@ -29,6 +33,11 @@ use crate::vended_role_session::Emulator;
 /// The authority the calls below reach this emulator at: a loopback address, which is what a
 /// client on this machine dials and the only kind of address that names no service of its own.
 const AUTHORITY: &str = "127.0.0.1:9297";
+
+/// The issuer AWS documents for this service, which is what every minted token names
+/// (`crate::state::OIDC_TOKEN_ISSUER` — spelled here as a literal so the published value is
+/// pinned by the test).
+const DOCUMENTED_ISSUER: &str = "https://cognito-identity.amazonaws.com";
 
 /// A public login provider the fixture pool accepts.
 const PUBLIC_PROVIDER: &str = "graph.facebook.com";
@@ -75,19 +84,21 @@ async fn call_at_the_endpoint(emulator: &Emulator, operation: &str, body: &Value
 ///
 /// `absolute` picks the form the request target takes: the absolute form a client built from
 /// the issuer URL sends, or the origin form a client that dialled the host sends beside a
-/// `Host` header.
+/// `Host` header. The `Host` is the authority of `url` itself, which is the address the holder
+/// of the token dereferenced: this emulator's own endpoint, or the documented issuer's host
+/// that a client resolving AWS's own hostnames here addresses.
 async fn get_document(emulator: &Emulator, url: &str, absolute: bool) -> (u16, Value) {
-    let path = url
+    let (authority, path) = url
         .split_once("://")
         .map(|(_, rest)| match rest.find('/') {
-            Some(slash) => rest[slash..].to_string(),
-            None => "/".to_string(),
+            Some(slash) => (rest[..slash].to_string(), rest[slash..].to_string()),
+            None => (rest.to_string(), "/".to_string()),
         })
         .unwrap_or_else(|| panic!("the published locator {url} is a URL"));
     let request = http::Request::builder()
         .method("GET")
         .uri(if absolute { url.to_string() } else { path })
-        .header("host", AUTHORITY)
+        .header("host", authority)
         .body(bytes::Bytes::new())
         .expect("the request builds");
     let (status, text) = emulator.dispatch(request).await;
@@ -159,18 +170,25 @@ async fn a_minted_tokens_issuer_serves_its_discovery_document_and_key_set() {
         .expect("GetId answers an IdentityId")
         .to_string();
 
-    // (case, the mint, its request, whether the document requests use an absolute target)
-    let rows: Vec<(&str, &str, Value, bool)> = vec![
+    // (case, the mint, its request, the address the document requests are sent to, whether
+    // they use an absolute target)
+    //
+    // The issuer every row's token names is the same documented one; the ADDRESS each row
+    // dereferences it at differs, because a holder reaches this emulator either at the
+    // endpoint it dialled or at the documented host it resolves here.
+    let rows: Vec<(&str, &str, Value, String, bool)> = vec![
         (
             "a guest identity's token",
             "GetOpenIdToken",
             json!({"IdentityId": &guest}),
+            format!("https://{AUTHORITY}"),
             false,
         ),
         (
             "a federated login's token",
             "GetOpenIdToken",
             json!({"IdentityId": &federated, "Logins": federated_login}),
+            DOCUMENTED_ISSUER.to_string(),
             true,
         ),
         (
@@ -180,11 +198,12 @@ async fn a_minted_tokens_issuer_serves_its_discovery_document_and_key_set() {
                 "IdentityPoolId": &pool_id,
                 "Logins": {DEVELOPER_PROVIDER: "backend-user-1"},
             }),
+            format!("https://{AUTHORITY}"),
             false,
         ),
     ];
 
-    for (case, operation, request, absolute) in rows {
+    for (case, operation, request, dereferenced, absolute) in rows {
         let token = minted_token(&emulator, case, operation, &request).await;
         let segments: Vec<&str> = token.split('.').collect();
         assert_eq!(
@@ -199,23 +218,26 @@ async fn a_minted_tokens_issuer_serves_its_discovery_document_and_key_set() {
             .unwrap_or_else(|| panic!("case {case:?}: a token names its issuer: {:?}", read.claims))
             .to_string();
         assert_eq!(
-            issuer,
-            format!("https://{AUTHORITY}"),
-            "case {case:?}: expected the issuer to be served at the endpoint the mint reached, \
-             got {issuer:?}"
+            issuer, DOCUMENTED_ISSUER,
+            "case {case:?}: expected the issuer AWS documents for this service, got {issuer:?}"
         );
 
-        // The discovery document, at the well-known path under the issuer the token names.
-        let (status, discovery) =
-            get_document(&emulator, &format!("{issuer}{DISCOVERY_PATH}"), absolute).await;
+        // The discovery document, at the well-known path under the address this row's holder
+        // dereferenced the issuer at.
+        let (status, discovery) = get_document(
+            &emulator,
+            &format!("{dereferenced}{DISCOVERY_PATH}"),
+            absolute,
+        )
+        .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: expected the discovery document at {issuer}{DISCOVERY_PATH}, got \
-             {status} with {discovery}"
+            "case {case:?}: expected the discovery document at \
+             {dereferenced}{DISCOVERY_PATH}, got {status} with {discovery}"
         );
         assert_eq!(
             discovery["issuer"].as_str(),
-            Some(issuer.as_str()),
+            Some(dereferenced.as_str()),
             "case {case:?}: the document names the issuer it was fetched under, got {discovery}"
         );
         let key_set_uri = discovery["jwks_uri"]
@@ -224,7 +246,7 @@ async fn a_minted_tokens_issuer_serves_its_discovery_document_and_key_set() {
             .to_string();
         assert_eq!(
             key_set_uri,
-            format!("{issuer}{KEY_SET_PATH}"),
+            format!("{dereferenced}{KEY_SET_PATH}"),
             "case {case:?}: expected the key set under the issuer, got {key_set_uri:?}"
         );
 

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeEngineDefaultClusterParameters
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeEngineDefaultClusterParameters`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeEngineDefaultClusterParameters::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Serves the CLUSTER-level engine defaults of a DB parameter group family: the parameters a
+//! DB cluster parameter group of that family carries, out of this service's published
+//! cluster-parameter catalogue (`crate::state::NEPTUNE_CLUSTER_PARAMETERS`) in
+//! `ParameterName` order, each projected by
+//! `crate::state::engine_default_parameter_to_shape`. The family is resolved against the
+//! published engine-version catalogue, the same one the instance-level report resolves it
+//! against, so the two cannot disagree about what a family is. Reference data: nothing here is
+//! written.
 //!
 //! ## Shape of an operation
 //!
@@ -141,18 +141,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeEngineDefaultClusterParameters` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeEngineDefaultClusterParametersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeEngineDefaultClusterParameters"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state as st;
+
+        // "Returns the default engine and system parameter information for the cluster
+        // database engine": the CLUSTER-level defaults of the family, which belong to the
+        // FAMILY and not to any group a caller created. Published reference data — the same
+        // answer before and after anything is created, in every region — so this report reads
+        // no record and writes nothing at all.
+        let _ = (ctx, &self.engine);
+
+        // `MaxRecords`: "Default: 100 Constraints: Minimum 20, maximum 100."
+        let page_size =
+            st::resolve_max_records(input.max_records).map_err(Scaffolded::validation)?;
+
+        // `Filters`: "This parameter is not currently supported", so a request carrying one is
+        // refused rather than served as though the filter had been applied, which would report
+        // parameters the caller asked to exclude.
+        if let Some(filter) = input.filters.iter().flatten().next() {
+            return Err(Scaffolded::validation(st::unsupported_filter_message(
+                &filter.name,
+            )));
+        }
+
+        let family = input.db_parameter_group_family;
+        let published = st::family_parameters(&family, st::ParameterLevel::Cluster)
+            .map_err(Scaffolded::validation)?;
+
+        // The catalogue is kept in `ParameterName` order, so its own order is the report's and
+        // a page is a window over it, resumed from the `Marker` the previous page handed back.
+        let records: Vec<Parameter> = published
+            .iter()
+            .map(st::engine_default_parameter_to_shape)
+            .collect();
+        let (parameters, marker) = st::page_catalog(&records, input.marker.as_deref(), page_size);
+        Ok(DescribeEngineDefaultClusterParametersOutput {
+            engine_defaults: Some(EngineDefaults {
+                db_parameter_group_family: Some(family),
+                marker,
+                parameters: Some(parameters),
+            }),
+        })
     }
 }

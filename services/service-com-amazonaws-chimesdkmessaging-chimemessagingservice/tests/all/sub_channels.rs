@@ -712,9 +712,9 @@ async fn the_sub_channel_listing_pages_in_a_stable_order_under_its_own_tokens() 
 /// service holds no channel for. The verdict follows the caller's role in the store: a
 /// member promoted to moderator lists the sub-channels it was refused a moment earlier.
 ///
-/// (An `AppInstanceAdmin` is the Chime SDK Identity service's resource, so this suite —
-/// which mounts the messaging service alone — can only drive the moderator half of the
-/// rule.)
+/// (The administrator half of the rule — an `AppInstanceAdmin` of the channel's app instance,
+/// which is the Chime SDK Identity service's resource recorded in the family's shared
+/// directory — is driven by `moderator_capability_breadth.rs` beside this suite.)
 #[tokio::test]
 async fn only_a_moderator_lists_an_elastic_channels_sub_channels() {
     let emulator = Emulator::new();

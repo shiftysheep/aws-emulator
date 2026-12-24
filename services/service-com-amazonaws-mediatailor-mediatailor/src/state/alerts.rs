@@ -87,6 +87,9 @@ pub fn alerts_resource_not_found_message(arn: &str) -> String {
     match resource_from_arn(arn) {
         Some(("channel", _)) => CHANNEL_NOT_FOUND_MESSAGE.to_string(),
         Some(("playbackConfiguration", name)) => playback_configuration_not_found_message(name),
+        // A function's own reads word a miss with the sentence below, so an
+        // alerts read of a function ARN that holds none words it the same way.
+        Some(("function", function_id)) => function_not_found_message(function_id),
         _ => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
     }
 }

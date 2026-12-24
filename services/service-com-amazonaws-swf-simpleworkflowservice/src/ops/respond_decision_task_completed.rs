@@ -614,6 +614,12 @@ fn decision_incompatible_with_close(decisions: &[Decision]) -> Option<&str> {
 /// decision values, and then set the corresponding attributes field" — so a decision
 /// missing that field says nothing about what to do, which is a bad request rather than
 /// a decision that failed.
+///
+/// A `workflowId` a decision carries is NOT checked here. It is the decider's own handle
+/// on a run rather than one of this service's registry keys, the service accepts whatever
+/// handle a starter supplies for a run, and an id a decision cannot be acted on with is
+/// reported as that decision's own `*Failed` event with a modelled cause — never as a
+/// synchronous refusal, which this operation models no error class for at all.
 fn validate_decision(index: usize, decision: &Decision) -> Result<(), String> {
     let member = match decision.decision_type.as_str() {
         "ScheduleActivityTask" => "scheduleActivityTaskDecisionAttributes",
@@ -743,25 +749,22 @@ fn validate_decision(index: usize, decision: &Decision) -> Result<(), String> {
             crate::state::validate_name(&at("timerId"), &attributes.timer_id)?;
         }
         "SignalExternalWorkflowExecution" => {
-            let attributes = decision
+            decision
                 .signal_external_workflow_execution_decision_attributes
                 .as_ref()
                 .ok_or_else(|| missing(index, member))?;
-            crate::state::validate_name(&at("workflowId"), &attributes.workflow_id)?;
         }
         "RequestCancelExternalWorkflowExecution" => {
-            let attributes = decision
+            decision
                 .request_cancel_external_workflow_execution_decision_attributes
                 .as_ref()
                 .ok_or_else(|| missing(index, member))?;
-            crate::state::validate_name(&at("workflowId"), &attributes.workflow_id)?;
         }
         "StartChildWorkflowExecution" => {
             let attributes = decision
                 .start_child_workflow_execution_decision_attributes
                 .as_ref()
                 .ok_or_else(|| missing(index, member))?;
-            crate::state::validate_name(&at("workflowId"), &attributes.workflow_id)?;
             crate::state::validate_name(
                 &at("workflowType.name"),
                 &attributes.workflow_type.name,

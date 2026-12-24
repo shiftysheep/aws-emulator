@@ -67,6 +67,11 @@
 //! that URL on its OWN endpoint with the application named in the path, so a client of the
 //! emulator can reach it. [`application_ui`] is the half that claims and serves it, out of
 //! the stored application.
+//!
+//! [`override_operation`](Service::override_operation) is taken for a last reason, over every
+//! modelled operation: a constraint clause quotes the value the request carried in full, and
+//! the framework's own walk renders a longer one through a ceiling of its own. [`quoted_values`]
+//! is the table that serves each operation behind the shared wrapper that restores it.
 
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, Refused, Service,
@@ -74,6 +79,7 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 pub mod domain_rest;
+pub(crate) mod quoted_values;
 pub(crate) mod request_layer;
 pub(crate) mod required_query_contract;
 pub(crate) mod validation;
@@ -170,6 +176,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// Held in a field for the same reason as the two above, and because it carries this
     /// service's input schemas, which are indexed once rather than per request.
     unreadable_body: request_layer::UnreadableBody,
+    /// The same modelled operations the generated table holds, each served behind the shared
+    /// wrapper that quotes the value the request carried where the framework's own walk elided
+    /// it ([`quoted_values`]). Keyed by the routing key the protocol resolves — the key the
+    /// generated table uses — and built from the SAME shared engine, so a wrapped operation
+    /// reads and writes the one store. Held in a field for the reason the layers above are.
+    quoting_submitted_values: ::smithy_server_runtime::OperationRoutingTable,
 }
 
 /// The auth schemes a credentialed data-plane request is verified under.
@@ -276,6 +288,26 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for CredentialedDataPlane<Eng> 
     }
 }
 
+/// One operation whose input carries a DATA SOURCE's IAM role ARN, served through the layer
+/// that states the surface that ARN is held to before the boundary reports on anything
+/// ([`StatedInputOperation`]) and, behind it, through the wrapper that quotes the value the
+/// request carried ([`quoted_values`]).
+///
+/// A macro because each line names an operation TYPE: the routing key is that operation's own
+/// `NAME` and the wrapped operation is built from the shared engine, so neither fact is
+/// written down here and a name this list gets wrong does not build.
+macro_rules! stated_role_arn {
+    ($engine:expr, $module:ident :: $operation:ident) => {
+        StatedInputOperation {
+            routing_key: <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+            refusal: validation::data_source_role_arn::refusal,
+            operation: quoted_values::quoting_refused_values(
+                crate::ops::$module::$operation::new(Arc::clone(&$engine)),
+            ),
+        }
+    };
+}
+
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
@@ -294,20 +326,31 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 // key the generated table does not hold.
                 routing_key: <crate::ops::start_migration::StartMigration<Eng> as Operation>::NAME,
                 refusal: start_migration_refusal,
+                // The same operation the generated table holds, served behind the wrapper
+                // that quotes the value the request carried ([`quoted_values`]): the
+                // operation's own refusal still speaks first, and what the BOUNDARY then
+                // reports is worded with that value rather than the framework's elision of
+                // it.
+                operation: quoted_values::quoting_refused_values(
+                    crate::ops::start_migration::StartMigration::new(Arc::clone(&engine)),
+                ),
             },
             // The four operations whose input carries a data source's role ARN, each named
             // by the generated operation's own name for the same reason.
             stated_data_source_role_arn: [
-                <crate::ops::add_data_source::AddDataSource<Eng> as Operation>::NAME,
-                <crate::ops::update_data_source::UpdateDataSource<Eng> as Operation>::NAME,
-                <crate::ops::add_direct_query_data_source::AddDirectQueryDataSource<Eng> as Operation>::NAME,
-                <crate::ops::update_direct_query_data_source::UpdateDirectQueryDataSource<Eng> as Operation>::NAME,
-            ]
-            .map(|routing_key| StatedInputOperation {
-                routing_key,
-                refusal: validation::data_source_role_arn::refusal,
-            }),
+                stated_role_arn!(engine, add_data_source::AddDataSource),
+                stated_role_arn!(engine, update_data_source::UpdateDataSource),
+                stated_role_arn!(
+                    engine,
+                    add_direct_query_data_source::AddDirectQueryDataSource
+                ),
+                stated_role_arn!(
+                    engine,
+                    update_direct_query_data_source::UpdateDirectQueryDataSource
+                ),
+            ],
             unreadable_body: request_layer::UnreadableBody::new::<Eng>(),
+            quoting_submitted_values: quoted_values::quoting_submitted_values(Arc::clone(&engine)),
             engine,
         }
     }
@@ -337,6 +380,15 @@ struct StatedInputOperation {
     /// That operation's own refusal of the request's body — `None` for a body it refuses
     /// nothing in.
     refusal: fn(&[u8]) -> Option<Refused>,
+    /// The operation itself, as the generated table holds it, served behind the wrapper that
+    /// quotes the value a constraint clause is about ([`quoted_values`]).
+    ///
+    /// Held here rather than looked up in the generated routing table, because the two layers
+    /// have an ORDER: this operation's own refusal replaces the constraint report, so it is
+    /// stated first, and the report the boundary then states is worded with the value the
+    /// request carried — which is what the wrapper restores. Reaching the generated table
+    /// instead would leave these operations stating the framework's elision of that value.
+    operation: Box<dyn ErasedOperation>,
 }
 
 /// `StartMigration`'s own refusal of a body: its constraint report over the three members it
@@ -370,16 +422,14 @@ impl ErasedOperation for StatedInputOperation {
                     req,
                 );
             }
-            match svc.definition().routing_table().get(self.routing_key) {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable: the key is the generated operation's own name, and the
-                // generated table wires every modelled operation under it.
-                None => svc.definition().routing_error_response(req),
-            }
+            // Served through the operation this layer holds, which is the generated one
+            // behind the wrapper that quotes the value a clause is about: a request this
+            // layer refuses nothing in reaches the same handler it would have reached
+            // through the generated table.
+            self.operation.run(svc, req, ctx).await
         })
     }
 }
-
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
@@ -489,11 +539,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // from the model: the protocol resolves a request's routing key off the method
         // and the URI pattern the model declares, so this names no path of its own.
         let routing_key = self.entry.protocol().routing_key(req).ok();
-        [&self.stated_start_migration]
+        if let Some(stated) = [&self.stated_start_migration]
             .into_iter()
             .chain(self.stated_data_source_role_arn.iter())
             .find(|stated| routing_key == Some(stated.routing_key))
-            .map(|stated| stated as &dyn ErasedOperation)
+        {
+            return Some(stated as &dyn ErasedOperation);
+        }
+        // Every other modelled operation is served behind the wrapper that quotes the value
+        // a constraint clause is about where the framework's own walk elided it (see
+        // [`quoted_values`]). The key and the handler stay the generated ones: this hands
+        // back the SAME operation the routing table would, and a key this table does not
+        // hold falls back to that table.
+        self.quoting_submitted_values.get(routing_key?)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

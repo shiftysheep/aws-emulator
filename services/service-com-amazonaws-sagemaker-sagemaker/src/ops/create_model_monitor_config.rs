@@ -258,6 +258,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // presented an idempotency token yet.
                 release_due_at: None,
                 update_client_token: None,
+                // A configuration runs on its schedule once it is standing, so it has no run
+                // yet and the first instant its schedule makes due is the one it starts
+                // running at (`crate::state::model_monitor_execution`).
+                executions: Vec::new(),
+                next_run_due_at: Some(now + crate::state::MODEL_MONITOR_CONFIG_ACTIVE_AFTER),
             },
         );
         drop(store);

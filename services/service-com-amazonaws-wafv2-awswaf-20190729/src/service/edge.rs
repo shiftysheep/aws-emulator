@@ -66,11 +66,21 @@
 //!
 //! A statement whose criterion is data this emulator holds none of is left UNMET
 //! rather than guessed at — a `GeoMatchStatement` (no geolocation database), an
-//! `AsnMatchStatement` (no routing table), and a `JA3Fingerprint`/`JA4Fingerprint`
-//! or `UriFragment` field (a TLS fingerprint and a URL fragment never reach a
-//! server) — and where the model gives such a field a `FallbackBehavior`, that
-//! setting is what decides, because it is the caller's own instruction for exactly
-//! this case. A managed rule group whose vendor publishes its rule names and
+//! `AsnMatchStatement` (no routing table), and a `UriFragment` field (a URL
+//! fragment is never sent to a server) — and where the model gives such a field a
+//! `FallbackBehavior`, that setting is what decides, because it is the caller's own
+//! instruction for exactly this case.
+//!
+//! A `JA3Fingerprint`/`JA4Fingerprint` field is NOT one of them: a TLS fingerprint is a
+//! property of the CONNECTION rather than of the request, so it is stated by the service
+//! that terminated the handshake ([`ViewerContext`], computed by
+//! `service_common::tls_client_fingerprint` from the client's own hello) and compared as
+//! the value of the field — in a statement's `FieldToMatch`, in a rate-based `CUSTOM_KEYS`
+//! aggregation and in the record of the request ([`super::logs`]) alike. Its
+//! `FallbackBehavior` decides only where no plane stated one, which is a request that
+//! reached this evaluation over a connection whose handshake this emulator did not read.
+//!
+//! A managed rule group whose vendor publishes its rule names and
 //! actions but not the inspection each rule performs
 //! ([`crate::state::MANAGED_RULE_GROUP_CATALOGUE`]) contributes the rules whose
 //! inspection the catalogue CAN state and no others: a rule nobody published the
@@ -94,6 +104,9 @@ mod data_protection;
 mod interstitial;
 /// The placeholders a custom response's header values carry, and what they resolve to.
 mod placeholders;
+/// What a `Monetize` action answers, and the payment requirements it carries.
+mod monetization;
+pub use monetization::{PAYMENT_REQUIRED_BODY, PAYMENT_REQUIRED_HEADER, PAYMENT_REQUIRED_STATUS};
 /// The `TextTransformation`s an inspected component is normalized with.
 mod transformations;
 pub use transformations::*;
@@ -104,13 +117,15 @@ pub use transformations::*;
 /// already in the request".
 pub const INSERTED_HEADER_PREFIX: &str = "x-amzn-waf-";
 
-/// How much of a request BODY WAF inspects at an API Gateway stage when the web ACL
-/// raises the limit for no resource type.
+/// How much of a request BODY WAF inspects at a resource whose type the web ACL raises
+/// no limit for.
 ///
 /// `Body$OversizeHandling` states it: "for CloudFront, API Gateway, Amazon Cognito,
 /// App Runner, and Verified Access, the default limit is 16 KB (16,384 bytes), and
 /// you can increase the limit for each resource type in the web ACL
-/// `AssociationConfig`". A documented limit, so it keeps the documented value.
+/// `AssociationConfig`". A documented limit, so it keeps the documented value. The
+/// per-resource-type reading — including the Application Load Balancer's own default — is
+/// [`crate::state::body_inspection_limit`].
 pub const DEFAULT_BODY_INSPECTION_LIMIT: usize = 16 * 1024;
 
 /// How much of a request's HEADERS WAF inspects, and how many of them: "WAF does not
@@ -485,6 +500,12 @@ pub enum EdgeAction {
     Captcha,
     /// The request is answered with a silent challenge (`RuleAction$Challenge`).
     Challenge,
+    /// The request is answered with the payment required to reach the resource
+    /// (`RuleAction$Monetize`): "an HTTP 402 Payment Required response containing pricing
+    /// information that the requesting client uses to complete payment and gain access to
+    /// the resource" (`MonetizeAction`), which is terminating — "if the client does not
+    /// complete the 402 payment flow, the request is blocked".
+    Monetize,
 }
 
 impl EdgeAction {
@@ -496,6 +517,7 @@ impl EdgeAction {
             Self::Block => "BLOCK",
             Self::Captcha => "CAPTCHA",
             Self::Challenge => "CHALLENGE",
+            Self::Monetize => "MONETIZE",
         }
     }
 
@@ -514,8 +536,8 @@ impl EdgeAction {
             // serves `403` for it, and a service with a configurable refusal (API
             // Gateway's `WAF_FILTERED` gateway response) renders that instead.
             Self::Block => Some(BLOCK_STATUS),
-            // The two actions WAF answers out of its own envelope, status and all.
-            Self::Captcha | Self::Challenge => self.served_status(),
+            // The actions WAF answers out of its own envelope, status and all.
+            Self::Captcha | Self::Challenge | Self::Monetize => self.served_status(),
         }
     }
 
@@ -523,9 +545,10 @@ impl EdgeAction {
     /// of with, or `None` for an action whose response the protected resource's own
     /// service (or its origin) produced.
     ///
-    /// `Captcha` and `Challenge` are the two actions WAF answers at the edge out of an
-    /// envelope of its own — the status and the [`ACTION_HEADER`] both documented on
-    /// `CaptchaAction` and `ChallengeAction` — so WAF knows the code the client was
+    /// `Captcha`, `Challenge` and `Monetize` are the actions WAF answers at the edge out
+    /// of an envelope of its own — the status and the [`ACTION_HEADER`] both documented on
+    /// `CaptchaAction` and `ChallengeAction`, and "an HTTP 402 Payment Required response"
+    /// on `MonetizeAction` — so WAF knows the code the client was
     /// sent and reports it. A `Block` with no `CustomResponse` is answered by the
     /// protected resource's own service, which words its own refusal, and an `Allow`
     /// is answered by the origin, so WAF sent neither of those.
@@ -533,6 +556,7 @@ impl EdgeAction {
         match self {
             Self::Captcha => Some(CAPTCHA_STATUS),
             Self::Challenge => Some(CHALLENGE_STATUS),
+            Self::Monetize => Some(monetization::PAYMENT_REQUIRED_STATUS),
             Self::Allow | Self::Block => None,
         }
     }
@@ -543,7 +567,7 @@ impl EdgeAction {
         match self {
             Self::Captcha => Some(CAPTCHA_ACTION_TOKEN),
             Self::Challenge => Some(CHALLENGE_ACTION_TOKEN),
-            Self::Allow | Self::Block => None,
+            Self::Allow | Self::Block | Self::Monetize => None,
         }
     }
 
@@ -907,7 +931,44 @@ pub fn decide<Eng: Send + Sync + 'static>(
         let store = state.lock();
         store.web_acl_associations.get(resource_arn)?.web_acl_arn.clone()
     };
-    decided(engine, &web_acl_arn, Some(resource_arn), request)
+    decided(
+        engine,
+        &web_acl_arn,
+        Some(resource_arn),
+        request,
+        &ViewerContext::default(),
+    )
+}
+
+/// What the service SERVING one request states about it, beside the request itself.
+///
+/// Three things a web ACL reports or inspects are not properties of the HTTP request: WHICH
+/// resource of the host service took it (`httpSourceId` is "the identifier of the Amazon Web
+/// Services resource associated with the web ACL (for example, CloudFront distribution
+/// ID)"), the TLS fingerprints of the client's handshake, which
+/// `FieldToMatch$JA3Fingerprint` ("a 32-character hexadecimal string") and
+/// `FieldToMatch$JA4Fingerprint` name, and the scheme the client dialled. Only the service
+/// that terminated the connection and resolved the resource knows them — the hello is gone
+/// by the time the request is read — so each is stated by that service and never read off a
+/// header of the request, which a client chooses.
+///
+/// Every member is `None` for a plane that states none, and a statement over a component
+/// nothing stated is decided by its own `FallbackBehavior`, which is the caller's own
+/// instruction for exactly that case.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ViewerContext {
+    /// The resource of the host service that took this request, as that service identifies
+    /// it — a CloudFront distribution's id — which is what a log record reports as its
+    /// `httpSourceId`. `None` for a plane that states none, in which case the record
+    /// identifies the resource from the ARN the association was made by.
+    pub source_id: Option<String>,
+    /// The scheme the client dialled (`https`, `http`), for a plane that serves both.
+    pub scheme: Option<String>,
+    /// The JA3 fingerprint of the client's TLS hello
+    /// (`service_common::tls_client_fingerprint`).
+    pub ja3_fingerprint: Option<String>,
+    /// The JA4 fingerprint of the same hello.
+    pub ja4_fingerprint: Option<String>,
 }
 
 /// Decide one request against the web ACL `web_acl_arn` names, whichever resource put it
@@ -926,7 +987,25 @@ pub fn decide_against<Eng: Send + Sync + 'static>(
     web_acl_arn: &str,
     request: &InspectedRequest,
 ) -> Option<EdgeDecision> {
-    decided(engine, web_acl_arn, None, request)
+    decided(
+        engine,
+        web_acl_arn,
+        None,
+        request,
+        &ViewerContext::default(),
+    )
+}
+
+/// [`decide_against`] for a plane that also states what IT knows about the request beside
+/// the request itself ([`ViewerContext`]): which resource took it, the TLS fingerprints of
+/// the client's handshake and the scheme it dialled.
+pub fn decide_against_connection<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    web_acl_arn: &str,
+    request: &InspectedRequest,
+    context: &ViewerContext,
+) -> Option<EdgeDecision> {
+    decided(engine, web_acl_arn, None, request, context)
 }
 
 /// The evaluation both entry points perform, in the phases [`decide`] documents.
@@ -940,6 +1019,7 @@ fn decided<Eng: Send + Sync + 'static>(
     web_acl_arn: &str,
     protected_resource: Option<&str>,
     request: &InspectedRequest,
+    context: &ViewerContext,
 ) -> Option<EdgeDecision> {
     let state: ::engine::ServiceState<ComAmazonawsWafv2Awswaf20190729State> =
         crate::state::service_state(engine)?;
@@ -979,8 +1059,9 @@ fn decided<Eng: Send + Sync + 'static>(
     // PHASE 2, off the lock: the evaluation itself.
     let evaluation = Evaluation {
         request,
+        context,
         catalogue: &catalogue,
-        body_limit: body_inspection_limit(&entry.web_acl),
+        body_limit: body_inspection_limit(&entry.web_acl, protected_resource),
         scope: entry.scope.clone(),
         region: enforcing_region(&entry),
         web_acl_id: entry.web_acl.id.clone(),
@@ -1075,6 +1156,7 @@ fn decided<Eng: Send + Sync + 'static>(
         logging.as_ref(),
         protected_resource,
         &stored_request,
+        context,
         &decision,
         &recorded.non_terminating,
         &recorded.rule_groups,
@@ -1233,37 +1315,14 @@ const ARN_REGION_FIELD: usize = 3;
 /// The Region a `CLOUDFRONT`-scoped web ACL is served from; see [`enforcing_region`].
 const CLOUDFRONT_SCOPE_REGION: &str = "us-east-1";
 
-/// How much of a request body the web ACL `web_acl` inspects at an API Gateway stage.
+/// How much of a request body the web ACL `web_acl` inspects at a resource of the kind
+/// `protected_resource` names.
 ///
-/// [`DEFAULT_BODY_INSPECTION_LIMIT`] unless the web ACL's `AssociationConfig` raises
-/// it for this resource type — "you can increase the limit for each resource type in
-/// the web ACL `AssociationConfig`" — in which case the `SizeInspectionLimit` the
-/// configuration names is the limit.
-fn body_inspection_limit(web_acl: &WebACL) -> usize {
-    web_acl
-        .association_config
-        .as_ref()
-        .and_then(|config| config.request_body.as_ref())
-        .and_then(|per_type| per_type.get(API_GATEWAY_RESOURCE_TYPE))
-        .and_then(|config| size_inspection_limit(&config.default_size_inspection_limit))
-        .unwrap_or(DEFAULT_BODY_INSPECTION_LIMIT)
-}
-
-/// The `AssociatedResourceType` an API Gateway stage is configured under
-/// (`AssociatedResourceType`: `API_GATEWAY` is one of its values).
-pub const API_GATEWAY_RESOURCE_TYPE: &str = "API_GATEWAY";
-
-/// The byte count a `SizeInspectionLimit` names
-/// (`smithy_query(query="shape",shape="SizeInspectionLimit")` → `KB_16`, `KB_32`,
-/// `KB_48`, `KB_64`), or `None` for a value the enum does not declare.
-fn size_inspection_limit(value: &str) -> Option<usize> {
-    match value {
-        "KB_16" => Some(16 * 1024),
-        "KB_32" => Some(32 * 1024),
-        "KB_48" => Some(48 * 1024),
-        "KB_64" => Some(64 * 1024),
-        _ => None,
-    }
+/// The limit is per RESOURCE TYPE — "you can increase the limit for each resource type in
+/// the web ACL `AssociationConfig`" — so the one reading of what a resource forwards lives
+/// with the setting itself ([`crate::state::forwarded_body_inspection_limit`]).
+fn body_inspection_limit(web_acl: &WebACL, protected_resource: Option<&str>) -> usize {
+    crate::state::forwarded_body_inspection_limit(web_acl, protected_resource)
 }
 
 /// The entities a web ACL's rule tree REFERENCES, resolved out of the store once per
@@ -1422,6 +1481,8 @@ fn referenced_arns(rules: &[Rule]) -> Vec<String> {
 struct Evaluation<'a> {
     /// The request being decided.
     request: &'a InspectedRequest,
+    /// What the service serving it states about it ([`ViewerContext`]).
+    context: &'a ViewerContext,
     /// The entities its rule tree references.
     catalogue: &'a Catalogue,
     /// How much of the body is inspected ([`body_inspection_limit`]).
@@ -1457,6 +1518,11 @@ enum RuleOutcome {
         action: EdgeAction,
         /// Its `CustomResponse`, if it configured one.
         custom_response: Option<CustomResponse>,
+        /// The `Monetize` action's own settings, for the action that PRICES the request
+        /// rather than configuring a response: the price the web ACL's
+        /// `MonetizationConfig` names is multiplied by this rule's own
+        /// `PriceMultiplier`, so the offer served is the rule's ([`monetization`]).
+        priced: Option<MonetizeAction>,
         /// Where the rule that decided came from, when a rule of a rule GROUP
         /// decided; [`GroupRuleProvenance::default`] for a rule of the web ACL
         /// itself, which came from no group.
@@ -1497,6 +1563,7 @@ impl Evaluation<'_> {
     ) -> (EdgeDecision, Recorded, Vec<RateInstanceKey>) {
         let mut cx = MatchContext {
             request: self.request,
+            context: self.context,
             catalogue: self.catalogue,
             body_limit: self.body_limit,
             region: &self.region,
@@ -1529,11 +1596,18 @@ impl Evaluation<'_> {
             if let RuleOutcome::Terminate {
                 action,
                 custom_response,
+                priced,
                 group,
             } = outcome
             {
                 substitute_placeholders(&mut inserted, self.resolution(&cx.labels));
-                let custom = self.rendered_response(web_acl, custom_response.as_ref(), action, &cx.labels);
+                let custom = self.rendered_response(
+                    web_acl,
+                    custom_response.as_ref(),
+                    priced.as_ref(),
+                    action,
+                    &cx.labels,
+                );
                 // What the rule that is ending the evaluation detected in the request,
                 // which only the statements that detect a thing IN a component report
                 // ([`MatchDetail`]).
@@ -1594,7 +1668,7 @@ impl Evaluation<'_> {
             (None, None) => (EdgeAction::Allow, None),
         };
         substitute_placeholders(&mut inserted, self.resolution(&cx.labels));
-        let custom = self.rendered_response(web_acl, custom_response.as_ref(), action, &cx.labels);
+        let custom = self.rendered_response(web_acl, custom_response.as_ref(), None, action, &cx.labels);
         self.record_outcome(
             &mut recorded,
             &web_acl.visibility_config,
@@ -2082,8 +2156,19 @@ impl Evaluation<'_> {
                 .find(|carried| label_in_namespace(carried, &label.namespace))
                 .cloned();
         }
-        // A JA3/JA4 fingerprint and an ASN are data this emulator holds none of (see
-        // the module docs), so a request is missing that component.
+        // A TLS fingerprint is a property of the connection the request arrived on, stated
+        // by the service that terminated it: a rate-based rule aggregating on one groups
+        // the requests of one client stack, so the key is that fingerprint where the plane
+        // stated one, and a request whose connection stated none is omitted from the
+        // rule's handling, as every other missing component is.
+        if custom.ja3_fingerprint.is_some() {
+            return cx.context.ja3_fingerprint.clone();
+        }
+        if custom.ja4_fingerprint.is_some() {
+            return cx.context.ja4_fingerprint.clone();
+        }
+        // An ASN is data this emulator holds none of (see the module docs), so a request
+        // is missing that component.
         None
     }
 
@@ -2093,7 +2178,9 @@ impl Evaluation<'_> {
     /// A `Captcha` or `Challenge` action configures no response of its own — neither
     /// action carries a `CustomResponse` at all — and WAF answers the request it
     /// intercepted out of its own envelope, so the response such an action serves is the
-    /// interstitial ([`interstitial::served`]).
+    /// interstitial ([`interstitial::served`]). A `Monetize` action configures none
+    /// either and is answered out of ITS envelope, which carries the price the web ACL
+    /// configured ([`monetization::served`]).
     ///
     /// Every configured header value is served SUBSTITUTED ([`placeholders`]): a value
     /// naming a label of the request, the address it came from or its id is the value WAF
@@ -2102,9 +2189,18 @@ impl Evaluation<'_> {
         &self,
         web_acl: &WebACL,
         custom: Option<&CustomResponse>,
+        priced: Option<&MonetizeAction>,
         action: EdgeAction,
         labels: &[String],
     ) -> Option<EdgeResponse> {
+        if let Some(priced) = priced.filter(|_| matches!(action, EdgeAction::Monetize)) {
+            return Some(monetization::served(
+                web_acl,
+                priced,
+                self.request,
+                self.context,
+            ));
+        }
         let Some(custom) = custom else {
             return interstitial::served(action, self.request);
         };
@@ -2300,9 +2396,11 @@ fn report_token_inspection(
                     failure_reason: failure_reason.clone(),
                 });
             }
-            // Neither action inspects a token, so [`EdgeAction::served_status`]
-            // answered `None` for it above.
-            EdgeAction::Allow | EdgeAction::Block => {}
+            // `Allow` and `Block` inspect no token, so [`EdgeAction::served_status`]
+            // answered `None` for them above; `Monetize` answers out of an envelope of
+            // its own and inspects no token either — what it asks of the client is a
+            // payment, which is no part of the token inspection a sample reports.
+            EdgeAction::Allow | EdgeAction::Block | EdgeAction::Monetize => {}
         }
     }
 }
@@ -2374,6 +2472,9 @@ fn action_value(action: &RuleAction) -> Option<&'static str> {
     }
     if action.challenge.is_some() {
         return Some(EdgeAction::Challenge.action_value());
+    }
+    if action.monetize.is_some() {
+        return Some(EdgeAction::Monetize.action_value());
     }
     action.count.as_ref().map(|_| COUNT_ACTION_VALUE)
 }
@@ -2461,6 +2562,7 @@ fn terminating(
         return Some(RuleOutcome::Terminate {
             action: EdgeAction::Block,
             custom_response: block.custom_response.clone(),
+            priced: None,
             group,
         });
     }
@@ -2471,6 +2573,7 @@ fn terminating(
         return Some(RuleOutcome::Terminate {
             action: EdgeAction::Allow,
             custom_response: None,
+            priced: None,
             group,
         });
     }
@@ -2481,6 +2584,7 @@ fn terminating(
         return Some(RuleOutcome::Terminate {
             action: EdgeAction::Captcha,
             custom_response: None,
+            priced: None,
             group,
         });
     }
@@ -2491,6 +2595,20 @@ fn terminating(
         return Some(RuleOutcome::Terminate {
             action: EdgeAction::Challenge,
             custom_response: None,
+            priced: None,
+            group,
+        });
+    }
+    // `Monetize` "returns an HTTP 402 Payment Required response containing pricing
+    // information that the requesting client uses to complete payment and gain access to
+    // the resource. This is a terminating action": the action carries no response of its
+    // own, and what it answers is built from the price this rule's own `PriceMultiplier`
+    // applies to the web ACL's configured base price ([`monetization`]).
+    if let Some(monetize) = action.monetize.as_ref() {
+        return Some(RuleOutcome::Terminate {
+            action: EdgeAction::Monetize,
+            custom_response: None,
+            priced: Some(monetize.clone()),
             group,
         });
     }
@@ -2885,6 +3003,10 @@ fn is_path_traversal(value: &[u8]) -> bool {
 struct MatchContext<'a> {
     /// The request being inspected.
     request: &'a InspectedRequest,
+    /// What the service serving it states about it: the TLS fingerprints a
+    /// `FieldToMatch$JA3Fingerprint` or `JA4Fingerprint` inspects, and the scheme the
+    /// client dialled ([`ViewerContext`]).
+    context: &'a ViewerContext,
     /// The entities a reference statement resolves through.
     catalogue: &'a Catalogue,
     /// How much of the body is inspected.
@@ -3431,8 +3553,25 @@ impl MatchContext<'_> {
             }
             return candidates;
         }
-        // A TLS fingerprint and a URL fragment never reach a server here, so the
-        // field's own `FallbackBehavior` decides; see the module docs.
+        // A TLS fingerprint is a property of the CONNECTION the request arrived on, stated
+        // by the service that terminated it ([`ViewerContext`]): where that service
+        // stated one, it IS the field's value and the inspection compares it, exactly as a
+        // header's value is compared. Where nothing stated one — a request that reached
+        // this plane over a connection whose handshake this emulator did not read, or one
+        // made in the clear — the component is genuinely unavailable, and then the field's
+        // own `FallbackBehavior` decides, because it is the caller's own instruction for
+        // exactly that case. A `UriFragment` is never available: a fragment is not sent to
+        // a server at all.
+        if field.ja3_fingerprint.is_some() {
+            if let Some(fingerprint) = self.context.ja3_fingerprint.as_deref() {
+                return FieldCandidates::of(vec![fingerprint.as_bytes().to_vec()]);
+            }
+        }
+        if field.ja4_fingerprint.is_some() {
+            if let Some(fingerprint) = self.context.ja4_fingerprint.as_deref() {
+                return FieldCandidates::of(vec![fingerprint.as_bytes().to_vec()]);
+            }
+        }
         let fallback = field
             .ja3_fingerprint
             .as_ref()

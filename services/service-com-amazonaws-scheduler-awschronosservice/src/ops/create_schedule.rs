@@ -407,8 +407,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // key whose authorities do not admit the operation for this schedule refuses the
         // write with nothing stored, with this service's own sentence for a key it cannot use
         // (`crate::state::kms_key_authorization`). It runs with no guard held, like the
-        // lookups above: it is awaited.
-        if let Some(message) = crate::state::kms_key_use_violation(
+        // lookups above: it is awaited. What it answers is the WRAPPED data key the schedule
+        // keeps, which is what every later read of its data has to have opened again.
+        let sealed_data_key = match crate::state::seal_schedule_data(
             &*self.engine,
             ctx,
             &region,
@@ -417,11 +418,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         {
-            return Err(
-                CreateScheduleErrorModeled::ValidationException(ValidationException { message })
+            Ok(sealed) => sealed,
+            Err(message) => {
+                return Err(
+                    CreateScheduleErrorModeled::ValidationException(ValidationException {
+                        message,
+                    })
                     .into(),
-            );
-        }
+                )
+            }
+        };
 
         let mut store = state.lock();
         store.settle(now);
@@ -489,6 +495,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .state
                 .unwrap_or_else(|| crate::state::DEFAULT_SCHEDULE_STATE.to_string()),
             kms_key_arn: input.kms_key_arn,
+            sealed_data_key,
             action_after_completion: input.action_after_completion,
             target: input.target,
             flexible_time_window: input.flexible_time_window,

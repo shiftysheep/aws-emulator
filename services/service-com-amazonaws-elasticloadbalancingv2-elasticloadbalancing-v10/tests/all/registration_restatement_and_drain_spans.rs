@@ -18,16 +18,13 @@
 //!   process of being deregistered and the deregistration delay period has not expired"
 //!   (`TargetHealth$Reason` `Target.DeregistrationInProgress`), which a target registered
 //!   again is not.
-//! * THE DRAIN A DEREGISTRATION WAITS OUT. It is the value the CALLER wrote for
-//!   `deregistration_delay.timeout_seconds` — "the amount of time, in seconds, for Elastic
-//!   Load Balancing to wait before changing the state of a deregistering target from
-//!   `draining` to `unused`" (`TargetGroupAttribute$Key`) — because the whole point of writing
-//!   it is that a client can ask for the drain it needs and then observe exactly it. For a
-//!   group no caller wrote it on, the removal is just a transition the clock owes, so it is
-//!   settled in the span this emulator settles its own transitions in and a client that asked
-//!   for nothing is not made to wait out the published default before the group it drained
-//!   reads empty. What a READ reports is untouched either way: the attribute collection still
-//!   answers the documented default for a group nobody configured.
+//! * THE DRAIN A DEREGISTRATION WAITS OUT. It is the value the attribute CARRIES for the
+//!   group — `deregistration_delay.timeout_seconds`, "the amount of time, in seconds, for
+//!   Elastic Load Balancing to wait before changing the state of a deregistering target from
+//!   `draining` to `unused`" (`TargetGroupAttribute$Key`): what a caller wrote, and for a
+//!   group no caller wrote it on the documented default the attribute collection reports for
+//!   it, because that is the drain such a client is told it is waiting out. Only a drain of no
+//!   length at all releases the registration at once.
 //!
 //! The rows differ along what the rules generalise over: for the first, how the second request
 //! names the held registration (the same key again, the key with the group's own port stated,
@@ -319,21 +316,22 @@ struct Drain {
     /// The value written to `deregistration_delay.timeout_seconds`, or `None` for a group no
     /// caller configures a drain on.
     configured: Option<&'static str>,
-    /// Whether the registration leaves the group under the span the clock owes a transition,
-    /// rather than staying in the drain the caller asked for.
+    /// Whether the registration leaves the group at once, rather than staying in the drain
+    /// the group carries.
     leaves: bool,
 }
 
-/// RULE: the drain a deregistration waits out is the delay the CALLER wrote, and for a group no
-/// caller wrote one on the span this emulator settles its own transitions in — while the
-/// attribute collection reports the documented default for such a group either way.
+/// RULE: the drain a deregistration waits out is the delay the attribute CARRIES — the value
+/// a caller wrote, and for a group no caller wrote one on the documented default the
+/// collection reports for it — so only a drain of no length at all releases the registration
+/// at once.
 #[tokio::test]
-async fn the_drain_is_the_delay_the_caller_asked_for_and_otherwise_a_transition_span() {
+async fn the_drain_is_the_delay_the_attribute_carries() {
     let rows: [Drain; 5] = [
         Drain {
             case: "no drain configured at all",
             configured: None,
-            leaves: true,
+            leaves: false,
         },
         Drain {
             case: "the documented default written by hand",
@@ -395,7 +393,7 @@ async fn the_drain_is_the_delay_the_caller_asked_for_and_otherwise_a_transition_
                 });
             assert_eq!(
                 found.2, "draining",
-                "case {case:?}: expected {HELD} to drain the delay the caller asked for, \
+                "case {case:?}: expected {HELD} to drain the delay the group carries, \
                  got {found:?}"
             );
         }

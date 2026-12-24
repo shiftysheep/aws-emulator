@@ -80,10 +80,30 @@ const APPSYNC_API_ID_SALT: &str = "appsync/api-id";
 /// own resource segment appended — this fixed text, the id coming from the declaration.
 pub const APPSYNC_GRAPHQL_SCHEMA_ID_SUFFIX: &str = "GraphQLSchema";
 
+/// The property a schema states its own identifier in, which that type publishes beside the
+/// API it belongs to and the document it installs.
+///
+/// It is the type's PRIMARY IDENTIFIER, and no value AppSync assigns: `StartSchemaCreation`
+/// mints nothing a schema is addressed by, so a declaration that states this property names
+/// the resource itself and the stack publishes exactly that value — through `Ref` and through
+/// `Fn::GetAtt Id` — while one that states none is identified by the API with the type's own
+/// segment appended ([`appsync_schema_identifier`]).
+pub const APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY: &str = "Id";
+
 /// The identifier the schema of the API `api_id` publishes, which is what that resource's
 /// `Ref` returns and what the stack records as its physical id.
 pub fn appsync_schema_identifier(api_id: &str) -> String {
     format!("{api_id}{APPSYNC_GRAPHQL_SCHEMA_ID_SUFFIX}")
+}
+
+/// The identifier a schema resource is addressed by: the `Id` its declaration STATES, and the
+/// API's own identifier with the type's segment appended where it states none.
+pub fn appsync_schema_physical_id(stated_id: &str, api_id: &str) -> String {
+    if stated_id.is_empty() {
+        appsync_schema_identifier(api_id)
+    } else {
+        stated_id.to_string()
+    }
 }
 
 /// The API id one of those identifiers was built on, or the identifier itself where it does
@@ -163,13 +183,25 @@ pub(super) fn appsync_return_values(
         }
         // The schema of one API. AppSync holds one schema per API and addresses it by that
         // API alone (`StartSchemaCreation`/`GetIntrospectionSchema` take an `apiId` and
-        // nothing else), so what identifies the resource is the API it belongs to — that id
-        // with the type's own segment appended ([`appsync_schema_identifier`]) — and it
-        // publishes no attribute of its own.
-        APPSYNC_GRAPHQL_SCHEMA => (
-            appsync_schema_identifier(&declared_api_id(properties, scope, budget)),
-            attributes,
-        ),
+        // nothing else), so what identifies the resource is the `Id` its declaration states
+        // and otherwise the API it belongs to with the type's own segment appended
+        // ([`appsync_schema_physical_id`]) — which is also the one attribute it publishes.
+        APPSYNC_GRAPHQL_SCHEMA => {
+            let identifier = appsync_schema_physical_id(
+                &declared_text(
+                    properties,
+                    scope,
+                    budget,
+                    APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY,
+                ),
+                &declared_api_id(properties, scope, budget),
+            );
+            attributes.insert(
+                APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY.to_string(),
+                identifier.clone(),
+            );
+            (identifier, attributes)
+        }
         // A data source: `Ref` returns its ARN, and `Fn::GetAtt` reads that ARN and the name
         // it was created under.
         APPSYNC_DATA_SOURCE => {
@@ -377,6 +409,9 @@ pub(super) fn published_attributes(resource_type: &str) -> &'static [&'static st
         APPSYNC_FUNCTION_CONFIGURATION => {
             &["DataSourceName", "FunctionArn", "FunctionId", "Name"]
         }
+        // A schema publishes its own identifier, which is the one its declaration states or the
+        // one built on the API it belongs to ([`appsync_schema_physical_id`]).
+        APPSYNC_GRAPHQL_SCHEMA => &[APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY],
         APPSYNC_API_KEY => &["ApiKey", "ApiKeyId", "Arn"],
         APPSYNC_TYPE => &["Description", "Name", "TypeArn"],
         APPSYNC_API => &["ApiArn", "ApiId", DNS_HTTP_ATTRIBUTE, DNS_REALTIME_ATTRIBUTE],
@@ -390,7 +425,7 @@ pub(super) fn published_attributes(resource_type: &str) -> &'static [&'static st
             "SourceApiAssociationStatus",
             "SourceApiId",
         ],
-        // A schema and a cache each publish no attribute of their own.
+        // A cache publishes no attribute of its own.
         _ => &[],
     }
 }

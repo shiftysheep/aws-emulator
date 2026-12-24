@@ -401,10 +401,10 @@ impl<E> Scaffolded<E> {
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotImplemented(e) => write!(f, "{e}"),
-            Self::FrontendRefusal(e) => write!(f, "{e}"),
-            Self::Modeled(e) | Self::ModeledWithStatus { error: e, .. } => write!(f, "{e}"),
-            Self::ValidationException(e) => write!(f, "{e}"),
+            Self::NotImplemented(e) => std::fmt::Display::fmt(e, f),
+            Self::FrontendRefusal(e) => std::fmt::Display::fmt(e, f),
+            Self::Modeled(e) | Self::ModeledWithStatus { error: e, .. } => std::fmt::Display::fmt(e, f),
+            Self::ValidationException(e) => std::fmt::Display::fmt(e, f),
         }
     }
 }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `NextToken` values a listing of this service IGNORES, and the ones that END its walk: the
-//! EMPTY member asks for the beginning, and every other value it can place no cursor of its own
-//! for names the end.
+//! The `NextToken` values a listing of this service IGNORES: the EMPTY member asks for the
+//! beginning, and so does every other value it can place no cursor of its own for.
 //!
 //! THE RULE: a `NextToken` names a POSITION the enumeration already reached — "The token returned
 //! by a previous call to indicate that there is more data available."
@@ -11,9 +10,9 @@
 //! no continuation at all: the member is a plain string carrying no constraint, so an empty one
 //! satisfies the schema and the only page it can name is the FIRST, exactly as the ABSENT member
 //! does. Every OTHER value carrying no cursor of this listing's own — one minted elsewhere, kept
-//! from another walk or rewritten in transit — is the continuation of a walk this process holds no
-//! enumeration for, so a listing that serves such a value rather than refusing it answers it THE
-//! END: the empty final page, with no token (`crate::unresumable_page_token`).
+//! from another walk or rewritten in transit — names no position of this enumeration either, so a
+//! listing that serves such a value rather than refusing it IGNORES it and answers that same FIRST
+//! page (`crate::unresumable_page_token`).
 //! A listing whose own model words the refusal still REFUSES such a value; the rule is about what
 //! a listing that serves a page does with it.
 //!
@@ -173,7 +172,7 @@ fn carrying_no_cursor(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn every_next_token_carrying_no_cursor_asks_for_the_end() {
+async fn every_next_token_carrying_no_cursor_asks_for_the_first_page() {
     // The page sizes: the member left out, one, and a size that cuts the selection in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -229,7 +228,7 @@ async fn every_next_token_carrying_no_cursor_asks_for_the_end() {
             }
 
             // Every OTHER value carrying no cursor names no position of this enumeration either,
-            // so each names its END and is answered the empty final page.
+            // so each is read as an absent member and answered that same first page.
             for (form, token) in carrying_no_cursor(&minted) {
                 let case = format!("{listing:?} in pages of {page_size:?} with {form} ({token:?})");
                 let answered = ok(
@@ -240,9 +239,9 @@ async fn every_next_token_carrying_no_cursor_asks_for_the_end() {
                 .await;
                 let served = (listing.delivered(&answered), next_token(&answered));
                 assert_eq!(
-                    served,
-                    (Vec::<String>::new(), None),
-                    "case {case:?}: expected the empty final page, got {served:?} in {answered}"
+                    served, expected,
+                    "case {case:?}: expected the first page {expected:?}, got {served:?} in \
+                     {answered}"
                 );
             }
         }
@@ -276,9 +275,9 @@ async fn every_next_token_carrying_no_cursor_asks_for_the_end() {
         .await;
         assert_eq!(
             listing.delivered(&answered),
-            Vec::<String>::new(),
+            whole,
             "case {listing:?}: a hand-written value in this service's cursor encoding carries no \
-             cursor of this listing, so the end of the enumeration is answered, got {answered}"
+             cursor of this listing, so the first page is answered, got {answered}"
         );
 
         // None of those readings consumed anything.
@@ -291,10 +290,10 @@ async fn every_next_token_carrying_no_cursor_asks_for_the_end() {
 }
 
 #[tokio::test]
-async fn the_selectors_of_the_alarm_listing_still_scope_the_page_such_a_member_ends() {
+async fn the_selectors_of_the_alarm_listing_still_scope_the_page_such_a_member_asks_for() {
     // The rule reaches the SELECTION the request names, not just the unfiltered listing: a member
-    // carrying no cursor names the END of the selection those selectors name, so the page it is
-    // answered is that selection's empty final one. The
+    // carrying no cursor names no position of the enumeration those selectors describe, so it is
+    // read as an absent member and the page it is answered is that selection's FIRST one. The
     // states are forced rather than evaluated, so the state filter selects a known alarm:
     // "Temporarily sets the state of an alarm for testing purposes." (`SetAlarmState`).
     let router = build_router();
@@ -358,9 +357,9 @@ async fn the_selectors_of_the_alarm_listing_still_scope_the_page_such_a_member_e
             let answered = ok(&router, "DescribeAlarms", &resumed).await;
             assert_eq!(
                 alarm_names(&answered),
-                Vec::<String>::new(),
-                "case {case:?} with {form} ({token:?}): expected the empty final page of that \
-                 selection, got {answered}"
+                expected,
+                "case {case:?} with {form} ({token:?}): expected the first page of that \
+                 selection {expected:?}, got {answered}"
             );
             // The answer is a page, not a refusal: every list the read reports is present.
             for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {

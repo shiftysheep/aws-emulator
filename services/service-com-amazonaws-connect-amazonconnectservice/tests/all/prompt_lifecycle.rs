@@ -19,6 +19,12 @@
 //! the shape of the key (flat, nested, deeper, a prefix of a staged key, an extension of
 //! one). Every object a row reads is staged through Amazon S3's own
 //! `CreateBucket`/`PutObject`, so what is read is what that service holds.
+//!
+//! What a `DeletePrompt` of such a prompt leaves behind is the other end of that lifecycle,
+//! so it is pinned here too: the ingested file is WITHDRAWN from the storage its announced
+//! address named, and every operation of this plane that addresses the prompt afterwards
+//! states the modelled 404 NAMING the prompt that is gone (`Prompt not found: <PromptId>`),
+//! with the identifier the request URI carried.
 
 use serde_json::{json, Value};
 
@@ -65,6 +71,12 @@ impl Connect {
     /// `DescribePrompt`: `GET /prompts/{InstanceId}/{PromptId}`.
     async fn describe_prompt(&self, instance_id: &str, prompt_id: &str) -> Answer {
         self.send_answer("GET", &format!("/prompts/{instance_id}/{prompt_id}"), None)
+            .await
+    }
+
+    /// `DeletePrompt`: `DELETE /prompts/{InstanceId}/{PromptId}`.
+    async fn delete_prompt(&self, instance_id: &str, prompt_id: &str) -> Answer {
+        self.send_answer("DELETE", &format!("/prompts/{instance_id}/{prompt_id}"), None)
             .await
     }
 
@@ -596,8 +608,8 @@ async fn the_prompts_an_instance_holds_are_listed_and_paged() {
 }
 
 /// RULE (the bound on the store): an instance already holding as many prompts as the store
-/// keeps takes no more — the create is refused `LimitExceededException` (HTTP 429) naming
-/// that bound, and what the instance holds is left alone.
+/// keeps takes no more — the create is refused `LimitExceededException` (HTTP 429) in this
+/// service's one sentence for an exceeded limit, and what the instance holds is left alone.
 #[tokio::test]
 async fn an_instance_at_the_prompt_quota_takes_no_more() {
     use service_com_amazonaws_connect_amazonconnectservice::state;
@@ -652,9 +664,9 @@ async fn an_instance_at_the_prompt_quota_takes_no_more() {
         refused.error_code,
         refused.body
     );
-    assert!(
-        message.contains(&state::PROMPTS_PER_INSTANCE_QUOTA.to_string()),
-        "the refusal names the bound it is about, got {message:?}"
+    assert_eq!(
+        message, "The API has throttled due to throttling limit exceeded",
+        "the refusal carries this service's one sentence for an exceeded limit, got {message:?}"
     );
 
     // Nothing was stored for it, and the prompts the instance holds are untouched: one of
@@ -784,4 +796,152 @@ async fn the_announced_address_serves_the_ingested_prompt_file() {
         absent.status,
         absent.body
     );
+}
+
+/// The sentence a prompt an earlier `DeletePrompt` retired is reported missing in, written
+/// out here rather than read off the implementation so the suite pins the text itself: fixed
+/// words plus the one variable part, the `PromptId` the request URI carried.
+fn prompt_not_found(prompt_id: &str) -> String {
+    format!("Prompt not found: {prompt_id}")
+}
+
+/// RULE (what a delete leaves behind): the prompt a `DeletePrompt` removed is gone with the
+/// audio this service ingested for it — the address announced while it was there serves that
+/// file no longer — and every operation of this plane that ADDRESSES a prompt (the read of
+/// the record, the read of the download address, a second delete) then states the modelled
+/// `ResourceNotFoundException` (HTTP 404) NAMING the prompt that is gone, carrying the
+/// `PromptId` of the request that asked rather than a constant.
+///
+/// The rows differ along what the rule generalises over: which prompt of the several the
+/// instance holds is asked about — so each refusal names the identifier ITS request carried
+/// — the shape of the key its audio was ingested from, how many prompts the instance still
+/// holds while it is asked, and which of the three operations addresses it.
+#[tokio::test]
+async fn a_deleted_prompt_is_named_on_every_path_and_its_file_is_withdrawn() {
+    let (connect, instance_id) = staged().await;
+
+    // One prompt per staged key, so the instance holds several at once, each with a file of
+    // its own and an address announced while it is there.
+    let mut held: Vec<(String, String, String)> = Vec::new();
+    for (index, key) in STAGED_KEYS.iter().enumerate() {
+        let created = connect
+            .create_prompt(
+                &instance_id,
+                json!({ "Name": format!("greeting-{index}"), "S3Uri": format!("s3://{BUCKET}/{key}") }),
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {key:?}: the create is served, got {} {}",
+            created.status, created.body
+        );
+        let prompt_id = created.body["PromptId"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {key:?}: a create answers a PromptId, got {}",
+                    created.body
+                )
+            })
+            .to_string();
+
+        let announced = connect.get_prompt_file(&instance_id, &prompt_id).await;
+        let url = announced.body["PromptPresignedUrl"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {key:?}: the announcement carries an address, got {}",
+                    announced.body
+                )
+            })
+            .to_string();
+        let (status, bytes) = connect.fetch(&url).await;
+        let samples = wave_chunk(&bytes, b"data").map(<[u8]>::len);
+        assert_eq!(
+            (status, samples),
+            (200, Some(AUDIO_SAMPLES)),
+            "case {key:?}: the address serves the ingested file while the prompt is there, \
+             got {status} and {samples:?} sample(s)"
+        );
+
+        held.push(((*key).to_string(), prompt_id, url));
+    }
+
+    let mut retired: Vec<String> = Vec::new();
+    for (key, prompt_id, url) in &held {
+        let dropped = connect.delete_prompt(&instance_id, prompt_id).await;
+        assert_eq!(
+            dropped.status, 200,
+            "case {key:?}: the delete is served, got {} {}",
+            dropped.status, dropped.body
+        );
+        retired.push(prompt_id.clone());
+
+        // Each operation of the plane reports the identifier IT was given, so a refusal
+        // names the prompt the request asked about and not the one deleted last.
+        for identifier in &retired {
+            let expected = prompt_not_found(identifier);
+            let asked: [(&str, Answer); 3] = [
+                (
+                    "DescribePrompt",
+                    connect.describe_prompt(&instance_id, identifier).await,
+                ),
+                (
+                    "GetPromptFile",
+                    connect.get_prompt_file(&instance_id, identifier).await,
+                ),
+                (
+                    "a second DeletePrompt",
+                    connect.delete_prompt(&instance_id, identifier).await,
+                ),
+            ];
+            for (operation, answer) in asked {
+                let message = message_of(&answer.body);
+                assert_eq!(
+                    (answer.status, answer.error_code.as_str(), message.as_str()),
+                    (404, "ResourceNotFoundException", expected.as_str()),
+                    "case {key:?}: {operation} of the retired prompt {identifier}: got {} {} {}",
+                    answer.status,
+                    answer.error_code,
+                    answer.body
+                );
+            }
+        }
+
+        // The audio ingested for the prompt went with it: the address announced while the
+        // prompt was there serves that file no longer.
+        let (status, bytes) = connect.fetch(url).await;
+        assert_eq!(
+            status,
+            404,
+            "case {key:?}: the withdrawn file is served no longer, got {status} {}",
+            String::from_utf8_lossy(&bytes)
+        );
+
+        // And the prompts the instance still holds are untouched: each of them reads back
+        // and the listing projects exactly them.
+        let still_held: Vec<String> = held
+            .iter()
+            .map(|(_, id, _)| id.clone())
+            .filter(|id| !retired.contains(id))
+            .collect();
+        for id in &still_held {
+            let read = connect.describe_prompt(&instance_id, id).await;
+            assert_eq!(
+                read.body["Prompt"]["PromptId"].as_str(),
+                Some(id.as_str()),
+                "case {key:?}: the prompt {id} the instance still holds reads back, got {}",
+                read.body
+            );
+        }
+        let mut listed = ids_in(&connect.list_prompts(&instance_id, "").await);
+        listed.sort();
+        let mut want = still_held;
+        want.sort();
+        assert_eq!(
+            listed, want,
+            "case {key:?}: the listing projects the prompts the instance still holds, got \
+             {listed:?}"
+        );
+    }
 }

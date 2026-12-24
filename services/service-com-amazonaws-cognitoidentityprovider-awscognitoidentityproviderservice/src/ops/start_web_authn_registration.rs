@@ -319,6 +319,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 expires_at: now
                     .checked_add(crate::state::WEB_AUTHN_REGISTRATION_TIMEOUT)
                     .ok_or_else(internal_error)?,
+                // Nothing has answered this registration yet: the response that completes
+                // it is what spends the challenge.
+                registered_credential_id: None,
             };
             (registration, creation)
         };

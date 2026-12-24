@@ -1445,7 +1445,17 @@ fn install_host(
                         super::guest_child_process::MAX_CHILDREN_PER_RUN
                     ));
                 }
-                super::guest_child_process::answered_in(&document, Some(&starting.programs()), &[])
+                // The FILES of this environment's mounts are not seeded from the host here: a
+                // node environment holds its mount entries in the engine itself and its own
+                // child-process module hands them over with the call
+                // ([`super::guest_child_process::EnvironmentTree`] is the seam the Python
+                // runtime, which holds them host-side, seeds that tree through).
+                super::guest_child_process::answered_in(
+                    &document,
+                    Some(&starting.programs()),
+                    &[],
+                    &super::guest_child_process::EnvironmentTree::default(),
+                )
             }),
         )
         .map_err(|error| format!("the child-process seam could not be installed: {error}"))?;

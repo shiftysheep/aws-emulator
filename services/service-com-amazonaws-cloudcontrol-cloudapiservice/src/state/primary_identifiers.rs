@@ -13,8 +13,10 @@
 //!
 //! So the rendering is PER TYPE, and this module is where that is stated: the types whose
 //! handler is recorded naming the resource as the map, with the property their schema's
-//! `primaryIdentifier` points at. Every other type is named by the identifier the request
-//! carried.
+//! `primaryIdentifier` points at, and the types whose handler names only the resource's OWN
+//! identity — the leading pointer of a `primaryIdentifier` made of several, the rest of which
+//! name the context the resource hangs in. Every other type is named by the identifier the
+//! request carried.
 //!
 //! The same schema member decides WHAT the primary identifier of a resource IS. A schema
 //! may point `primaryIdentifier` at more than one property — the resource of such a type is
@@ -145,6 +147,13 @@ fn additional_identifier_properties(type_name: &str) -> &'static [&'static [&'st
 /// [`super::derive_identifier`] applies: the property the type's schema points its single
 /// pointer at.
 const COMPOUND_PRIMARY_IDENTIFIERS: &[(&str, &[&str])] = &[
+    // A certificate AWS Private CA issued: `acm-pca:GetCertificate` takes the certificate's own
+    // ARN AND the ARN of the authority that issued it, so a resource of this type is identified
+    // by the pair and a reference to one carries both values.
+    (
+        "AWS::ACMPCA::Certificate",
+        &["Arn", "CertificateAuthorityArn"],
+    ),
     (
         "AWS::ACMPCA::Permission",
         &["CertificateAuthorityArn", "Principal"],
@@ -337,9 +346,22 @@ fn generated_name() -> String {
 /// row cannot come to name a property the rest of the service does not address the resource by.
 const RENDERED_AS_SCHEMA_MAP: &[&str] = &["AWS::Logs::LogGroup", "AWS::Logs::LogStream"];
 
+/// The resource types whose handler names the resource by its OWN IDENTITY — the LEADING
+/// pointer of the type's compound primary identifier — rather than by the whole reference the
+/// request carried.
+///
+/// Catalog source: the refusal each type's handler is RECORDED answering through this API. A
+/// type identified by a COMBINATION of properties is addressed by a reference carrying all of
+/// them, but the combination names a resource and the CONTEXT it hangs in: the handler of such
+/// a type resolves the context first and reports the resource it then looked for, which is the
+/// value of the pointer the schema lists first. A type absent from here is named by the
+/// identifier the request carried, as every other handler recorded for this emulator does.
+const NAMED_BY_OWN_IDENTITY: &[&str] = &["AWS::ACMPCA::Certificate"];
+
 /// The resource as the handler that owns `type_name` names it: the identifier the request
-/// carried, or the type's primary-identifier object where that handler renders one
-/// ([`RENDERED_AS_SCHEMA_MAP`]).
+/// carried, the type's primary-identifier object where that handler renders one
+/// ([`RENDERED_AS_SCHEMA_MAP`]), or the resource's own identity where that handler names only
+/// that ([`NAMED_BY_OWN_IDENTITY`]).
 ///
 /// The object is keyed by the POINTER the schema spells each property with
 /// (`/properties/<property>`), and its values are the identifier's own segments: for a type
@@ -348,6 +370,9 @@ const RENDERED_AS_SCHEMA_MAP: &[&str] = &["AWS::Logs::LogGroup", "AWS::Logs::Log
 /// identifier that does not carry one value per pointer identifies no resource of the type, so
 /// it is echoed as it came rather than rendered as an object of the wrong shape.
 pub fn handler_rendered_identifier(type_name: &str, identifier: &str) -> String {
+    if NAMED_BY_OWN_IDENTITY.contains(&type_name) {
+        return own_identity_segment(type_name, identifier);
+    }
     if !RENDERED_AS_SCHEMA_MAP.contains(&type_name) {
         return identifier.to_string();
     }
@@ -378,6 +403,25 @@ pub fn handler_rendered_identifier(type_name: &str, identifier: &str) -> String 
         );
     }
     Value::Object(map).to_string()
+}
+
+/// The segment of `identifier` that is the resource's OWN identity: the value of the leading
+/// pointer of `type_name`'s compound primary identifier.
+///
+/// An identifier that does not carry one value per pointer identifies no resource of the type,
+/// so it is echoed as it came rather than cut at a delimiter it was not composed with — the same
+/// position [`handler_rendered_identifier`] takes about a map of the wrong shape.
+fn own_identity_segment(type_name: &str, identifier: &str) -> String {
+    let Some(pointers) = compound_identifier_properties(type_name) else {
+        return identifier.to_string();
+    };
+    let segments: Vec<&str> = identifier.split(COMPOUND_IDENTIFIER_DELIMITER).collect();
+    if segments.len() != pointers.len() {
+        return identifier.to_string();
+    }
+    segments
+        .first()
+        .map_or_else(|| identifier.to_string(), |segment| (*segment).to_string())
 }
 
 /// The identifier the resource ANSWERS TO for the reference a request addressed a resource
@@ -527,20 +571,20 @@ fn malformed_identifier(reference: &str, properties: &[&str]) -> String {
 /// own, and nothing beside it.
 ///
 /// The identifiers are listed as a list OF identifiers, each the pointers one of them is
-/// made of, because a type may declare more than one way to be addressed: its
-/// `primaryIdentifier` and each set of its `additionalIdentifiers`
-/// ([`additional_identifier_properties`]), which is exactly what a caller may send instead.
+/// made of, because a type may declare more than one way to be addressed: each set of its
+/// `additionalIdentifiers` ([`additional_identifier_properties`]) FIRST, in the order the
+/// schema lists them, and its `primaryIdentifier` last — which is the order the refusal
+/// enumerates the forms a caller may send instead.
 ///
 /// Every word of the template but the pointer list is FIXED text, the closing clause
 /// included: it is what states what is disallowed, so a caller reading the refusal learns
 /// that nothing may be specified beside the one identifier.
 fn json_identifier_message(type_name: &str, declared: &[String]) -> String {
-    let mut sets = vec![pointer_list(declared.iter().cloned())];
-    for secondary in additional_identifier_properties(type_name) {
-        sets.push(pointer_list(
-            secondary.iter().map(|property| (*property).to_string()),
-        ));
-    }
+    let mut sets: Vec<String> = additional_identifier_properties(type_name)
+        .iter()
+        .map(|secondary| pointer_list(secondary.iter().map(|property| (*property).to_string())))
+        .collect();
+    sets.push(pointer_list(declared.iter().cloned()));
     format!(
         "When specifying the identifier as JSON, you must specify exactly one identifier \
          from [{}], and no additional properties can be specified",

@@ -39,7 +39,10 @@
 //!   stated FIRST and the other requirement behind it, with the members themselves left where
 //!   the walk found them ([`::service_common::validation_message::in_pattern_first_order`]).
 //!   The framework's walk reports a `@length` bound before the expression, which is the one
-//!   order no recorded refusal of this service shows.
+//!   order no recorded refusal of this service shows;
+//! * a clause about a value outside an ENUMERATED TYPE lists that type's admissible values in
+//!   the order the front door's own table of them is walked rather than in the order the model
+//!   declares them ([`super::enum_value_sets`]). Only the order inside the clause moves.
 //!
 //! One member is the exception to the first of those: a member the model marks `@sensitive`
 //! carries a secret the caller sent, so its clause names the member and the requirement and
@@ -180,9 +183,15 @@ pub(super) fn stated(
         return None;
     }
     let quoted = quoting_collections(violations, lists);
+    // An enumerated type's value set is listed in the order the table of its admissible
+    // values is walked; every other violation comes back exactly as the walk recorded it.
+    let listed: Vec<Violation> = quoted
+        .iter()
+        .map(super::enum_value_sets::as_this_service_states_it)
+        .collect();
     // One member that broke its expression AND another of its requirements states the
     // expression first; the members themselves keep the order the walk found them in.
-    let stated: Vec<Violation> = in_pattern_first_order(&quoted)
+    let stated: Vec<Violation> = in_pattern_first_order(&listed)
         .into_iter()
         .cloned()
         .collect();

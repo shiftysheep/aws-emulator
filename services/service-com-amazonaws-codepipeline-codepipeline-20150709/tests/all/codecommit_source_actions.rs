@@ -863,9 +863,14 @@ async fn a_lambda_action_performs_its_work_by_invoking_the_function_it_names() {
             "case {case:?}: an action nobody reported a result for is still running, got \
              {deploy}"
         );
-        assert!(
-            deploy["output"].is_null(),
-            "case {case:?}: an action that has reported nothing has no output, got {deploy}"
+        assert_eq!(
+            (
+                deploy["output"]["outputArtifacts"].clone(),
+                deploy["output"]["outputVariables"].clone(),
+            ),
+            (json!([]), json!({})),
+            "case {case:?}: an action that has reported nothing has produced nothing — both \
+             output collections are present and empty, got {deploy}"
         );
         // The invocation itself is performed by a step of the engine, so the run
         // performing the action appears on the state once that step has run: the state is

@@ -258,6 +258,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // Whether the block the request DECLARES can be read off it at all, judged on the
+        // request alone and so before the snapshot it names is resolved. `BlockData` is the
+        // `@httpPayload` and `DataLength` declares how many bytes of it the request carries,
+        // so a payload that does not deliver exactly that many bytes leaves the service with
+        // no block to store: the declared block data could not be READ, whichever snapshot
+        // the request addressed. That is a bad request parameter/payload, which the modelled
+        // `ValidationExceptionReason` calls `INVALID_PARAMETER_VALUE`, reported with the
+        // service's fixed sentence for a failed read. `INVALID_BLOCK` is reserved below for
+        // a block that WAS read and is then rejected on its content.
+        let actual_length = i64::try_from(input.block_data.len()).unwrap_or(i64::MAX);
+        if actual_length != i64::from(input.data_length) {
+            return Err(validation(
+                "INVALID_PARAMETER_VALUE",
+                FAILED_TO_READ_BLOCK_DATA_MESSAGE.to_string(),
+            ));
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(no_state)?;
         let now = SystemTime::now();
         let mut store = state.lock();
@@ -303,21 +320,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(validation(
                 "INVALID_PARAMETER_VALUE",
                 invalid_block_data_length_message(input.data_length),
-            ));
-        }
-
-        // `BlockData` is the `@httpPayload` and `DataLength` declares how many bytes of
-        // it the request carries, so a payload that does not deliver exactly that many
-        // bytes leaves the service with no block to store: the declared block data could
-        // not be READ. That is a bad request parameter/payload, which the modelled
-        // `ValidationExceptionReason` calls `INVALID_PARAMETER_VALUE`, reported with the
-        // service's fixed sentence for a failed read. `INVALID_BLOCK` is reserved below
-        // for a block that WAS read and is then rejected on its content.
-        let actual_length = i64::try_from(input.block_data.len()).unwrap_or(i64::MAX);
-        if actual_length != i64::from(input.data_length) {
-            return Err(validation(
-                "INVALID_PARAMETER_VALUE",
-                FAILED_TO_READ_BLOCK_DATA_MESSAGE.to_string(),
             ));
         }
 

@@ -2541,34 +2541,20 @@ pub(crate) const SQLSERVER_PARAMETERS: &[crate::state::ClusterParameterSpec] = &
     ),
 ];
 
-/// The parameter an Amazon Neptune DB parameter group publishes.
+/// The parameters an Amazon Neptune DB parameter group publishes: the SHARED catalog of this
+/// front door ([`::service_common::rds_cluster_parameters::NEPTUNE_DB_PARAMETERS`]), read from
+/// there rather than restated.
 ///
-/// Source: the "Neptune DB parameters" section of the Amazon Neptune User Guide, which
-/// lists `neptune_query_timeout` as the parameter a DB parameter group carries — Neptune's
-/// other parameters belong to a DB CLUSTER parameter group, which
-/// `DescribeEngineDefaultClusterParameters` reports. One entry is the whole published list,
-/// not a sample of it.
-pub(crate) const NEPTUNE_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[parameter(
-    "neptune_query_timeout",
-    // A change to it takes effect only once the DB instance is rebooted, which is what
-    // `static` tells a caller: Neptune's parameter reference lists the parameter as one
-    // whose change requires a reboot.
-    crate::state::APPLY_TYPE_STATIC,
-    "integer",
-    "10-2147483647",
-    "120000",
-    true,
-    "",
-    NEPTUNE_QUERY_TIMEOUT_DESCRIPTION,
-)];
-
-/// The description Amazon Neptune publishes for `neptune_query_timeout`, the one text its
-/// control plane reports for the parameter at either level — a DB parameter group's
-/// (`DescribeDBParameters`) and a DB cluster parameter group's
-/// (`DescribeDBClusterParameters`), which is why it lives in one place and is read by both
-/// catalogs.
+/// Amazon RDS and Amazon Neptune are two views of ONE front door, so the DB parameters of that
+/// engine are one published set: the table lives beside the document engine's in the crate the
+/// views share, and the Amazon Neptune view's own `DescribeEngineDefaultParameters` answers
+/// from the same rows. Neptune's other parameters belong to a DB CLUSTER parameter group,
+/// which `DescribeEngineDefaultClusterParameters` reports
+/// (`super::describe_engine_default_cluster_parameters::NEPTUNE_CLUSTER_PARAMETERS`).
 ///
-/// A catalog description is FIXED text belonging to the parameter in that engine's catalog,
-/// reported byte for byte — including the terminating period the graph engine writes.
-pub(crate) const NEPTUNE_QUERY_TIMEOUT_DESCRIPTION: &str = "Graph query timeout (ms).";
+/// The description the graph engine publishes for its query timeout — the one text its control
+/// plane reports for that parameter at either level a group carries it — lives in that same
+/// shared crate beside the tables that read it
+/// (`::service_common::rds_cluster_parameters::NEPTUNE_QUERY_TIMEOUT_DESCRIPTION`).
+pub(crate) use ::service_common::rds_cluster_parameters::NEPTUNE_DB_PARAMETERS as NEPTUNE_PARAMETERS;
 

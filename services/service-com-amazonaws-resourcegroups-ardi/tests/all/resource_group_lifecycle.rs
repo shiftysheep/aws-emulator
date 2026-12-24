@@ -300,7 +300,7 @@ fn round_trip_cases() -> Vec<GroupCase> {
             request: json!({ "Name": "minimal-group" }),
         },
         GroupCase {
-            label: "every optional member, tag-filter query, most critical rank",
+            label: "every optional member, most critical rank",
             name: "full.group_1",
             request: json!({
                 "Name": "full.group_1",
@@ -308,6 +308,15 @@ fn round_trip_cases() -> Vec<GroupCase> {
                 "Criticality": 1,
                 "Owner": "owner@example.com",
                 "DisplayName": "Full Group",
+                "Tags": { "Stage": "Test", "Team": "Platform" }
+            }),
+        },
+        GroupCase {
+            label: "a tag-filter query and tags",
+            name: "query.group_1",
+            request: json!({
+                "Name": "query.group_1",
+                "Description": "demo group populated by a tag query",
                 "Tags": { "Stage": "Test", "Team": "Platform" },
                 "ResourceQuery": {
                     "Type": "TAG_FILTERS_1_0",
@@ -316,11 +325,10 @@ fn round_trip_cases() -> Vec<GroupCase> {
             }),
         },
         GroupCase {
-            label: "cloudformation-stack query, least critical rank, no tags",
+            label: "cloudformation-stack query, no tags",
             name: "stack-group",
             request: json!({
                 "Name": "stack-group",
-                "Criticality": 10,
                 "ResourceQuery": {
                     "Type": "CLOUDFORMATION_STACK_1_0",
                     "Query": "{\"StackIdentifier\":\"arn:aws:cloudformation:us-east-1:000000000000:stack/demo/0\"}"

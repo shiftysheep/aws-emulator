@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Two bounds this service's MODEL declares and the live service does not enforce
+//! Three bounds this service's MODEL declares and the live service does not enforce
 //! server-side, end to end over the awsJson1_1 wire.
 //!
 //! RULE 1 under test: **a maintenance-window read is not bounded by the NUMBER of filters it
@@ -20,13 +20,20 @@
 //! `ValidationException`. It is the rule the sibling patch read of this service already follows
 //! for its own page size (`DescribeAvailablePatches`).
 //!
+//! RULE 3 under test: **the effective-patch read of a patch baseline is bounded the same way.**
+//! `DescribeEffectivePatchesForPatchBaselineRequest$MaxResults` targets
+//! `PatchBaselineMaxResults`, `@range` 1..100, and the live service serves a page size past that
+//! maximum at the size it asked for while refusing one under the floor — the same band the
+//! sibling read whose `MaxResults` targets that very shape (`DescribeAvailablePatches`) is held
+//! to.
+//!
 //! Why both matter: a client paging at a documented edge gets its page rather than a hard 400, so
 //! an inventory walk does not abort and report an account as holding nothing.
 //!
 //! The rows differ along what each rule generalises over: for the filter count, WHICH of the six
 //! reads that carry `MaintenanceWindowFilterList` is called, how many filters it carries (none,
 //! one, the declared maximum, one past it, twice past it) and whether those filters select the
-//! records the window holds; for the page size, how far from each published bound the figure
+//! records the window holds; for each page size, how far from each published bound the figure
 //! sits. Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>`
 //! through the multi-service router — so nothing reaches into the state struct and every read
@@ -507,6 +514,140 @@ async fn a_patch_property_read_is_bounded_by_its_page_size_floor_alone() {
         assert!(
             response["Properties"].is_null(),
             "case {case:?}: a refusal reports no values, got {response}"
+        );
+    }
+}
+
+/// The published ceiling of `DescribeEffectivePatchesForPatchBaselineRequest$MaxResults`
+/// (`PatchBaselineMaxResults`, `@range` 1..100 —
+/// `smithy_query(query="operation",operation="DescribeEffectivePatchesForPatchBaseline")`),
+/// written out here rather than read from the crate for the same reason as
+/// [`MAX_DECLARED_FILTERS`]. Its floor is [`MAX_RESULTS_FLOOR`], the same figure.
+const EFFECTIVE_PATCH_CEILING: i64 = 100;
+
+/// RULE 3, the same bound on the effective-patch read of a patch baseline: the live service
+/// serves every page size from the published floor upwards, figures past the published ceiling
+/// included, and refuses only the figures under the floor. It is the rule the sibling patch
+/// reads of this service already follow for their own page sizes (`DescribeAvailablePatches`,
+/// whose `MaxResults` targets the SAME shape, and `DescribePatchProperties` above).
+#[tokio::test]
+async fn an_effective_patch_read_is_bounded_by_its_page_size_floor_alone() {
+    let router = router();
+    // The baseline the pages are read from is created through the service's own write, so the
+    // patches it makes effective are computed from what that create persisted.
+    let (status, created) = call_in_region(
+        &router,
+        REGION,
+        "CreatePatchBaseline",
+        &json!({
+            "Name": "EffectivePatches.PageSize",
+            "OperatingSystem": "WINDOWS",
+            "ApprovedPatches": ["KB2042456"],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the baseline the pages are read from must be created, got {status} {created}"
+    );
+    let baseline_id = created["BaselineId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a create reports a BaselineId, got {created}"))
+        .to_string();
+    let body = json!({ "BaselineId": baseline_id });
+
+    // How many patches the baseline makes effective at all, read with no page size: a page at
+    // or past that count carries every one of them.
+    let (status, response) = call_in_region(
+        &router,
+        REGION,
+        "DescribeEffectivePatchesForPatchBaseline",
+        &body,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"unpaged\": the read must be served, got {status} {response}"
+    );
+    let whole = response["EffectivePatches"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or_else(|| {
+            panic!("case \"unpaged\": the read reports EffectivePatches, got {response}")
+        });
+
+    // Each published bound, one past the ceiling — the smallest figure that breaks the declared
+    // range — and figures well past it.
+    for max_results in [
+        MAX_RESULTS_FLOOR,
+        EFFECTIVE_PATCH_CEILING,
+        EFFECTIVE_PATCH_CEILING + 1,
+        2 * EFFECTIVE_PATCH_CEILING,
+        10_000,
+    ] {
+        let case = format!("MaxResults={max_results}");
+        let mut paged = body.clone();
+        paged["MaxResults"] = json!(max_results);
+        let (status, response) = call_in_region(
+            &router,
+            REGION,
+            "DescribeEffectivePatchesForPatchBaseline",
+            &paged,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: this read serves the page size, got {status} {response}"
+        );
+        let reported = response["EffectivePatches"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the read reports EffectivePatches, got {response}")
+            });
+        let served = usize::try_from(max_results).expect("the page sizes above are positive");
+        assert_eq!(
+            reported,
+            whole.min(served),
+            "case {case:?}: a page holds at most MaxResults patches and no more than the \
+             baseline makes effective ({whole}), got {reported}"
+        );
+        if served >= whole {
+            assert!(
+                response["NextToken"].is_null(),
+                "case {case:?}: nothing is waiting past a page that carried every effective \
+                 patch, got {}",
+                response["NextToken"]
+            );
+        }
+    }
+
+    // Under the floor there is no page to serve, and the clause states the floor the member
+    // declares rather than the ceiling it does not enforce.
+    for max_results in [MAX_RESULTS_FLOOR - 1, -1, i64::from(i32::MIN)] {
+        let case = format!("MaxResults={max_results}");
+        let mut paged = body.clone();
+        paged["MaxResults"] = json!(max_results);
+        let (status, response) = call_in_region(
+            &router,
+            REGION,
+            "DescribeEffectivePatchesForPatchBaseline",
+            &paged,
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, VALIDATION_EXCEPTION),
+            "case {case:?}: expected 400 {VALIDATION_EXCEPTION}, got {status} {response}"
+        );
+        let message = error_message(&response);
+        assert!(
+            message.contains("greater than or equal to 1") && !message.contains("less than"),
+            "case {case:?}: expected the floor clause alone, got {message:?}"
+        );
+        assert!(
+            response["EffectivePatches"].is_null(),
+            "case {case:?}: a refusal reports no patches, got {response}"
         );
     }
 }

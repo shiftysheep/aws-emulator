@@ -77,7 +77,29 @@ pub(super) fn stated_clauses<O: Operation>(
     req: &RtRequest,
     violations: &[Violation],
 ) -> HashMap<String, String> {
-    let mut clauses = element_clauses::<O>(protocol, req, violations);
+    // The request is read for its lists only when a violation actually names one of their
+    // elements, so a refusal about nothing else pays for no extra read. This is the ONE
+    // thing here that is read at the operation's own input TYPE, so it is read in this
+    // per-operation shim and everything below it names no operation type.
+    let submitted = if violations.iter().any(groups_at_its_collection) {
+        submitted_request_lists::<O>(protocol, req)
+    } else {
+        HashMap::new()
+    };
+    stated_clauses_of(O::NAME, O::INPUT_SCHEMA, req, violations, &submitted)
+}
+
+/// [`stated_clauses`] with the operation given as its name, its input schema and the lists
+/// the request carried, so one copy of this body serves every operation of this service
+/// instead of one copy per operation.
+fn stated_clauses_of(
+    operation: &str,
+    input: &'static ::aws_smithy_schema::Schema,
+    req: &RtRequest,
+    violations: &[Violation],
+    submitted: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut clauses = element_clauses(operation, input, violations, submitted);
     // A map's values are the other collection grouping, read from the request body by the
     // one module that owns that sentence; the entries are stated in the order the table
     // holding them is walked, which is the order this endpoint states a hashed set in
@@ -88,12 +110,13 @@ pub(super) fn stated_clauses<O: Operation>(
     clauses.extend(stated_map_value_clauses_quoting(
         violations,
         req,
-        &[O::INPUT_SCHEMA],
+        &[input],
         map_value_pattern_as_stated,
         in_hashed_entry_order,
         MapQuoting {
             held_to: super::MAX_QUOTED_VALUE,
             states_marked_maps: true,
+            ..MapQuoting::shared()
         },
     ));
     clauses
@@ -118,20 +141,20 @@ fn map_value_pattern_as_stated(expression: &str) -> String {
 /// The clause each violation at a LIST ELEMENT earns, keyed by the violation's own member
 /// path.
 ///
-/// The request is read for its lists only when a violation actually names one of their
-/// elements, so a refusal about nothing else pays for no extra read; the clause is built
-/// ONCE per collection and reused for every further violation under it, so the renderings
-/// one refusal performs are bounded by the collections it names rather than by the entry
-/// count a request chooses.
-fn element_clauses<O: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
+/// `submitted` are the lists the request carried, read by the caller at the operation's own
+/// input type, so nothing here names that type and one copy of this body serves every
+/// operation; the clause is built ONCE per collection and reused for every further violation
+/// under it, so the renderings one refusal performs are bounded by the collections it names
+/// rather than by the entry count a request chooses.
+fn element_clauses(
+    operation: &str,
+    input: &'static ::aws_smithy_schema::Schema,
     violations: &[Violation],
+    submitted: &HashMap<String, String>,
 ) -> HashMap<String, String> {
     if !violations.iter().any(groups_at_its_collection) {
         return HashMap::new();
     }
-    let submitted = submitted_request_lists::<O>(protocol, req);
     // What each collection earns, built the first time a violation names it — the NEGATIVE
     // answer included, so a member no clause can be stated at is decided once too.
     let mut stated: HashMap<&str, Option<String>> = HashMap::new();
@@ -145,7 +168,7 @@ fn element_clauses<O: Operation>(
         };
         let clause = stated
             .entry(collection)
-            .or_insert_with(|| element_clause::<O>(collection, &submitted));
+            .or_insert_with(|| element_clause(operation, input, collection, submitted));
         if let Some(clause) = clause {
             clauses.insert(violation.path.clone(), clause.clone());
         }
@@ -167,14 +190,16 @@ fn groups_at_its_collection(violation: &Violation) -> bool {
 /// each at; a list that is not among them (one the reading's bounds declined to render, or
 /// one whose elements have no text rendering) leaves the clause stating no value at all,
 /// which is the same half a collection's own `@length` clause drops.
-fn element_clause<O: Operation>(
+fn element_clause(
+    operation: &str,
+    input: &'static ::aws_smithy_schema::Schema,
     collection: &str,
     submitted: &HashMap<String, String>,
 ) -> Option<String> {
-    let declared = element_constraint_set(&[O::INPUT_SCHEMA], collection)?;
+    let declared = element_constraint_set(&[input], collection)?;
     let requirements: Vec<String> = declared
         .into_iter()
-        .map(|kind| stated_requirement(O::NAME, collection, kind))
+        .map(|kind| stated_requirement(operation, collection, kind))
         .collect();
     let quoted = submitted
         .get(collection)

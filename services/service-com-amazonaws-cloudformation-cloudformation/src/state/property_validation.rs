@@ -38,7 +38,9 @@
 //! * a member the contract states NO property for, over the types whose property set this
 //!   emulator holds in full ([`declared_properties`]), and the same question asked of a
 //!   structure NESTED inside a property the declaration states, over the structures whose
-//!   member set it holds in full ([`nested_declared_members`]), which is the
+//!   member set it holds in full ([`nested_declared_members`]), and of a MAP-valued property,
+//!   whose members a declaration names and whose schema admits only keys of a stated form, over
+//!   the maps whose key form it holds ([`pattern_keyed_maps`]), which is the
 //!   `Unsupported property [<member>]` the stage reports
 //!   ([`declared_properties::unsupported_property_reason`]);
 //! * a property whose contract states the TYPE of its value, carrying a scalar that spells no
@@ -161,6 +163,10 @@ pub mod declared_properties;
 /// Which members a NESTED property structure HAS at all, which is that same question asked of
 /// the structures inside a declaration rather than of the document itself.
 pub mod nested_declared_members;
+
+/// Which KEYS a map-valued property admits at all, which is that same question asked of a
+/// property whose members a declaration names rather than the type's schema.
+pub mod pattern_keyed_maps;
 
 /// Which members a NESTED property structure requires, which is the required-property
 /// question asked of the structures inside a declaration rather than of the document itself.
@@ -832,7 +838,9 @@ pub fn failure(declared: &[StoredResource]) -> Option<PropertyFailure> {
 /// value to hold to a set) and that every structure it states inside one carries the members
 /// that structure requires ([`required_members`] asks both), then that every member it
 /// does carry is one the type HAS
-/// ([`declared_properties`]), then the `oneOf` over those members, and last each value
+/// ([`declared_properties`], with [`nested_declared_members`] and [`pattern_keyed_maps`] asking
+/// that same question of what a property's own value carries), then the `oneOf` over those
+/// members, and last each value
 /// against what its property states about a value — the STRUCTURE it states
 /// ([`structured_properties`]) and the scalar TYPE it states
 /// ([`typed_properties`]), then the set it publishes (the one this emulator knows from the
@@ -867,6 +875,11 @@ fn resource_failures(resource: &StoredResource) -> Vec<PropertyFailure> {
     if let Some(structural) = declared_properties::undeclared_property(resource)
         .or_else(|| {
             nested_declared_members::undeclared_nested_members(resource)
+                .into_iter()
+                .next()
+        })
+        .or_else(|| {
+            pattern_keyed_maps::keys_outside_their_patterns(resource)
                 .into_iter()
                 .next()
         })

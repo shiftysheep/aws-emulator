@@ -184,48 +184,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_server_error(
                 "the credential broker store is unavailable on this engine",
             ));
         };
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
-        let mut store = state.lock();
-        // Whatever the clock owed before this call is materialised first, so a
-        // provider whose own removal has fallen due is already gone when the delete
-        // looks for it — which is what makes a repeated delete answer the 404 a read
-        // answers.
-        store.settle(now);
-        // The pool is resolved first, so a pool that does not exist is reported as
-        // the missing pool rather than as a missing provider.
-        if store
-            .pool_for_identifier(&input.credential_provider_pool_identifier)
-            .is_none()
-        {
-            return Err(DeleteCredentialProviderErrorModeled::ResourceNotFoundException(
-                crate::state::pool_not_found(&input.credential_provider_pool_identifier),
-            )
-            .into());
-        }
-        // A provider of ANOTHER pool resolves to nothing here, so it is reported
-        // exactly as a provider nobody holds.
-        let Some((pool_id, provider_id)) = store
-            .provider_for_identifiers(
+        // What the provider contributes, read under the guard and carried out of it:
+        // the secrets this service holds its material in are deleted through Secrets
+        // Manager, which awaits, so no guard may be held across that.
+        let (pool_id, provider_id, pool_arn, managed_secrets) = {
+            let mut store = state.lock();
+            // Whatever the clock owed before this call is materialised first, so a
+            // provider whose own removal has fallen due is already gone when the
+            // delete looks for it — which is what makes a repeated delete answer the
+            // 404 a read answers.
+            store.settle(now);
+            // The pool is resolved first, so a pool that does not exist is reported as
+            // the missing pool rather than as a missing provider.
+            let Some(pool_arn) = store
+                .pool_for_identifier(&input.credential_provider_pool_identifier)
+                .map(|pool| pool.arn.clone())
+            else {
+                return Err(DeleteCredentialProviderErrorModeled::ResourceNotFoundException(
+                    crate::state::pool_not_found(&input.credential_provider_pool_identifier),
+                )
+                .into());
+            };
+            // A provider of ANOTHER pool resolves to nothing here, so it is reported
+            // exactly as a provider nobody holds.
+            let Some(provider) = store.provider_for_identifiers(
                 &input.credential_provider_pool_identifier,
                 &input.credential_provider_identifier,
-            )
-            .map(|provider| (provider.pool_id.clone(), provider.id.clone()))
-        else {
-            return Err(DeleteCredentialProviderErrorModeled::ResourceNotFoundException(
-                crate::state::provider_not_found(
-                    &input.credential_provider_pool_identifier,
-                    &input.credential_provider_identifier,
+            ) else {
+                return Err(DeleteCredentialProviderErrorModeled::ResourceNotFoundException(
+                    crate::state::provider_not_found(
+                        &input.credential_provider_pool_identifier,
+                        &input.credential_provider_identifier,
+                    ),
+                )
+                .into());
+            };
+            (
+                provider.pool_id.clone(),
+                provider.id.clone(),
+                pool_arn,
+                crate::state::managed_secrets::managed_secret_arns(
+                    &provider.provider_configuration,
                 ),
             )
-            .into());
         };
+
+        // "The service performs secretsmanager:DeleteSecret on your behalf, but only
+        // when the provider's credential is held in a secret the service created. A
+        // provider that references a secret you own leaves that secret untouched."
+        // The secrets this service created for the provider go with it, every other
+        // secret the provider named is the caller's and is not touched; a secret
+        // Secrets Manager will not part with leaves the provider where it is, so the
+        // caller can retry rather than be told a provider is going whose material
+        // stays behind.
+        for secret_arn in &managed_secrets {
+            if let Err(problem) = crate::state::managed_secrets::delete_managed_secret(
+                &*self.engine,
+                ctx,
+                &region,
+                &pool_arn,
+                secret_arn,
+            )
+            .await
+            {
+                return Err(internal_server_error(&format!(
+                    "a secret this service holds the provider's material in could not be \
+                     deleted: {problem:?}"
+                )));
+            }
+        }
+
+        let mut store = state.lock();
+        store.settle(now);
         // "Poll GetCredentialProvider until it returns a resource-not-found error to
         // observe that deletion has finished": the provider carries DELETING from now
         // on and leaves the pool a span later, so a poller observes the transitional
@@ -233,9 +271,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // call leaves the first acceptance's deadline alone, which is what
         // `@idempotent` means here.
         let Some(accepted) = store.accept_provider_deletion(&pool_id, &provider_id, now) else {
-            return Err(internal_server_error(
-                "the credential provider resolved for this delete is no longer held",
-            ));
+            // A provider that left the store while its secrets were being deleted is
+            // one nobody holds any more, which is the answer a read gives for it.
+            return Err(DeleteCredentialProviderErrorModeled::ResourceNotFoundException(
+                crate::state::provider_not_found(
+                    &input.credential_provider_pool_identifier,
+                    &input.credential_provider_identifier,
+                ),
+            )
+            .into());
         };
         Ok(accepted.delete_output())
     }

@@ -44,7 +44,7 @@ pub struct ServiceSummary {
     pub r#type: Option<String>,
     pub description: Option<String>,
     pub instance_count: Option<i32>,
-    pub dns_config: Option<DnsConfig>,
+    pub dns_config: Option<ReportedDnsConfig>,
     pub health_check_config: Option<HealthCheckConfig>,
     pub health_check_custom_config: Option<HealthCheckCustomConfig>,
     pub create_date: Option<::aws_smithy_types::DateTime>,

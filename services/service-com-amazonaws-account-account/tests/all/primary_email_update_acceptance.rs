@@ -30,6 +30,18 @@
 //!    is refused at the boundary with HTTP 400, a well-formed value that is
 //!    not the one that was sent is refused with HTTP 400 too, and neither
 //!    consumes anything.
+//! 6. Where the organization protects the account with multi-party approval,
+//!    accepting "starts an approval session and the status is
+//!    `PENDING_APPROVAL`", with "the primary email address changing only after
+//!    the session is approved"; the status read reports that session as
+//!    `MpaStatus`. With no approval team associated the acceptance is the plain
+//!    `ACCEPTED` one and reports no session at all.
+//! 7. The standalone call — `AccountId` left out — is served for the
+//!    primary-email operations only while the calling account has an approval
+//!    team, because that member's documentation admits omitting it "when the
+//!    caller is the management account of an organization that has multi-party
+//!    approval enabled"; otherwise it is the modelled HTTP 403
+//!    `AccessDeniedException`.
 //!
 //! Every table spans the class rather than one request: the rows differ in the
 //! account, in the address's length and form (both published `@length` bounds
@@ -47,7 +59,13 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The values `PrimaryEmailUpdateStatus` admits, from
 /// `smithy_query(query="shape", shape="PrimaryEmailUpdateStatus")` — spelled out
 /// here, not imported, so a status outside the modelled set cannot pass.
-const PRIMARY_EMAIL_UPDATE_STATUSES: [&str; 4] = ["PENDING", "ACCEPTED", "COMPLETED", "FAILED"];
+const PRIMARY_EMAIL_UPDATE_STATUSES: [&str; 5] = [
+    "PENDING",
+    "ACCEPTED",
+    "COMPLETED",
+    "FAILED",
+    "PENDING_APPROVAL",
+];
 
 /// The status an update carries while it waits for the one-time passcode.
 const PENDING: &str = "PENDING";
@@ -777,6 +795,270 @@ async fn accepting_an_address_already_in_use_conflicts() {
             reported_status(&router, case, first_account).await,
             COMPLETED,
             "case {case:?}: the account holding the address must stay {COMPLETED}"
+        );
+    }
+}
+
+// --- the multi-party approval rules ------------------------------------------
+
+/// The status an acceptance carries while the approval session it started is
+/// waiting for the team, from
+/// `smithy_query(query="shape", shape="PrimaryEmailUpdateStatus")`.
+const PENDING_APPROVAL: &str = "PENDING_APPROVAL";
+
+/// The status an approved session carries, from
+/// `smithy_query(query="shape", shape="PrimaryEmailMpaSessionStatus")`.
+const APPROVED: &str = "APPROVED";
+
+/// An approval team ARN inside `MpaApprovalTeamArn`'s modelled `@pattern`
+/// (`^arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+$`).
+const APPROVAL_TEAM: &str = "arn:aws:mpa:us-east-1:000000000000:approval-team/root-access";
+
+/// The only `ProtectedActionsVersion` the model admits, from
+/// `smithy_query(query="shape", shape="ProtectedActionsVersion")`.
+const PROTECTED_ACTIONS_VERSION: &str = "V1";
+
+/// Associate the approval team with the calling account and wait for the
+/// approval the clock owes the request — the organization is protected from
+/// there on.
+async fn protect_the_organization(router: &Emulator, case: &str) {
+    let started = call(
+        router,
+        "/putMpaConfiguration",
+        json!({
+            "MpaApprovalTeamArn": APPROVAL_TEAM,
+            "ProtectedActionsVersion": PROTECTED_ACTIONS_VERSION,
+        }),
+    )
+    .await;
+    assert_eq!(
+        started.status, 202,
+        "case {case:?}: PutMpaConfiguration must answer 202, got {} with {:?}",
+        started.status, started.body
+    );
+
+    let deadline = Instant::now() + SETTLE_TIMEOUT;
+    loop {
+        let reported = call(router, "/getMpaConfiguration", json!({})).await;
+        if reported.body["MpaApprovalTeamArn"].as_str() == Some(APPROVAL_TEAM) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the approval team must take effect on its own within \
+             {SETTLE_TIMEOUT:?}, and the configuration still reports {:?}",
+            reported.body
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The address `account_id` currently reports.
+async fn held_address(router: &Emulator, case: &str, account_id: &str) -> String {
+    let answer = call(
+        router,
+        "/getPrimaryEmail",
+        json!({"AccountId": account_id}),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: GetPrimaryEmail must answer 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    answer.body["PrimaryEmail"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// An acceptance on an account the organization protects reports
+/// `PENDING_APPROVAL` with the session it started, changes the address only once
+/// that session is approved, and reports the session throughout; with no team
+/// associated the same acceptance is the plain `ACCEPTED` one with no session.
+#[tokio::test]
+async fn an_acceptance_waits_for_approval_only_where_the_organization_protects_it() {
+    // (case, whether the organization is protected, the account, the address the
+    // update asks for) — the rows differ in the protection, the account and the
+    // address's length and form.
+    let rows: [(&str, bool, &str, &str); 2] = [
+        (
+            "protected by multi-party approval",
+            true,
+            MEMBER_ACCOUNTS[0],
+            "approved@example.com",
+        ),
+        (
+            "with no multi-party approval team",
+            false,
+            MEMBER_ACCOUNTS[1],
+            "ada+direct@example.co.uk",
+        ),
+    ];
+
+    for (case, protected, account_id, address) in rows {
+        // One emulator per row: the configuration is the organization's, so two
+        // rows cannot share a store.
+        let router = Emulator::new();
+        if protected {
+            protect_the_organization(&router, case).await;
+        }
+
+        // A record the primary-email flow did not create, so the address the
+        // update replaces is the one the account came up with.
+        let created = call(
+            &router,
+            "/putAccountName",
+            json!({"AccountId": account_id, "AccountName": "Member"}),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the member record must be created, got {} with {:?}",
+            created.status, created.body
+        );
+        let before = held_address(&router, case, account_id).await;
+
+        start_pending(&router, case, account_id, address).await;
+        let passcode = router.outstanding_passcode(case, account_id);
+        let accepted = accept(&router, account_id, address, &passcode).await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {case:?}: AcceptPrimaryEmailUpdate must answer 200, got {} with {:?}",
+            accepted.status, accepted.body
+        );
+
+        let expected_status = if protected { PENDING_APPROVAL } else { ACCEPTED };
+        assert_eq!(
+            accepted.reported_status(),
+            expected_status,
+            "case {case:?}: expected the acceptance to report {expected_status}, got {:?}",
+            accepted.body
+        );
+
+        let waiting = status_read(&router, json!({"AccountId": account_id})).await;
+        if protected {
+            let session = accepted.body["MpaSessionArn"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: an acceptance that requires approval answers its \
+                         session, got {:?}",
+                        accepted.body
+                    )
+                })
+                .to_string();
+            assert!(
+                session.starts_with("arn:aws:mpa:us-east-1:")
+                    && session.contains(":session/root-access/"),
+                "case {case:?}: the session must belong to the approval team, got {session:?}"
+            );
+            assert_eq!(
+                (
+                    waiting.reported_status(),
+                    waiting.body["MpaStatus"]["SessionArn"].as_str(),
+                    waiting.body["MpaStatus"]["Status"].as_str(),
+                ),
+                (
+                    PENDING_APPROVAL,
+                    Some(session.as_str()),
+                    Some(PENDING_APPROVAL),
+                ),
+                "case {case:?}: the status read must report the session it waits on, got {:?}",
+                waiting.body
+            );
+            assert_eq!(
+                held_address(&router, case, account_id).await,
+                before,
+                "case {case:?}: the address changes only after the session is approved"
+            );
+        } else {
+            assert!(
+                accepted.body["MpaSessionArn"].is_null() && waiting.body["MpaStatus"].is_null(),
+                "case {case:?}: an acceptance that needed no approval reports no session, \
+                 got {:?} and {:?}",
+                accepted.body,
+                waiting.body
+            );
+        }
+
+        // Both rows end at the same place: every decision the clock owes comes
+        // due on its own, the update completes and the address it was started for
+        // is the one the account holds.
+        let settled = settled_status(&router, case, account_id, expected_status).await;
+        let settled = if settled == ACCEPTED {
+            settled_status(&router, case, account_id, ACCEPTED).await
+        } else {
+            settled
+        };
+        assert_eq!(
+            settled, COMPLETED,
+            "case {case:?}: the accepted update must settle to {COMPLETED}"
+        );
+        assert_eq!(
+            held_address(&router, case, account_id).await,
+            address,
+            "case {case:?}: the completed update's address must be the one reported"
+        );
+        if protected {
+            let completed = status_read(&router, json!({"AccountId": account_id})).await;
+            assert_eq!(
+                completed.body["MpaStatus"]["Status"].as_str(),
+                Some(APPROVED),
+                "case {case:?}: the session that gated the change must report its approval, \
+                 got {:?}",
+                completed.body
+            );
+        }
+    }
+}
+
+/// The standalone call — `AccountId` left out — is served for the primary-email
+/// operations only while the calling account has an approval team, and is the
+/// modelled 403 otherwise.
+#[tokio::test]
+async fn the_standalone_primary_email_call_needs_multi_party_approval() {
+    // (case, uri, request) — one row per operation whose `AccountId`
+    // documentation makes the standalone call conditional.
+    let rows: Vec<(&str, &str, Value)> = vec![
+        ("the address read", "/getPrimaryEmail", json!({})),
+        (
+            "the start of an update",
+            "/startPrimaryEmailUpdate",
+            json!({"PrimaryEmail": "own-account@example.com"}),
+        ),
+        (
+            "the acceptance of an update",
+            "/acceptPrimaryEmailUpdate",
+            json!({
+                "PrimaryEmail": "own-account@example.com",
+                "Otp": WELL_FORMED_PASSCODES[2],
+            }),
+        ),
+    ];
+
+    let unprotected = Emulator::new();
+    for (case, uri, request) in &rows {
+        let answer = call(&unprotected, uri, request.clone()).await;
+        assert_refused(
+            &format!("{case} with no multi-party approval team"),
+            &answer,
+            403,
+            "AccessDeniedException",
+        );
+    }
+
+    let protected = Emulator::new();
+    protect_the_organization(&protected, "the standalone call").await;
+    for (case, uri, request) in &rows {
+        let answer = call(&protected, uri, request.clone()).await;
+        assert_ne!(
+            (answer.status, answer.error_code()),
+            (403, "AccessDeniedException"),
+            "case {case:?} with a team associated: the standalone call must be served, got {} \
+             with {:?}",
+            answer.status,
+            answer.body
         );
     }
 }

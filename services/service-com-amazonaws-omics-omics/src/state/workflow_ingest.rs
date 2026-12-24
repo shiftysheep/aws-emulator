@@ -13,9 +13,11 @@
 //!   what `parameterTemplate`'s own documentation says the service derives when the request
 //!   carries none: "If this field is blank, Amazon Web Services HealthOmics will
 //!   automatically parse the parameter template values from your workflow definition file.";
-//! * `statusMessage` — what reading the definition FOUND: the parameters it declares, the
-//!   tasks it calls and the container images those tasks name, and, for a definition
-//!   declaring no input parameter at all, the sentence the service answers that with.
+//! * `statusMessage` — a SUMMARY of the definition the read went through, laid out as the
+//!   service lays one out: the entry-point document on the first line and one indented line per
+//!   declaration that document makes — its workflows and the tasks they are made of — and, for
+//!   a definition declaring no input parameter at all, the sentence the service answers that
+//!   with in front of it.
 //!
 //! The grammar is not read here either: the document is parsed by `wdl-ast`, the same
 //! maintained parser a run's performance is carried out over
@@ -24,12 +26,9 @@
 //! for — one named by URI or by a repository — establishes none of the three, exactly as it
 //! establishes no `digest`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use ::wdl_ast::v1::{
-    Expr, LiteralExpr, LiteralString, MetadataValue, StringPart, TaskDefinition, WorkflowDefinition,
-    WorkflowItem,
-};
+use ::wdl_ast::v1::{LiteralString, MetadataValue, StringPart, WorkflowDefinition, WorkflowItem};
 use ::wdl_ast::{Ast, AstToken, Document};
 
 use super::workflow_definition::{WorkflowDefinitionArchive, WDL_DOCUMENT_EXTENSION};
@@ -40,7 +39,8 @@ use crate::ops::types::WorkflowParameter;
 /// no input parameter to build a parameter template from.
 ///
 /// Fixed text, so it is reproduced as the service words it; nothing of it varies with the
-/// definition, which is why the sentence stands on its own in front of what the read found.
+/// definition, which is why the sentence opens such a workflow's report, on a line of its own,
+/// in front of the summary of the declarations the read went through.
 pub const NO_INPUT_PARAMETERS_STATUS_MESSAGE: &str =
     "No input parameters found in the workflow definition. Ensure your workflow definition \
      contains valid parameter names or upload a parameters template to define the workflow \
@@ -61,11 +61,20 @@ pub const MAX_DERIVED_PARAMETERS: usize = 2000;
 /// definition is read up to that bound.
 pub const MAX_PARAMETER_DESCRIPTION: usize = 256;
 
-/// The most names one sentence of the status message lists before counting the rest.
+/// The most workflow declarations of one document the summary lists.
 ///
-/// The EMULATOR's bound: the definition is caller-supplied, so what one report may spell out
-/// is stated here; the names past it are reported as a count, so nothing is lost.
-pub const MAX_REPORTED_NAMES: usize = 16;
+/// The EMULATOR's bound: the document is caller-supplied text, so what one summary may grow a
+/// line for is stated here rather than left to the document's own size. A definition document
+/// declares one workflow.
+pub const MAX_SUMMARISED_WORKFLOWS: usize = 64;
+
+/// The most task declarations of one document the summary lists, for the same reason: a
+/// definition document declares a handful of tasks.
+pub const MAX_SUMMARISED_DECLARATIONS: usize = 256;
+
+/// What each declaration line of the summary is indented by: the service lays the declarations
+/// found in the entry-point document out under its name, four spaces in.
+const SUMMARY_INDENT: &str = "    ";
 
 /// The most characters a derived parameter NAME carries, which is the modelled
 /// `WorkflowParameterName` length (1..128,
@@ -76,8 +85,8 @@ pub const MAX_PARAMETER_NAME: usize = 128;
 
 /// The most characters a derived status message carries.
 ///
-/// The EMULATOR's bound: every name the report lists is an identifier or an image string the
-/// caller's own definition chose, so what one report may grow to is stated here. The modelled
+/// The EMULATOR's bound: every name the summary lists is an identifier the caller's own
+/// definition chose, so what one summary may grow to is stated here. The modelled
 /// `WorkflowStatusMessage` publishes no length, only a pattern
 /// (`smithy_query(query="shape",shape="WorkflowStatusMessage")`).
 pub const MAX_STATUS_MESSAGE: usize = 4096;
@@ -85,21 +94,6 @@ pub const MAX_STATUS_MESSAGE: usize = 4096;
 /// How deeply a parameter's metadata entry is followed looking for its description. The
 /// EMULATOR's bound on a caller-supplied metadata section that nests objects.
 const MAX_METADATA_DEPTH: usize = 4;
-
-/// The most tasks of one definition a report is read from, and the most declared requirements
-/// read per task.
-///
-/// The EMULATOR's bounds: a definition document is caller-supplied text, so what one report
-/// may walk over is stated here rather than left to the document's own size. A workflow
-/// definition declares a handful of tasks, each stating a handful of requirements.
-const MAX_PARSED_TASKS: usize = 64;
-
-/// The most `runtime` / `requirements` items read out of ONE task, for the same reason.
-const MAX_TASK_REQUIREMENTS: usize = 32;
-
-/// The keys a task's `runtime` or `requirements` section names its container image under:
-/// `docker` is the `version 1.0`/`1.1` spelling and `container` the `1.2` one.
-const CONTAINER_IMAGE_KEYS: &[&str] = &["container", "docker"];
 
 /// What reading one workflow definition established.
 ///
@@ -139,7 +133,10 @@ pub fn read_definition(
     let Some((path, text)) = archive.main_document(declared_main) else {
         return reading;
     };
-    reading.main = Some(declared_main.unwrap_or(path).to_string());
+    // The entry point as the workflow reports it: the one the create named, or the one the
+    // archive settled on for a create that named none. The same name opens the summary.
+    let entry = declared_main.unwrap_or(path);
+    reading.main = Some(entry.to_string());
     // Which language the entry point is in: the engine the create declared, and for a create
     // that declared none the document's own extension, since an archive entered at a WDL
     // document is a WDL workflow.
@@ -174,100 +171,82 @@ pub fn read_definition(
         )));
         return reading;
     };
-    let mut workflows = ast.workflows();
-    let (Some(workflow), None) = (workflows.next(), workflows.next()) else {
-        reading.status_message = Some(single_line(&format!(
-            "The workflow definition {path} does not declare exactly one workflow."
-        )));
-        return reading;
-    };
-    let described = parameter_descriptions(&workflow);
+    let workflows: Vec<WorkflowDefinition> =
+        ast.workflows().take(MAX_SUMMARISED_WORKFLOWS).collect();
+    // What the entry-point document DECLARES: one line per workflow, then one per task it is
+    // made of, in the order the document states them. That is the summary's body.
+    let mut declared: Vec<String> = workflows
+        .iter()
+        .map(|workflow| format!("workflow {}", workflow.name().text()))
+        .collect();
+    declared.extend(
+        ast.tasks()
+            .take(MAX_SUMMARISED_DECLARATIONS)
+            .map(|task| format!("task {}", task.name().text())),
+    );
+    // A parameter template is the input surface of ONE workflow, so it is derived only from a
+    // document declaring exactly one; the summary lists whatever the document declares.
     let mut inputs = Vec::new();
-    if let Some(section) = workflow.input() {
-        for declaration in section.declarations() {
-            if reading.parameter_template.len() >= MAX_DERIVED_PARAMETERS {
-                break;
+    if let [workflow] = workflows.as_slice() {
+        let described = parameter_descriptions(workflow);
+        if let Some(section) = workflow.input() {
+            for declaration in section.declarations() {
+                if reading.parameter_template.len() >= MAX_DERIVED_PARAMETERS {
+                    break;
+                }
+                let name = declaration.name().text().to_string();
+                // A name no modelled template key could carry is not one this template
+                // defines.
+                if name.chars().count() > MAX_PARAMETER_NAME {
+                    continue;
+                }
+                // The language's own rule for an optional input: one the caller may leave
+                // out, which is a declaration carrying a default value or one of an optional
+                // type.
+                let optional = declaration.expr().is_some() || declaration.ty().is_optional();
+                let description = described.get(&name).cloned().unwrap_or_default();
+                reading.parameter_template.insert(
+                    name.clone(),
+                    WorkflowParameter {
+                        description: Some(description),
+                        optional: Some(optional),
+                    },
+                );
+                inputs.push(name);
             }
-            let name = declaration.name().text().to_string();
-            // A name no modelled template key could carry is not one this template defines.
-            if name.chars().count() > MAX_PARAMETER_NAME {
-                continue;
-            }
-            // The language's own rule for an optional input: one the caller may leave out,
-            // which is a declaration carrying a default value or one of an optional type.
-            let optional = declaration.expr().is_some() || declaration.ty().is_optional();
-            let description = described.get(&name).cloned().unwrap_or_default();
-            reading.parameter_template.insert(
-                name.clone(),
-                WorkflowParameter {
-                    description: Some(description),
-                    optional: Some(optional),
-                },
-            );
-            inputs.push(name);
         }
     }
-    let tasks: Vec<TaskDefinition> = ast.tasks().take(MAX_PARSED_TASKS).collect();
-    let task_names: Vec<String> = tasks
-        .iter()
-        .map(|task| task.name().text().to_string())
-        .collect();
-    let images = container_images(&tasks);
-    reading.status_message = Some(definition_report(
-        path,
-        workflow.name().text(),
-        &inputs,
-        &task_names,
-        &images,
-    ));
+    reading.status_message = Some(definition_summary(entry, &declared, inputs.is_empty()));
     reading
 }
 
-/// What reading the definition found, as one line of sentences.
+/// The summary of a definition the read went through, as the service lays one out: the
+/// entry-point document's own name on the first line, then one line per declaration that
+/// document makes — its workflows and the tasks they are made of — each indented, and a newline
+/// closing the last line. A definition `no_inputs` was read from — one declaring no input
+/// parameter to build a template from — opens with the service's fixed sentence about that, on
+/// a line of its own.
 ///
-/// A definition declaring no input parameter is reported with the service's own sentence for
-/// one first, because that is the finding a client reading the template is missing; what the
-/// read found follows it either way.
-fn definition_report(
-    path: &str,
-    workflow: &str,
-    inputs: &[String],
-    tasks: &[String],
-    images: &[String],
-) -> String {
-    let mut sentences = Vec::new();
-    if inputs.is_empty() {
-        sentences.push(NO_INPUT_PARAMETERS_STATUS_MESSAGE.to_string());
+/// Structure, never prose about what was parsed, and nothing about the inputs themselves,
+/// which the workflow reports through `parameterTemplate` instead.
+fn definition_summary(entry: &str, declared: &[String], no_inputs: bool) -> String {
+    let mut summary = String::new();
+    if no_inputs {
+        summary.push_str(NO_INPUT_PARAMETERS_STATUS_MESSAGE);
+        summary.push('\n');
     }
-    sentences.push(format!("Parsed the workflow {workflow} from {path}."));
-    if !inputs.is_empty() {
-        sentences.push(format!("Input parameters: {}.", listed(inputs)));
+    summary.push_str(entry);
+    summary.push('\n');
+    for declaration in declared {
+        let line = format!("{SUMMARY_INDENT}{declaration}\n");
+        // Bounded as a whole, and by whole lines, so what is reported is never half a
+        // declaration.
+        if summary.chars().count() + line.chars().count() > MAX_STATUS_MESSAGE {
+            break;
+        }
+        summary.push_str(&line);
     }
-    if !tasks.is_empty() {
-        sentences.push(format!("Tasks: {}.", listed(tasks)));
-    }
-    if !images.is_empty() {
-        sentences.push(format!("Container images: {}.", listed(images)));
-    }
-    single_line(&sentences.join(" "))
-        .chars()
-        .take(MAX_STATUS_MESSAGE)
-        .collect()
-}
-
-/// `names` as one sentence's list: the first [`MAX_REPORTED_NAMES`] of them, and a count of
-/// whatever is left.
-fn listed(names: &[String]) -> String {
-    let listed = names
-        .iter()
-        .take(MAX_REPORTED_NAMES)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    match names.len().saturating_sub(MAX_REPORTED_NAMES) {
-        0 => listed,
-        rest => format!("{listed} and {rest} more"),
-    }
+    summary.chars().take(MAX_STATUS_MESSAGE).collect()
 }
 
 /// The description the definition documents for each of its parameters, from the workflow's
@@ -323,62 +302,3 @@ fn literal_text(literal: &LiteralString) -> Option<String> {
     Some(text.chars().take(MAX_PARAMETER_DESCRIPTION).collect())
 }
 
-/// The container images the definition's tasks name, each once, in the order the documents
-/// state them — at most [`MAX_REPORTED_NAMES`] of them, since that is all one report lists.
-fn container_images(tasks: &[TaskDefinition]) -> Vec<String> {
-    let mut images: Vec<String> = Vec::new();
-    let mut named: BTreeSet<String> = BTreeSet::new();
-    for task in tasks {
-        if images.len() >= MAX_REPORTED_NAMES {
-            break;
-        }
-        // The two sections state the same key, so both are read: `runtime` is the
-        // `version 1.0`/`1.1` form and `requirements` the `1.2` one.
-        let mut declared: Vec<(String, Expr)> = Vec::new();
-        if let Some(section) = task.runtime() {
-            for item in section.items().take(MAX_TASK_REQUIREMENTS) {
-                declared.push((item.name().text().to_string(), item.expr()));
-            }
-        }
-        if let Some(section) = task.requirements() {
-            for item in section.items().take(MAX_TASK_REQUIREMENTS) {
-                declared.push((item.name().text().to_string(), item.expr()));
-            }
-        }
-        for (name, expr) in &declared {
-            if !CONTAINER_IMAGE_KEYS.contains(&name.as_str()) {
-                continue;
-            }
-            for image in declared_images(expr) {
-                if images.len() >= MAX_REPORTED_NAMES {
-                    break;
-                }
-                // Membership through a set rather than a scan of what is kept, so reading a
-                // definition that names many images costs no more than log-linear.
-                if named.insert(image.clone()) {
-                    images.push(image);
-                }
-            }
-        }
-    }
-    images
-}
-
-/// The image or images one declared requirement states: the string it is, or the strings of
-/// the array it is — the two forms the language admits for a task's image. Anything else is
-/// an expression whose value depends on the run, which the workflow's own report says
-/// nothing about.
-fn declared_images(expr: &Expr) -> Vec<String> {
-    match expr {
-        Expr::Literal(LiteralExpr::String(text)) => literal_text(text).into_iter().collect(),
-        Expr::Literal(LiteralExpr::Array(array)) => array
-            .elements()
-            .take(MAX_REPORTED_NAMES)
-            .filter_map(|element| match element {
-                Expr::Literal(LiteralExpr::String(text)) => literal_text(&text),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}

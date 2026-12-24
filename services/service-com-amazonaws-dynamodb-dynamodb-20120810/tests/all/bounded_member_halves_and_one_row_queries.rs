@@ -4,9 +4,9 @@
 //! than one recorded request:
 //!
 //! 1. a text an `N` carries that denotes no number is refused with that class's fixed
-//!    sentence, and the text the request sent is named behind it as `: <text>` — the
-//!    separator INTRODUCES that text, so a literal of no characters earns the sentence
-//!    alone;
+//!    sentence, and the text the request sent is named behind it as `: <text>` — the sentence
+//!    WITH its separator is the fixed half of the template, so a literal of no characters fills
+//!    the variable half with nothing;
 //! 2. an ATTRIBUTE NAME a legacy condition carries — the name its entry is keyed by, and the
 //!    key of any map inside an operand — is held to the ceiling the model declares on the
 //!    shape every member carrying a name targets (`smithy_query(query="shape",
@@ -61,19 +61,16 @@ async fn refusal(
 }
 
 // ===========================================================================
-// RULE 1 — the separator belongs to the sentence that introduces the literal
+// RULE 1 — the separator belongs to the sentence, and the literal follows it
 // ===========================================================================
 
 /// The fixed sentence a text that denotes no number earns.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 /// That sentence over `literal`: the sentence, its separator and the literal the request sent
-/// behind it — and the sentence alone where the request sent no characters at all, the
-/// separator being there to introduce a literal.
+/// behind it — the separator belonging to the SENTENCE, so a request that sent no characters at
+/// all is named behind it as the nothing it is.
 fn conversion_clause(literal: &str) -> String {
-    if literal.is_empty() {
-        return NOT_NUMERIC.to_string();
-    }
     format!("{NOT_NUMERIC}: {literal}")
 }
 

@@ -16,11 +16,12 @@
 //! * what the REGISTER call stated and AppFlow recorded — the label, the description, the
 //!   provisioning type and configuration, the instant the registration was made and the
 //!   principal that made it — which is held here;
-//! * what the CONNECTOR publishes about itself — its name, its owner, its version, its
-//!   application type, the connection modes it supports and the data transfer types it moves
-//!   — which AppFlow learns by calling the connector's own Lambda. This emulator makes no
-//!   call into a caller's Lambda, so those members are left UNSET on a registration it
-//!   stores rather than filled with values nothing published.
+//! * what the CONNECTOR publishes about itself — its name, its owner, its version, the
+//!   connection modes it supports and the data transfer types it moves — which AppFlow learns
+//!   by calling the connector's own Lambda while registering it
+//!   ([`super::published_connector_configuration`]) and RETAINS here, so every read of the
+//!   registration reports it. A connector that published nothing leaves those members unset
+//!   rather than filled with values nothing published.
 
 use crate::ops::types::{ConnectorDetail, ConnectorProvisioningConfig};
 
@@ -53,11 +54,24 @@ pub struct ConnectorRegistration {
     /// retried register carrying the same `@idempotencyToken` the same request only when it
     /// names the same Lambda ([`connector_registration_descriptor`]).
     pub connector_provisioning_config: Option<ConnectorProvisioningConfig>,
+    /// What the connector PUBLISHED about itself that only the configuration a read projects
+    /// reports, so the detail above has no member for it: the API versions it publishes, the
+    /// credentials it takes and the runtime settings it needs
+    /// ([`super::PublishedConnectorContract`]). Everything else the connector published is in
+    /// the detail, because every listing of the registration reports it too.
+    pub published: super::PublishedConnectorContract,
     /// The `@idempotencyToken` of the `RegisterConnector` that stored this registration, when
     /// it carried one. Held HERE rather than in a store-wide map, so the token is reclaimed by
     /// `UnregisterConnector` with the registration it identifies — the same reading a connector
     /// profile's token gets ([`super::ConnectorProfileRecord::client_token`]).
     pub client_token: Option<String>,
+    /// The `@idempotencyToken` of the LAST `UpdateConnectorRegistration` that re-pointed this
+    /// registration, when it carried one. Held beside the registration that token applied, so a
+    /// retry of that same update is answered without re-applying it. Separate from
+    /// [`ConnectorRegistration::client_token`], which belongs to the register: the two
+    /// operations are different calls and their tokens are their own — the reading a connector
+    /// profile's two tokens get ([`super::ConnectorProfileRecord::last_update_client_token`]).
+    pub last_update_client_token: Option<String>,
 }
 
 /// The registration one `RegisterConnector` carries, as one comparable value: every member
@@ -153,3 +167,24 @@ pub const REGISTRATION_NAMES_NO_LAMBDA: &str =
 /// `DescribeConnector` or `UnregisterConnector` could address.
 pub const REGISTRATION_NAMES_NO_LABEL: &str =
     "connectorLabel must be specified to register a connector";
+
+/// The message of the `ConflictException` an UNFORCED `UnregisterConnector` is refused with
+/// while a connector profile of this account is still an instance of the connector, naming
+/// the profile that uses it.
+///
+/// "Indicates whether Amazon AppFlow should unregister the connector, even if it is currently
+/// in use in one or more connector profiles" (`smithy_query(query="doc",
+/// shape="UnregisterConnectorRequest", member="forceDelete")`), so an unforced unregister of a
+/// connector in use is the conflict — worded like the one an unforced `DeleteConnectorProfile`
+/// of a profile a flow still names is refused with
+/// ([`super::connector_profile_is_in_use`]).
+pub fn registered_connector_is_in_use(
+    connector_label: &str,
+    connector_profile_name: &str,
+) -> String {
+    super::conflict(&format!(
+        "Connector with label {connector_label} is in use by the connector profile \
+         {connector_profile_name}, please set forceDelete to true or delete the connector \
+         profile first."
+    ))
+}

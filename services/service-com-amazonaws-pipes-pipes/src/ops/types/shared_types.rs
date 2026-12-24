@@ -353,7 +353,7 @@ pub struct Tag {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.pipes#PipeTargetBatchJobParameters")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PipeTargetBatchJobParameters {
     pub job_definition: String,
     pub job_name: String,
@@ -365,19 +365,19 @@ pub struct PipeTargetBatchJobParameters {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.pipes#BatchArrayProperties")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchArrayProperties {
     pub size: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.pipes#BatchRetryStrategy")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchRetryStrategy {
     pub attempts: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.pipes#BatchContainerOverrides")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchContainerOverrides {
     pub command: Option<Vec<String>>,
     pub environment: Option<Vec<BatchEnvironmentVariable>>,
@@ -386,21 +386,21 @@ pub struct BatchContainerOverrides {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.pipes#BatchEnvironmentVariable")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchEnvironmentVariable {
     pub name: Option<String>,
     pub value: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.pipes#BatchResourceRequirement")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchResourceRequirement {
     pub r#type: String,
     pub value: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.pipes#BatchJobDependency")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchJobDependency {
     pub job_id: Option<String>,
     pub r#type: Option<String>,

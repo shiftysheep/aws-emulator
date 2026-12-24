@@ -40,8 +40,13 @@
 //!
 //! * an ARN of a resource kind a member owns that it never created \u2014 or that carries
 //!   another Region \u2014 was never withdrawn, so a sibling serving the call takes it at its
-//!   word unless that member also PUBLISHES the resources of the kind it holds
-//!   ([`ChimeTagDirectory::publish_live_resource`]), which is what an owner's create does;
+//!   word unless that member also PUBLISHES the KIND
+//!   ([`ChimeTagDirectory::publish_resource_kind`], which an owner states as it is mounted)
+//!   and the resources of it that it holds
+//!   ([`ChimeTagDirectory::publish_live_resource`], which is what an owner's create does). A
+//!   member that publishes from its create alone speaks for an absent ARN of its kind only
+//!   once some OTHER resource of that kind exists, which is why the kind is published on its
+//!   own;
 //! * past [`MAX_WITHDRAWN_RESOURCES`] the oldest withdrawal is forgotten, after which that
 //!   ARN reads as un-withdrawn again \u2014 and is answered from the publication of its kind,
 //!   where its owner published one.
@@ -190,6 +195,17 @@ pub enum WithdrawnClass {
     /// Access to the resource is revoked for good: the family's `ForbiddenException`
     /// (HTTP 403).
     Forbidden,
+    /// The ARN is well formed and names nothing the owner holds, and the owner answers that
+    /// as a resource that is not there rather than as a malformed request: the family's
+    /// not-found shape (HTTP 404), which four of the six models declare as
+    /// `NotFoundException` and the Chime SDK Meetings model as `ResourceNotFoundException`
+    /// (`smithy_query(query="operation",operation="TagResource")` on each).
+    ///
+    /// A class of its own because the STATUS is part of what the owner answers: a member that
+    /// mapped it onto the one above would serve a client-error status for a claim the owner
+    /// makes in the not-found one, and a client branching on the status would read the two
+    /// apart.
+    NotFound,
 }
 
 /// The refusal recorded for one withdrawn ARN: the class the owner chose, the `Code` it
@@ -497,32 +513,69 @@ impl ChimeTagDirectory {
         let Some(kind) = resource_kind(resource_arn) else {
             return;
         };
+        self.readmit(resource_arn);
+        let Some(published) = self.published_kind(&kind, refusal) else {
+            return;
+        };
+        published.live.insert(resource_arn.to_string());
+        if published.live.len() > MAX_PUBLISHED_LIVE_RESOURCES {
+            published.abandoned = true;
+            published.live = BTreeSet::new();
+        }
+    }
+
+    /// Publish the resource KIND `kind` as one this member OWNS, with no live resource of it
+    /// yet — the half of [`Self::publish_live_resource`] that does not depend on a resource
+    /// having been created.
+    ///
+    /// What the owning member states as it is MOUNTED, because which kinds it mints is a fact
+    /// about the member and not about what a caller has done with it: a publication made only
+    /// by a create speaks for an absent ARN of its kind only once some OTHER resource of that
+    /// kind exists, so until the first create every ARN of the kind is still taken at its word
+    /// and a sibling serving the family's shared tagging routes reports a resource nothing was
+    /// ever created at as a live, untagged one — which is exactly the state a client that
+    /// created nothing is in.
+    ///
+    /// `kind` is a kind as [`resource_kind`] reads one off an ARN: the resource TYPE, with the
+    /// `/<segment>` of each child nested under it and no part of any id. `refusal` is the
+    /// owner's, for the reason [`Self::publish_live_resource`] gives, and a kind already
+    /// published keeps the live resources it holds — this states who owns the kind, it does not
+    /// empty it.
+    pub fn publish_resource_kind(&mut self, kind: &str, refusal: AbsentResourceRefusal) {
+        self.published_kind(kind, refusal);
+    }
+
+    /// The publication of `kind`, made or re-worded with `refusal`, or `None` when the kind is
+    /// past [`MAX_PUBLISHED_RESOURCE_KINDS`] or its publication was abandoned.
+    ///
+    /// The one place a publication is entered, so the ceiling on the map and the abandonment of
+    /// one kind's set are read the same way whether the owner published a live resource or the
+    /// kind alone.
+    fn published_kind(
+        &mut self,
+        kind: &str,
+        refusal: AbsentResourceRefusal,
+    ) -> Option<&mut PublishedResourceKind> {
         // The ceiling is read BEFORE the entry is made, so the map never holds more than it:
         // a kind already published is always admitted, and a new one only while there is room
         // for it.
-        if !self.published.contains_key(&kind)
-            && self.published.len() >= MAX_PUBLISHED_RESOURCE_KINDS
+        if !self.published.contains_key(kind) && self.published.len() >= MAX_PUBLISHED_RESOURCE_KINDS
         {
-            return;
+            return None;
         }
-        self.readmit(resource_arn);
         let published = self
             .published
-            .entry(kind)
+            .entry(kind.to_string())
             .or_insert_with(|| PublishedResourceKind {
                 refusal,
                 live: BTreeSet::new(),
                 abandoned: false,
             });
         if published.abandoned {
-            return;
+            return None;
         }
         published.refusal = refusal;
-        published.live.insert(resource_arn.to_string());
-        if published.live.len() > MAX_PUBLISHED_LIVE_RESOURCES {
-            published.abandoned = true;
-            published.live = BTreeSet::new();
-        }
+        Some(published)
     }
 
     /// Drop `resource_arn` from the live resources published for its KIND, so a tagging call
@@ -1131,6 +1184,55 @@ mod tests {
             directory.withdrawn_refusal(held),
             None,
             "case the live resource of that kind: expected it still read as live"
+        );
+    }
+
+    #[test]
+    fn a_kind_published_on_its_own_refuses_every_arn_of_it_until_one_is_published_live() {
+        // The half of the owner-side protocol that does not wait for a create: a member states
+        // the kinds it mints as it is mounted, so a client that created NOTHING still earns the
+        // owner's refusal for an ARN of those kinds instead of a success for a resource nothing
+        // holds. The rows span what the rule generalises over: a kind with no live resource at
+        // all, the same kind once one of its resources is live, and a kind nobody published.
+        let mut directory = ChimeTagDirectory::default();
+        let kind = "app-instance";
+        directory.publish_resource_kind(kind, absent_identity_resource);
+
+        let absent = "arn:aws:chime:us-east-1:000000000000:app-instance/never-created";
+        assert_eq!(
+            directory.withdrawn_refusal(absent),
+            Some(absent_identity_resource(absent)),
+            "case a kind published with no live resource: expected its owner's refusal for \
+             every ARN of it, got {:?}",
+            directory.withdrawn_refusal(absent)
+        );
+        assert_eq!(
+            directory.withdrawn_refusal("arn:aws:chime:us-east-1:000000000000:meeting/m1"),
+            None,
+            "case a kind nobody published: expected it taken at its word"
+        );
+
+        // Publishing a live resource of the kind leaves the kind published and answers for THAT
+        // ARN alone.
+        let held = "arn:aws:chime:us-east-1:000000000000:app-instance/ai1";
+        directory.publish_live_resource(held, absent_identity_resource);
+        assert_eq!(
+            (
+                directory.withdrawn_refusal(held),
+                directory.withdrawn_refusal(absent)
+            ),
+            (None, Some(absent_identity_resource(absent))),
+            "case a live resource of a published kind: expected it served while every other ARN \
+             of its kind is refused"
+        );
+
+        // And stating the kind again — a second mount of the same member — keeps the live
+        // resources it already holds, because it says who owns the kind and not what is in it.
+        directory.publish_resource_kind(kind, absent_identity_resource);
+        assert_eq!(
+            directory.withdrawn_refusal(held),
+            None,
+            "case the kind stated again: expected the live resource still read as live"
         );
     }
 

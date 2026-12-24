@@ -20,10 +20,8 @@
 //! association for that policy lists none of them.
 //!
 //! The entries it walks are every entry the cluster holds, whoever filed it:
-//! the one Amazon EKS provisions for its own service-linked role and the
-//! cluster-creator admin entry, both written by `CreateCluster`
-//! ([`crate::state::eks_service_linked_role_access_entry`],
-//! [`crate::state::cluster_creator_access_entry`]), beside the caller's own. The
+//! the cluster-creator admin entry `CreateCluster` writes
+//! ([`crate::state::cluster_creator_access_entry`]) beside the caller's own. The
 //! listing projects what the store holds and nothing else: it neither hides a
 //! stored entry nor invents one.
 //!

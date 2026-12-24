@@ -6,13 +6,16 @@
 //!
 //! The rules under test:
 //!
-//! 1. ONE RESPONSE CARRIES THE SELECTED VERSIONS IN DESCENDING `versionNumber` ORDER — the
-//!    NEWEST version first — whatever order the request named them in, however many versions
-//!    the template holds, and whichever way the page was cut: the token resumes the same
-//!    order, so walking the pages reports every version once, newest first. A client that
-//!    reads `launchTemplateVersionSet` positionally therefore resolves the same version the
-//!    real service puts there (the recorded answers of this operation report a two-version
-//!    template as `versionNumber` 2 and then 1);
+//! 1. ONE RESPONSE ANSWERS THE REQUEST ITEM FOR ITEM: a request that NAMES the versions it
+//!    asks for (`Versions`, on the wire `LaunchTemplateVersion.N`) carries each named version
+//!    at the position its own entry holds, and a request that names none — enumerating what
+//!    the template holds — carries them in DESCENDING `versionNumber` order, the NEWEST
+//!    version first, however many the template holds and whichever way the page was cut: the
+//!    token resumes the same order, so walking the pages reports every version once. A client
+//!    that reads `launchTemplateVersionSet` positionally therefore resolves the same version
+//!    the real service puts there (the recorded answers of this operation carry a named pair
+//!    in the order the request named it, and an enumeration of a three-version template as
+//!    `versionNumber` 3 and then 2);
 //! 2. `defaultVersion` is true for EXACTLY the version the template's `DefaultVersionNumber`
 //!    names — "indicates whether the version is the default version"
 //!    (`LaunchTemplateVersion$DefaultVersion`) — wherever that version sits in the reported
@@ -182,15 +185,15 @@ struct OrderRow {
     expected: Vec<i64>,
 }
 
-/// RULES 1 and 2: one response carries the selected versions in descending `versionNumber`
-/// order — the newest first — and the `defaultVersion` flag sits on the template's own
-/// default version wherever that is.
+/// RULES 1 and 2: one response carries each NAMED version at the position the request named
+/// it at and an enumeration of a template's versions newest first, and the `defaultVersion`
+/// flag sits on the template's own default version wherever that is.
 ///
 /// The rows differ along how many versions the template holds, where its default sits, and how
-/// the request selects the versions it asks for — including numbers named oldest first, which
-/// is the order a client could mistake for the reported one.
+/// the request selects the versions it asks for — the same numbers named in either order among
+/// them, so the reported order is the request's rather than the store's.
 #[tokio::test]
-async fn one_response_carries_the_versions_in_descending_version_number_order() {
+async fn one_response_answers_the_versions_in_the_order_the_request_asked_for() {
     let (router, _engine) = super::ec2_query::emulator();
     // `Versions` reaches the wire under its xmlName, `LaunchTemplateVersion.N`.
     let versions = |values: &[&str]| indexed("LaunchTemplateVersion", values);
@@ -215,6 +218,13 @@ async fn one_response_carries_the_versions_in_descending_version_number_order() 
             held: 2,
             default_version: 2,
             selection: versions(&["1", "2"]),
+            expected: vec![1, 2],
+        },
+        OrderRow {
+            case: "two versions held, the same numbers named newest first",
+            held: 2,
+            default_version: 2,
+            selection: versions(&["2", "1"]),
             expected: vec![2, 1],
         },
         OrderRow {
@@ -229,7 +239,7 @@ async fn one_response_carries_the_versions_in_descending_version_number_order() 
             held: 5,
             default_version: 5,
             selection: versions(&["4", "1", "5"]),
-            expected: vec![5, 4, 1],
+            expected: vec![4, 1, 5],
         },
         OrderRow {
             case: "five versions held, both aliases at once",

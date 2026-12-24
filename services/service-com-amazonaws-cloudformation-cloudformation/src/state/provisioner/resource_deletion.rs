@@ -1603,6 +1603,11 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 delete_detective_graph(ctx, region, physical_resource_id).await
             }
+            // A profiling group is addressed by the name it was created under, which is this
+            // resource's physical id.
+            Self::CodeGuruProfilerProfilingGroup => {
+                delete_codeguruprofiler_profiling_group(ctx, region, physical_resource_id).await
+            }
             // Each Security Hub V2 resource is addressed by the ARN that service answered for
             // it, which is this resource's physical id — the subscription by its account and
             // Region, which that ARN names and the call is signed for.
@@ -1761,6 +1766,11 @@ impl Provisioner {
             // resource's physical id. BOXED for the reason the arm above is.
             Self::AppFlowFlow => {
                 Box::pin(delete_appflow_flow(ctx, region, physical_resource_id)).await
+            }
+            // The unregister addresses the connector by the LABEL it was registered under, which
+            // is this resource's physical id. BOXED for the reason the arms above are.
+            Self::AppFlowConnector => {
+                Box::pin(delete_appflow_connector(ctx, region, physical_resource_id)).await
             }
             // The delete addresses the hypervisor by the ARN Backup Gateway minted for it,
             // which is this resource's physical id.

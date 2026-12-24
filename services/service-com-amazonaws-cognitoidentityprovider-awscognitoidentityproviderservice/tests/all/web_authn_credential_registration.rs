@@ -494,11 +494,12 @@ async fn completing_a_registration_registers_the_passkey_it_answers() {
         )
         .await;
 
-        // Answering the registration leaves it where it stands: the challenge is answerable
-        // for the window it was minted for, and the CLOCK is what retires it.
+        // Answering the registration SPENDS the challenge, and leaves the record where it
+        // stands: the CLOCK is what retires it, so the retry of this very response still
+        // resolves the same registration.
         assert!(
             holds_registration(&engine, &challenge),
-            "case {case:?}: the answered registration stays answerable, the store no longer \
+            "case {case:?}: the clock is what retires the record, the store no longer \
              holds its challenge"
         );
 
@@ -591,7 +592,7 @@ async fn completing_a_registration_registers_the_passkey_it_answers() {
 const CHALLENGE_NOT_FOUND_MESSAGE: &str = "The challenge does not exist or has expired";
 
 /// Each row is one response presented against a challenge an earlier, completed
-/// response already answered, differing along what the presenting provider reports:
+/// response already SPENT, differing along what the presenting provider reports:
 /// another credential id, the SAME credential id as that completion, and a
 /// different class of authenticator at a different origin of the relying party.
 const PRESENTED_AGAIN: [PasskeyResponse; 3] = [
@@ -618,20 +619,19 @@ const PRESENTED_AGAIN: [PasskeyResponse; 3] = [
     },
 ];
 
-/// RULE: a registration challenge answers its ceremony for the WINDOW it was minted for, not
-/// for one response: `WebAuthnChallengeNotFoundException` is "thrown when the challenge from
-/// StartWebAuthn registration has expired" (this service's model), which is the one ground a
-/// challenge is refused on, so a second response presenting a challenge that is still live is
-/// SERVED against the same registration — registering the credential it presents, or
-/// re-registering one the user already holds — and the store still holds the challenge. A
-/// challenge this emulator never handed out earns the refusal, with the one sentence it
-/// carries.
+/// RULE: a registration challenge names ONE ceremony and is SPENT by the response that
+/// answers it: a later response presenting ANOTHER credential over the same challenge
+/// answers a ceremony that is over and is refused `WebAuthnChallengeNotFoundException` with
+/// the one sentence that error class carries, registering nothing — while re-presenting the
+/// very response that answered it is the retry of that call and re-registers the credential
+/// it already registered. A challenge this emulator never handed out earns the same refusal,
+/// and a registration STARTED AFRESH carries a challenge of its own that registers normally.
 ///
 /// The rows differ along what the presenting provider reports: a credential id the user holds
 /// none under, the id the first response registered, and another class of authenticator at
 /// another origin of the relying party.
 #[tokio::test]
-async fn a_registration_challenge_answers_its_ceremony_for_its_whole_window() {
+async fn a_registration_challenge_is_spent_by_the_response_that_answers_it() {
     let Emulator { engine, router } = emulator();
     let signed_in = signed_in(&router, "answered-again").await;
     let row = REGISTERED[0];
@@ -644,30 +644,45 @@ async fn a_registration_challenge_answers_its_ceremony_for_its_whole_window() {
         row.case,
     )
     .await;
-    let mut registered = vec![row.credential_id.to_string()];
+    let registered = vec![row.credential_id.to_string()];
 
-    // The challenge is still the ceremony's: answering it did not retire it.
+    // The record itself outlives the response that answered it — the CLOCK is what retires
+    // it — which is what lets the retry below resolve the same registration.
     assert!(
         holds_registration(&engine, &challenge),
-        "case \"an answered registration\": the answered challenge stays answerable for its \
-         window"
+        "case \"an answered registration\": the clock is what retires the record"
     );
 
     for presented in PRESENTED_AGAIN {
         let case = presented.case;
-        complete_ok(
+        let retry = presented.credential_id == row.credential_id;
+        let (status, payload) = complete(
             &router,
             &signed_in.access_token,
             &presented.document(&challenge),
-            case,
         )
         .await;
-        // A credential the user already holds is re-registered rather than added, so the
-        // user holds exactly what the responses presented.
-        let presented_id = presented.credential_id.to_string();
-        if !registered.contains(&presented_id) {
-            registered.push(presented_id);
+        if retry {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: re-presenting the response that answered the challenge is the \
+                 retry of that call, got {status} with {payload}"
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&payload), error_message(&payload)),
+                (
+                    400,
+                    "WebAuthnChallengeNotFoundException",
+                    CHALLENGE_NOT_FOUND_MESSAGE
+                ),
+                "case {case:?}: expected the spent challenge to be refused, got {status} with \
+                 {payload}"
+            );
         }
+        // Either way the user holds exactly what the answered response registered: the
+        // refusal registers nothing, and the retry re-registers the same credential rather
+        // than adding a second copy of it.
         let stored = stored_credentials(&engine, &signed_in.user_pool_id, &signed_in.username);
         assert_eq!(
             stored
@@ -675,8 +690,7 @@ async fn a_registration_challenge_answers_its_ceremony_for_its_whole_window() {
                 .map(|credential| credential.credential_id.clone())
                 .collect::<Vec<_>>(),
             registered,
-            "case {case:?}: a response served on a live challenge registers what it \
-             presented, expected the user to hold {registered:?}, got {stored:?}"
+            "case {case:?}: expected the user to hold {registered:?}, got {stored:?}"
         );
     }
 
@@ -710,13 +724,15 @@ async fn a_registration_challenge_answers_its_ceremony_for_its_whole_window() {
         second.case,
     )
     .await;
+    let mut expected = registered.clone();
+    expected.push(second.credential_id.to_string());
     let stored = stored_credentials(&engine, &signed_in.user_pool_id, &signed_in.username);
     assert_eq!(
         stored
             .iter()
             .map(|credential| credential.credential_id.to_string())
             .collect::<Vec<_>>(),
-        registered,
+        expected,
         "case {:?}: a fresh registration registers the credential it answers for, got \
          {stored:?}",
         second.case

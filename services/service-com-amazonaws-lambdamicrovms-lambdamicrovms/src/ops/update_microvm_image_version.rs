@@ -6,11 +6,9 @@
 //! [`crate::state::MicrovmImageVersion`] and moves the image's own
 //! `latestActiveImageVersion` with it — the authorization verdict on the
 //! `imageIdentifier` first, as on every customer-facing call addressed at one, and then
-//! the `imageVersion` LABEL: a version is named `major.minor`
-//! ([`crate::state::is_addressable_image_version`]), so a label in any other form is
-//! refused as a bad request naming it
-//! ([`crate::state::invalid_image_version_message`]) and nothing is written for it, while
-//! a label in that form the resolved image does not hold is the modelled 404.
+//! the `imageVersion` LABEL, which is not judged on its form: every value the member's own
+//! modelled constraints admit is an address this call looks up, so a label the resolved image
+//! holds no generation under is the modelled 404 and nothing is written for it.
 //!
 //! ## Shape of an operation
 //!
@@ -245,26 +243,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // The VERSION half of the address is answered for next, on the label alone and
-        // before anything is looked up under it — the same check the version read takes,
-        // through the same validator so the two cannot drift: a version of a MicroVM
-        // image is NAMED `major.minor`
-        // ([`crate::state::is_addressable_image_version`]), so a label in any other form
-        // names no generation of any image and can never succeed — a bad REQUEST (400)
-        // that writes nothing, as against a label in that form that no image holds,
-        // which is the modelled 404 below. Its own length is not the question: a
-        // `major.minor` whose components run to any width is a label this call addresses
-        // and simply finds nothing under.
-        if !crate::state::is_addressable_image_version(&input.image_version) {
-            return Err(
-                UpdateMicrovmImageVersionErrorModeled::ValidationException(ValidationException {
-                    message: Some(crate::state::invalid_image_version_message(
-                        &input.image_version,
-                    )),
-                })
-                .into(),
-            );
-        }
+        // The VERSION half of the address is NOT judged on its form here — the same reading
+        // the version read takes, so the two cannot drift: a label the member's own modelled
+        // constraints admit (non-blank, no whitespace, inside its `@length`) is an ADDRESS
+        // like any other, so a label no image holds a generation under is the modelled 404
+        // below and nothing is written for it. A label those constraints themselves rule out
+        // never reaches this handler: the request boundary refuses it.
 
         // An identifier of this account's own namespace that names no image record here
         // is answered about existence: the modelled 404, naming the identifier in the

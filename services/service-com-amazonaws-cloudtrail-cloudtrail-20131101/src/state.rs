@@ -3561,6 +3561,19 @@ pub mod page_token {
     /// an id this service mints carries one, so the split is unambiguous.
     const FIELD_SEPARATOR: char = '|';
 
+    /// How CloudTrail words a `NextToken` a listing cannot resume: the FIXED sentence for
+    /// that error class, carrying no part of the request — not the token, not the member
+    /// path, not the operation that issued the walk.
+    ///
+    /// The recorded `ListChannels` refusal of a token the service never issued is exactly
+    /// this sentence, whichever way the token fails to belong to the walk, so the refusal
+    /// reflects nothing of an opaque value the caller handed back. It is stated here, with
+    /// the reader every listing of this service decodes through, so no two of them word one
+    /// class differently. (A listing whose own recording shows ANOTHER sentence words it
+    /// where that operation reads its token — `ops::list_insights_data` names the token its
+    /// recorded sentence names.)
+    pub const NOT_VALID_MESSAGE: &str = "The NextToken is not valid.";
+
     /// The token for resuming at `resume_at`: the hex of
     /// `<page size>|<region>|<resume key>`.
     ///
@@ -3575,47 +3588,36 @@ pub mod page_token {
         ))
     }
 
-    /// The resume key a token that `operation` issued for THIS walk carries, where
-    /// `is_minted_key` is what that operation's resume keys look like.
+    /// The resume key a token issued for THIS walk carries, where `is_minted_key` is what
+    /// that operation's resume keys look like, and `None` for a value that belongs to no
+    /// page of this walk — one this service did not mint, one issued for another page size
+    /// or another Region, or one naming a resume key it never mints.
     ///
-    /// `Err` is the refusal text for the caller's own
-    /// `InvalidNextTokenException`, naming the way the token does not belong to this
-    /// walk, so a caller can fix the request from it alone.
+    /// The REFUSAL is the caller's to word ([`NOT_VALID_MESSAGE`] is the sentence every
+    /// listing reading through here states): CloudTrail words that class with one fixed
+    /// sentence, so the way the token failed to belong to the walk is not part of it.
     pub fn decode(
         token: &str,
         page_size: usize,
         region: &str,
-        operation: &str,
         is_minted_key: impl Fn(&str) -> bool,
-    ) -> Result<String, String> {
-        let invalid = |reason: String| format!("Invalid NextToken '{token}': {reason}");
-        let unissued = || invalid(format!("it was not issued by {operation}"));
-
+    ) -> Option<String> {
         let decoded = ::hex::decode(token)
             .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .ok_or_else(unissued)?;
-        let (issued_for, rest) = decoded.split_once(FIELD_SEPARATOR).ok_or_else(unissued)?;
-        let (issued_in, resume_at) = rest.split_once(FIELD_SEPARATOR).ok_or_else(unissued)?;
-        if issued_for.parse::<usize>() != Ok(page_size) {
-            return Err(invalid(format!(
-                "it was issued for a different MaxResults than the {page_size} this request \
-                 asks for"
-            )));
-        }
-        if issued_in != region {
-            return Err(invalid(format!(
-                "it was issued for another Region than {region}"
-            )));
+            .and_then(|bytes| String::from_utf8(bytes).ok())?;
+        let (issued_for, rest) = decoded.split_once(FIELD_SEPARATOR)?;
+        let (issued_in, resume_at) = rest.split_once(FIELD_SEPARATOR)?;
+        if issued_for.parse::<usize>() != Ok(page_size) || issued_in != region {
+            return None;
         }
         // Every token a listing issues resumes at a key the service minted, so
         // anything else is a position no page of this walk ever stopped at. A
         // resource released since the page was issued is NOT refused here: the walk
         // resumes where it stopped whether or not that resource is still stored.
         if !is_minted_key(resume_at) {
-            return Err(unissued());
+            return None;
         }
-        Ok(resume_at.to_string())
+        Some(resume_at.to_string())
     }
 }
 
@@ -3964,6 +3966,18 @@ pub fn arn_not_valid_message(named: &str) -> String {
     format!("The ARN {named} is invalid.")
 }
 
+/// How CloudTrail states a `ResourceArn` that is not written as a CloudTrail resource ARN at
+/// all: "The format of the resource ARN <value> is not valid."
+///
+/// Fixed text around the one slot the request fills, and the ONE statement of that sentence:
+/// both the resolution that reads an ARN against the registry
+/// ([`ComAmazonawsCloudtrailCloudtrail20131101State::resolve_policy_resource`]) and the
+/// reading that judges an ARN's FORM alone ([`unreadable_policy_resource_arn`]) word it from
+/// here.
+pub fn resource_arn_format_not_valid_message(value: &str) -> String {
+    format!("The format of the resource ARN {value} is not valid.")
+}
+
 /// The refusal text for `ResourcePolicyNotFoundException`: a resource that exists
 /// and carries no resource-based policy.
 ///
@@ -4022,9 +4036,7 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
             // The recorded refusal names the value and nothing else: "The format of
             // the resource ARN <value> is not valid." — built from the request, so a
             // caller sees which value it was.
-            PolicyResourceRejection::ArnNotValid(format!(
-                "The format of the resource ARN {value} is not valid."
-            ))
+            PolicyResourceRejection::ArnNotValid(resource_arn_format_not_valid_message(value))
         })?;
         if !parsed.kind.takes_resource_policy() {
             // The refusal names the resource type the ARN carried, in the sentence
@@ -4080,16 +4092,11 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
             // channel — the recorded answer to a policy call naming a channel ARN whose
             // id is outside that form is `ResourceARNNotValidException` "The ARN <value>
             // is invalid.", where an ARN carrying a well-formed id that names no channel
-            // is reported absent. The form is this service's one reading of it
-            // ([`channels::is_minted_channel_id`]), and it is read only once the registry
-            // has answered, so an ARN naming a channel that EXISTS is served whatever its
-            // id looks like.
-            if parsed.kind == ResourceKind::Channel
-                && !channels::is_minted_channel_id(&parsed.id)
-            {
-                return Err(PolicyResourceRejection::ArnNotValid(arn_not_valid_message(
-                    value,
-                )));
+            // is reported absent. That reading is this state's one statement of it
+            // ([`Self::unreadable_policy_resource_arn`]), which is also what the refusal
+            // stated AHEAD of this resolution reads, so one ARN cannot be refused two ways.
+            if let Some(message) = self.unreadable_policy_resource_arn(value) {
+                return Err(PolicyResourceRejection::ArnNotValid(message));
             }
             return Err(PolicyResourceRejection::ResourceNotFound(
                 parsed.kind.not_found_message(value),
@@ -4101,6 +4108,39 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
             kind: parsed.kind,
             ready,
         })
+    }
+
+    /// How a resource-policy operation refuses a `ResourceArn` it cannot READ, or `None` for
+    /// one it can — the half of [`Self::resolve_policy_resource`] that changes nothing and
+    /// that is decided before any resource the ARN might name is reached.
+    ///
+    /// What an ARN is written in is judged before anything it might name, which is why this
+    /// is also read AHEAD of the request boundary's own constraint refusals
+    /// (`crate::service`): the recorded answer to a `PutResourcePolicy` naming an unreadable
+    /// channel ARN together with a `ResourcePolicy` past the modelled maximum is this ARN
+    /// refusal and not the clause about the document.
+    ///
+    /// Two classes, each in the sentence its own refusal carries:
+    ///
+    /// * a value that is not a CloudTrail resource ARN at all ([`parse_resource_arn`]);
+    /// * a CHANNEL ARN naming no channel whose id this service could never have minted
+    ///   ([`channels::is_minted_channel_id`]) — a channel's id is not opaque, so such an ARN
+    ///   is refused on its form, while an ARN carrying a well-formed id that names no
+    ///   channel is reported absent by the resolution above.
+    ///
+    /// A well-formed ARN of any other kind names a resource that is either there or absent,
+    /// which is the resolution's answer and not this one's, so it is `None` here.
+    pub fn unreadable_policy_resource_arn(&self, value: &str) -> Option<String> {
+        let Some(parsed) = parse_resource_arn(value) else {
+            return Some(resource_arn_format_not_valid_message(value));
+        };
+        if parsed.kind != ResourceKind::Channel || channels::is_minted_channel_id(&parsed.id) {
+            return None;
+        }
+        (!self
+            .channels
+            .contains_key(&(parsed.id.clone(), parsed.region.clone())))
+        .then(|| arn_not_valid_message(value))
     }
 }
 

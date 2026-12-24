@@ -17,9 +17,10 @@
 //! recorded sentence; the rows below hold it over both bounds of two different range
 //! members, on three operations, including one the recording never addressed.
 //!
-//! The control row pins the other half of the rule: a class this service has NO recorded
-//! value-free wording for — a `@length` violation — keeps the framework's own sentence,
-//! value and all. The member an operation declares as its `@paginated` `pageSize` is the
+//! The control row pins the other half of the rule: a `@length` violation is stated the
+//! SAME value-free way, naming the member and the bound — the recorded `ListChannels`
+//! answer to a `NextToken` below the modelled minimum carries exactly that clause. The
+//! member an operation declares as its `@paginated` `pageSize` is the
 //! one range member that does NOT keep the generic CODE: its operation's model declares
 //! `InvalidMaxResultsException` for a limit that is not valid, so that is the code it
 //! carries — the same value-free clause, naming the member and the bound. A bounded
@@ -27,7 +28,7 @@
 //! recorded answer to an out-of-range `GetQueryResults` `MaxQueryResults` carries. See
 //! `EmulatedService::override_refusal` in `src/service.rs`.
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::emulator::Emulator;
 
@@ -215,27 +216,55 @@ async fn a_page_size_outside_its_range_carries_the_code_its_operation_models() {
     }
 }
 
-/// A class this service has no recorded value-free wording for keeps the framework's own
-/// sentence, which quotes the value — so the rewording above is the recorded classes and
-/// nothing wider.
+/// RULE: a `@length` violation is stated the same way a `@range` one is — the member and the
+/// bound it broke, with nothing of the value in the slot — so the value-free rendering is the
+/// whole envelope rather than one class of it.
+///
+/// The rows span the two bounds a `@length` declares and two operations' members, since the
+/// rule is the service's and not one member's.
 #[tokio::test]
-async fn a_length_violation_keeps_the_frameworks_own_sentence() {
+async fn a_length_violation_states_the_bound_and_no_value() {
     let emulator = Emulator::new();
-    // `Name` is `EventDataStoreName` @length 3..128 (model).
-    let reply = emulator
-        .call("CreateEventDataStore", &json!({"Name": "ab"}))
-        .await;
-    reply.expect_error(
-        "a name below the modelled minimum length",
-        VALIDATION_STATUS,
-        VALIDATION_EXCEPTION,
-    );
-    assert_eq!(
-        reply.message(),
-        "1 validation error detected: Value 'ab' at 'name' failed to satisfy constraint: \
-         Member must have length greater than or equal to 3",
-        "case a name below the modelled minimum length: expected the framework's own \
-         sentence, got {:?}",
-        reply.body
-    );
+
+    // (case, the operation, the request, the member path, the requirement it broke)
+    let rows: Vec<(&str, &str, Value, &str, String)> = vec![
+        (
+            // `Name` is `EventDataStoreName` @length 3..128 (model).
+            "a name below the modelled minimum length",
+            "CreateEventDataStore",
+            json!({"Name": "ab"}),
+            "name",
+            "Member must have length greater than or equal to 3".to_string(),
+        ),
+        (
+            "a name above the modelled maximum length",
+            "CreateEventDataStore",
+            json!({"Name": "n".repeat(129)}),
+            "name",
+            "Member must have length less than or equal to 128".to_string(),
+        ),
+        (
+            // `NextToken` is `PaginationToken` @length 4..1000 (model).
+            "a next token below the modelled minimum length",
+            "ListEventDataStores",
+            json!({"NextToken": "tk3"}),
+            "nextToken",
+            "Member must have length greater than or equal to 4".to_string(),
+        ),
+    ];
+
+    for (case, operation, request, member, requirement) in &rows {
+        let reply = emulator.call(operation, request).await;
+        reply.expect_error(case, VALIDATION_STATUS, VALIDATION_EXCEPTION);
+        let expected = format!(
+            "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+             {requirement}"
+        );
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            reply.body
+        );
+    }
 }

@@ -909,12 +909,12 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
         "case {case:?}: expected the refused action to leave the hook as its taken one did"
     );
 
-    // A `hookId` IN the form this API mints its ids in — the literal segment, a hook type and
-    // an id spelled as a UUID — names a hook of some rollout, so one that names none of THIS
-    // rollout's earns that one sentence; a value spelled in any other form is the id of no hook
-    // at all and is refused for its spelling instead. The rows differ along what about the
-    // value is wrong — an id of no hook, each segment of the form, and every way the form
-    // itself fails.
+    // A `hookId` IN the form this API mints its ids in — the literal segment, a hook type and an
+    // identifier of the characters and the width one has — names a hook of some rollout, so one
+    // that names none of THIS rollout's earns that one sentence; a value spelled in any other
+    // form is the id of no hook at all and is refused for its spelling instead. The rows differ
+    // along what about the value is wrong — an id of no hook, an identifier regrouped inside its
+    // own width, each segment of the form, and every way the form itself fails.
     for (case, hook_id, expected) in [
         (
             "a well-formed id of no hook of this rollout",
@@ -927,11 +927,16 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
             HOOK_UNAVAILABLE,
         ),
         (
-            "an id segment that is not a UUID",
+            "an identifier of the right width regrouped by its hyphens",
+            "ecs-pause-100000000000-0000-0000-0000-00000000",
+            HOOK_UNAVAILABLE,
+        ),
+        (
+            "an id segment carrying a character no identifier of this kind uses",
             "ecs-pause-not-a-real-hook-id",
             HOOK_ID_MALFORMED,
         ),
-        ("an id segment of one group", "ecs-pause-0001", HOOK_ID_MALFORMED),
+        ("an id segment of no identifier's width", "ecs-pause-0001", HOOK_ID_MALFORMED),
         ("an empty id segment", "ecs-pause-", HOOK_ID_MALFORMED),
         ("an empty hook-type segment", "ecs--0001", HOOK_ID_MALFORMED),
         ("only the literal segment", "ecs", HOOK_ID_MALFORMED),

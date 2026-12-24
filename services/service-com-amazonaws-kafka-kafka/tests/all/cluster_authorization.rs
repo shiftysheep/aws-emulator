@@ -287,15 +287,21 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "targetKafkaVersion": "3.7.x",
             })),
         ),
-        ClusterCall::control(
-            "UpdateConnectivity",
-            "PUT",
-            "/connectivity",
-            Some(json!({
-                "currentVersion": "K3AEGXETSR30VB",
-                "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
-            })),
-        ),
+        ClusterCall {
+            // The configuration of the surface clients CONNECT TO a cluster over: the
+            // surface a cluster policy is attached for, so that document is what a
+            // grant for it can rest on.
+            only_a_cluster_policy_can_grant: true,
+            ..ClusterCall::control(
+                "UpdateConnectivity",
+                "PUT",
+                "/connectivity",
+                Some(json!({
+                    "currentVersion": "K3AEGXETSR30VB",
+                    "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
+                })),
+            )
+        },
         ClusterCall::control(
             "UpdateSecurity",
             "PATCH",

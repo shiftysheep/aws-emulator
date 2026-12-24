@@ -1,17 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateMountSession
-//! IMPLEMENTED: answers with one endpoint per `available` mount target of the file system
-//! named — the ADDRESS that mount target is served at, the port this service's NFS data
-//! plane answers on ([`crate::state::NFS_PORT`]), and a mount token minted by the
-//! emulator's credential store — so every endpoint a session reports is an address a client
-//! of that mount target's VPC really mounts the file system at.
+//! IMPLEMENTED: answers with one endpoint per Availability Zone the file system named is
+//! SERVED in — every zone of its Region, or the one zone of a One Zone file system — each at
+//! the two addresses Amazon EFS serves that file system at for a mount session
+//! ([`crate::state::mount_sessions`]), the port a mount session is connected to on
+//! ([`crate::state::MOUNT_SESSION_PORT`]) and a mount token minted by the emulator's
+//! credential store. The file system's own lifecycle state is the whole precondition the
+//! model states, so a session is issued whether or not the account created a mount target:
+//! a mount target is the OTHER way to reach the file system, an address inside one VPC on the
+//! NFS port, and this operation names no subnet and declares no error about one.
 //!
-//! The mount token is a credential handed to the CALLER and is not checked by anything
-//! here: this service's data plane admits a client by the VPC its machine stands in and the
-//! address it mounts ([`crate::state::nfs_client`]), so a reader must not take the token
-//! for a credential this emulator enforces. Nothing of this model reads a mount session
-//! back either, so no session record is kept.
+//! Every address a session reports is one this emulator's own NFS server answers at
+//! ([`crate::state::nfs_client`]), and the mount token is the CREDENTIAL of that connection:
+//! the endpoint serves a mount that presents a token one of its own sessions issued
+//! ([`crate::state::mount_sessions`]) and refuses one that presents none or another, so a
+//! client handed a session reaches the file system's own tree and a client that was not
+//! reaches nothing at that address. Only the DIGEST of an issued token is kept, so nothing
+//! here or in the store holds a token a reader of it could present. Nothing of this model
+//! reads a mount session back, so no session record beyond that is kept.
+//!
+//! The token is NOT a SigV4 credential of this emulator — the credential this emulator's own
+//! API front door verifies — and must not be read as one; [`mint_mount_token`] states how it
+//! is minted and why it is removed from the credential store again.
 //!
 //! ## Shape of an operation
 //!
@@ -195,13 +206,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // The mount targets the session issues an endpoint for, read under ONE hold of the
-        // guard together with the refusals that depend on the same records.
-        let serving = {
+        // This service's OWN record first, under one short hold of the guard: a request naming
+        // a file system it does not hold, or one whose lifecycle state cannot be served, is
+        // refused without asking another service anything. The guard is released again at the
+        // end of this block, because the Availability Zones below are another service's
+        // resource and this store's lock is never held across that hop.
+        let region = {
             let mut store = state.lock();
-            // The move to `available` every file system and mount target was already owed:
-            // owed at its own instant whether or not anybody called, and it is what decides
-            // both whether this session can be created and which address serves.
+            // The move to `available` every file system was already owed: owed at its own
+            // instant whether or not anybody called, and it is what decides whether this
+            // session can be created at all.
             store.materialize_due_transitions(now);
             let Some(file_system) = store.file_systems.get(&file_system_id) else {
                 return Err(
@@ -230,12 +244,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
+            // The file system's Region is the one its own ARN names.
+            let region = efs::arn_region(&file_system.file_system_arn)
+                .unwrap_or(efs::DEFAULT_REGION)
+                .to_string();
             // "The Availability Zone must be in the same Amazon Web Services Region as the
-            // file system", and the file system's Region is the one its own ARN names.
+            // file system."
             if let Some(preferred) = input.preferred_availability_zone_id.as_deref() {
-                let region = efs::arn_region(&file_system.file_system_arn)
-                    .unwrap_or(efs::DEFAULT_REGION)
-                    .to_string();
                 if !efs::zone_of_region(preferred, &region) {
                     return Err(bad_request(format!(
                         "PreferredAvailabilityZoneId must name an Availability Zone of \
@@ -245,33 +260,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )));
                 }
             }
-            preferred_endpoints(
-                &store.mount_targets_of(&file_system_id),
+            region
+        };
+
+        // WHICH Availability Zones this file system can be served in is Amazon EC2's answer —
+        // the owner of zones maps a zone name onto a physical zone per account, so the zone id
+        // an endpoint reports is read off EC2 and derived nowhere here. A Region whose zones
+        // could not be read names no zone to serve an endpoint in, and an endpoint that names
+        // no zone and no address is nothing a client could connect to.
+        let zones = efs::resolve_availability_zones(ctx, &region).await;
+        if zones.is_empty() {
+            return Err(internal_server_error(format!(
+                "the Availability Zones of Region {region} could not be resolved, so no mount \
+                 session endpoint can be issued"
+            )));
+        }
+
+        // The endpoints this file system is served at, minted on the first session that
+        // reported each zone's and kept from then on, so a client handed an address once keeps
+        // reaching the same endpoint at it. The zones are narrowed to the file system's OWN
+        // zone for a One Zone file system by the store, which holds that placement
+        // ([`crate::state::mount_sessions`]).
+        let serving = {
+            let mut store = state.lock();
+            let held = store.mount_session_endpoints(&file_system_id, &zones);
+            efs::preferred_session_endpoints(
+                &held,
                 input.preferred_availability_zone_id.as_deref(),
             )
         };
 
-        // One endpoint per serving mount target, each with its OWN mount token: "an opaque
-        // token that the client presents when it connects to this endpoint to mount the file
-        // system. Treat the mount token as a credential and keep it secret."
+        // One mount token per endpoint: "an opaque token that the client presents when it
+        // connects to this endpoint to mount the file system. Treat the mount token as a
+        // credential and keep it secret." Each is ADMITTED on the endpoint it was issued for,
+        // so the data plane serves a mount of that address against this token and refuses one
+        // that presents none or another ([`crate::state::mount_sessions`]).
         let mut endpoints = Vec::with_capacity(serving.len());
-        for mount_target in serving {
+        for endpoint in serving {
             let Some(mount_token) = mint_mount_token(ctx.credential_store()) else {
                 return Err(internal_server_error(
                     "no mount token could be issued for this endpoint",
                 ));
             };
+            state.lock().admit_mount_token(
+                &file_system_id,
+                &endpoint.availability_zone_name,
+                &mount_token,
+            );
             endpoints.push(MountSessionEndpoint {
-                availability_zone_id: Some(mount_target.availability_zone_id.clone()),
-                ipv4_address: mount_target.ip_address.clone(),
-                ipv6_address: mount_target.ipv6_address.clone(),
-                // "The port to connect to for this endpoint": the port this service's NFS
-                // server answers on, which is the port a client's mount reaches it at.
-                port: i32::from(efs::NFS_PORT),
+                availability_zone_id: Some(endpoint.availability_zone_id.clone()),
+                ipv4_address: Some(endpoint.ipv4_address.clone()),
+                ipv6_address: Some(endpoint.ipv6_address.clone()),
+                // "The port to connect to for this endpoint": the port a mount session is
+                // connected to on, which is not the NFS port a mount target answers on.
+                port: i32::from(efs::MOUNT_SESSION_PORT),
                 mount_token: Some(mount_token),
                 issued_at: Some(efs::epoch_seconds(now)),
             });
         }
+
+        // The session was issued: what it was issued FOR is attributable without any secret of
+        // it, so the record names the operation, the file system, the Region and how many
+        // endpoints were handed over — and never a token.
+        ::tracing::info!(
+            operation = "CreateMountSession",
+            file_system_id = %file_system_id,
+            region = %region,
+            endpoints = endpoints.len(),
+            "a mount session was issued"
+        );
 
         Ok(CreateMountSessionOutput {
             file_system_id: Some(file_system_id),
@@ -281,40 +338,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoints: Some(endpoints),
         })
     }
-}
-
-/// The mount targets a session issues endpoints for, out of every mount target `held` of
-/// the file system: those that are serving — `available`, with an address to connect to —
-/// in the preferred Availability Zone when that zone has one, and in every zone otherwise.
-///
-/// "This preference is best effort: if Amazon EFS can't provide an endpoint in the
-/// preferred Availability Zone, it returns endpoints in another Availability Zone instead
-/// of failing the request. If you don't specify a value, Amazon EFS returns endpoints
-/// without an Availability Zone preference."
-fn preferred_endpoints(
-    held: &[crate::state::MountTarget],
-    preferred_availability_zone_id: Option<&str>,
-) -> Vec<crate::state::MountTarget> {
-    let mut serving: Vec<crate::state::MountTarget> = held
-        .iter()
-        // A mount target is reached at the address the control plane reports for it, and
-        // only once it is `available`: that lifecycle state is what says the address is
-        // serving, so a mount target still coming up is no endpoint to hand a client.
-        .filter(|mount_target| {
-            mount_target.life_cycle_state == crate::state::LIFE_CYCLE_AVAILABLE
-                && (mount_target.ip_address.is_some() || mount_target.ipv6_address.is_some())
-        })
-        .cloned()
-        .collect();
-    if let Some(preferred) = preferred_availability_zone_id {
-        if serving
-            .iter()
-            .any(|mount_target| mount_target.availability_zone_id == preferred)
-        {
-            serving.retain(|mount_target| mount_target.availability_zone_id == preferred);
-        }
-    }
-    serving
 }
 
 /// One endpoint's mount token.

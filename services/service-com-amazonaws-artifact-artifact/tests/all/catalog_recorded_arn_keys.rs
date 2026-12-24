@@ -29,8 +29,8 @@
 //!
 //! The rows differ along what the rule generalises over: the acceptance class of the report
 //! the key names (both of `AcceptanceType`'s values), the publication class and category, how
-//! many versions it publishes (one, two and ten), and how much of its identity the recording
-//! discloses (a title and series, or neither).
+//! many versions it publishes (one, two, three and ten), and how much of its identity the
+//! recording discloses (a title and series, or neither).
 
 use aws_smithy_types::DateTime;
 use serde_json::Value;
@@ -98,7 +98,13 @@ struct Keyed {
 /// the same listing keys the report `…:10`, a tenth published version whose entry reports an
 /// `acceptanceType` that is not `PASSTHROUGH` — the enum has two values, so the acceptance
 /// below is the click-through one; and
-/// `…/report/report-EoPCqoQjoEEMygkU:1` discloses a whole entry of the per-product class.
+/// `…/report/report-EoPCqoQjoEEMygkU:1` discloses a whole entry of the per-product class;
+/// and the keys `…/report/report-ACMviMe3x6fbaA9b:3`, `…/report/report-Cd8YrsCXl2dESBcz:2`
+/// and `…/report/report-Ci1od57vfDdFobb2:1` each disclose their version count, their category
+/// — a replay of the recorded listing reports no divergence on that member of those entries —
+/// and an `acceptanceType` that is not the click-through value the catalog served for them,
+/// which with two values in the enum fixes the published one as `PASSTHROUGH`, while
+/// disclosing neither title nor series nor period text.
 /// Spelled out here from those recorded entries rather than from `harness::CATALOG` or the
 /// seed, so an inventory reseeded without one of these keys — or with another report's
 /// acceptance class or category under it — fails here.
@@ -118,6 +124,30 @@ const KEYED: &[Keyed] = &[
         category: "Alignment Documents",
         series: Some("Healthcare"),
         name: Some("HDS Certification in English"),
+    },
+    Keyed {
+        id: "report-ACMviMe3x6fbaA9b",
+        versions: &[1, 2, 3],
+        acceptance_type: ACCEPTANCE_PASSTHROUGH,
+        category: "Certifications and Attestations",
+        series: None,
+        name: None,
+    },
+    Keyed {
+        id: "report-Cd8YrsCXl2dESBcz",
+        versions: &[1, 2],
+        acceptance_type: ACCEPTANCE_PASSTHROUGH,
+        category: "Certifications and Attestations",
+        series: None,
+        name: None,
+    },
+    Keyed {
+        id: "report-Ci1od57vfDdFobb2",
+        versions: &[1],
+        acceptance_type: ACCEPTANCE_PASSTHROUGH,
+        category: "Certifications and Attestations",
+        series: None,
+        name: None,
     },
     Keyed {
         id: "report-EoPCqoQjoEEMygkU",

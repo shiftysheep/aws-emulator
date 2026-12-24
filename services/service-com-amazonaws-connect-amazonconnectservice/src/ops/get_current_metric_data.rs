@@ -16,12 +16,16 @@
 //! * the filter it narrows by has to name a queue OR a routing profile, the two resource
 //!   dimensions this endpoint's own `Filters` member publishes
 //!   (`crate::state::current_queue_filter_refusal`);
-//! * the order the results are asked for is held to the one rule its own member publishes — two
-//!   of the metrics cannot be sorted on;
+//! * the order the results are asked for is held to the two rules its own member publishes — how
+//!   MANY criteria it may carry (`crate::state::sort_criteria_bound_refusal`, judged ahead of
+//!   everything else because the layer in front of this handler is what states it) and the two
+//!   metrics that cannot be sorted on;
 //! * the results are the dimension rows the contacts waiting in this instance's queues fill, with
 //!   each requested metric reported as far as this service's records account for it
 //!   (`crate::state::current_metrics`); and
-//! * one page of them is cut by `MaxResults`, with a `NextToken` handed back only while rows
+//! * one page of them is cut by `MaxResults`, held to the two sentences this metric family states
+//!   for the ends of that member's own range (`crate::state::metric_page_size_refusal`), with a
+//!   `NextToken` handed back only while rows
 //!   remain — a token that names no position in THIS report is refused rather than read as a
 //!   restart from the beginning.
 //!
@@ -218,6 +222,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let now = ::std::time::SystemTime::now();
+
+        // HOW MANY criteria the results may be ordered by is judged first and by this operation
+        // rather than at the request boundary (`skip_validation` in
+        // `super::types::get_current_metric_data_types`): the refusal is the validation envelope
+        // the layer in front of these handlers states, and its clause QUOTES the criteria the
+        // request carried as that layer PRINTS them — a rendering only this operation, which holds
+        // those values, can state (`crate::state::sort_criteria_bound_refusal`). It is answered
+        // under the modelled error this endpoint words every parameter it cannot act on with,
+        // which is the shape its recorded refusal of that member names, and ahead of every other
+        // rule because a request the layer in front of the handler refused never reached one.
+        if let Some(refusal) =
+            crate::state::sort_criteria_bound_refusal(input.sort_criteria.as_deref())
+        {
+            return Err(
+                GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
+        // The page size, read before anything is resolved and by this operation rather than at the
+        // request boundary (`skip_validation` in `super::types::get_current_metric_data_types`):
+        // past the ceiling its member's `@range` declares, this metric family states a published
+        // sentence of its own, and below the floor it states the validation envelope — both under
+        // the modelled error this endpoint words a parameter it cannot act on with
+        // (`crate::state::metric_page_size_refusal`, which both v1 endpoints apply).
+        if let Some(refusal) = crate::state::metric_page_size_refusal(input.max_results) {
+            return Err(
+                GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
 
         // The grouping list is judged by this operation rather than at the request boundary
         // (`skip_validation` in `super::types::get_current_metric_data_types`), because the

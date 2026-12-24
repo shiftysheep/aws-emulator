@@ -4,16 +4,16 @@
 //! driven end to end over the awsQuery wire.
 //!
 //! RULE: a `ResourceIdentifier` that resolves to nothing is reported by what the value ADDRESSES.
-//! An ARN of this service whose resource type is a DB CLUSTER's
-//! (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) and that names a cluster this endpoint
+//! An ARN of this service
+//! (`arn:aws:rds:<region>:<account>:<resource-type>:<identifier>`) that names a resource this
+//! endpoint
 //! does not hold is reported as that absent resource: the modelled `ResourceNotFoundFault`
 //! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
 //! HTTP 404 with awsQuery code `ResourceNotFoundFault`, "The specified resource ID was not
-//! found.") and `Resource not found: ` followed by the cluster identifier the ARN carries. Every
+//! found.") and `Resource not found: ` followed by the resource identifier the ARN carries. Every
 //! other value is judged as the parameter VALUE it is: `InvalidParameterValue` (HTTP 400) and
-//! `Unknown resource: ` followed by the value the member carried, WHOLE — an ARN whose resource
-//! type is a DB instance's (`…:db:<identifier>`) and names one this service holds nothing under,
-//! an ARN of a resource type that carries no maintenance action, another vendor's ARN, and a value
+//! `Unknown resource: ` followed by the value the member carried, WHOLE — another vendor's ARN, an
+//! ARN carrying no resource identifier at all, and a value
 //! that is no ARN at all.
 //!
 //! The rows span what the rule generalises over: the resource type the value names, and — for
@@ -75,9 +75,9 @@ async fn seed(router: &MultiServiceRouter) {
     wait_for_settle();
 }
 
-/// RULE, the cluster and instance half: a value addressing a DB CLUSTER this service holds nothing
-/// under is reported as that absent cluster, and one addressing a DB INSTANCE it holds nothing
-/// under as the parameter value it is, echoing that value whole.
+/// RULE, the resource half: a value addressing a resource of this service that the endpoint holds
+/// nothing under is reported as that absent resource, by the identifier the ARN carries, whichever
+/// resource type it names.
 #[tokio::test]
 async fn a_maintained_resource_arn_that_names_nothing_is_refused_by_what_it_addresses() {
     let router = emulator();
@@ -85,8 +85,8 @@ async fn a_maintained_resource_arn_that_names_nothing_is_refused_by_what_it_addr
 
     let longest = identifier_of_length(MAX_IDENTIFIER_LEN);
     let past_the_bound = identifier_of_length(MAX_IDENTIFIER_LEN + 1);
-    // (case, the value the request carries, the identifier inside it: the cluster half's sentence
-    // names exactly it, the instance half's must NOT shrink to it)
+    // (case, the value the request carries, the identifier inside it, which the absent-resource
+    // sentence names exactly)
     let rows: Vec<(&str, String, String)> = vec![
         (
             "a cluster ARN for a cluster that was never created",
@@ -158,6 +158,11 @@ async fn a_maintained_resource_arn_that_names_nothing_is_refused_by_what_it_addr
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED_CLUSTER}"),
             STORED_CLUSTER.to_string(),
         ),
+        (
+            "a DB cluster snapshot ARN, a type whose prefix the cluster type is",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster-snapshot:emu-maint-cluster-cs"),
+            "emu-maint-cluster-cs".to_string(),
+        ),
     ];
 
     for (case, resource, identifier) in &rows {
@@ -199,20 +204,17 @@ async fn a_maintained_resource_arn_that_names_nothing_is_refused_by_what_it_addr
     }
 }
 
-/// RULE, the other half: a value that addresses neither a DB cluster nor a DB instance is refused
+/// RULE, the other half: a value that addresses no resource of this service at all is refused
 /// as the parameter value it carries, echoing the value whole — so the absent-resource report
-/// above follows from the value ADDRESSING a cluster and not from it resolving to nothing.
+/// above follows from the value ADDRESSING a resource of this service and not from it resolving to
+/// nothing.
 #[tokio::test]
-async fn a_value_that_addresses_no_maintained_resource_is_a_parameter_refusal() {
+async fn a_value_that_addresses_no_resource_of_this_service_is_a_parameter_refusal() {
     let router = emulator();
     seed(&router).await;
 
     // (case, the value the request carries)
     let rows: Vec<(&str, String)> = vec![
-        (
-            "a DB cluster snapshot ARN, a type whose prefix the cluster type is",
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster-snapshot:emu-maint-cluster-cs"),
-        ),
         (
             "a cluster ARN with no identifier after its resource type",
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:"),

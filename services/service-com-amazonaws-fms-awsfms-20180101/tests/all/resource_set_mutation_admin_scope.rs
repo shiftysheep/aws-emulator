@@ -304,10 +304,29 @@ async fn assert_every_mutation_succeeds(
         "case {row:?}: expected the disassociated resource to be gone from the membership"
     );
 
+    // The two membership writes above CHANGED the set, so the token the create
+    // reported no longer marks its state: a conditional edit carries the token
+    // the set reports NOW ("Firewall Manager uses the token to ensure that the
+    // resource set hasn't changed since you last retrieved it" —
+    // `ResourceSet$UpdateToken`).
+    let current = Stored {
+        id: stored.id.clone(),
+        update_token: read(router, row, &stored.id, region).await["UpdateToken"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {row:?}: the stored resource set reports an UpdateToken"))
+            .to_string(),
+        document: stored.document.clone(),
+    };
+    assert_ne!(
+        current.update_token, stored.update_token,
+        "case {row:?}: the membership writes must have rotated the UpdateToken away from the one \
+         the create reported"
+    );
+
     let (status, body) = call_in(
         router,
         "PutResourceSet",
-        &edit(case, stored, "edited"),
+        &edit(case, &current, "edited"),
         region,
     )
     .await;
@@ -324,7 +343,7 @@ async fn assert_every_mutation_succeeds(
     );
     assert_ne!(
         body["ResourceSet"]["UpdateToken"],
-        json!(stored.update_token),
+        json!(current.update_token),
         "case {row:?}: expected a successful edit to rotate the UpdateToken, got {}",
         body["ResourceSet"]
     );

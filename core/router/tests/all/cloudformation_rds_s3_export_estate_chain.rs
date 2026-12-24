@@ -184,9 +184,9 @@ async fn polled_until(
 /// part that varies.
 ///
 /// `pub(crate)` because the fault's WORDING is a requirement, and a second copy of it in this
-/// target is a second place a wording fix has to reach: the sibling suites that assert the same
-/// refusal through another router — [`crate::cloudformation_rds_export_estate_on_a_signing_router`]
-/// and [`crate::cfn_rds_export_estate_on_a_started_emulator`] — build the sentence from here.
+/// target is a second place a wording fix has to reach: the sibling suite that asserts the same
+/// refusal against the STARTED binary —
+/// [`crate::cfn_rds_export_estate_on_a_started_emulator`] — builds the sentence from here.
 pub(crate) fn invalid_bucket_sentence(bucket: &str) -> String {
     format!(
         "The S3 bucket {bucket} isn't valid. Either it isn't located in the current AWS Region \
@@ -197,9 +197,10 @@ pub(crate) fn invalid_bucket_sentence(bucket: &str) -> String {
 /// The estate's template: the four resources an export needs, and the outputs a deploy reads
 /// the identities of what it created from.
 ///
-/// Also what `crate::cloudformation_rds_export_estate_on_a_signing_router` deploys: that suite
-/// differs from this one along the ROUTER the estate is deployed through, so the declaration
-/// itself is this one, shared rather than copied.
+/// Also what `crate::cfn_rds_export_estate_on_a_started_emulator` deploys: that suite differs
+/// from this one along the EMULATOR the estate is deployed through — the built binary, in its
+/// own process, with request authentication on — so the declaration itself is this one, shared
+/// rather than copied.
 pub(crate) fn template() -> String {
     json!({
         "AWSTemplateFormatVersion": "2010-09-09",

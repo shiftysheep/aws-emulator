@@ -47,7 +47,11 @@
 //! The entries whose label describes an EMAIL or an SMS sent to a customer aggregate the
 //! standard object type the service defines for a communication with a customer — the
 //! object its own `StandardIdentifier` enum names `COMMUNICATION_RECORD`, published as the
-//! standard template `_communicationRecord` ([`super::object_type_templates`]). A
+//! standard template `_communicationRecord` ([`super::object_type_templates`]). The entries
+//! whose label or sentence describes a CASE raised for a customer aggregate the standard
+//! object type the service defines for one — the object its `StandardIdentifier` enum names
+//! `CASE`, published as the standard template `_case`, whose identifier is the predefined
+//! search key `_caseId`. A
 //! definition's `AttributeDetails` names its attribute in the
 //! `{ObjectTypeName.AttributeName}` form
 //! (`smithy_query(query="doc", shape="AttributeDetails", member="Expression")`).
@@ -58,7 +62,8 @@
 //! the contact record's hold time, `_campaign_email_open_count` counts the customer's email
 //! opens and `_campaign_email_last_open` dates the most recent of the same ones — and where
 //! the name states no attribute, the asset's purchase date for the entries whose sentence
-//! describes one that way and the object's own identifier for the ones that count the
+//! describes one that way, the case's created date for the entries whose sentence describes
+//! that, and the object's own identifier for the ones that count the
 //! objects themselves (one contact record per call, so counting them counts the calls).
 //! Unlike the name, the label and the sentence, an entry's `AttributeDetails` is DERIVED
 //! that way rather than observed: no observation of the service states the expression of any
@@ -89,6 +94,11 @@ const OBJECT_TYPE_CONTACT_RECORD: &str = "CTR";
 /// (`_communicationRecord`, the object its `StandardIdentifier` enum names
 /// `COMMUNICATION_RECORD`).
 const OBJECT_TYPE_COMMUNICATION_RECORD: &str = "_communicationRecord";
+
+/// The standard object type holding one case raised for a customer, named as the service
+/// publishes that standard type (`_case`, the object its `StandardIdentifier` enum names
+/// `CASE`, whose identifier is the predefined search key `_caseId`).
+const OBJECT_TYPE_CASE: &str = "_case";
 
 /// The asset attribute the entries describing WHEN an asset was acquired read: the date the
 /// asset was purchased, which is what the observed sentence of `_asset_first_occurrence`
@@ -121,6 +131,25 @@ const ATTRIBUTE_SMS_DELIVERY: &str = "SmsDelivery";
 /// The communication record's attribute recording that the customer blocked further SMS,
 /// read by the entry whose label dates the most recent of those.
 const ATTRIBUTE_SMS_STOP: &str = "SmsStop";
+
+/// The communication record's attribute recording that the CARRIER — rather than the
+/// customer — blocked further SMS, read by the entry whose label dates the most recent of
+/// those.
+const ATTRIBUTE_SMS_STOP_CARRIER: &str = "SmsStopCarrier";
+
+/// The case attribute the entries describing WHEN a case was raised read: the date the case
+/// was created, which is what the observed sentence of `_case_first_occurrence` states that
+/// definition returns.
+const ATTRIBUTE_CREATED_DATE: &str = "CreatedDate";
+
+/// The case attribute the entry counting the cases in one STATUS reads — the status its own
+/// name states.
+const ATTRIBUTE_STATUS: &str = "Status";
+
+/// The case's own identifier, read by the entry that COUNTS a customer's cases — one object
+/// per case, so counting the identifier counts the cases. The predefined search key
+/// `_caseId` names the same identity.
+const ATTRIBUTE_CASE_ID: &str = "CaseId";
 
 /// `Statistic` reporting the first of the objects covered.
 const FIRST_OCCURRENCE: &str = "FIRST_OCCURRENCE";
@@ -326,9 +355,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_campaign_email_last_open",
         display_name: "Last email open date",
-        // The service's sentence for this definition is not established in this checkout,
-        // so none is reported for it; see the module docs.
-        description: None,
+        description: Some("Returns the last email open date of the customer."),
         statistic: LAST_OCCURRENCE,
         object_type: OBJECT_TYPE_COMMUNICATION_RECORD,
         attribute: ATTRIBUTE_EMAIL_OPEN,
@@ -336,7 +363,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_campaign_email_open_count",
         display_name: "Email open count",
-        description: None,
+        description: Some("Returns the number of times emails were opened by a customer."),
         statistic: COUNT,
         object_type: OBJECT_TYPE_COMMUNICATION_RECORD,
         attribute: ATTRIBUTE_EMAIL_OPEN,
@@ -344,7 +371,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_campaign_sms_delivery_count",
         display_name: "SMS delivered count",
-        description: None,
+        description: Some("Returns the number of times SMS were delivered to a customer."),
         statistic: COUNT,
         object_type: OBJECT_TYPE_COMMUNICATION_RECORD,
         attribute: ATTRIBUTE_SMS_DELIVERY,
@@ -352,10 +379,52 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_campaign_sms_last_stop",
         display_name: "Last SMS blocked date",
-        description: None,
+        description: Some("Returns the last SMS blocked date of the customer."),
         statistic: LAST_OCCURRENCE,
         object_type: OBJECT_TYPE_COMMUNICATION_RECORD,
         attribute: ATTRIBUTE_SMS_STOP,
+    },
+    StandardSpec {
+        name: "_campaign_sms_last_stop_carrier",
+        display_name: "Last SMS carrier blocked date",
+        description: Some("Returns the last SMS carrier blocked date of the customer."),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_COMMUNICATION_RECORD,
+        attribute: ATTRIBUTE_SMS_STOP_CARRIER,
+    },
+    StandardSpec {
+        name: "_case_first_occurrence",
+        display_name: "First case created date",
+        description: Some("Returns created date of the customer's first case."),
+        statistic: FIRST_OCCURRENCE,
+        object_type: OBJECT_TYPE_CASE,
+        attribute: ATTRIBUTE_CREATED_DATE,
+    },
+    StandardSpec {
+        name: "_case_last_occurrence",
+        display_name: "Last case created date",
+        description: Some("Returns created date of the customer's last case."),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_CASE,
+        attribute: ATTRIBUTE_CREATED_DATE,
+    },
+    StandardSpec {
+        name: "_cases_closed_status_count",
+        display_name: "Count of closed cases",
+        // The service's sentence for this definition is not established in this checkout,
+        // so none is reported for it; see the module docs.
+        description: None,
+        statistic: COUNT,
+        object_type: OBJECT_TYPE_CASE,
+        attribute: ATTRIBUTE_STATUS,
+    },
+    StandardSpec {
+        name: "_cases_count",
+        display_name: "Count of cases",
+        description: None,
+        statistic: COUNT,
+        object_type: OBJECT_TYPE_CASE,
+        attribute: ATTRIBUTE_CASE_ID,
     },
 ];
 
@@ -389,7 +458,8 @@ mod tests {
                 [
                     OBJECT_TYPE_ASSET,
                     OBJECT_TYPE_CONTACT_RECORD,
-                    OBJECT_TYPE_COMMUNICATION_RECORD
+                    OBJECT_TYPE_COMMUNICATION_RECORD,
+                    OBJECT_TYPE_CASE
                 ]
                 .contains(&spec.object_type),
                 "case {case:?}: expected an object type the service names, got {:?}",
@@ -499,10 +569,47 @@ mod tests {
                 "Email delivery count",
                 Some("Returns the number of times emails were delivered to a customer."),
             ),
-            ("_campaign_email_last_open", "Last email open date", None),
-            ("_campaign_email_open_count", "Email open count", None),
-            ("_campaign_sms_delivery_count", "SMS delivered count", None),
-            ("_campaign_sms_last_stop", "Last SMS blocked date", None),
+            (
+                "_campaign_email_last_open",
+                "Last email open date",
+                Some("Returns the last email open date of the customer."),
+            ),
+            (
+                "_campaign_email_open_count",
+                "Email open count",
+                Some("Returns the number of times emails were opened by a customer."),
+            ),
+            (
+                "_campaign_sms_delivery_count",
+                "SMS delivered count",
+                Some("Returns the number of times SMS were delivered to a customer."),
+            ),
+            (
+                "_campaign_sms_last_stop",
+                "Last SMS blocked date",
+                Some("Returns the last SMS blocked date of the customer."),
+            ),
+            (
+                "_campaign_sms_last_stop_carrier",
+                "Last SMS carrier blocked date",
+                Some("Returns the last SMS carrier blocked date of the customer."),
+            ),
+            (
+                "_case_first_occurrence",
+                "First case created date",
+                Some("Returns created date of the customer's first case."),
+            ),
+            (
+                "_case_last_occurrence",
+                "Last case created date",
+                Some("Returns created date of the customer's last case."),
+            ),
+            (
+                "_cases_closed_status_count",
+                "Count of closed cases",
+                None,
+            ),
+            ("_cases_count", "Count of cases", None),
         ] {
             assert_eq!(
                 standard_calculated_attribute_metadata(name),
@@ -610,6 +717,15 @@ mod tests {
                 "{_communicationRecord.SmsStop}",
                 "LAST_OCCURRENCE",
             ),
+            (
+                "_campaign_sms_last_stop_carrier",
+                "{_communicationRecord.SmsStopCarrier}",
+                "LAST_OCCURRENCE",
+            ),
+            ("_case_first_occurrence", "{_case.CreatedDate}", "FIRST_OCCURRENCE"),
+            ("_case_last_occurrence", "{_case.CreatedDate}", "LAST_OCCURRENCE"),
+            ("_cases_closed_status_count", "{_case.Status}", "COUNT"),
+            ("_cases_count", "{_case.CaseId}", "COUNT"),
         ] {
             let definition = seeded
                 .get(name)

@@ -104,6 +104,21 @@ fn condition(
     })
 }
 
+/// The invocation limits a trigger created without any of its own is held under: ten
+/// destination invocations per profile per day, with no ingestion-latency bound. Written out
+/// here rather than taken from the crate's own constant, so a change to the policy has to be
+/// made in both places deliberately.
+fn default_event_trigger_limits() -> Value {
+    json!({
+        "Periods": [{
+            "Unit": "DAYS",
+            "Value": 1,
+            "MaxInvocationsPerProfile": 10,
+            "Unlimited": false,
+        }],
+    })
+}
+
 /// The members a trigger's create, read and edit all report, so one projection can be
 /// compared across them.
 const REPORTED_MEMBERS: [&str; 8] = [
@@ -240,7 +255,6 @@ async fn a_created_event_trigger_reads_back_as_it_was_stored() {
             "EventTriggerConditions",
             "SegmentFilter",
             "IntentFilterDefinition",
-            "EventTriggerLimits",
         ] {
             assert_eq!(
                 created.get(member),
@@ -250,6 +264,18 @@ async fn a_created_event_trigger_reads_back_as_it_was_stored() {
                 created.get(member)
             );
         }
+        // `EventTriggerLimits` is reported either way: the policy the request stated, or the
+        // service's own default for a create that stated none.
+        let expected_limits = request
+            .get("EventTriggerLimits")
+            .cloned()
+            .unwrap_or_else(default_event_trigger_limits);
+        assert_eq!(
+            created.get("EventTriggerLimits"),
+            Some(&expected_limits),
+            "case {case:?}: expected EventTriggerLimits {expected_limits:?}, got {:?}",
+            created.get("EventTriggerLimits")
+        );
         assert_eq!(
             created.get("EventTriggerName").and_then(Value::as_str),
             Some(*name),

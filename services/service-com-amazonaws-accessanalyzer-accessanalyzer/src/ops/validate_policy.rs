@@ -904,6 +904,21 @@ fn json_syntax_error_details(position: &Position) -> String {
     )
 }
 
+/// How a `MISSING_EFFECT` finding words itself: the service's own FIXED guidance for
+/// that check, which tells the author to add the element the statement lacks and names
+/// the values IAM defines for it ([`EFFECTS`]).
+///
+/// The sentence has no variable part. A statement without an `Effect` carries nothing
+/// that could be quoted back — the element is simply absent — so every statement the
+/// check reports on draws the same text, whatever the policy type, the validation
+/// resource type or the rest of the statement.
+fn missing_effect_details() -> String {
+    format!(
+        "Add an Effect element to the policy statement with a value of {}.",
+        EFFECTS.join(" or ")
+    )
+}
+
 /// The byte offset a `serde_json` error position names: its line is counted from 1 and
 /// its column is the 1-based character position on that line.
 fn offset_of(document: &str, line: usize, column: usize) -> usize {
@@ -1313,7 +1328,7 @@ impl Linter<'_> {
             self.flag(
                 FINDING_TYPE_ERROR,
                 MISSING_EFFECT,
-                "The statement has no Effect element. Add \"Effect\": \"Allow\" or \"Effect\": \"Deny\".".to_string(),
+                missing_effect_details(),
                 vec![doc.location(path.to_vec(), statement.range())],
             );
             return None;

@@ -68,12 +68,14 @@
 /// The serializer that renders this service's responses in the wire form the protocol
 /// gives them: the awsJson shape discriminator on every structure that carries one.
 pub mod action_type_wire_form;
-/// WHICH structures carry that discriminator, and the shape name each one carries.
-pub mod shape_discriminator;
+/// The ORDER a refusal lists an enumerated type's admissible values in.
+mod enum_value_sets;
 pub mod management_events;
 /// WHICH of the two protocols this service's model declares serves one request — and what
 /// serves the one request of this service that names neither of them.
 pub mod request_protocol;
+/// WHICH structures carry that discriminator, and the shape name each one carries.
+pub mod shape_discriminator;
 pub mod webhook_trigger;
 
 use service_common::audited_operation::AuditedDefinition;
@@ -294,12 +296,20 @@ fn length_floor(path: &str) -> Option<&'static LengthFloor> {
 
 /// The violations one refusal STATES, from the ones the framework's walk collected.
 ///
-/// Two rules, each applied over every member rather than to one operation's:
+/// Three rules, each applied over every member rather than to one operation's:
 ///
+/// * a value outside an enumerated type is reported with that type's admissible values
+///   listed in the order this front door's own table of them is walked rather than in the
+///   model's declaration order ([`enum_value_sets`]);
 /// * a value below a length floor the model leaves unstated ([`LENGTH_FLOORS`]) is
 ///   reported for that too, so a value that breaks both the expression and that floor is
 ///   reported against both;
-/// * EVERY constraint one member's value breaks is reported, and within that member the
+/// * the one member whose refusal states its length floor ALONE for a value carrying no
+///   characters at all ([`FLOOR_STATED_ALONE`], applied by [`stating_the_floor_alone`])
+///   keeps that floor clause and no other; every other member is held to the aggregate
+///   rule below, so a value carrying no characters is reported against the expression it
+///   does not satisfy as well as the floor it is under;
+/// * EVERY other constraint one member's value breaks is reported, and within that member the
 ///   expression it must match is stated before any bound on it
 ///   ([`::service_common::validation_message::in_pattern_first_order`], the tree's one home
 ///   for that order): the expression is the shape of the value and a bound is a measure of
@@ -310,7 +320,9 @@ fn stated_violations(violations: &[Violation]) -> Vec<Violation> {
     let mut stated: Vec<Violation> = Vec::with_capacity(violations.len());
     let mut floored: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for violation in violations {
-        stated.push(violation.clone());
+        // The one restatement of the violation itself: an enumerated type's value set in
+        // the order this front door lists one. Every other violation is pushed unchanged.
+        stated.push(enum_value_sets::as_stated(violation));
         let Some(floor) = length_floor(&violation.path) else {
             continue;
         };
@@ -338,9 +350,64 @@ fn stated_violations(violations: &[Violation]) -> Vec<Violation> {
             });
         }
     }
-    ::service_common::validation_message::in_pattern_first_order(&stated)
+    ::service_common::validation_message::in_pattern_first_order(&stating_the_floor_alone(stated))
         .into_iter()
         .cloned()
+        .collect()
+}
+
+/// Every member whose refusal states its length FLOOR alone for a value carrying no
+/// characters at all, instead of stating the expression such a value also fails.
+///
+/// The rule for every OTHER member is the aggregate one: each constraint the value broke is
+/// stated, so a value carrying no characters — which satisfies neither its member's
+/// expression (every one this input surface declares needs at least one character) nor the
+/// member's length minimum — is reported against both, the expression first. `reason` is
+/// `DisabledReason` (`smithy_query query="shape" shape="DisabledReason"` reports
+/// `length 1..300`, pattern `^[a-zA-Z0-9!@ \(\)\.\*\?\-]+$`), the one member this
+/// service's refusals state the floor for alone.
+///
+/// Hand-maintained for the reason [`LENGTH_FLOORS`] is: nothing the model says separates
+/// this member from the others — they are all `@required` strings with a `@length` minimum
+/// of 1 and an expression no empty value matches — so the table is the only place that
+/// knows, and a member it does not name states the aggregate.
+const FLOOR_STATED_ALONE: &[&str] = &["reason"];
+
+/// Whether the member a violation path names is one [`FLOOR_STATED_ALONE`] lists, at any
+/// depth in the input.
+///
+/// The path is REQUEST-derived text, so it is only ever compared and matched by suffix: a
+/// path this table does not name yields `false`, which states every constraint the value
+/// broke.
+fn states_the_floor_alone(path: &str) -> bool {
+    FLOOR_STATED_ALONE
+        .iter()
+        .any(|member| path == *member || path.ends_with(&format!(".{member}")))
+}
+
+/// The violations left once each member [`FLOOR_STATED_ALONE`] names whose value carries NO
+/// characters is reported against its length FLOOR alone: the expression such a member's
+/// value must match is dropped.
+///
+/// The clause is dropped only where the same member IS reported as under a floor
+/// ([`LENGTH_FLOORS`] and the model's own `@length` minimum), so a member that declares an
+/// expression and no minimum at all keeps the one clause its value earns and no refusal is
+/// left with nothing to state.
+fn stating_the_floor_alone(stated: Vec<Violation>) -> Vec<Violation> {
+    let floored: std::collections::BTreeSet<String> = stated
+        .iter()
+        .filter(|violation| matches!(violation.kind, ViolationKind::MinLength(_)))
+        .map(|violation| violation.path.clone())
+        .collect();
+    stated
+        .into_iter()
+        .filter(|violation| {
+            let empty_value = violation.value.as_deref() == Some("");
+            !(empty_value
+                && matches!(violation.kind, ViolationKind::Pattern(_))
+                && states_the_floor_alone(&violation.path)
+                && floored.contains(&violation.path))
+        })
         .collect()
 }
 

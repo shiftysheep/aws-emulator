@@ -22,7 +22,9 @@
 //! CloudFormation stack it names holds ([`crate::state::stacks`]), reporting the
 //! modelled `CLOUDFORMATION_STACK_NOT_EXISTING` query error only for an identifier
 //! the account holds no stack under. Both are run through the one shared resolution
-//! ([`crate::state::run_resource_query`]).
+//! ([`crate::state::run_resource_query`]), where a stack's resources are narrowed to
+//! the types a STACK-BASED group holds
+//! ([`crate::state::supports_stack_membership_type`]).
 //!
 //! ## Shape of an operation
 //!

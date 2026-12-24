@@ -68,8 +68,9 @@ pub use resource_eligibility::{
 };
 
 pub use plan_catalog::{
-    invalid_plan_name, invalid_plan_tier, resolve as resolve_plan, Plan, CLOUDFRONT_PLAN_CODE,
-    PLAN_CATALOG, ROUTE_53_PLAN_CODE, ROUTE_53_PLAN_FAMILY,
+    invalid_plan_name, invalid_plan_tier, is_cloudfront_plan_family, names_plan_family,
+    resolve as resolve_plan, Plan, CLOUDFRONT_PLAN_CODE, PLAN_CATALOG, ROUTE_53_PLAN_CODE,
+    ROUTE_53_PLAN_FAMILY,
 };
 
 pub use requested_resources::{
@@ -271,7 +272,9 @@ pub struct ScheduledChangeRecord {
     /// [`ComAmazonawsPricingplanmanagerAwspricingplanmanagerState::apply_due_changes`]
     /// materialises it once the clock has reached this, with or without a caller. Never on
     /// the wire — the date a caller reads is [`Self::effective_date`], which for a
-    /// cancellation is not the same instant ([`CANCELLATION_SPAN_MILLIS`]).
+    /// cancellation is not the same instant ([`CANCELLATION_SPAN_MILLIS`]). Never earlier
+    /// than [`Self::confirm_at`], because a change takes effect only once it has been
+    /// confirmed ([`application_due`]).
     pub due_at: DateTime,
     /// For a downgrade, the tier the subscription will move to.
     pub plan_tier: Option<String>,
@@ -304,12 +307,16 @@ impl ScheduledChangeRecord {
     /// of the current billing period", which is the date it will report; it carries none
     /// yet, because the change has not been confirmed at the instant it is attached.
     pub fn pending_cancellation(now: DateTime) -> Self {
+        let confirm_at = confirmation_due(now);
         Self {
             change_type: ChangeType::Cancellation,
             takes_effect_at: end_of_billing_period(now),
-            confirm_at: confirmation_due(now),
+            confirm_at,
             confirmed: false,
-            due_at: cancellation_due(now),
+            // The span this store owes the end of the subscription already runs from that
+            // confirmation, so the floor every change's application instant is held at
+            // ([`application_due`]) is satisfied here by construction.
+            due_at: application_due(cancellation_due(now), confirm_at),
             // "Not present for cancellations." — ScheduledChange$planTier.
             plan_tier: None,
             usage_level: None,
@@ -321,20 +328,22 @@ impl ScheduledChangeRecord {
     ///
     /// "Downgrades are scheduled and the current tier remains unchanged until the end of
     /// the billing cycle (calendar month)" — that documented instant is both the date the
-    /// change will report and the instant this store applies it at. It carries no date yet,
-    /// for the same reason a cancellation does not.
+    /// change will report and the instant this store applies it at, except that it is never
+    /// applied before the confirmation it waits for ([`application_due`]). It carries no
+    /// date yet, for the same reason a cancellation does not.
     pub fn pending_downgrade(
         now: DateTime,
         plan_tier: String,
         usage_level: Option<String>,
     ) -> Self {
         let takes_effect_at = end_of_billing_period(now);
+        let confirm_at = confirmation_due(now);
         Self {
             change_type: ChangeType::Downgrade,
             takes_effect_at,
-            confirm_at: confirmation_due(now),
+            confirm_at,
             confirmed: false,
-            due_at: takes_effect_at,
+            due_at: application_due(takes_effect_at, confirm_at),
             plan_tier: Some(plan_tier),
             usage_level,
         }
@@ -357,6 +366,25 @@ pub fn confirmation_due(now: DateTime) -> DateTime {
     instant_after_millis(now, CONFIRMATION_SPAN_MILLIS)
 }
 
+/// The instant this store applies a scheduled change at, for a change that takes effect at
+/// `takes_effect_at` and whose confirmation is due at `confirm_at`: the later of the two.
+///
+/// A change takes effect only once it has been confirmed, so an effective instant the
+/// confirmation has not been reached by yet does not apply the change — the instant the store
+/// applies it at is floored at that confirmation. The floor is what holds that ordering for
+/// every change this store schedules, however near the call is to the instant the change
+/// takes effect: without it a change scheduled less than one [`CONFIRMATION_SPAN_MILLIS`]
+/// before its own effective instant would be applied while still unconfirmed, and so would
+/// take effect having never carried the date [`ScheduledChangeRecord::effective_date`]
+/// publishes once the confirmation has arrived.
+pub fn application_due(takes_effect_at: DateTime, confirm_at: DateTime) -> DateTime {
+    if instant_key(takes_effect_at) >= instant_key(confirm_at) {
+        takes_effect_at
+    } else {
+        confirm_at
+    }
+}
+
 /// How long a scheduled CANCELLATION stays pending before this store has applied it.
 ///
 /// A cancellation is scheduled "to take effect at the end of the current billing period",
@@ -374,14 +402,16 @@ pub fn confirmation_due(now: DateTime) -> DateTime {
 /// lower tier, and that instant is one AWS publishes — "Downgrades are scheduled and the
 /// current tier remains unchanged until the end of the billing cycle (calendar month)"
 /// (`smithy_query(query="doc", shape="UpdateSubscription")`) — so it keeps the documented
-/// value and is applied at the date it reports.
+/// value and is applied at the date it reports, no earlier than the confirmation that date
+/// waits for ([`application_due`]).
 pub const CANCELLATION_SPAN_MILLIS: i64 = 3_000;
 
 /// The instant a cancellation scheduled at `now` is applied at.
 ///
 /// A change takes effect only once it has been confirmed, so the span this store owes the
 /// end of the subscription ([`CANCELLATION_SPAN_MILLIS`]) runs from the confirmation the
-/// change waits for ([`confirmation_due`]) rather than from the call that scheduled it.
+/// change waits for ([`confirmation_due`]) rather than from the call that scheduled it — the
+/// same ordering [`application_due`] holds every scheduled change to.
 pub fn cancellation_due(now: DateTime) -> DateTime {
     instant_after_millis(confirmation_due(now), CANCELLATION_SPAN_MILLIS)
 }
@@ -901,8 +931,12 @@ impl ComAmazonawsPricingplanmanagerAwspricingplanmanagerState {
             // The instant the change is APPLIED at is the stored one: the date a downgrade
             // reports, and for a cancellation the span this store owes that transition at
             // ([`CANCELLATION_SPAN_MILLIS`]) rather than the end-of-billing-period date it
-            // reports, which no caller can wait for.
-            if instant_key(change.due_at) > instant_key(now) {
+            // reports, which no caller can wait for. A change takes effect only once it has
+            // been confirmed, so an unconfirmed change is not applied however long its own
+            // instant has been past: the instant a change is scheduled with is floored at its
+            // confirmation ([`application_due`]), and this gate is the same ordering stated
+            // where the change is applied.
+            if !change.confirmed || instant_key(change.due_at) > instant_key(now) {
                 continue;
             }
             // The change is due, so the record it sits on is about to be rewritten: read it
@@ -981,7 +1015,11 @@ const LAST_REPRESENTABLE_DATE_TIME: &str = "9999-12-31T23:59:59Z";
 /// derived from the documented cycle, not chosen. Only the month count is arithmetic
 /// here: which days a month has, leap years and the representable range all come from
 /// the `aws-smithy-types` date type, through [`format_date_time`]/[`parse_date_time`].
-/// The result is never earlier than `now`, so it can never read as already due.
+/// The result is never earlier than `now`, but a clock already at
+/// [`LAST_REPRESENTABLE_DATE_TIME`] saturates to that same instant, so it can read as EQUAL
+/// to `now` and equality is already due: what keeps a change from being applied at the
+/// instant it was scheduled is the floor its application instant is held at
+/// ([`application_due`]), not this boundary being in the future.
 pub fn end_of_billing_period(now: DateTime) -> DateTime {
     let saturated = || parse_date_time(LAST_REPRESENTABLE_DATE_TIME).unwrap_or(now);
     let Some(rendered) = format_date_time(now) else {
@@ -1183,7 +1221,9 @@ mod tests {
     }
 
     /// Even at the last date this service can express, the boundary is never earlier than
-    /// the clock — so it can never read as already due.
+    /// the clock — it saturates to that same instant, which is why what keeps a change from
+    /// reading as already due is the floor its application instant is held at
+    /// ([`application_due`]) rather than this boundary.
     #[test]
     fn end_of_billing_period_never_precedes_the_clock() {
         for text in [
@@ -1200,6 +1240,95 @@ mod tests {
                 boundary.secs(),
                 start.secs()
             );
+        }
+    }
+
+    /// Every change this store schedules is applied no earlier than the instant its
+    /// confirmation is due, and never at the instant it was scheduled at: a change takes
+    /// effect only once it has been confirmed, so the instant the store applies it at is
+    /// floored at that confirmation ([`application_due`]).
+    ///
+    /// The rows span both modelled change types and the instants an effective date can land
+    /// at relative to that confirmation: the middle of a billing period, its first instant,
+    /// its last seconds (inside the confirmation span, where the unfloored date would be
+    /// reached first), a leap day, a December boundary, and the clock at which the boundary
+    /// saturates to the last date this service can express and so reads as the scheduling
+    /// instant itself.
+    #[test]
+    fn a_scheduled_change_is_applied_no_earlier_than_its_confirmation() {
+        // (the instant the change is scheduled at, whether the period it ends is further off
+        // than one confirmation span)
+        let rows = [
+            ("1970-01-01T00:00:00Z", true),
+            ("2026-01-15T12:34:56Z", true),
+            ("2026-02-28T23:59:50Z", true),
+            ("2026-02-28T23:59:58Z", false),
+            ("2024-02-29T23:59:59Z", false),
+            ("2026-12-31T23:59:58Z", false),
+            ("2026-12-31T23:59:59Z", false),
+            ("9999-12-31T23:59:59Z", false),
+        ];
+        for (text, boundary_is_further_off) in rows {
+            let now = parse_date_time(text).expect("the case is a date-time");
+            let changes = [
+                (
+                    "DOWNGRADE",
+                    ScheduledChangeRecord::pending_downgrade(now, "FREE".to_string(), None),
+                ),
+                (
+                    "CANCELLATION",
+                    ScheduledChangeRecord::pending_cancellation(now),
+                ),
+            ];
+            for (kind, change) in changes {
+                let case = format!("{kind} scheduled at {text}");
+                assert!(
+                    instant_key(change.due_at) >= instant_key(change.confirm_at),
+                    "case {case}: the change must not be applied before its confirmation is \
+                     due, got due_at {:?} and confirm_at {:?}",
+                    format_date_time(change.due_at),
+                    format_date_time(change.confirm_at)
+                );
+                assert!(
+                    instant_key(change.due_at) > instant_key(now),
+                    "case {case}: the change must not already be due at the instant it is \
+                     scheduled, got due_at {:?}",
+                    format_date_time(change.due_at)
+                );
+                assert!(
+                    !change.confirmed && change.effective_date().is_none(),
+                    "case {case}: a change is attached unconfirmed and undated, got {change:?}"
+                );
+                assert_eq!(
+                    format_date_time(change.takes_effect_at),
+                    format_date_time(end_of_billing_period(now)),
+                    "case {case}: the change still takes effect at the end of the billing \
+                     period, got {:?}",
+                    format_date_time(change.takes_effect_at)
+                );
+            }
+            // Away from the floor, a downgrade is applied at the documented instant it
+            // reports — the floor moves nothing that was already past the confirmation.
+            let downgrade = ScheduledChangeRecord::pending_downgrade(now, "FREE".to_string(), None);
+            if boundary_is_further_off {
+                assert_eq!(
+                    format_date_time(downgrade.due_at),
+                    format_date_time(downgrade.takes_effect_at),
+                    "case DOWNGRADE scheduled at {text}: a downgrade more than one \
+                     confirmation span from the end of its billing period is applied at that \
+                     documented instant, got {:?}",
+                    format_date_time(downgrade.due_at)
+                );
+            } else {
+                assert_eq!(
+                    format_date_time(downgrade.due_at),
+                    format_date_time(downgrade.confirm_at),
+                    "case DOWNGRADE scheduled at {text}: a downgrade whose billing period \
+                     ends within the confirmation span is applied at that confirmation, got \
+                     {:?}",
+                    format_date_time(downgrade.due_at)
+                );
+            }
         }
     }
 

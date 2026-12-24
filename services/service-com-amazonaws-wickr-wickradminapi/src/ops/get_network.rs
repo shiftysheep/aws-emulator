@@ -39,6 +39,13 @@
 //! 403, `UnauthorizedError` 401) but not which refusal a given case takes.
 //! Each outcome states the fixed sentence the state module holds for it.
 //!
+//! Two of the three outcomes state the SAME denial sentence in DIFFERENT classes: a label
+//! outside `NetworkId` is denied with it at 403, and a well-formed label this store cannot
+//! place is refused with it at 401. The sentence is therefore no evidence of the class, and
+//! the class one of those two outcomes travels in is no evidence of the other's: each is its
+//! own resolution, and each is answered as this operation's own tests and the crate's
+//! `get_network_*` suites pin it.
+//!
 //! The two refusals this operation itself takes are selected in ONE place,
 //! [`network_or_refusal`], so the class an outcome travels in is stated once rather than
 //! once per arm of the request path.

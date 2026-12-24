@@ -98,9 +98,8 @@ async fn refusal(
 // The sentences that carry nothing of the request
 // ---------------------------------------------------------------------------
 
-/// `StopCrawler` for a crawler with no crawl under way states the RUN STATE it found, in fixed
-/// text that names no crawler: the sentence is the same for every crawler, so a client
-/// recognises the state by the wording alone.
+/// `StopCrawler` for a crawler with no crawl under way states the RUN STATE it found, naming
+/// the crawler by the `Name` the request carried: fixed text around that one variable part.
 #[tokio::test]
 async fn the_stop_of_an_idle_crawler_states_the_run_state_it_found() {
     for (case, name) in addressed_names("stop-wording") {
@@ -119,8 +118,9 @@ async fn the_stop_of_an_idle_crawler_states_the_run_state_it_found() {
             "case {case}: expected CrawlerNotRunningException, got {code}"
         );
         assert_eq!(
-            message, "Crawler is not running.",
-            "case {case}: expected AWS's fixed sentence, got {message:?}"
+            message,
+            format!("Crawler with name {name} is not running"),
+            "case {case}: expected AWS's sentence naming the crawler, got {message:?}"
         );
     }
 }
@@ -297,7 +297,9 @@ async fn a_versions_value_that_spells_no_number_is_the_invalid_number_refusal() 
             "case {case}: expected InvalidInputException, got {code}"
         );
         assert_eq!(
-            message, "Invalid Number. Parameter Name: Versions",
+            message,
+            "The parameter value contains one or more characters that are not valid. Parameter \
+             Name: Versions",
             "case {case}: expected AWS's sentence naming the parameter, got {message:?}"
         );
         assert!(
@@ -307,10 +309,10 @@ async fn a_versions_value_that_spells_no_number_is_the_invalid_number_refusal() 
     }
 }
 
-/// A `TestConnection` of a kind the operation does not serve names that `ConnectionType`: the
-/// fixed text plus the type, read off the inline definition the request carried.
+/// A `TestConnection` of a kind the operation does not serve states the kind it DOES serve:
+/// fixed text echoing nothing of the request.
 #[tokio::test]
-async fn a_test_of_an_unsupported_kind_names_the_connection_type() {
+async fn a_test_of_an_unsupported_kind_states_the_kind_it_serves() {
     let router = emulator();
 
     for connection_type in LEGACY_CONNECTION_TYPES {
@@ -327,13 +329,13 @@ async fn a_test_of_an_unsupported_kind_names_the_connection_type() {
         )
         .await;
         assert!(
-            code.contains("InvalidInputException"),
-            "case {connection_type}: expected InvalidInputException, got {code}"
+            code.contains("ValidationException"),
+            "case {connection_type}: expected ValidationException, got {code}"
         );
         assert_eq!(
-            message,
-            format!("TestConnection is not supported for the ConnectionType: {connection_type}"),
-            "case {connection_type}: expected AWS's sentence naming the type, got {message:?}"
+            message, "TestConnection is only supported for the Unified Connections",
+            "case {connection_type}: expected AWS's sentence naming the kind it serves, got \
+             {message:?}"
         );
     }
 }
@@ -456,22 +458,26 @@ async fn a_catalog_id_past_the_published_size_is_the_catalogs_own_refusal() {
 }
 
 /// A data quality run addressed by an id nothing was minted under is the modelled entity miss,
-/// naming the account whose namespace was searched and the id the request sent — whatever that
-/// id spells, because this surface publishes no grammar for it beyond the member's own
-/// constraints.
+/// naming the account whose namespace was searched and the id the request sent — for every id
+/// carrying the spelling every minted one carries, whatever its token. An id WITHOUT that
+/// spelling names no run that could ever exist and is refused as a malformed request instead,
+/// which `tests/all/data_quality_run_id_grammar.rs` covers.
 #[tokio::test]
 async fn a_data_quality_run_miss_names_the_account_and_the_requested_id() {
     let router = emulator();
 
     let rows: Vec<(&str, String)> = vec![
         ("the minted spelling", format!("dqrun-{}", "f".repeat(32))),
-        ("an id of no recognisable form", "not-a-run-id".to_string()),
-        ("the prefix in the wrong case", "DQRUN-0123456789".to_string()),
         (
-            "the prefix carried in the middle",
-            "probe-dqrun-0123\tunknown".to_string(),
+            "a token of no recognisable form",
+            "dqrun-not-a-run-id".to_string(),
         ),
-        ("one character", "r".to_string()),
+        ("a token of capitals", "dqrun-0123456789ABCDEF".to_string()),
+        (
+            "a token carrying the prefix again",
+            "dqrun-dqrun-0123".to_string(),
+        ),
+        ("one character of token", "dqrun-r".to_string()),
     ];
 
     for operation in [

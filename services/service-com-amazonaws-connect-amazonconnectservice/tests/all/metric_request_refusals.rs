@@ -269,14 +269,18 @@ async fn a_value_the_gateway_read_is_refused_by_the_validation_behind_it() {
             ["maxResults", "greater than or equal to 1"],
         ),
         (
+            // On the v1 endpoints the CEILING of that range is the one bound of this member the
+            // metric family states a published sentence of its own for
+            // (`crate::state::metric_page_size_refusal`), so the envelope's own ceiling clause is
+            // shown here on the v2 endpoint, which states no sentence of its own for it.
             "a page size above the range's maximum",
             "POST",
-            format!("/metrics/current/{ABSENT_ID}"),
-            json!({
-                "Filters": one_queue(),
-                "CurrentMetrics": current_metric(),
-                "MaxResults": 101,
-            }),
+            "/metrics/data".to_string(),
+            {
+                let mut body = metric_data_v2_body(&["QUEUE"]);
+                body["MaxResults"] = json!(101);
+                body
+            },
             ["maxResults", "less than or equal to 100"],
         ),
         (

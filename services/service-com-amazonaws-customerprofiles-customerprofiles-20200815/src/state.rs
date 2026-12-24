@@ -87,11 +87,15 @@ pub mod intent_definitions;
 
 pub use intent_definitions::{
     duplicate_intent_type, intent_config_enabled, intent_definition_arn,
-    intent_definition_not_found, intent_type_catalog, intent_type_configured_twice, intent_type_of,
-    StoredIntentDefinition, INTENT_DEFINITION_NEEDS_AN_ENABLED_TYPE,
-    INTENT_DEFINITION_TAGS_ON_UPDATE, INTENT_DOMAIN_DEFAULT, INTENT_TYPE_LAST_SEARCH_INTENT,
-    INTENT_TYPE_PRICE_SENSITIVITY, INTENT_TYPE_UPGRADE_UPSELL_PROPENSITY,
-    INTENT_TYPE_WEB_SESSION_SUMMARY,
+    intent_definition_not_found, intent_search_key_matched_many,
+    intent_search_key_matched_nothing, intent_type_catalog, intent_type_configured_twice,
+    intent_type_of, ungenerated_intent, StoredIntentDefinition,
+    INTENT_DEFINITION_NEEDS_AN_ENABLED_TYPE, INTENT_DEFINITION_TAGS_ON_UPDATE,
+    INTENT_DOMAIN_DEFAULT, INTENT_ERROR_INSUFFICIENT_DATA, INTENT_ERROR_INTENT_NOT_ENABLED,
+    INTENT_ERROR_INTERNAL_SERVER_ERROR, INTENT_NOT_GENERATED, INTENT_TYPE_LAST_SEARCH_INTENT,
+    INTENT_TYPE_NOT_ENABLED, INTENT_TYPE_PRICE_SENSITIVITY,
+    INTENT_TYPE_UPGRADE_UPSELL_PROPENSITY, INTENT_TYPE_WEB_SESSION_SUMMARY,
+    INTENT_WITHOUT_RECENT_ACTIVITY,
 };
 
 /// The profile object type templates the service publishes: the catalog the template
@@ -152,9 +156,10 @@ pub use event_streams::{
 pub mod event_triggers;
 
 pub use event_triggers::{
-    event_trigger_domain_not_found, event_trigger_exists, event_trigger_not_found,
-    event_trigger_object_type_not_found, unsupported_object_type, updated_event_trigger_not_found,
-    ReportedEventTrigger, StoredEventTrigger, MAX_EVENT_TRIGGERS_PER_DOMAIN,
+    default_event_trigger_limits, event_trigger_domain_not_found, event_trigger_exists,
+    event_trigger_not_found, event_trigger_object_type_not_found, unsupported_object_type,
+    updated_event_trigger_not_found, ReportedEventTrigger, StoredEventTrigger,
+    MAX_EVENT_TRIGGERS_PER_DOMAIN,
 };
 
 /// The segment membership event stream a domain publishes to: the destination it was

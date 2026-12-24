@@ -113,16 +113,17 @@ pub const IMPORT_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// already owes, materialised by the next call.
 pub const IMPORT_UPLOAD_RETENTION: Duration = IMPORT_UPLOAD_URL_EXPIRY;
 
-/// What this control plane says when a read of an IMPORT names a job it does not hold, for
-/// an `importId` this service ISSUED a write URL for.
+/// What this control plane says when a read of an IMPORT names an id this service ISSUED a
+/// write URL for that no import has been started under.
 ///
 /// `DescribeImport` models `ResourceNotFoundException` with `httpError` 404
 /// (`smithy_query(query="operation",operation="DescribeImport")`), and the sentence the
-/// service states for an id of its own that names no describable import is this one: fixed
-/// text in its entirety, every word constant, with no part taken from the request or from
-/// state — the id is not interpolated. It is the import read's own sentence rather than the
-/// crate-wide [`super::RESOURCE_NOT_FOUND_MESSAGE`], which that read states for an id this
-/// service never issued at all, as its other reads state it for a resource it does not hold.
+/// service states for an issued id still waiting for its import is this one: fixed text in
+/// its entirety, every word constant, with no part taken from the request or from state —
+/// the id is not interpolated. It is the import read's own sentence rather than the
+/// crate-wide [`super::RESOURCE_NOT_FOUND_MESSAGE`], which that read states for an id that
+/// names nothing of the caller's — one this service never issued, and one whose job a delete
+/// has removed — exactly as its other reads state it for a resource a delete removed.
 pub const IMPORT_NOT_FOUND_MESSAGE: &str =
     "Unable to describe the specified Resource because it couldn't be found";
 
@@ -477,11 +478,12 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// The record is kept, in the status the modelled deletion reports
     /// ([`IMPORT_STATUS_DELETING`]), rather than dropped: "when the deletion is complete, the
     /// import will no longer be returned by the `ListImports` operation and calls to the
-    /// `DescribeImport` operation with the import identifier will fail", and the id stays one
-    /// this service issued, so the read of it states the import read's own sentence
-    /// ([`IMPORT_NOT_FOUND_MESSAGE`]) rather than the one it states for an id it never issued
-    /// ([`super::RESOURCE_NOT_FOUND_MESSAGE`]). The record goes for good once it is
-    /// past the window the service keeps an import for, which is what keeps the map bounded.
+    /// `DescribeImport` operation with the import identifier will fail". The record is a
+    /// record of the delete, not of a resource the account still has: a read of the id names
+    /// a resource this service no longer holds, and states the sentence this service states
+    /// for one ([`super::RESOURCE_NOT_FOUND_MESSAGE`]), the same sentence a read of any other
+    /// resource a delete removed states. The record goes for good once it is past the window
+    /// the service keeps an import for, which is what keeps the map bounded.
     pub fn delete_import(&mut self, import_id: &str, now: SystemTime) -> Option<Import> {
         self.drop_expired_imports();
         let import = self.imports.get_mut(import_id)?;

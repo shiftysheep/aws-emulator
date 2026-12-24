@@ -226,13 +226,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // This operation issues no cursor (see the one page below), so a `nextToken` is a
         // token this service never minted: refused as the invalid input it is, rather than
-        // ignored and answered with the first page again.
-        if let Some(token) = input.next_token.as_deref() {
+        // ignored and answered with the first page again. The refusal is the one every
+        // paginated listing of this service states for a token it cannot resolve
+        // ([`crate::state::undecodable_token_refusal`]) — the token is opaque, so the
+        // sentence neither names a member nor echoes it back.
+        if input.next_token.is_some() {
             return Err(ListPackageVersionDependenciesErrorModeled::ValidationException(
-                ValidationException {
-                    message: format!("Invalid next token: {token}"),
-                    reason: Some(crate::state::VALIDATION_REASON_FIELD_FAILED.to_string()),
-                },
+                crate::state::undecodable_token_refusal(),
             )
             .into());
         }

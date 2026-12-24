@@ -33,6 +33,7 @@ mod permission_template_parameters;
 mod permission_version_attachability;
 mod permission_version_deletion;
 mod policy_actions;
+mod refused_filter_values;
 
 pub use aws_managed_permissions::*;
 pub use permission_associations::*;
@@ -44,6 +45,7 @@ pub use permission_template_parameters::*;
 pub use permission_version_attachability::*;
 pub use permission_version_deletion::*;
 pub use policy_actions::*;
+pub use refused_filter_values::*;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -306,6 +308,10 @@ pub const IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE: &str =
 /// request omits `maxResults`: the maximum of the modelled `MaxResults` range
 /// (1..500).
 pub const MAX_PAGE_SIZE: usize = 500;
+
+/// The smallest page any paginated read here builds: the minimum of that same modelled
+/// range, which is also the size a read uses when it is asked for a smaller one.
+pub const MIN_PAGE_SIZE: usize = 1;
 
 /// The tag-key prefix AWS reserves for its own tags; a caller may not set one.
 pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
@@ -2868,10 +2874,11 @@ pub fn client_token_rejection(token: &str) -> Option<String> {
 }
 
 /// The page size this read uses: whatever the request asked for, clamped into
-/// 1..=[`MAX_PAGE_SIZE`], so the page a handler allocates is sized by the server.
+/// [`MIN_PAGE_SIZE`]..=[`MAX_PAGE_SIZE`], so the page a handler allocates is sized by
+/// the server.
 pub fn page_size(max_results: Option<i32>) -> usize {
     max_results.map_or(MAX_PAGE_SIZE, |requested| {
-        requested.clamp(1, MAX_PAGE_SIZE as i32) as usize
+        requested.clamp(MIN_PAGE_SIZE as i32, MAX_PAGE_SIZE as i32) as usize
     })
 }
 

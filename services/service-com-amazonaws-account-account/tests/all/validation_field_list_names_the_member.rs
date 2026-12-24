@@ -67,7 +67,7 @@ const DEFAULT_ENABLED: [&str; 2] = ["eu-north-1", "sa-east-1"];
 const UNISSUED_NEXT_TOKEN: &str = "6e6f742061207265616c20746f6b656e";
 
 /// A member account id satisfying `AccountId`'s `^\d{12}$` which is not the
-/// caller's own account, for the operation whose account-id member is required.
+/// caller's own account, for the operations that act on a member account.
 const MEMBER_ACCOUNT: &str = "111111111111";
 
 /// One emulator: a router carrying only this service, over one shared engine.

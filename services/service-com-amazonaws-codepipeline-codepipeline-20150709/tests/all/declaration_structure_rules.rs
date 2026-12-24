@@ -24,7 +24,8 @@
 //!   the fixed sentence that requirement carries, rather than as a structure defect;
 //! * every constraint one member's value breaks is reported in the same aggregate and
 //!   counted in its envelope, the member's `@pattern` clause ahead of the clause for its
-//!   bound, so an empty value for a member whose target declares both is reported twice;
+//!   bound — a value carrying no characters at all among them, which breaks the expression
+//!   as well as the floor, except on the one member whose refusal states its floor alone;
 //! * a `resourceArn` and an approval `token` are held to the length floor their own
 //!   `@pattern` implies and the model leaves unstated, reported after the clause for the
 //!   constraint the model does declare.
@@ -886,18 +887,18 @@ async fn a_declaration_naming_no_artifact_store_is_refused_as_an_input_requireme
 
 /// RULE: every constraint a member's value breaks is reported in one aggregate, counted
 /// in the envelope, with that member's `@pattern` clause ahead of the clause for the bound
-/// it also broke — so an EMPTY value for a member whose target declares both is reported
-/// twice, whether the floor is the model's or one only the service states, while a value
-/// breaking one constraint is reported once.
+/// it also broke — a value carrying NO characters among them, which satisfies neither the
+/// expression nor the floor, except on `reason`, the one member whose refusal states its
+/// floor alone.
 #[tokio::test]
 async fn a_value_is_reported_against_every_constraint_it_breaks() {
     let emulator = emulator_with_fixture().await;
     let (min, max) = REASON_BOUNDS;
 
-    // The rows differ along the VALUE and the member carrying it: an empty value for a
-    // member whose model declares both a length floor and a pattern, an empty value for
-    // a member whose floor the model does NOT declare, and non-empty values that violate
-    // one constraint each.
+    // The rows differ along the VALUE and the member carrying it: an empty value for the
+    // member whose refusal states the floor alone, an empty value for a member whose model
+    // declares both a length floor and a pattern, an empty value for a member whose floor
+    // the model does NOT declare, and non-empty values that violate one constraint each.
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "an empty reason",
@@ -909,10 +910,8 @@ async fn a_value_is_reported_against_every_constraint_it_breaks() {
                 "reason": "",
             }),
             format!(
-                "2 validation errors detected: Value at 'reason' failed to satisfy \
-                 constraint: Member must satisfy regular expression pattern: \
-                 {REASON_PATTERN}; Value at 'reason' failed to satisfy constraint: Member \
-                 must have length greater than or equal to {min}"
+                "1 validation error detected: Value at 'reason' failed to satisfy constraint: \
+                 Member must have length greater than or equal to {min}"
             ),
         ),
         (
@@ -920,10 +919,10 @@ async fn a_value_is_reported_against_every_constraint_it_breaks() {
             "GetPipeline",
             json!({"name": ""}),
             format!(
-                "2 validation errors detected: Value at 'name' failed to satisfy \
-                 constraint: Member must satisfy regular expression pattern: \
-                 {NAME_PATTERN}; Value at 'name' failed to satisfy constraint: Member must \
-                 have length greater than or equal to 1"
+                "2 validation errors detected: Value at 'name' failed to satisfy constraint: \
+                 Member must satisfy regular expression pattern: {NAME_PATTERN}; Value at \
+                 'name' failed to satisfy constraint: Member must have length greater than \
+                 or equal to 1"
             ),
         ),
         (
@@ -936,6 +935,15 @@ async fn a_value_is_reported_against_every_constraint_it_breaks() {
                  {RESOURCE_ARN_PATTERN}; Value at 'resourceArn' failed to satisfy \
                  constraint: Member must have length greater than or equal to \
                  {RESOURCE_ARN_MIN_LENGTH}"
+            ),
+        ),
+        (
+            "a non-empty pipeline name outside the pattern",
+            "GetPipeline",
+            json!({"name": "no spaces allowed"}),
+            format!(
+                "1 validation error detected: Value at 'name' failed to satisfy constraint: \
+                 Member must satisfy regular expression pattern: {NAME_PATTERN}"
             ),
         ),
         (

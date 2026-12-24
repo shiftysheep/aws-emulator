@@ -1395,11 +1395,6 @@ pub const MIN_OPTIMIZER_RUN_RATE_IN_HOURS: i32 = 3;
 /// The most one may be. See [`MIN_OPTIMIZER_RUN_RATE_IN_HOURS`]: the 168 hours of a week.
 pub const MAX_OPTIMIZER_RUN_RATE_IN_HOURS: i32 = 168;
 
-/// The member a table-optimizer configuration states a job interval in, as the model spells
-/// it on every optimizer block that carries one. Named by the refusal of a value outside the
-/// documented range ([`optimizer_run_rate_refusal`]).
-pub const OPTIMIZER_RUN_RATE_MEMBER: &str = "runRateInHours";
-
 /// The refusal a submitted `TableOptimizerConfiguration` earns for stating a job interval
 /// outside the range the model documents for it, or `None` when every interval it states is
 /// inside that range.
@@ -1931,6 +1926,20 @@ pub struct PartitionEntry {
     /// `None` when that write was encrypted under no key of the caller's. See
     /// [`DatabaseEntry::encryption`].
     pub encryption: Option<ObjectEncryption>,
+    /// The statistics the catalog holds for the columns OF THIS PARTITION, keyed the way a
+    /// table's own are ([`TableEntry::column_statistics`]): by the folded column name, with
+    /// the declared spelling inside the entry, so there is at most one entry per column.
+    ///
+    /// On the partition rather than on its table because that is the address the operations
+    /// that write and read them use: they name a catalog, a database, a table, the
+    /// `PartitionValues` that address ONE partition and then the columns
+    /// (`UpdateColumnStatisticsForPartition`, `GetColumnStatisticsForPartition`), so the
+    /// statistics of one column of one partition are a record of that partition — a second
+    /// partition of the same table keeps its own, and dropping the partition drops them with
+    /// it. A write of the partition's DEFINITION leaves them where they are
+    /// ([`Self::apply_input`] does not touch them), because a definition and the statistics
+    /// measured over its data are separate records.
+    pub column_statistics: BTreeMap<String, ColumnStatistics>,
 }
 
 impl PartitionEntry {
@@ -1951,6 +1960,9 @@ impl PartitionEntry {
             // Recorded by the create, which is where the catalog's encryption setting is
             // read and the key material produced (see [`TableEntry::create_partition`]).
             encryption: None,
+            // A partition is created with no statistics of its columns: nothing has stored
+            // any yet.
+            column_statistics: BTreeMap::new(),
         }
     }
 
@@ -2122,6 +2134,13 @@ impl TableEntry {
     /// such partition.
     pub fn partition(&self, values: &[String]) -> Option<&PartitionEntry> {
         self.partitions.get(values)
+    }
+
+    /// The same partition, for a caller that WRITES a record held on it — the statistics of
+    /// its columns ([`PartitionEntry::column_statistics`]). Addressed by the same values the
+    /// read matches on, so a write and a read resolve one partition alike.
+    pub fn partition_mut(&mut self, values: &[String]) -> Option<&mut PartitionEntry> {
+        self.partitions.get_mut(values)
     }
 
     /// Whether this table can hold another partition, i.e. is below

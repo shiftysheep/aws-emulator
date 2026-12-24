@@ -39,6 +39,11 @@ lofty = { version = "0.25" }
 # speech a finished job transcribes is read out of (`state::recovered_speech`), and writes
 # the WAVE fixtures the media suites upload.
 hound = "3.5"
+# The word list a language's BASE word set is read from, which is what a job's
+# recognition is constrained by (`state::recognition`): a term outside it reaches a
+# transcript only through a custom vocabulary that lists it. English is the language
+# whose list this crate bundles here.
+random_word = { version = "1.0", default-features = false, features = ["en"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

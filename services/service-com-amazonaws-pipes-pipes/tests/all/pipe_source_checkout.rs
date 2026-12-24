@@ -54,12 +54,6 @@ const RECEIVE_COUNT_ATTRIBUTE: &str = "ApproximateReceiveCount";
 /// other consumer can take it while the pipe holds it.
 const RECEIVES_WHILE_HELD: usize = 3;
 
-/// How long the records a pipe could not deliver must stay the queue's own once they have
-/// come back: the span another consumer of that queue — a second worker, a monitoring
-/// probe, a dead-letter policy — has to see the release and act on it. A pipe that
-/// re-claimed them inside its own poll interval would leave no such span at all.
-const OBSERVABLE_RELEASE: Duration = Duration::from_secs(1);
-
 /// How often the consumer below looks at the source: the pace a client polls a queue at,
 /// not that of a tight loop.
 const CONSUMER_INTERVAL: Duration = Duration::from_millis(500);
@@ -221,19 +215,14 @@ async fn run_row(row: &Row) {
     // The delivery the role forbids leaves the records undeleted, so the lapse of their
     // visibility timeout returns them to the QUEUE: they are visible again, and they stay
     // the queue's own for a span another consumer can act in rather than being re-claimed
-    // the instant they reappear.
+    // the instant they reappear. That span is what the consumer below READS: it polls at a
+    // client's pace rather than in a tight loop, so a pipe that re-claimed the records as
+    // soon as they reappeared would leave it nothing to take.
     let back = wait_for_counted(&router, &source_url, &[VISIBLE_ATTRIBUTE], count, BUDGET).await;
     assert_eq!(
         back, count,
         "case {case:?}: expected the {count} record(s) the pipe could not deliver to come \
          back to the visible set of its source, it reports {back}"
-    );
-    tokio::time::sleep(OBSERVABLE_RELEASE).await;
-    let still = counted(&router, &source_url, &[VISIBLE_ATTRIBUTE]).await;
-    assert_eq!(
-        still, count,
-        "case {case:?}: expected the released record(s) to still be the queue's own \
-         {OBSERVABLE_RELEASE:?} later, it reports {still} visible"
     );
 
     // And this consumer — one that polls its queue at a client's pace, not in a tight

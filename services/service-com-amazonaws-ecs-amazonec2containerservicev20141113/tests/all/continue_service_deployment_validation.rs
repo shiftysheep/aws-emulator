@@ -246,9 +246,11 @@ fn unminted_hook_id(hook_type: &str) -> String {
 /// A `hookId` is read against the hooks the rollout HOLDS once its SPELLING is one this API
 /// hands out: a value written in any other form is the id of no hook at all and is refused for
 /// that, while one of that form naming none of the hooks this call can act on earns the one
-/// sentence reserved for exactly that.
+/// sentence reserved for exactly that. What the spelling asks of the identifier segment is the
+/// characters and the width an identifier of this kind has — not the grouping a minted id
+/// carries — so an id altered INSIDE its own width is answered about the hook it names none of.
 #[tokio::test]
-async fn a_hook_id_is_refused_for_its_form_and_then_for_the_hook_it_names() {
+async fn a_hook_id_is_refused_for_the_hook_it_names_whatever_its_form() {
     let router = service();
     cluster_with_capacity(&router, CLUSTER, "hook id shapes").await;
     let definition = register_definition(&router, "hook-id-shapes", "hook id shapes").await;
@@ -270,10 +272,9 @@ async fn a_hook_id_is_refused_for_its_form_and_then_for_the_hook_it_names() {
     // The rows span the forms a value that names no hook of this rollout takes, and which of
     // the two refusals each earns. Outside the form `ecs-{hookType}-{id}` this API mints its
     // ids in — the leading segment (missing, in upper case, another service's), the
-    // separators, an empty segment, a missing segment, and an id segment that is not spelled as
-    // the UUID such an id is spelled in (a bare word, a group in the wrong width, a group that
-    // is not hexadecimal, a sixth group) — the value is refused for its FORM; inside it, the
-    // value is an identity and is refused for the hook it names.
+    // separators, an empty segment, a missing segment, and an identifier segment carrying
+    // characters no identifier of this kind uses or of another width — the value is refused for
+    // its FORM; inside it, the value is an identity and is refused for the hook it names.
     let rows = [
         (
             "no segment of the form at all",
@@ -317,22 +318,22 @@ async fn a_hook_id_is_refused_for_its_form_and_then_for_the_hook_it_names() {
             HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
-            "an id segment that is not a UUID",
+            "an id segment of no identifier's width",
             "ecs-p-1".to_string(),
             HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
-            "an id segment of a UUID's groups in the wrong widths",
+            "an id segment one character short of an identifier's width",
             "ecs-pause-0000000-0000-0000-0000-000000000001".to_string(),
             HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
-            "an id segment whose groups are not hexadecimal",
+            "an id segment carrying a character no identifier of this kind uses",
             "ecs-pause-0000000g-0000-0000-0000-000000000001".to_string(),
             HOOK_ID_MALFORMED_MESSAGE,
         ),
         (
-            "an id segment carrying a sixth group",
+            "an id segment past an identifier's width",
             "ecs-pause-00000000-0000-0000-0000-000000000001-0000".to_string(),
             HOOK_ID_MALFORMED_MESSAGE,
         ),
@@ -355,6 +356,19 @@ async fn a_hook_id_is_refused_for_its_form_and_then_for_the_hook_it_names() {
             "another service's prefix",
             "lambda-pause-0001".to_string(),
             HOOK_ID_MALFORMED_MESSAGE,
+        ),
+        // And the rows INSIDE the form, whose identifier segment carries the characters and the
+        // width one has while falling in no group a minted id's hyphens fall in: the caller
+        // altered an identifier rather than spelling none, so the refusal is about the HOOK.
+        (
+            "an identifier of the right width regrouped by its hyphens",
+            "ecs-pause-100000000000-0000-0000-0000-00000000".to_string(),
+            HOOK_UNAVAILABLE_MESSAGE,
+        ),
+        (
+            "an identifier of the right width carrying no hyphen at all",
+            format!("ecs-pause-{}", "0".repeat(36)),
+            HOOK_UNAVAILABLE_MESSAGE,
         ),
     ];
     for (case, hook_id, expected) in &rows {

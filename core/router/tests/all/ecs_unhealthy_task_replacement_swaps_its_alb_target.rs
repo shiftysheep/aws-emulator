@@ -41,7 +41,7 @@
 //! Sibling suites pin the neighbouring facts this one builds on rather than repeating them:
 //! `ecs_container_probe_reaches_its_own_server.rs` pins WHICH server answers a probe,
 //! `ecs_task_registration_precedes_its_health_verdict.rs` what a RUNNING task's registration
-//! owes, and `ecs_scale_in_drains_its_registered_target.rs` the DRAIN a deregistration goes
+//! owes, and the Elastic Load Balancing v2 crate's own suites the DRAIN a deregistration goes
 //! through — which is why the groups here are configured to drain for no time, so what is
 //! observed is the swap itself.
 //!

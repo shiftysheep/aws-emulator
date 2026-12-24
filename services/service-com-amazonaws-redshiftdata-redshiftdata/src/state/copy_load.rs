@@ -31,9 +31,13 @@
 
 use std::time::SystemTime;
 
+mod source_text;
+
+use source_text::SourceRecord;
+
 use super::data_plane::DataPlane;
 use super::object_store::{self, S3Failure};
-use super::system_tables::LoadErrorEntry;
+use super::system_tables::{LoadErrorEntry, ReplacementEntry, MAX_LOGGED_REPLACEMENTS};
 use super::warehouse_statements::{CopyStatement, DataFormat};
 
 /// One published load error: the code `STL_LOAD_ERRORS` reports and the reason
@@ -102,7 +106,17 @@ pub const LOAD_ERRORS: &[LoadError] = &[
         code: 1218,
         reason: "When using JSON, parsing failed",
     },
+    LoadError {
+        code: 1220,
+        reason: "String contains invalid or unsupported UTF8 codepoints",
+    },
 ];
+
+/// The code a row whose bytes are not valid UTF-8 is rejected under: 1220,
+/// "String contains invalid or unsupported UTF8 codepoints" — `COPY` "expects
+/// the source data to be character-delimited UTF-8 text", so a byte sequence
+/// that is not one is an encoding error and not an error about the row's shape.
+pub const INVALID_UTF8_ERROR: i64 = 1220;
 
 /// The code a value a NUMERIC column could not read is rejected under: 1207,
 /// "data contained a value outside of the expected range of 0-9" — the family
@@ -127,6 +141,12 @@ pub const MAX_LOADED_CELLS: usize = 2_000_000;
 /// entry's own text is cut to the column it goes in
 /// ([`super::system_tables`]).
 pub const MAX_LOAD_REJECTIONS: usize = 100_000;
+
+/// How many ROWS of one load leave an entry in the replacement log: "a log entry
+/// is added to STL_REPLACEMENTS for each of the first 100 rows on each node
+/// slice that required at least one replacement", and this engine reads every
+/// row on its single slice.
+pub const MAX_LOGGED_REPLACEMENT_ROWS: usize = 100;
 
 /// The published error of this code.
 fn published(code: i64) -> LoadError {
@@ -172,6 +192,9 @@ pub struct Loaded {
     pub rows: i64,
     /// The rows it rejected, which `MAXERROR` allowed it to skip.
     pub rejected: Vec<LoadErrorEntry>,
+    /// The fields it replaced an invalid UTF-8 sequence in, which is what
+    /// `ACCEPTINVCHARS` logs.
+    pub replacements: Vec<ReplacementEntry>,
 }
 
 /// What a failed load reports as the statement's error.
@@ -209,13 +232,17 @@ pub fn load(
 
     let mut rows: Vec<Vec<Value>> = Vec::new();
     let mut rejected: Vec<LoadErrorEntry> = Vec::new();
+    let mut replacements: Vec<ReplacementEntry> = Vec::new();
+    // How many rows of this load have had an invalid sequence replaced in them,
+    // which is what [`MAX_LOGGED_REPLACEMENT_ROWS`] bounds.
+    let mut replaced_rows = 0_usize;
     // A row costs one value per column of the target, so what the load holds is
     // counted in VALUES: a wide table reads fewer rows than a narrow one for the
     // same budget, and neither is bounded by the bytes the objects carried.
     let width = selected.len().max(1);
     for (key, body) in &objects {
         let records = records(statement, body);
-        for (line, record) in records {
+        for record in records {
             if rows.len().saturating_add(1).saturating_mul(width) > MAX_LOADED_CELLS {
                 return Err(LoadFailure::Refused(format!(
                     "ERROR: one load of this emulator reads at most {MAX_LOADED_CELLS} values"
@@ -229,7 +256,32 @@ pub fn load(
             }
             let filename = format!("s3://{}/{key}", source_bucket(statement));
             match row(statement, &selected, &record) {
-                Ok(values) => rows.push(values),
+                Ok(values) => {
+                    if !record.replaced.is_empty() && replaced_rows < MAX_LOGGED_REPLACEMENT_ROWS {
+                        replaced_rows = replaced_rows.saturating_add(1);
+                        // One entry per FIELD the load replaced a sequence in:
+                        // the log names the column it happened in, and a row may
+                        // carry an invalid sequence in more than one of them.
+                        // Only the entries the log will KEEP are built, so a
+                        // load cannot materialise more of them than it records.
+                        let room = MAX_LOGGED_REPLACEMENTS.saturating_sub(replacements.len());
+                        replacements.extend(record.replaced.iter().copied().take(room).map(
+                            |index| ReplacementEntry {
+                                query,
+                                session,
+                                table_id,
+                                started,
+                                filename: filename.clone(),
+                                line_number: record.line,
+                                column: index
+                                    .and_then(|index| selected.get(index))
+                                    .map(|column| column.name.clone())
+                                    .unwrap_or_default(),
+                            },
+                        ));
+                    }
+                    rows.push(values);
+                }
                 Err(rejection) => {
                     let reason = rejection.reason();
                     rejected.push(LoadErrorEntry {
@@ -238,7 +290,7 @@ pub fn load(
                         table_id,
                         started,
                         filename,
-                        line_number: line,
+                        line_number: record.line,
                         column: rejection.column,
                         column_type: rejection.column_type,
                         column_length: rejection.column_length,
@@ -247,7 +299,7 @@ pub fn load(
                         // one entry holds what the system table reports about
                         // the row and not the row itself.
                         raw_line: recorded_text(
-                            &record.join(&statement.field_delimiter().to_string()),
+                            &record.fields.join(&statement.field_delimiter().to_string()),
                         ),
                         raw_field_value: recorded_text(&rejection.value),
                         code: rejection.error.code,
@@ -270,12 +322,17 @@ pub fn load(
     // "NOLOAD … checks the validity of the data file without actually loading
     // the data": the rows were parsed, and that is all this load does.
     if statement.no_load {
-        return Ok(Loaded { rows: 0, rejected });
+        return Ok(Loaded {
+            rows: 0,
+            rejected,
+            replacements,
+        });
     }
     let inserted = insert(connection, target, &selected, &rows)?;
     Ok(Loaded {
         rows: inserted,
         rejected,
+        replacements,
     })
 }
 
@@ -457,9 +514,12 @@ fn manifest_entries(body: &[u8]) -> Result<Vec<(String, bool)>, S3Failure> {
 /// Read by the CSV reader for both delimited formats, so a quoted field, an
 /// embedded delimiter and an embedded newline are read as that implementation
 /// reads them; a JSON object is read by the JSON reader, one document per line.
-fn records(statement: &CopyStatement, body: &[u8]) -> Vec<(i64, Vec<String>)> {
+/// The reader is handed the object's BYTES and each field is decoded from them
+/// ([`source_text`]), so a field that is not the UTF-8 text a load expects is
+/// reported as that rather than read as something else.
+fn records(statement: &CopyStatement, body: &[u8]) -> Vec<SourceRecord> {
     if statement.format == DataFormat::Json {
-        return json_records(body);
+        return json_records(statement, body);
     }
     let quoting = statement.format == DataFormat::Csv || statement.remove_quotes;
     let mut reader = ::csv::ReaderBuilder::new()
@@ -475,26 +535,30 @@ fn records(statement: &CopyStatement, body: &[u8]) -> Vec<(i64, Vec<String>)> {
         // hand it over rather than refuse to read the object.
         .flexible(true)
         .from_reader(body);
-    let mut records: Vec<(i64, Vec<String>)> = Vec::new();
-    for (index, record) in reader.records().enumerate() {
+    let mut records: Vec<SourceRecord> = Vec::new();
+    for (index, record) in reader.byte_records().enumerate() {
         let Ok(record) = record else {
             // A record the reader cannot read at all is an invalid input line,
             // which is recorded as such rather than silently dropped.
-            records.push((line_number(index), Vec::new()));
+            records.push(SourceRecord {
+                line: line_number(index),
+                ..SourceRecord::default()
+            });
             continue;
         };
-        records.push((
+        records.push(source_text::record_fields(
             line_number(index),
-            record.iter().map(str::to_string).collect(),
+            record.iter(),
+            statement.accept_inv_chars,
         ));
     }
     let skipped = usize::try_from(statement.ignore_header).unwrap_or(usize::MAX);
     records
         .into_iter()
         .skip(skipped)
-        .filter(|(_, fields)| {
+        .filter(|record| {
             !(statement.ignore_blank_lines
-                && fields.iter().all(|field| field.trim().is_empty()))
+                && record.fields.iter().all(|field| field.trim().is_empty()))
         })
         .collect()
 }
@@ -507,14 +571,24 @@ fn line_number(index: usize) -> i64 {
 /// The records a JSON object carries: one document per line, each field of it
 /// kept under its own name, which is what `JSON 'auto'` maps onto the columns of
 /// the same name.
-fn json_records(body: &[u8]) -> Vec<(i64, Vec<String>)> {
-    let text = String::from_utf8_lossy(body);
-    text.lines()
+///
+/// A line whose bytes are not valid UTF-8 is not read as a document at all: the
+/// encoding error is reported against the LINE, since the column a field would
+/// be reported against is itself read out of the document.
+fn json_records(statement: &CopyStatement, body: &[u8]) -> Vec<SourceRecord> {
+    body.split(|byte| *byte == b'\n')
         .enumerate()
-        .filter(|(_, line)| !line.trim().is_empty())
-        .map(|(index, line)| {
-            let fields = match ::serde_json::from_str::<::serde_json::Value>(line) {
-                Ok(::serde_json::Value::Object(members)) => members
+        .filter_map(|(index, line)| {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let read = source_text::field_text(line, statement.accept_inv_chars);
+            if read.text.trim().is_empty() {
+                return None;
+            }
+            let parsed = (read.invalid.is_none())
+                .then(|| ::serde_json::from_str::<::serde_json::Value>(&read.text).ok())
+                .flatten();
+            let fields = match parsed {
+                Some(::serde_json::Value::Object(members)) => members
                     .into_iter()
                     .map(|(name, value)| format!("{name}\u{1}{}", json_scalar(&value)))
                     .collect(),
@@ -523,7 +597,14 @@ fn json_records(body: &[u8]) -> Vec<(i64, Vec<String>)> {
                 // for a JSON parse that failed.
                 _ => Vec::new(),
             };
-            (line_number(index), fields)
+            Some(SourceRecord {
+                line: line_number(index),
+                fields,
+                invalid_utf8: read.invalid,
+                // The document is read out of the LINE, so a replacement made
+                // in it is not attributed to a column of the target.
+                replaced: read.replaced.then_some(None).into_iter().collect(),
+            })
         })
         .collect()
 }
@@ -609,8 +690,39 @@ impl rusqlite::ToSql for Value {
 fn row(
     statement: &CopyStatement,
     columns: &[Column],
-    record: &[String],
+    record: &SourceRecord,
 ) -> Result<Vec<Value>, Box<Rejection>> {
+    // "COPY … expects the source data to be character-delimited UTF-8 text":
+    // bytes that are not reach no column at all, so the row is rejected for its
+    // ENCODING before anything is read out of its fields.
+    if let Some(invalid) = &record.invalid_utf8 {
+        let column = invalid.field.and_then(|index| columns.get(index));
+        let declared = column
+            .and_then(|column| column.declared.as_deref())
+            .unwrap_or_default();
+        return Err(Box::new(
+            Rejection {
+                error: published(INVALID_UTF8_ERROR),
+                column: column.map(|column| column.name.clone()).unwrap_or_default(),
+                column_type: match column {
+                    Some(_) => type_name(declared, TypeClass::of(declared)).to_string(),
+                    None => String::new(),
+                },
+                column_length: declared_length(declared)
+                    .map(|length| length.to_string())
+                    .unwrap_or_default(),
+                position: invalid.offset,
+                value: invalid
+                    .field
+                    .and_then(|index| record.fields.get(index))
+                    .cloned()
+                    .unwrap_or_default(),
+                worded: None,
+            }
+            .with_reason(invalid.reason()),
+        ));
+    }
+    let record = record.fields.as_slice();
     if record.is_empty() {
         return Err(Box::new(Rejection {
             error: published(if statement.format == DataFormat::Json {

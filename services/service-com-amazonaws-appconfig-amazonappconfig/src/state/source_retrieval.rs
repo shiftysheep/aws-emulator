@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether AppConfig can REACH the configuration an `s3://` `LocationUri` names, through the
-//! configuration profile's own `RetrievalRoleArn`.
+//! Whether AppConfig can REACH the configuration a `LocationUri` names, through the
+//! configuration profile's own `RetrievalRoleArn` — the `s3://` reading here, and the
+//! `secretsmanager://` one in [`secret`].
 //!
 //! # The rule
 //!
@@ -62,6 +63,12 @@ use ::service_common::iam_authorization::Decision;
 use ::service_common::s3_object_authorization;
 
 use super::configuration_sources::{source_of, ConfigurationSource, S3ObjectLocation};
+
+/// The same reading for a `secretsmanager://` location: AppConfig takes the retrieval role on and
+/// reads the secret's value through it, and the service that HOLDS the secret answers whether
+/// that read would be served.
+pub mod secret;
+
 
 /// The IAM action the read that resolves WHERE the bucket is performs, which the AppConfig User
 /// Guide's own retrieval-role policy for an S3-sourced configuration grants on the bucket

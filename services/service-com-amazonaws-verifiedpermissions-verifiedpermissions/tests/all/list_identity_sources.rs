@@ -8,6 +8,8 @@
 //! a listed identity source is only visible if `CreateIdentitySource` really
 //! reached state.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -18,6 +20,35 @@ use super::harness::{
 // source's `clientIds` name app clients OF the pool it points at, so a suite that
 // configures any mints them through the service that owns them.
 use crate::is_authorized_with_token::app_client;
+
+/// Seed `count` identity sources straight into `store_id`'s state, returning
+/// their `principalEntityType`s paired with the ids they were minted under.
+///
+/// Each record goes in through the ONE seeding helper this test crate has
+/// ([`super::harness::seed_identity_source`], which states why a store holding
+/// several is reached that way); what this adds is the row of entity types a
+/// paging or filtering rule ranges over.
+pub fn seed_sources(
+    engine: &Arc<engine::InMemoryEngine>,
+    store_id: &str,
+    entity_types: &[String],
+) -> Vec<String> {
+    entity_types
+        .iter()
+        .map(|entity_type| {
+            super::harness::seed_identity_source(
+                engine,
+                store_id,
+                entity_type,
+                super::harness::seeded_cognito_source(
+                    "us-east-1_seeded",
+                    &[],
+                    "MyCorp::UserGroup",
+                ),
+            )
+        })
+        .collect()
+}
 
 /// A Cognito user pool this emulator can resolve: one freshly created in the
 /// region the harness signs for, which is how it comes to exist at all — an
@@ -189,33 +220,30 @@ async fn a_listed_identity_source_reports_what_get_identity_source_reports() {
         ),
     ];
 
-    let store_id = store(&router).await;
-    let mut created_ids: Vec<(String, String)> = Vec::new();
+    // One store per case: a policy store holds ONE identity source (the
+    // published quota), so each configuration gets a store of its own and the
+    // listing of that store reports exactly it.
+    let mut last_listing: Option<(String, Value)> = None;
     for (case, members) in &cases {
+        let store_id = store(&router).await;
         let mut request = members.clone();
         request["policyStoreId"] = json!(store_id);
         let created = ok(&router, "CreateIdentitySource", &request).await;
-        created_ids.push((
-            (*case).to_string(),
-            created["identitySourceId"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-        ));
-    }
+        let id = created["identitySourceId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
 
-    let listed = list(&router, &json!({ "policyStoreId": store_id })).await;
-    let items = listed["identitySources"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(
-        items.len(),
-        cases.len(),
-        "every created identity source must be listed, got {listed}"
-    );
-
-    for (case, id) in &created_ids {
+        let listed = list(&router, &json!({ "policyStoreId": store_id })).await;
+        let items = listed["identitySources"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            items.len(),
+            1,
+            "case {case:?}: the created identity source must be the one listed, got {listed}"
+        );
         let item = items
             .iter()
             .find(|item| item["identitySourceId"].as_str() == Some(id.as_str()))
@@ -242,10 +270,12 @@ async fn a_listed_identity_source_reports_what_get_identity_source_reports() {
                 && item["principalEntityType"].is_string(),
             "case {case:?}: createdDate, lastUpdatedDate and principalEntityType are required on an IdentitySourceItem, got {item}"
         );
+        last_listing = Some((store_id, listed));
     }
 
     // `@readonly`: listing twice reports the same thing, and a list changes
     // nothing a later reader sees.
+    let (store_id, listed) = last_listing.expect("the table has at least one case");
     let again = list(&router, &json!({ "policyStoreId": store_id })).await;
     assert_eq!(
         again, listed,
@@ -262,14 +292,12 @@ async fn a_listed_identity_source_reports_what_get_identity_source_reports() {
 /// identity sources were created one at a time.
 #[tokio::test]
 async fn list_identity_sources_pages_over_every_persisted_source() {
-    let router = super::harness::router();
+    let (router, engine) = super::harness::router_with_engine();
     let store_id = store(&router).await;
 
     let total = 4usize;
-    let mut created_ids: Vec<String> = Vec::new();
-    for n in 0..total {
-        created_ids.push(create_source(&router, &store_id, &format!("MyCorp::U{n}")).await);
-    }
+    let entity_types: Vec<String> = (0..total).map(|n| format!("MyCorp::U{n}")).collect();
+    let mut created_ids = seed_sources(&engine, &store_id, &entity_types);
     created_ids.sort();
 
     // Rows differ along page size, which is what the rule generalises over:
@@ -327,12 +355,11 @@ async fn list_identity_sources_bounds_the_page_it_builds() {
     /// `MAX_PAGE_SIZE` in `src/state.rs`, the documented maximum of 50.
     const MAX_PAGE_SIZE: usize = 50;
 
-    let router = super::harness::router();
+    let (router, engine) = super::harness::router_with_engine();
     let store_id = store(&router).await;
     let total = MAX_PAGE_SIZE + 5;
-    for n in 0..total {
-        create_source(&router, &store_id, &format!("MyCorp::U{n}")).await;
-    }
+    let entity_types: Vec<String> = (0..total).map(|n| format!("MyCorp::U{n}")).collect();
+    seed_sources(&engine, &store_id, &entity_types);
 
     // Rows differ along what the caller asked for: nothing, below the default,
     // between the default and the cap, exactly the cap, and past it.
@@ -380,9 +407,8 @@ async fn list_identity_sources_bounds_the_page_it_builds() {
     // A page is never padded: a store holding fewer sources than the page size
     // reports what it holds, and that page is the last one.
     let small_store = store(&router).await;
-    for n in 0..3 {
-        create_source(&router, &small_store, &format!("MyCorp::S{n}")).await;
-    }
+    let small: Vec<String> = (0..3).map(|n| format!("MyCorp::S{n}")).collect();
+    seed_sources(&engine, &small_store, &small);
     let page = list(
         &router,
         &json!({ "policyStoreId": small_store, "maxResults": 2_000 }),
@@ -409,15 +435,12 @@ async fn list_identity_sources_bounds_the_page_it_builds() {
 /// empty list and a filter that sets no member all constrain nothing.
 #[tokio::test]
 async fn list_identity_sources_selects_the_sources_its_filters_name() {
-    let router = super::harness::router();
+    let (router, engine) = super::harness::router_with_engine();
     let store_id = store(&router).await;
 
     let entity_types = ["MyCorp::User", "MyCorp::Admin", "MyCorp::Robot"];
-    let mut by_entity_type: Vec<(String, String)> = Vec::new();
-    for entity_type in entity_types {
-        let id = create_source(&router, &store_id, entity_type).await;
-        by_entity_type.push((entity_type.to_string(), id));
-    }
+    let seeded: Vec<String> = entity_types.iter().map(|t| (*t).to_string()).collect();
+    seed_sources(&engine, &store_id, &seeded);
 
     // Rows differ along the number of filters, the number of members each sets,
     // and how many sources they select.

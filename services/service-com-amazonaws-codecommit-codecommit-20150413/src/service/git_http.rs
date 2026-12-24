@@ -112,10 +112,15 @@ const AGENT: &str = concat!("agent=aws-emulator-codecommit/", env!("CARGO_PKG_VE
 ///
 /// The emulator's OWN bound, not a git or AWS limit: the command count is the one
 /// factor a request chooses freely, and every command drives a projection whose
-/// own budget would otherwise be per command rather than per request. A push
-/// updates a handful of refs; `git push --all` of a repository this emulator can
-/// hold stays far inside this.
-const MAX_REF_COMMANDS_PER_REQUEST: usize = 256;
+/// own budget would otherwise be per command rather than per request. git sends
+/// the whole of `git push refs/heads/*:refs/heads/*` as ONE receive-pack request,
+/// so a repository mirrored in with its entire reference namespace arrives in a
+/// single request: the figure is therefore above
+/// [`crate::state::MAX_BRANCHES_PER_REPOSITORY`], so a push can fill a repository
+/// to the references it may hold in one go and only the STATE's own bound — not
+/// this framing bound — decides how many references a repository keeps. It is
+/// `pub` so this crate's tests drive the bound without restating the number.
+pub const MAX_REF_COMMANDS_PER_REQUEST: usize = 2_048;
 
 /// A flush packet: the end of a pkt-line stream or section.
 const FLUSH: &[u8] = b"0000";

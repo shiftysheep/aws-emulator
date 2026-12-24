@@ -30,11 +30,12 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::tier_features::already_on_tier_message;
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    HOSTED_ZONE_TIER_ADVANCED, HOSTED_ZONE_TIER_STANDARD,
+    service_state, HOSTED_ZONE_TIER_ADVANCED, HOSTED_ZONE_TIER_STANDARD,
 };
 
 use crate::hosted_zone_records::{
-    call, change_batch_body, create_zone_body, create_zone_ok, router, router_holding_vpcs, Reply,
+    call, change_batch_body, create_zone_body, create_zone_ok, router, router_holding_vpcs,
+    router_with_store, Reply,
 };
 use crate::vpc_associations::{bare_zone_id, create_private_zone, HOME_REGION};
 
@@ -725,20 +726,24 @@ async fn the_record_set_changes_of_a_zone_are_reported_change_by_change() {
         listed.body
     );
 
-    // The filters select the changes to ONE record set, by name and by type.
-    let by_name = list_changes(&router, &zone, &format!("recordname=a.{APEX}")).await;
+    // The filters select the changes to ONE record set: the name and the type are
+    // specified TOGETHER, which is the only way this listing takes either of them
+    // ("If you specify RecordName, you must also specify RecordType").
+    let by_name_and_type =
+        list_changes(&router, &zone, &format!("recordname=a.{APEX}&recordtype=A")).await;
     assert_eq!(
-        by_name.all("ResourceRecordSetChange/Action"),
+        by_name_and_type.all("ResourceRecordSetChange/Action"),
         vec!["CREATE", "UPSERT"],
-        "a name selects the changes to the record sets with that name; body {}",
-        by_name.body
+        "a name and type select the changes to the record sets with that name and type; body {}",
+        by_name_and_type.body
     );
-    let by_type = list_changes(&router, &zone, "recordtype=TXT").await;
+    let other_type =
+        list_changes(&router, &zone, &format!("recordname=b.{APEX}&recordtype=TXT")).await;
     assert_eq!(
-        by_type.all("ResourceRecordSet/Name"),
+        other_type.all("ResourceRecordSet/Name"),
         vec![format!("b.{APEX}.")],
-        "a type selects the changes to the record sets of that type; body {}",
-        by_type.body
+        "a name and type select the changes to the record sets of that type; body {}",
+        other_type.body
     );
     let by_both = list_changes(
         &router,
@@ -896,5 +901,167 @@ async fn a_private_zone_is_moved_between_tiers_like_any_other_zone() {
             "case {case:?}: a zone id nothing created is a not-found; body {}",
             reply.body
         );
+    }
+}
+
+/// Put the instant `zone_id`'s retained change history begins at — the instant
+/// `RetentionStartsAt` reports — at `millis`, by writing the store the handlers read.
+///
+/// Stands in for a clock the test cannot set: the instant is stamped when the zone enters a
+/// tier that includes the feature, so a test spanning the WIDTHS a sub-second component can
+/// have could otherwise only wait for one of them to come up.
+fn set_retention_start(engine: &engine::InMemoryEngine, zone_id: &str, millis: i64) {
+    let state = service_state(engine).expect("the Route 53 store must be reachable");
+    let mut store = state.lock();
+    let zone = store
+        .zones
+        .get_mut(zone_id)
+        .unwrap_or_else(|| panic!("the zone {zone_id} must be in the store"));
+    zone.change_history_since_millis = Some(millis);
+}
+
+/// Which change-history listing a row of the table below asks its window of: the two reads
+/// that take a `SubmittedAfter`/`SubmittedBefore` window.
+#[derive(Clone, Copy, Debug)]
+enum HistoryListing {
+    /// `ListHostedZoneChangeBatches`.
+    Batches,
+    /// `ListResourceRecordSetChanges`.
+    Changes,
+}
+
+#[tokio::test]
+async fn a_window_before_the_retained_history_quotes_the_instant_at_three_millisecond_digits() {
+    // RULE: a change-history read whose window opens before the instant the zone's retained
+    // history begins is refused `InvalidInput` (HTTP 400) naming the member the bound arrived
+    // in, and the instant it quotes — the zone's own `RetentionStartsAt` — is written in UTC
+    // with a FIXED three-digit millisecond fraction, so the sentence a client compares keeps
+    // its shape whatever the instant's sub-second component happens to be.
+    //
+    // The rows span what the rule generalises over: an instant falling on the second, each
+    // width the fraction could be trimmed to (one, two and three significant digits), a
+    // fraction ending in a zero, both ends of the millisecond range, and an instant in
+    // another year — each asserted on BOTH change-history listings that take a window and on
+    // BOTH bounds of it. The quoted text is written out rather than derived from a formatter,
+    // so what is pinned is the rendering the client sees.
+    let (router, engine) = router_with_store();
+    let zone = create_zone_ok(&router, APEX, "history-retention-quoted-instant").await;
+    update_tier_ok(
+        &router,
+        "the move into the tier that includes the feature",
+        &zone,
+        HOSTED_ZONE_TIER_ADVANCED,
+    )
+    .await;
+
+    // (case, the instant the history begins at, the text the refusal must quote it as, a
+    //  bound one millisecond earlier)
+    let rows: [(&str, i64, &str, &str); 8] = [
+        (
+            "an instant falling on the second",
+            1_797_000_000_000,
+            "2026-12-11T14:40:00.000Z",
+            "2026-12-11T14:39:59.999Z",
+        ),
+        (
+            "a fraction of one significant digit",
+            1_797_000_000_100,
+            "2026-12-11T14:40:00.100Z",
+            "2026-12-11T14:40:00.099Z",
+        ),
+        (
+            "a fraction of two significant digits",
+            1_797_000_000_160,
+            "2026-12-11T14:40:00.160Z",
+            "2026-12-11T14:40:00.159Z",
+        ),
+        (
+            "a fraction ending in a zero",
+            1_797_000_000_930,
+            "2026-12-11T14:40:00.930Z",
+            "2026-12-11T14:40:00.929Z",
+        ),
+        (
+            "a fraction of three significant digits",
+            1_797_000_000_123,
+            "2026-12-11T14:40:00.123Z",
+            "2026-12-11T14:40:00.122Z",
+        ),
+        (
+            "the shortest non-zero fraction",
+            1_797_000_000_001,
+            "2026-12-11T14:40:00.001Z",
+            "2026-12-11T14:40:00.000Z",
+        ),
+        (
+            "the last millisecond of the second",
+            1_797_000_000_999,
+            "2026-12-11T14:40:00.999Z",
+            "2026-12-11T14:40:00.998Z",
+        ),
+        (
+            "an instant in another year",
+            1_000_000_000_040,
+            "2001-09-09T01:46:40.040Z",
+            "2001-09-09T01:46:40.039Z",
+        ),
+    ];
+
+    for (case, retention_millis, quoted, just_before) in rows {
+        set_retention_start(&engine, &zone, retention_millis);
+
+        // The zone reports the instant the store holds, so the refusal below quotes the same
+        // instant the caller read off the zone.
+        let read = get_zone(&router, &zone).await;
+        assert_eq!(
+            read.first("ChangeHistory/Status"),
+            Some(CHANGE_HISTORY_ENABLED),
+            "case {case:?}: the tier that includes Change History reports it on; body {}",
+            read.body
+        );
+        let whole_second = quoted.split('.').next().unwrap_or_default();
+        let reported = read
+            .first("ChangeHistory/RetentionStartsAt")
+            .unwrap_or_default();
+        assert!(
+            reported.starts_with(whole_second),
+            "case {case:?}: expected RetentionStartsAt at {whole_second:?}, got {reported:?}; \
+             body {}",
+            read.body
+        );
+
+        for (listing, member) in [
+            (HistoryListing::Batches, "SubmittedAfter"),
+            (HistoryListing::Batches, "SubmittedBefore"),
+            (HistoryListing::Changes, "SubmittedAfter"),
+            (HistoryListing::Changes, "SubmittedBefore"),
+        ] {
+            // The query parameter is the member's own `@httpQuery` name, which is the member
+            // name in lower case for both of these bounds.
+            let query = format!("{}={just_before}", member.to_ascii_lowercase());
+            let refused = match listing {
+                HistoryListing::Batches => list_batches(&router, &zone, &query).await,
+                HistoryListing::Changes => list_changes(&router, &zone, &query).await,
+            };
+            assert_eq!(
+                (refused.status, refused.error_code()),
+                (400, "InvalidInput"),
+                "case {case:?} on {listing:?} at {member}: a window opening before the retained \
+                 history is refused, got {} / {:?}; body {}",
+                refused.status,
+                refused.error_code(),
+                refused.body
+            );
+            let expected = format!(
+                "{member} is earlier than the earliest retained change history ({quoted})."
+            );
+            let stated = refused.first("Error/Message").unwrap_or_default();
+            assert_eq!(
+                stated, expected,
+                "case {case:?} on {listing:?} at {member}: expected {expected:?}, got \
+                 {stated:?}; body {}",
+                refused.body
+            );
+        }
     }
 }

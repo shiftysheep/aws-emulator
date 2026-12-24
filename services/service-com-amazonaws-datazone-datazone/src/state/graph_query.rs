@@ -31,12 +31,20 @@
 //! READ of a node reports as its neighbour, and a walk STARTING at a run reports the datasets
 //! of that one execution: the root is where the walk starts, not something it reached.
 //!
+//! How much of an entity the answer REPORTS depends on how the walk reached it
+//! ([`lineage_node_item`]): one the match asked directly about — a node the root itself
+//! relates to — is reported with everything the graph holds about it, while one the walk
+//! reached only THROUGH another entity is reported as the reference that entity made to it,
+//! with no relations of its own and no update stamp.
+//!
 //! Everything here READS the graph the clock has already built. A query records no node of
 //! its own: the nodes are materialised by the processing of the event that named them.
 
 use std::collections::BTreeMap;
 
-use super::{date_time, lineage_node, Domain, LineageNode, LineageNodeVersion};
+use super::{
+    date_time, lineage_node, lineage_node_type_revision, Domain, LineageNode, LineageNodeVersion,
+};
 use crate::ops::types::LineageNodeItem;
 
 /// The `RelationDirection` member that follows the edges INTO the entity, reaching the nodes
@@ -184,36 +192,63 @@ pub fn graph_page_key_parts(key: &str) -> Option<(usize, String)> {
         .then(|| (hops, id.to_string()))
 }
 
-/// The reached entity `node` at `version`, as the `LineageNodeItem` a graph query reports a
-/// lineage node with.
+/// How many hops from the root an entity the query asked DIRECTLY about stands at: one. An
+/// entity further out was reached THROUGH another entity rather than through the relation
+/// the match stated of the root.
+pub const DIRECT_RELATION_DISTANCE: usize = 1;
+
+/// The reached entity `hit` names, as the `LineageNodeItem` a graph query reports a lineage
+/// node with.
 ///
 /// Every member is read off the stored node and the stored version, so the entity a graph
 /// query reports and the version a history reports ([`LineageNode::version_summary`]) cannot
-/// describe one node differently. The edges are the ones that version states, which is what
-/// the traversal itself followed.
+/// describe one node differently. The `typeRevision` is the revision the managed node type
+/// this node is an instance of stands at ([`lineage_node_type_revision`]).
+///
+/// An entity is reported at the DEPTH the traversal reached it at. One the match asked
+/// directly about — a node the root itself relates to, [`DIRECT_RELATION_DISTANCE`] hops out
+/// — is reported with everything the graph holds about it: the neighbours it states on both
+/// sides and the instant it was last updated. One the walk reached only THROUGH another
+/// entity is reported as the REFERENCE that entity made to it: the thing it names and when it
+/// came into being, with no relations of its own (both lists empty, the members themselves
+/// still present) and no update stamp, because the query followed no relation OF it and read
+/// no change TO it.
 ///
 /// `description` and `formsOutput` are absent: an OpenLineage run event states no
 /// description for the things it names, and the metadata forms a node carries are served by
 /// the read of that node (`GetLineageNode`, `crate::state::lineage_node_forms`) — a graph
 /// query reports which entities a traversal reached and how they are named, not their forms.
 #[must_use]
-pub fn lineage_node_item(node: &LineageNode, version: &LineageNodeVersion) -> LineageNodeItem {
+pub fn lineage_node_item(hit: &GraphHit<'_>) -> LineageNodeItem {
+    let node = hit.node;
+    let version = hit.version;
+    let direct = hit.distance <= DIRECT_RELATION_DISTANCE;
     LineageNodeItem {
         domain_id: node.domain_id.clone(),
         id: node.id.clone(),
         name: node.name.clone(),
         description: None,
         type_name: node.type_name.clone(),
-        type_revision: Some(super::LINEAGE_NODE_TYPE_REVISION.to_string()),
+        type_revision: Some(lineage_node_type_revision(&node.type_name).to_string()),
         source_identifier: Some(node.source_identifier.clone()),
         event_timestamp: Some(date_time(version.event_timestamp_ms)),
         created_at: Some(date_time(node.created_at_ms)),
         created_by: Some(node.created_by.clone()),
-        updated_at: Some(date_time(version.recorded_at_ms)),
-        updated_by: Some(version.recorded_by.clone()),
+        updated_at: direct.then(|| date_time(version.recorded_at_ms)),
+        updated_by: direct.then(|| version.recorded_by.clone()),
         forms_output: None,
-        upstream_lineage_node_ids: Some(version.upstream_node_ids.clone()),
-        downstream_lineage_node_ids: Some(version.downstream_node_ids.clone()),
+        upstream_lineage_node_ids: Some(stated_neighbors(&version.upstream_node_ids, direct)),
+        downstream_lineage_node_ids: Some(stated_neighbors(&version.downstream_node_ids, direct)),
+    }
+}
+
+/// The neighbours a reported entity states: `stated` for one the query asked directly about,
+/// and none for one the walk reached through another entity.
+fn stated_neighbors(stated: &[String], direct: bool) -> Vec<String> {
+    if direct {
+        stated.to_vec()
+    } else {
+        Vec::new()
     }
 }
 
@@ -222,7 +257,10 @@ pub fn lineage_node_item(node: &LineageNode, version: &LineageNodeVersion) -> Li
 ///
 /// Read off the members the entity is REPORTED with ([`lineage_node_item`], the shape
 /// `LineageNodeItem`), so a filter addresses exactly what the answer shows and no second
-/// catalogue has to be kept in step. The instants are in epoch milliseconds, the scale this
+/// catalogue has to be kept in step. The attributes are the ones the GRAPH holds about the
+/// entity, whatever depth the walk reached it at: a filter decides WHICH entities a walk keeps,
+/// so it reads the entity the store holds rather than how deeply the answer then describes it.
+/// The instants are in epoch milliseconds, the scale this
 /// store keeps every instant on, so an `intValue` filter compares against the stored value
 /// itself. An attribute the entity holds no value for keeps nothing, which is the one rule
 /// this service's filters already follow
@@ -242,7 +280,7 @@ pub fn graph_entity_attributes(
     text.insert("typeName", vec![node.type_name.clone()]);
     text.insert(
         "typeRevision",
-        vec![super::LINEAGE_NODE_TYPE_REVISION.to_string()],
+        vec![lineage_node_type_revision(&node.type_name).to_string()],
     );
     text.insert(
         "sourceIdentifier",

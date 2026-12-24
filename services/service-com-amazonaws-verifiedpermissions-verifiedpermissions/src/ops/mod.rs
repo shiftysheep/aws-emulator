@@ -421,6 +421,9 @@ pub mod paths {
     pub const DEFINITION: &str = "/definition";
     /// `CreatePolicy`'s template-linked definition.
     pub const TEMPLATE_LINKED_DEFINITION: &str = "/definition/templateLinked";
+    /// The policy template a template-linked definition instantiates.
+    pub const TEMPLATE_LINKED_POLICY_TEMPLATE_ID: &str =
+        "/definition/templateLinked/policyTemplateId";
     /// The entity a template-linked definition binds `?principal` to.
     pub const TEMPLATE_LINKED_PRINCIPAL: &str = "/definition/templateLinked/principal";
     /// The entity a template-linked definition binds `?resource` to.
@@ -805,6 +808,46 @@ pub fn check_static_policy_description(description: Option<&str>) -> Result<(), 
     }
 }
 
+/// Refuse a template-linked definition's `policyTemplateId` that is outside the
+/// bounds or the alphabet the model declares for `PolicyTemplateId`.
+///
+/// This member lives inside the request's PAYLOAD — it is part of the definition
+/// the call describes, not the top-level member that addresses a resource — and
+/// the API describes a payload member clause by clause: the clause reports the
+/// LENGTH the submitted value had and the member's whole declared range, which
+/// is what a caller reads the accepted range off. The top-level
+/// `policyTemplateId` of the operations that ADDRESS a policy template is the
+/// other class, answered with the fixed format summary
+/// ([`crate::service::member_constraints::identifier_refusal`]), so the two are
+/// judged apart; the bounds and the alphabet are the one type's either way
+/// ([`crate::service::member_constraints::Identifier::POLICY_TEMPLATE_ID`]).
+///
+/// The `@length` is judged before the `@pattern`, so a value that breaks both is
+/// described by the first requirement the API states for it.
+pub fn check_template_linked_policy_template_id(
+    policy_template_id: &str,
+) -> Result<(), InvalidInput> {
+    use crate::service::member_constraints as constraints;
+
+    let path = paths::TEMPLATE_LINKED_POLICY_TEMPLATE_ID;
+    if let Some(invalid) = constraints::length_refusal(
+        path,
+        policy_template_id,
+        constraints::Identifier::POLICY_TEMPLATE_ID.bounds(),
+    ) {
+        return Err(invalid);
+    }
+    if let Some(invalid) = constraints::form_refusal(
+        path,
+        policy_template_id,
+        constraints::SLASHED_IDENTIFIER_PATTERN,
+        constraints::slashed_identifier_form,
+    ) {
+        return Err(invalid);
+    }
+    Ok(())
+}
+
 /// Refuse a `clientIds` list, or one of its elements, that is outside the bounds
 /// the model declares for it.
 ///
@@ -1165,13 +1208,42 @@ pub fn resource_conflict(resource_id: &str, resource_type: &str) -> self::types:
 /// learns WHICH resource it collided with by reading structured members rather
 /// than by regexing prose — and the message is therefore the exception's fixed
 /// summary, identical whatever the cause. Build each entry with
-/// [`resource_conflict`]. This is the ONE place that builds the shape, so every
-/// conflicting path of this service answers the same text.
+/// [`resource_conflict`]. Every CONCURRENT-MODIFICATION conflict of this service
+/// answers the same text through here; the idempotency-token replay is the other
+/// class and states its own sentence ([`token_conflict`]).
 pub fn conflict(
     resources: impl IntoIterator<Item = self::types::ResourceConflict>,
 ) -> self::types::ConflictException {
+    conflict_worded(crate::state::CONFLICT_MESSAGE, resources)
+}
+
+/// The modelled `ConflictException` an IDEMPOTENCY-TOKEN replay with a CHANGED
+/// payload is refused with: [`crate::state::IDEMPOTENCY_TOKEN_CONFLICT_MESSAGE`],
+/// with the resource the token already created reported in the required
+/// `resources` list.
+///
+/// A client distinguishes the two classes of conflict this API raises by the
+/// sentence — a token that cannot succeed however often it is retried, against a
+/// concurrent modification that can — so the replay conflict states its own,
+/// while the `resources` list is shaped exactly as [`conflict`] shapes it.
+pub fn token_conflict(
+    resources: impl IntoIterator<Item = self::types::ResourceConflict>,
+) -> self::types::ConflictException {
+    conflict_worded(
+        crate::state::IDEMPOTENCY_TOKEN_CONFLICT_MESSAGE,
+        resources,
+    )
+}
+
+/// The one place this service builds `ConflictException`: `message` is the
+/// sentence the CLASS of conflict is worded with and `resources` the collision
+/// itself, so neither class can drift in how it reports what it collided with.
+fn conflict_worded(
+    message: &str,
+    resources: impl IntoIterator<Item = self::types::ResourceConflict>,
+) -> self::types::ConflictException {
     self::types::ConflictException {
-        message: crate::state::CONFLICT_MESSAGE.to_string(),
+        message: message.to_string(),
         resources: resources.into_iter().collect(),
     }
 }
@@ -1326,7 +1398,9 @@ pub enum TokenReplay<Resource> {
 ///
 /// A token replayed with different parameters, whose recorded resource is still
 /// in state, is the `ConflictException` the model documents: its message is the
-/// exception's fixed summary ([`conflict`]) and the resource the token already
+/// sentence that class of conflict is worded with
+/// ([`crate::state::IDEMPOTENCY_TOKEN_CONFLICT_MESSAGE`], through
+/// [`token_conflict`]) and the resource the token already
 /// created is reported in the required `resources` list ([`resource_conflict`]),
 /// which also keeps the token value itself out of the response. That resource is
 /// one a reader of this service still resolves, which is what makes the
@@ -1364,7 +1438,7 @@ pub fn token_replay<Resource>(
         return Ok(TokenReplay::FreshCreate);
     };
     if record.parameters != parameters {
-        return Err(conflict([resource_conflict(
+        return Err(token_conflict([resource_conflict(
             &record.resource_id,
             resource_type,
         )]));

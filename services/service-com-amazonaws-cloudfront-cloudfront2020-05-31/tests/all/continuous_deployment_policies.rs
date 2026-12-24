@@ -83,7 +83,10 @@ pub(crate) async fn get_policy(router: &MultiServiceRouter, id: &str) -> Answer 
 
 /// `GET /2020-05-31/continuous-deployment-policy`, with `query` appended verbatim
 /// (`?MaxItems=2&Marker=…`), from the operation's `http` binding.
-async fn list_policies(router: &MultiServiceRouter, query: &str) -> Answer {
+///
+/// `pub(crate)` so a sibling suite that reads a LISTED policy's configuration back drives the
+/// listing over this one wire path rather than growing a copy of it.
+pub(crate) async fn list_policies(router: &MultiServiceRouter, query: &str) -> Answer {
     call(
         router,
         "GET",

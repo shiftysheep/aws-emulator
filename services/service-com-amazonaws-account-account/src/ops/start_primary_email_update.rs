@@ -192,17 +192,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // looked at or stored: this operation updates a member account from the
         // management or delegated administrator account, and the model's
         // `AccountId` documentation states that the management account can't
-        // specify its own `AccountId`. The member is required here (unlike on
-        // the reporting operations), so it always names an account — and a
-        // named account is resolved by the one resolution every operation
-        // taking an account id goes through, which is what refuses the caller's
-        // own. The store-wide address question below stands between the two
-        // halves of the account-target composition, so the halves are called in
-        // order (`state::target_account_id`, then
-        // `state::ComAmazonawsAccountAccountState::creatable_account_mut`)
-        // rather than as `target_account_or_create`: the rule, and its two
+        // specify its own `AccountId`. The member is OPTIONAL, and left out the
+        // call "applies to the calling account" — which that same documentation
+        // admits only "when the caller is the management account of an
+        // organization that has multi-party approval enabled", so both halves of
+        // the rule are decided in the one place that states it
+        // (`state::ComAmazonawsAccountAccountState::protected_target_account_id`).
+        // The store-wide address question below stands between that resolution
+        // and the record this call writes, so the second half of the
+        // account-target composition is called separately
+        // (`state::ComAmazonawsAccountAccountState::creatable_account_mut`)
+        // rather than as `target_account_or_create`: the rule, and its
         // refusals, are the same ones.
-        let account_id = match crate::state::target_account_id(Some(&input.account_id)) {
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // Materialise every completion and every approval decision the clock
+        // already owes, across every account, before deciding: an accepted
+        // update whose completion came due has already made its address that
+        // account's primary email, so both the record this call writes over and
+        // the addresses that count as in use are the settled ones.
+        store.settle_primary_email_updates(now);
+        store.settle_mpa_configurations(now);
+        let account_id = match store.protected_target_account_id(input.account_id.as_deref(), now) {
             Ok(account_id) => account_id,
             Err(denied) => {
                 return Err(
@@ -236,14 +247,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // Materialise every completion the clock already owes, across every
-        // account, before deciding: an accepted update whose completion came
-        // due has already made its address that account's primary email, so
-        // both the record this call writes over and the addresses that count as
-        // in use are the settled ones.
-        store.settle_primary_email_updates(now);
         // The address a root user email change asks for cannot be one that is
         // already in use as an account's primary email address — the conflict
         // this service's own `ConflictException` documents by example — and that
@@ -265,19 +268,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let account = store
             .creatable_account_mut(&account_id, now)
             .map_err(StartPrimaryEmailUpdateErrorModeled::AccessDeniedException)?;
-        // What the settle above leaves ACCEPTED is an update whose completion is
-        // still OWED: the service has already confirmed that address change and
-        // the clock has not applied it yet. A change the clock owes is never
-        // discarded to make room for a new one — the request conflicts with "the
-        // current status of the resource", which is what this operation's
-        // modelled `ConflictException` is for, exactly as a Region opt still in
-        // flight refuses the opposite opt call. A PENDING update owes nothing
-        // (only a passcode moves it), and a terminal one has nothing left to
-        // lose, so both are replaced below.
+        // What the settle above leaves confirmed is an update whose address
+        // change is still OWED: the service has already accepted it and the
+        // clock has not applied it yet, either because the completion is not due
+        // or because the approval session the acceptance started has not
+        // decided. A change the clock owes is never discarded to make room for a
+        // new one — the request conflicts with "the current status of the
+        // resource", which is what this operation's modelled
+        // `ConflictException` is for, exactly as a Region opt still in flight
+        // refuses the opposite opt call. A PENDING update owes nothing (only a
+        // passcode moves it), and a terminal one has nothing left to lose, so
+        // both are replaced below.
         if let Some(in_flight) = account
             .primary_email_update
             .as_ref()
-            .filter(|update| update.is_accepted())
+            .filter(|update| update.change_is_owed())
         {
             return Err(StartPrimaryEmailUpdateErrorModeled::ConflictException(
                 crate::state::primary_email_update_in_progress(&in_flight.status),

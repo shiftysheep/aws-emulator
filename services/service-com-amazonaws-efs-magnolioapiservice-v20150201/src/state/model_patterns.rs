@@ -138,9 +138,21 @@ pub fn root_directory_violations(root_directory: Option<&RootDirectory>) -> Vec<
 /// `1 validation error detected: <clause>`, or
 /// `N validation errors detected: <clause>; <clause>`.
 ///
+/// The clauses about ONE member are stated in the order this service states them — its
+/// EXPRESSION requirement before the bounds on it
+/// (`service_common::validation_message::in_pattern_first_order`, the tree's one home for
+/// that order, which `crate::service` states the boundary walk's own refusals in) — so a
+/// caller cannot tell which side of the request boundary measured the value from the order
+/// its clauses arrive in either.
+///
 /// At most [`MAX_VIOLATIONS`] clauses are worded, whatever an operation collected across
 /// several members, so the sentence is bounded by a constant rather than by the request.
 pub fn constraint_refusal(violations: &[Violation]) -> Option<String> {
-    let carried = violations.len().min(MAX_VIOLATIONS);
-    envelope(&violations[..carried])
+    let stated: Vec<Violation> =
+        ::service_common::validation_message::in_pattern_first_order(violations)
+            .into_iter()
+            .take(MAX_VIOLATIONS)
+            .cloned()
+            .collect();
+    envelope(&stated)
 }

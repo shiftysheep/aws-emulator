@@ -161,15 +161,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The association is released: both members the device reported for its thing are
-        // cleared together, because they are the two halves of ONE association — the ARN the
-        // request named and the name it spells — so no reader can report half of a released
-        // one. A device that carries no thing is already in the state this call asks for, so
-        // the same empty success is reported again rather than a refusal: the operation
-        // disassociates the device from "its currently associated thing", and a device with
-        // none is left with none.
+        // The association is released: every member the device held for its thing is cleared
+        // together — the ARN the request named, the name it spells and the identity the plane
+        // that owns thing records reported for it — because they are the halves of ONE
+        // association, so no reader can report part of a released one. A device that carries no
+        // thing is already in the state this call asks for, so the same empty success is
+        // reported again rather than a refusal: the operation disassociates the device from
+        // "its currently associated thing", and a device with none is left with none.
         device.thing_arn = None;
         device.thing_name = None;
+        device.thing_id = None;
 
         Ok(DisassociateWirelessDeviceFromThingOutput {})
     }

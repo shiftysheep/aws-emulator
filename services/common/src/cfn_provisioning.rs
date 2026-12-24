@@ -437,6 +437,17 @@ const DECLARED_IDENTIFIERS: &[(&str, DeclaredIdentifiers)] = &[
         },
     ),
     (
+        "AWS::AppConfig::Deployment",
+        DeclaredIdentifiers {
+            // One rollout is addressed by the application, the environment it went into and
+            // the number AppConfig allocated for it: `GetDeployment` and `StopDeployment` take
+            // exactly those three, the first two as their URI labels and the number as the
+            // last, and the service publishes no other way to name one.
+            primary: &["ApplicationId", "EnvironmentId", "DeploymentNumber"],
+            additional: &[],
+        },
+    ),
+    (
         "AWS::AppConfig::Environment",
         DeclaredIdentifiers {
             primary: &["ApplicationId", "EnvironmentId"],

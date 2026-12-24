@@ -74,20 +74,48 @@ pub(crate) const STATE_ENABLED: &str = "Enabled";
 /// See [`STATE_CREATING`].
 pub(crate) const STATE_DISABLED: &str = "Disabled";
 
-/// The `State` the create of a mapping asked for with `extras` must answer.
+/// The `State` the create of a mapping of `event_source` asked for with `extras` must answer.
 ///
-/// `CreateEventSourceMapping` only ACCEPTS the mapping — it answers 202 — so what it stored
-/// is still being stood up when the answer is written, whatever polling the request asked
-/// for ("when true, the event source mapping is active. When false, Lambda pauses polling
-/// and invocation. Default: True"): every create is answered in the transitional
-/// [`STATE_CREATING`], which the clock then settles into the state the request asked for
-/// ([`settled_state`]).
+/// `CreateEventSourceMapping` only ACCEPTS the mapping — it answers 202 — so it answers the
+/// transitional [`STATE_CREATING`] for as long as it left something to be STOOD UP, which the
+/// clock then settles into the state the request asked for ([`settled_state`]). Two things can
+/// be: the POLLER the mapping's `Enabled` setting asks for ("when true, the event source mapping
+/// is active. When false, Lambda pauses polling and invocation. Default: True"), and the
+/// mapping's own place in its event source, which belongs to the sources read from a position in
+/// a stream ("The position in a stream from which to start reading") and is fixed when the
+/// mapping is created whatever its polling setting. A mapping asked for with polling OFF on a
+/// source that holds no such position — a queue — has neither, so its create answers the
+/// terminal [`STATE_DISABLED`] it already rests in.
 ///
 /// Stated here independently of the store's own resolution of the same rule, so these
 /// assertions check the emulator rather than restate it. `pub(crate)` so every suite that
 /// creates a mapping reads the rule from this one place.
-pub(crate) fn created_state(_extras: &Value) -> &'static str {
-    STATE_CREATING
+pub(crate) fn created_state(event_source: Option<&str>, extras: &Value) -> &'static str {
+    let paused = extras.get("Enabled").and_then(Value::as_bool) == Some(false);
+    if paused && !reads_from_a_position(event_source, extras) {
+        STATE_DISABLED
+    } else {
+        STATE_CREATING
+    }
+}
+
+/// Whether a mapping of `event_source` is read from a POSITION in a stream — the sources
+/// `StartingPosition` applies to: "Amazon Kinesis", "Amazon DynamoDB Streams", "Amazon MSK",
+/// "self-managed Apache Kafka" (named by `SelfManagedEventSource` rather than by an ARN) and
+/// "Amazon DocumentDB", whose ARNs are in the `rds` namespace.
+///
+/// Read off the ARN the REQUEST named, independently of the store's own classification of the
+/// same sources, for the reason [`created_state`] is.
+fn reads_from_a_position(event_source: Option<&str>, extras: &Value) -> bool {
+    match event_source {
+        None => extras.get("SelfManagedEventSource").is_some(),
+        Some(arn) => {
+            arn.starts_with("arn:aws:kinesis:")
+                || (arn.starts_with("arn:aws:dynamodb:") && arn.contains("/stream/"))
+                || arn.starts_with("arn:aws:kafka:")
+                || arn.starts_with("arn:aws:rds:")
+        }
+    }
 }
 
 /// The terminal `State` the mapping a create asked for with `extras` settles into once the
@@ -107,8 +135,8 @@ pub(crate) fn settled_state(extras: &Value) -> &'static str {
 /// state names the change being applied: the pause's own window, the resume's own window, and
 /// the configuration window of a poller that is already running. An update of a mapping that
 /// polls on NEITHER side has no poller to reconfigure, so it is in force when the call returns
-/// and answers the terminal [`STATE_DISABLED`] instead — where a CREATE stands the mapping
-/// itself up and answers the transitional state whatever polling it asked for
+/// and answers the terminal [`STATE_DISABLED`] instead — the same reading the create of a paused
+/// mapping on a source with nothing else to stand up makes
 /// ([`created_state`]).
 /// `tests/all/event_source_mapping_polling_transition_state.rs` owns that rule as a table of
 /// its own; this is the one place every other suite reads it from.
@@ -1776,7 +1804,7 @@ async fn a_created_event_source_mapping_is_persisted_and_reported() {
         // stood up whatever polling was asked for: it starts in the transitional state
         // ([`created_state`]) and the state its polling setting asks for is the clock's to
         // bring.
-        let created_state = created_state(&case.request_extras);
+        let created_state = created_state(case.event_source, &case.request_extras);
         // Which of the two sentences the change is worded with, and whether the mapping
         // reports a processing result before its poller has attempted anything, is the
         // source's own.
@@ -1902,10 +1930,10 @@ async fn a_mapping_settles_into_the_state_its_enabled_setting_asks_for() {
             &create_request(function, Some(&source), extras),
         )
         .await;
-        // A create answers the transitional state whatever polling it asked for, and the clock
-        // settles it into the state its setting asks for ([`created_state`],
+        // A create answers the transitional state while it left something to stand up, and the
+        // clock settles it into the state its setting asks for ([`created_state`],
         // [`settled_state`]).
-        let created_state = created_state(extras);
+        let created_state = created_state(Some(&source), extras);
         assert_eq!(
             settled_state(extras),
             *expected,

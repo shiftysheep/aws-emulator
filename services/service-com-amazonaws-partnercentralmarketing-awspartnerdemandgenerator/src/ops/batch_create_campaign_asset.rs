@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchCreateCampaignAsset
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchCreateCampaignAsset`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchCreateCampaignAsset::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -97,11 +88,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-partnercentralmarketing
 // here — hence the `BatchCreateCampaignAssetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.partnercentralmarketing#BatchCreateCampaignAsset")]
+// `InternalServerException` and `ValidationException` are widened in through
+// `extra_errors`: this SERVICE models both as its service-wide errors and this
+// operation's own error list does not name either, so a store that is not mounted, a
+// clock that cannot be placed on the calendar, and a request whose `Entries` break a rule
+// the model cannot express are each answered as the shape the service models for them.
+#[smithy_macros::operation_error(
+    "com.amazonaws.partnercentralmarketing#BatchCreateCampaignAsset",
+    extra_errors = ["InternalServerException", "ValidationException"]
+)]
 #[derive(Debug)]
 pub enum BatchCreateCampaignAssetErrorModeled {
     ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -138,6 +139,52 @@ impl<Eng> BatchCreateCampaignAsset<Eng> {
     }
 }
 
+/// What this call owes one entry of the request, decided while the campaign is read and
+/// acted on once the store can be written.
+///
+/// Read first and acted on afterwards because deciding needs the campaign's assets and
+/// acting needs to mint ids into the same store: the outcome of every entry is fixed
+/// before anything is written, which is what makes a request that fails as a whole write
+/// nothing.
+enum EntryOutcome {
+    /// The campaign already holds this blueprint's asset, under this id: "one entry per
+    /// asset that exists as a result of this call, whether created here or already
+    /// present".
+    Present(String),
+    /// The blueprint to instantiate as a new asset of the campaign.
+    Instantiate(&'static crate::state::AssetTemplateSeed),
+    /// The campaign's bound template carries no blueprint under this entry's identifier,
+    /// which is a per-entry failure rather than a whole-request error.
+    NotOnTemplate,
+}
+
+/// One entry of the request and the outcome this call owes it.
+struct PlannedEntry {
+    /// `SourceAssetTemplateIdentifier`, which is also "this entry's request identifier"
+    /// and so the id every result and every error of this entry is reported under.
+    source: String,
+    outcome: EntryOutcome,
+}
+
+/// The first `SourceAssetTemplateIdentifier` named by more than one entry, or `None` when
+/// every entry names a different blueprint.
+///
+/// That identifier "MUST be unique across the request's entries, since a campaign holds at
+/// most one asset per blueprint (I-15) and two entries naming the same blueprint could not
+/// both succeed" — and it is the id each result and error is keyed by, so a repeat is
+/// refused rather than answered twice.
+fn repeated_identifier(entries: &[BatchCreateCampaignAssetEntry]) -> Option<&str> {
+    entries
+        .iter()
+        .enumerate()
+        .find(|(position, entry)| {
+            entries[..*position]
+                .iter()
+                .any(|earlier| earlier.source_asset_template_identifier == entry.source_asset_template_identifier)
+        })
+        .map(|(_position, entry)| entry.source_asset_template_identifier.as_str())
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for BatchCreateCampaignAsset<Eng>
 {
@@ -155,18 +202,126 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchCreateCampaignAsset` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchCreateCampaignAssetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchCreateCampaignAsset"))
+        // "Instantiates one or more of the campaign template's blueprints as assets of
+        // this campaign ... this is the only path by which an asset comes into existence."
+        // Whole-request errors are thrown before anything is written; a blueprint the
+        // campaign's template does not carry is a per-entry failure with a 200.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(BatchCreateCampaignAssetErrorModeled::InternalServerException(
+                crate::state::no_store(),
+            )
+            .into());
+        };
+        let now = ::std::time::SystemTime::now();
+        let Some(today) = crate::state::utc_date(now) else {
+            return Err(BatchCreateCampaignAssetErrorModeled::InternalServerException(
+                crate::state::clock_unavailable(),
+            )
+            .into());
+        };
+        let not_found = || {
+            BatchCreateCampaignAssetErrorModeled::ResourceNotFoundException(
+                crate::state::campaign_not_found(&input.campaign_identifier),
+            )
+        };
+        // A `CampaignIdentifier` names its campaign "by its id or its ARN", so both forms
+        // resolve to the same stored record.
+        let campaign_id = crate::state::campaign_id_of(&input.catalog, &input.campaign_identifier)
+            .ok_or_else(not_found)?;
+        if let Some(repeated) = repeated_identifier(&input.entries) {
+            return Err(BatchCreateCampaignAssetErrorModeled::ValidationException(
+                crate::state::field_validation_failed(vec![crate::state::invalid_value_field(
+                    "Entries",
+                    format!(
+                        "SourceAssetTemplateIdentifier {repeated} is named by more than one \
+                         entry; a campaign holds at most one asset per asset template."
+                    ),
+                )]),
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        let campaign = store
+            .campaign(&input.catalog, &campaign_id)
+            .ok_or_else(not_found)?;
+        // A campaign whose run window has closed is completed, and a completed campaign
+        // cannot be changed: this is the state conflict the operation's
+        // `ConflictException` reports, named by the same `CAMPAIGN_COMPLETED` reason
+        // `UpdateCampaign` is refused with.
+        if let Some(end_on) = campaign
+            .end_on
+            .as_deref()
+            .filter(|end_on| today.as_str() > *end_on)
+        {
+            return Err(BatchCreateCampaignAssetErrorModeled::ConflictException(
+                crate::state::campaign_completed(&campaign.id, end_on),
+            )
+            .into());
+        }
+        let template_id = campaign.template_id.clone();
+        let planned: Vec<PlannedEntry> = input
+            .entries
+            .iter()
+            .map(|entry| {
+                let source = entry.source_asset_template_identifier.clone();
+                let outcome = match crate::state::campaign_blueprint(campaign, &source) {
+                    None => EntryOutcome::NotOnTemplate,
+                    Some(blueprint) => match campaign.asset_of_blueprint(&source) {
+                        Some(present) => EntryOutcome::Present(present.id.clone()),
+                        None => EntryOutcome::Instantiate(blueprint),
+                    },
+                };
+                PlannedEntry { source, outcome }
+            })
+            .collect();
+
+        let mut successful: Vec<BatchCreateCampaignAssetResult> = Vec::new();
+        let mut errors: Vec<BatchCreateCampaignAssetError2> = Vec::new();
+        let mut instantiated: Vec<crate::state::CampaignAssetRecord> = Vec::new();
+        for entry in planned {
+            match entry.outcome {
+                EntryOutcome::NotOnTemplate => errors.push(crate::state::entry_blueprint_not_found(
+                    &entry.source,
+                    &template_id,
+                )),
+                EntryOutcome::Present(id) => successful.push(result_for(entry.source, id)),
+                EntryOutcome::Instantiate(blueprint) => {
+                    let id = store.mint_campaign_asset_id();
+                    instantiated.push(crate::state::instantiate_asset(
+                        id.clone(),
+                        blueprint,
+                        now,
+                    ));
+                    successful.push(result_for(entry.source, id));
+                }
+            }
+        }
+        if !instantiated.is_empty() {
+            let campaign = store
+                .campaign_mut(&input.catalog, &campaign_id)
+                .ok_or_else(not_found)?;
+            campaign.assets.extend(instantiated);
+        }
+
+        Ok(BatchCreateCampaignAssetOutput {
+            // "One entry per blueprint that could not be instantiated. Empty, never
+            // absent, when all entries succeeded."
+            errors,
+            successful: Some(successful),
+        })
+    }
+}
+
+/// One asset this call reports as existing, as `BatchCreateCampaignAssetResult` reports
+/// it: the entry it answers, and the asset's own id.
+fn result_for(source: String, id: String) -> BatchCreateCampaignAssetResult {
+    BatchCreateCampaignAssetResult {
+        source_asset_template_id: source,
+        id,
+        // "Absent for a single-layout asset": every blueprint of this emulator's template
+        // catalog offers one layout, so no asset is created with a layout choice.
+        layout: None,
     }
 }

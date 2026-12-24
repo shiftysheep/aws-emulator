@@ -34,6 +34,17 @@ base64 = "0.22"
 # resource for is reported with ITS not-found code. Reached through the shared
 # engine, which needs the owning service's state TYPE. See `src/state/owners.rs`.
 service-com-amazonaws-apigateway-backplanecontrolservice = { workspace = true }
+# The OTHER half of the shared `apigateway` namespace: an HTTP or WebSocket api, a stage of
+# one, a VPC link, a custom domain name, a portal and a portal product carry the tag set
+# this API reads and writes for an ARN API Gateway V2 owns, so a tag written here is what
+# that service's own `GetTags` reports and one written there is discoverable through
+# `GetResources`.
+service-com-amazonaws-apigatewayv2-apigatewayv2 = { workspace = true }
+# An AWS Elemental MediaConvert queue, job, preset or job template carries the tag set this
+# API reads and writes for the `mediaconvert` namespace: `TagResource`/`UntagResource` there
+# and `TagResources`/`UntagResources` here edit ONE set, which is why a queue tagged through
+# this API reports that tag from MediaConvert's own `ListTagsForResource`.
+service-com-amazonaws-mediaconvert-mediaconvert = { workspace = true }
 # AWS HealthScribe / health-agent (connecthealth): a Domain, and the Subscriptions under
 # it, carry the tag set this API reads and writes for the `health-agent` namespace.
 service-com-amazonaws-connecthealth-connecthealth = { workspace = true }

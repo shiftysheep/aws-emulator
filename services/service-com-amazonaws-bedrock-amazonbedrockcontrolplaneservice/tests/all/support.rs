@@ -702,7 +702,6 @@ pub fn expected_reasoning_embedded(model: &bedrock::state::FoundationModel) -> O
         ("anthropic.claude-opus-4-8", false),
         ("anthropic.claude-opus-5", false),
         ("anthropic.claude-opus-5-5", false),
-        ("anthropic.claude-sonnet-4-20250514-v1:0", true),
         ("anthropic.claude-sonnet-4-5-20250929-v1:0", false),
         ("anthropic.claude-sonnet-4-6", false),
         ("anthropic.claude-sonnet-5", false),
@@ -865,7 +864,6 @@ pub fn expected_count_tokens_supported(model: &bedrock::state::FoundationModel) 
         "anthropic.claude-opus-4-1-20250805-v1:0",
         "anthropic.claude-opus-4-5-20251101-v1:0",
         "anthropic.claude-opus-4-6-v1",
-        "anthropic.claude-sonnet-4-20250514-v1:0",
         "anthropic.claude-sonnet-4-5-20250929-v1:0",
         "anthropic.claude-sonnet-4-6",
     ];
@@ -1174,6 +1172,36 @@ pub fn emulator_with_kms() -> Emulator {
     Emulator { router, engine }
 }
 
+/// The same emulator with AWS KMS, AWS IAM and AWS STS mounted beside this control plane on
+/// the one shared engine, exactly as `core/router` assembles them.
+///
+/// The form a suite drives when its rule is about WHO may use the KMS key a request names: the
+/// key and its key policy are resources of KMS, the role and its identity-based policies are
+/// IAM's, and the session a request is signed with is STS's — so the authorization decision
+/// this control plane has KMS take on a caller's behalf rests on documents those services
+/// really hold. Requests to AWS KMS go through [`Emulator::call_awsjson`], and a request this
+/// control plane is to decide for a principal other than the account's own published credential
+/// through [`Emulator::call_as`].
+pub fn emulator_with_kms_and_iam() -> Emulator {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = smithy_server_runtime::MultiServiceRouter::new();
+    router.register_service(bedrock::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(
+        ::service_com_amazonaws_kms_trentservice::EmulatedService::new(Arc::clone(&engine)),
+    );
+    router.register_service(
+        ::service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    Emulator { router, engine }
+}
+
 /// The same emulator with Amazon S3 and AWS KMS mounted beside this control plane on the one
 /// shared engine, exactly as `core/router` assembles them.
 ///
@@ -1256,6 +1284,39 @@ impl Emulator {
 
         let response = self.router.dispatch(request).await;
         reply_of(response)
+    }
+
+    /// One control-plane call signed with `access_key_id`, which is what names the principal
+    /// the request speaks for.
+    ///
+    /// The form a suite drives when its rule turns on WHO is calling: every other call of this
+    /// harness is signed with the account's own published credential, which holds no
+    /// identity-based policies, while a rule about a caller's permissions needs a session whose
+    /// policies the stores hold.
+    pub async fn call_as(
+        &self,
+        access_key_id: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Reply {
+        let payload = body.map_or_else(Vec::new, |value| {
+            serde_json::to_vec(&value).expect("a serializable request body")
+        });
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://bedrock.{REGION}.amazonaws.com{path}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/bedrock/\
+                     aws4_request, SignedHeaders=host, Signature=00"
+                ),
+            )
+            .header("content-type", "application/json")
+            .body(bytes::Bytes::from(payload))
+            .expect("a well-formed request");
+        reply_of(self.router.dispatch(request).await)
     }
 
     /// One awsJson1.1 call to ANOTHER emulated service mounted beside this one — `POST /`

@@ -11,6 +11,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
 
+/// Whether the `Arn` a request names a notification rule by is a rule of this service at
+/// all — the judgement every operation that addresses a rule by ARN takes first. Its names
+/// are re-exported here, so a handler reaches them through `crate::state` like every other
+/// shared judgement.
+mod rule_arn;
+pub use rule_arn::*;
+
 /// Per-service state for com-amazonaws-codestarnotifications-codestarnotifications-20191015. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
@@ -606,8 +613,8 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 ///
 /// This is what keeps the region a request is served in usable as an ARN field, so that a
 /// resource is only ever minted under an identifier the service will go on to accept for
-/// it — the boundary walk judges a submitted ARN against the modelled `@pattern`, and a
-/// minted one has to satisfy the very same expression.
+/// it — a submitted ARN is judged against the modelled `@pattern` ([`rule_arn_refusal`]),
+/// and a minted one has to satisfy the very same expression.
 pub fn is_arn_region(region: &str) -> bool {
     !region.is_empty() && !region.contains(char::is_whitespace) && !region.contains(':')
 }
@@ -646,8 +653,9 @@ pub fn notification_rule_arn(region: &str, id: &str) -> String {
 /// with ([`notification_rule_arn`] is what writes that segment).
 ///
 /// A value carrying no such segment has no id inside it, so it names the rule by itself:
-/// the boundary walk refuses every `Arn` outside `NotificationRuleArn`'s `@pattern` before
-/// a handler runs, so nothing is parsed out of a value that did not reach one.
+/// every operation that addresses a rule by ARN refuses a value outside
+/// `NotificationRuleArn`'s `@pattern` ([`rule_arn_refusal`]) before it looks anything up, so
+/// nothing is parsed out of a value that got no further.
 pub fn rule_id_of_arn(arn: &str) -> &str {
     arn.split_once("notificationrule/")
         .map_or(arn, |(_, id)| id)
@@ -2056,10 +2064,9 @@ mod tests {
     }
 
     /// The region a request is served in is always one an ARN can carry, so every ARN this
-    /// service mints for that request satisfies the very modelled form the boundary walk
-    /// judges an ARN a caller submits against — asserted by running that walk over an
-    /// operation input carrying the minted value, rather than against a second copy of the
-    /// expression.
+    /// service mints for that request satisfies the very judgement an ARN a caller submits is
+    /// put to — asserted by running that judgement ([`rule_arn_refusal`]) over the minted
+    /// value, rather than against a second copy of the expression.
     ///
     /// The rows differ along what the rule generalises over: where in the scope's region the
     /// unusable character sits (inside it, at either end), which character it is (space, tab,
@@ -2106,14 +2113,11 @@ mod tests {
                 "abcdef0123456789",
             ] {
                 let arn = notification_rule_arn(&served, id);
-                let violations = ::aws_smithy_schema_server::constraints::validate(
-                    &crate::ops::types::DescribeNotificationRuleInput { arn: arn.clone() },
-                    crate::ops::types::DESCRIBE_NOTIFICATION_RULE_INPUT_SCHEMA,
-                );
-                assert!(
-                    violations.is_empty(),
-                    "case {case:?}: a rule minted with {id:?} must carry an ARN the modelled \
-                     form admits, got {arn:?} refused with {violations:?}"
+                let refusal = rule_arn_refusal(&arn);
+                assert_eq!(
+                    refusal, None,
+                    "case {case:?}: a rule minted with {id:?} must carry an ARN every \
+                     ARN-addressed operation serves, got {arn:?} refused with {refusal:?}"
                 );
             }
         }

@@ -36,7 +36,10 @@ use crate::channel_messaging::encode;
 
 /// `POST /channels/{ChannelArn}/messages` as `sender`, carrying the `Target` the case names
 /// — and none at all when it names none, which is the untargeted control.
-async fn send(
+///
+/// `pub(crate)` because the sibling suite that pins the audience of a message a channel flow
+/// has not SENT addresses its sends through this ONE send rather than copying it.
+pub(crate) async fn send(
     emulator: &Emulator,
     sender: &str,
     channel: &str,
@@ -160,7 +163,9 @@ async fn delete_message(
 }
 
 /// The `MessageId`s one `ListChannelMessages` reply reports, in the order it reported them.
-fn listed_ids(reply: &Reply) -> Vec<String> {
+///
+/// `pub(crate)` for the reason [`send`] is.
+pub(crate) fn listed_ids(reply: &Reply) -> Vec<String> {
     reply.body["ChannelMessages"]
         .as_array()
         .map(|messages| {
@@ -173,7 +178,10 @@ fn listed_ids(reply: &Reply) -> Vec<String> {
 }
 
 /// Assert `reply` is this service's one refusal for a message the caller was not shown.
-fn assert_withheld(case: &str, what: &str, reply: &Reply) {
+///
+/// `pub(crate)` for the reason [`send`] is: a message withheld for any reason earns the same
+/// answer, so the suites that pin the reasons assert it from one place.
+pub(crate) fn assert_withheld(case: &str, what: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 403,
         "case {case:?}: {what} must answer 403, got {} {:?}",

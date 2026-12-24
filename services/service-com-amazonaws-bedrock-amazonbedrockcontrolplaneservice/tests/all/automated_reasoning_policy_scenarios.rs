@@ -12,8 +12,11 @@
 //! 1. **Only a scenario-generating build holds a scenario set**: over every
 //!    `AutomatedReasoningPolicyBuildWorkflowType` the model admits, a completed build of the
 //!    type named for generating policy scenarios reports a scenario, and a completed build of
-//!    every other type is refused `ResourceNotFoundException` carrying this service's wording
-//!    for a workflow that generated no scenarios — whatever rules the policy it built holds.
+//!    every other type is refused `ResourceNotFoundException` carrying the scenario-asset
+//!    sentence — whatever rules the policy it built holds. That sentence is FIXED text: over
+//!    builds of different types, over policies stating different rules and under different
+//!    identifiers it is the same bytes, and it names neither the policy nor the workflow the
+//!    request addressed.
 //! 2. **The set is the policy definition's rules**: over definitions stating one, two and three
 //!    rules, a rule carrying an `alternateExpression` and one carrying none, and two rules
 //!    stating one expression, each scenario states one rule's condition — its `expression`, the
@@ -64,8 +67,13 @@ const WORKFLOW_TYPES: &[&str] = &[
 const SCENARIO_WORKFLOW_TYPE: &str = "GENERATE_POLICY_SCENARIOS";
 
 /// The `ResourceNotFoundException` message a read of the next scenario of a build workflow that
-/// generated no scenarios is answered with.
-const NO_SCENARIOS_MESSAGE: &str = "No scenarios found";
+/// published no scenario ASSETS is answered with: every word of it is fixed text for this error
+/// class, which states that the scenario assets are missing and that only a build of the
+/// scenario-generating type produces them, so it is asserted verbatim.
+const NO_SCENARIOS_MESSAGE: &str = "No scenario assets found. Scenarios are no longer generated \
+     as part of INGEST_CONTENT, REFINE_POLICY, and IMPORT_POLICY build workflows. Please start a \
+     separate build workflow with buildWorkflowType GENERATE_POLICY_SCENARIOS to generate \
+     scenarios.";
 
 /// The `ResourceNotFoundException` message a request addressing an Automated Reasoning policy
 /// this account holds none of is answered with.
@@ -370,6 +378,62 @@ async fn only_a_scenario_generating_build_holds_a_scenario_set() {
             "case {workflow_type:?}: the refusal must carry this service's wording for a \
              workflow that generated no scenarios, got {:?}",
             read.get("message")
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_no_scenario_assets_refusal_interpolates_nothing() {
+    let emu = emulator();
+    // The rows differ in the build workflow type that published no scenario assets, in the rules
+    // the policy it built states and in both identifiers, so a sentence assembled from any part
+    // of the request or of the state would differ between them.
+    let rows: Vec<(&str, &str, Value)> = vec![
+        (
+            "an import build of a two-rule policy",
+            "IMPORT_POLICY",
+            two_rules(),
+        ),
+        (
+            "an ingest build of a one-rule policy",
+            "INGEST_CONTENT",
+            json!([rule("R00000000002", "refund_allowed is true", None)]),
+        ),
+        (
+            "a refine build of a policy stating no rule",
+            "REFINE_POLICY",
+            json!([]),
+        ),
+    ];
+    for (index, (case, workflow_type, rules)) in rows.into_iter().enumerate() {
+        let name = format!("fixed refusal policy {index}");
+        let (policy_arn, id) = built(&emu, &name, workflow_type, rules).await;
+
+        let read = next_scenario(&emu, &policy_arn, &id).await;
+        assert_eq!(
+            read.status, 404,
+            "case {case:?}: a workflow that published no scenario assets must answer 404, got {} \
+             {:?}",
+            read.status, read.body
+        );
+        assert_eq!(
+            read.error.as_deref(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: the refusal must be ResourceNotFoundException, got {:?}",
+            read.error
+        );
+        let message = read.text("message");
+        assert_eq!(
+            message, NO_SCENARIOS_MESSAGE,
+            "case {case:?}: the refusal must carry the fixed scenario-asset sentence, got \
+             {message:?}"
+        );
+        // Fixed text: the sentence names the resource and the build workflow type that produces
+        // it, and nothing the request addressed it by.
+        assert!(
+            !message.contains(&id) && !message.contains(&label(&policy_arn)),
+            "case {case:?}: the refusal must name neither the policy nor the workflow it was \
+             addressed by, got {message:?}"
         );
     }
 }

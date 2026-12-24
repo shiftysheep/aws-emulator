@@ -34,6 +34,17 @@
 //!   minimum timeout is 1 second, the maximum is 120 seconds" — [`ORIGIN_TIMEOUT_SECONDS`]), so a
 //!   value outside that range is a timeout no origin could be reached under and is refused with
 //!   the error the model declares for that member ([`origin_timeout_refusal`]);
+//! * `Origin$ResponseCompletionTimeout` is "the time (in seconds) that a request from CloudFront
+//!   to the origin can stay open and wait for a response", and the member states the agreement
+//!   it has with the response timeout the same origin is read under — "the value for
+//!   `ResponseCompletionTimeout` must be equal to or greater than the value for
+//!   `OriginReadTimeout`" — so a shorter one describes a fetch CloudFront could not make
+//!   ([`response_completion_timeout_refusal`]);
+//! * `OriginShield$OriginShieldRegion` states the agreement inside that element — "when you
+//!   enable CloudFront Origin Shield, you must specify the Amazon Web Services Region for Origin
+//!   Shield", out of the Regions the service publishes for it ([`ORIGIN_SHIELD_REGIONS`]) — so an
+//!   enabled shield naming no Region of its own describes a shield CloudFront could not place
+//!   ([`origin_shield_refusal`]);
 //! * an origin's CONNECTION members document the values they admit the same way — "the minimum
 //!   number is 1, the maximum is 3" for `Origin$ConnectionAttempts`
 //!   ([`ORIGIN_CONNECTION_ATTEMPTS`]) and "the minimum timeout is 1 second, the maximum is 10
@@ -302,6 +313,12 @@ pub fn config_member_refusal(config: &DistributionConfig) -> Option<ConfigMember
         return Some(refusal);
     }
     if let Some(refusal) = origin_connection_refusal(config) {
+        return Some(refusal);
+    }
+    if let Some(refusal) = response_completion_timeout_refusal(config) {
+        return Some(refusal);
+    }
+    if let Some(refusal) = origin_shield_refusal(config) {
         return Some(refusal);
     }
     if let Some(refusal) = origin_group_status_code_refusal(config) {
@@ -581,6 +598,83 @@ fn outside_origin_timeouts(seconds: i32) -> bool {
     !ORIGIN_TIMEOUT_SECONDS.contains(&seconds)
 }
 
+/// The seconds CloudFront waits for a response from `origin`, as the distribution RUNS it.
+///
+/// Each kind of origin configuration carries the same member — `CustomOriginConfig`,
+/// `S3OriginConfig` and `VpcOriginConfig` all state "how long, in seconds, CloudFront waits for
+/// a response from the origin" — so the value belongs to the ORIGIN rather than to the kind of
+/// configuration that carried it, and an origin that names none runs under the value the
+/// documentation states for an omitted one ("the default (if you don't specify otherwise) is 30
+/// seconds", [`super::DEFAULT_ORIGIN_READ_TIMEOUT`]), which is also the value the service
+/// supplies when the configuration is stored
+/// ([`super::resolve_custom_origin_config`], [`super::resolve_s3_origin_config`]).
+pub fn origin_read_timeout_seconds(origin: &Origin) -> i32 {
+    origin
+        .custom_origin_config
+        .as_ref()
+        .and_then(|custom| custom.origin_read_timeout)
+        .or_else(|| {
+            origin
+                .s3_origin_config
+                .as_ref()
+                .and_then(|s3| s3.origin_read_timeout)
+        })
+        .or_else(|| {
+            origin
+                .vpc_origin_config
+                .as_ref()
+                .and_then(|vpc| vpc.origin_read_timeout)
+        })
+        .unwrap_or(DEFAULT_ORIGIN_READ_TIMEOUT)
+}
+
+/// The sentence CloudFront refuses an origin whose response completion timeout is shorter than
+/// the response timeout that origin is read under with.
+///
+/// Every word is fixed text: it names the two members and the relation that has to hold between
+/// them, and carries nothing of the values the request stated. Recorded behaviour, and the
+/// condition is served as the `InvalidArgument` every distribution-writing operation models
+/// rather than under a code named for either member.
+const RESPONSE_COMPLETION_TIMEOUT_ORDER_MESSAGE: &str =
+    "The value for ResponseCompletionTimeout must be equal or greater than the value for \
+     OriginReadTimeout.";
+
+/// The refusal the first origin of `config` whose response completion timeout is below the
+/// response timeout it is read under carries, or `None` when every origin that states one
+/// states a value the origin's own response timeout fits inside.
+///
+/// `Origin$ResponseCompletionTimeout` states the rule itself — it is "the time (in seconds) that
+/// a request from CloudFront to the origin can stay open and wait for a response", and "the
+/// value for `ResponseCompletionTimeout` must be equal to or greater than the value for
+/// `OriginReadTimeout`" — so a response that is still admitted by the read timeout after the
+/// whole request has been ended describes a fetch CloudFront could not make. The member is
+/// compared against the read timeout the origin RUNS under
+/// ([`origin_read_timeout_seconds`]), because a configuration that names no read timeout is
+/// stored and served with the one the service supplies for it; and only an origin that STATES a
+/// completion timeout is judged, since "if you don't set a value for
+/// `ResponseCompletionTimeout`, CloudFront doesn't enforce a maximum value".
+///
+/// This is the pair rule a cache behaviour's TTLs already follow ([`ttl_order_message`]): each
+/// member's own domain is judged first ([`origin_timeout_refusal`],
+/// [`origin_connection_refusal`]), and the agreement BETWEEN two members after it, so a
+/// configuration whose read timeout is itself outside the seconds that member admits is
+/// refused for that member rather than for the pair.
+fn response_completion_timeout_refusal(config: &DistributionConfig) -> Option<ConfigMemberRefusal> {
+    for origin in &config.origins.items {
+        let Some(completion) = origin.response_completion_timeout else {
+            continue;
+        };
+        if completion < origin_read_timeout_seconds(origin) {
+            return Some(ConfigMemberRefusal::InvalidArgument(
+                crate::ops::types::InvalidArgument {
+                    message: Some(RESPONSE_COMPLETION_TIMEOUT_ORDER_MESSAGE.to_string()),
+                },
+            ));
+        }
+    }
+    None
+}
+
 /// The times CloudFront attempts to connect to one origin.
 ///
 /// `Origin$ConnectionAttempts` states the range itself: "The number of times that CloudFront
@@ -669,6 +763,80 @@ fn origin_connection_refusal(config: &DistributionConfig) -> Option<ConfigMember
                     },
                 ));
             }
+        }
+    }
+    None
+}
+
+/// The Amazon Web Services Regions an Origin Shield may be placed in.
+///
+/// `OriginShield$OriginShieldRegion` is "the Amazon Web Services Region for Origin Shield …
+/// To specify a region, use the region code, not the region name", and points at the list of
+/// Regions a shield may name: the Developer Guide's "Choosing the Amazon Web Services Region
+/// for Origin Shield" table, which is where this catalogue comes from, in the order that page
+/// publishes it. A value outside it names no Region a shield could run in.
+const ORIGIN_SHIELD_REGIONS: [&str; 15] = [
+    "us-east-2",
+    "us-east-1",
+    "us-west-1",
+    "us-west-2",
+    "ap-south-1",
+    "ap-northeast-2",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ap-northeast-1",
+    "ca-central-1",
+    "eu-central-1",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "sa-east-1",
+];
+
+/// How CloudFront names the Region of an Origin Shield a configuration enabled without naming
+/// one: the absent value, rendered the way the service renders an absent value in a refusal.
+/// Recorded behaviour.
+const ABSENT_ORIGIN_SHIELD_REGION: &str = "null";
+
+/// The sentence CloudFront refuses an enabled Origin Shield that names no Region of its own
+/// with: fixed text around the Region the request named, which for a configuration that named
+/// none is [`ABSENT_ORIGIN_SHIELD_REGION`]. The two spaces before `does` are the service's own
+/// spacing, as recorded — the same spacing [`origin_connection_out_of_range_message`] carries —
+/// so do not tidy them away.
+fn origin_shield_region_message(region: &str) -> String {
+    format!("The parameter region {region}  does not exist!.")
+}
+
+/// The refusal the first origin of `config` whose Origin Shield is ON without naming a Region
+/// it could run in carries, or `None` when every enabled shield names one of
+/// [`ORIGIN_SHIELD_REGIONS`].
+///
+/// `OriginShield$OriginShieldRegion` states the agreement between the two members of that
+/// element: "when you enable CloudFront Origin Shield, you must specify the Amazon Web Services
+/// Region for Origin Shield", out of the Regions the service publishes for it — so an enabled
+/// shield carrying no Region, or one that is no Region a shield runs in, describes a shield
+/// CloudFront could not place. A shield that is OFF runs nowhere, so the Region it does or does
+/// not name is no part of what such a configuration describes.
+///
+/// The condition is served as the `InvalidArgument` every distribution-writing operation models,
+/// naming the Region the request stated ([`origin_shield_region_message`]).
+fn origin_shield_refusal(config: &DistributionConfig) -> Option<ConfigMemberRefusal> {
+    for origin in &config.origins.items {
+        let Some(shield) = origin.origin_shield.as_ref() else {
+            continue;
+        };
+        if !shield.enabled {
+            continue;
+        }
+        let region = shield.origin_shield_region.as_deref();
+        if region.is_none_or(|region| !ORIGIN_SHIELD_REGIONS.contains(&region)) {
+            return Some(ConfigMemberRefusal::InvalidArgument(
+                crate::ops::types::InvalidArgument {
+                    message: Some(origin_shield_region_message(
+                        region.unwrap_or(ABSENT_ORIGIN_SHIELD_REGION),
+                    )),
+                },
+            ));
         }
     }
     None

@@ -8,13 +8,13 @@
 //! joined in one counted envelope ([`super::validation`] owns the words, this module owns
 //! only their order). Which of the two comes FIRST is not derivable from the constraint
 //! classes: this service's recorded refusals state a member's BOUND clause before its
-//! EXPRESSION clause almost everywhere, and the opposite for
-//! [`EXPRESSION_BEFORE_BOUND`](self::EXPRESSION_BEFORE_BOUND) — one operation's own member,
-//! whose two clauses are recorded the other way round even though the SAME shape, bound to
-//! the same member name of another operation, is recorded bound-first. The order is therefore
-//! a fact about the position (the operation and the member path a clause names), held here as
-//! data, with the collecting order — the bound requirement, which the validating walk
-//! evaluates before an expression — as what every position not listed keeps.
+//! EXPRESSION clause at some positions and the other way round at others
+//! ([`EXPRESSION_BEFORE_BOUND`](self::EXPRESSION_BEFORE_BOUND)) — the SAME shape, bound to
+//! the same member name of two operations, is recorded bound-first on one of them and
+//! expression-first on the other. The order is therefore a fact about the position (the
+//! operation and the member path a clause names), held here as data, with the collecting
+//! order — the bound requirement, which the validating walk evaluates before an expression —
+//! as what every position not listed keeps.
 //!
 //! What is NOT per position: the clauses themselves, their member paths and their
 //! requirements, which stay exactly as they were collected; the expression-first order a
@@ -31,16 +31,24 @@ use ::aws_smithy_schema_server::constraints::Violation;
 /// bound clause, as (the operation's wire name, the member path a clause names the value at).
 ///
 /// Everything else keeps the order the request-validation pass collected, which is the bound
-/// first. The list is per position because the recordings are: `CreateSchedule`'s own
-/// `target.eventBridgeParameters.source`, `CreateScheduleGroup`'s and `DeleteSchedule`'s
-/// `clientToken` and `DeleteSchedule`'s `groupName` are each recorded bound-first, while
-/// `CreateSchedule`'s `clientToken` — the same `ClientToken` shape, with the same two
-/// constraints — is recorded expression-first. Neither the constraint classes nor the shape
-/// nor the operation alone separates those, so the position is the key. An entry is added
-/// only for a position whose OWN refusals are recorded expression-first — nothing is
-/// inferred from a neighbouring member or operation — and a key that explains both orders
-/// from the model would replace the table rather than extend it.
-const EXPRESSION_BEFORE_BOUND: &[(&str, &str)] = &[("CreateSchedule", "clientToken")];
+/// first. The list is per position because the recordings are: `CreateScheduleGroup`'s
+/// `clientToken`, `DeleteSchedule`'s `groupName` and `CreateSchedule`'s own
+/// `target.eventBridgeParameters.source` are each recorded bound-first, while
+/// `CreateSchedule`'s and `DeleteSchedule`'s `clientToken` — the same `ClientToken` shape,
+/// with the same two constraints, under the same member name as
+/// `CreateScheduleGroup`'s — and `UpdateSchedule`'s own
+/// `target.eventBridgeParameters.source` — the same `Source` shape under the same member
+/// path as `CreateSchedule`'s — are recorded expression-first. Neither the constraint
+/// classes nor the shape nor the operation nor the member path alone separates those, so the
+/// position is the key. An entry is added only for a position whose OWN refusals are
+/// recorded expression-first — nothing is inferred from a neighbouring member or operation —
+/// and a key that explains both orders from the model would replace the table rather than
+/// extend it.
+const EXPRESSION_BEFORE_BOUND: &[(&str, &str)] = &[
+    ("CreateSchedule", "clientToken"),
+    ("DeleteSchedule", "clientToken"),
+    ("UpdateSchedule", "target.eventBridgeParameters.source"),
+];
 
 /// Whether the clauses about the member `path` of `operation` are stated with that member's
 /// expression clause first.
@@ -146,14 +154,14 @@ mod tests {
 
     /// The rule over the positions this service records both ways: a recorded position's
     /// expression clause is stated first, every other position keeps the collected order, and
-    /// the operation alone decides nothing — the same member path is inverted on one
-    /// operation and not on another, and one operation inverts one of its members and not
-    /// another.
+    /// neither the operation nor the member path alone decides anything — the same member path
+    /// is inverted on one operation and not on another, in both directions, and one operation
+    /// inverts one of its members and not another.
     #[test]
     fn only_a_recorded_position_states_its_expression_clause_first() {
         const SOURCE: &str = "target.eventBridgeParameters.source";
         // (case, the operation, the clauses as collected, the paths and classes as stated)
-        let rows: [Row; 5] = [
+        let rows: [Row; 8] = [
             (
                 "the recorded position: the expression clause leads",
                 "CreateSchedule",
@@ -193,6 +201,24 @@ mod tests {
                 "CreateSchedule",
                 vec![bound("name"), bound("clientToken")],
                 vec![("name", false), ("clientToken", false)],
+            ),
+            (
+                "another operation recording the same member expression-first",
+                "DeleteSchedule",
+                vec![bound("clientToken"), expression("clientToken")],
+                vec![("clientToken", true), ("clientToken", false)],
+            ),
+            (
+                "another member of that operation: the collected order stands",
+                "DeleteSchedule",
+                vec![bound("groupName"), expression("groupName")],
+                vec![("groupName", false), ("groupName", true)],
+            ),
+            (
+                "the member path recorded expression-first on the updating operation alone",
+                "UpdateSchedule",
+                vec![bound(SOURCE), expression(SOURCE)],
+                vec![(SOURCE, true), (SOURCE, false)],
             ),
         ];
 

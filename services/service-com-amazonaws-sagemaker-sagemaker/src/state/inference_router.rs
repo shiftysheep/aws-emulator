@@ -61,13 +61,15 @@ pub const INFERENCE_ROUTER_STATUS_DELETING: &str = "Deleting";
 /// other status a change still in flight leaves a router in.
 pub const INFERENCE_ROUTER_STATUS_UPDATING: &str = "Updating";
 
-/// How long after `CreateInferenceRouter` the clock owes the `Creating` -> `InService`
-/// transition.
+/// How long after a change to an inference router the clock owes that router's return to
+/// `InService`.
 ///
-/// "The router's status is Creating until it's ready to use" (`CreateInferenceRouter`), so a
-/// caller that describes the router straight after creating it still observes `Creating`, and
-/// one that waits observes `InService`. Real SageMaker AI takes its own time; the span here is
-/// compressed, never zero, and the due instant is STORED rather than slept on — see
+/// "The router's status is Creating until it's ready to use" (`CreateInferenceRouter`) and "the
+/// inference router is being updated" (`InferenceRouterStatus$Updating`), so a caller that
+/// describes the router straight after creating or updating it still observes the transient
+/// status, and one that waits observes `InService`. Real SageMaker AI takes its own time
+/// ("Updates typically take effect within about 2 minutes", `UpdateInferenceRouter`); the span
+/// here is compressed, never zero, and the due instant is STORED rather than slept on — see
 /// [`InferenceRouter::settle_status`].
 pub const INFERENCE_ROUTER_IN_SERVICE_AFTER: Duration = Duration::from_secs(3);
 
@@ -126,6 +128,18 @@ pub fn inference_router_already_exists(name: &str) -> String {
 pub fn inference_router_not_deletable(name: &str, status: &str) -> String {
     format!(
         "Cannot delete {INFERENCE_ROUTER_KIND_LABEL} {name} while its status is {status}. Wait \
+         until its latest change has been applied and retry."
+    )
+}
+
+/// Why an update of an inference router whose latest change is still in flight is refused: "If
+/// the router is being created, updated, or deleted, or another request changes it at the same
+/// time, you get a ConflictException" (`UpdateInferenceRouter`). Worded on the same rule as
+/// [`inference_router_not_deletable`] — the router the request addressed and the status that
+/// stands in the way — so the two in-flight refusals of this family cannot drift apart.
+pub fn inference_router_not_updatable(name: &str, status: &str) -> String {
+    format!(
+        "Cannot update {INFERENCE_ROUTER_KIND_LABEL} {name} while its status is {status}. Wait \
          until its latest change has been applied and retry."
     )
 }
@@ -237,9 +251,9 @@ impl DestinationCheck {
 /// they report one ([`DestinationCheck`]), so a destination that stops serving stops being
 /// reported as routable.
 ///
-/// `in_service_at` is the instant the clock owes the `Creating` -> `InService` transition; it
-/// is stored, never slept on, and materialised by whichever reporting call first runs at or
-/// after it.
+/// `in_service_at` is the instant the clock owes the return to `InService` of the router's
+/// latest change — the create's `Creating` or an update's `Updating`; it is stored, never slept
+/// on, and materialised by whichever reporting call first runs at or after it.
 #[derive(Debug, Clone)]
 pub struct InferenceRouter {
     pub name: String,
@@ -262,19 +276,42 @@ pub struct InferenceRouter {
 }
 
 impl InferenceRouter {
-    /// Materialise the `Creating` -> `InService` transition the clock already owes, the way
+    /// Materialise the transition the clock already owes a router whose latest change is still
+    /// in flight — `Creating` or `Updating` -> `InService` — the way
     /// [`crate::state::Endpoint::settle_status`] does for an endpoint: it was due at
     /// `in_service_at` whether or not anybody called, and `last_modified_time` moves to that
     /// instant rather than to "now", so the value is stable across later reads.
     ///
+    /// Both in-flight statuses settle here because both are one fact — a change that has been
+    /// asked for and not yet applied — and the status a router reaches when it is applied is
+    /// `InService` either way ("The inference router's latest change has been applied, and the
+    /// router is ready", `InferenceRouterStatus$InService`).
+    ///
     /// Answers whether the transition happened on this call, so the caller can record it.
     pub fn settle_status(&mut self, now: SystemTime) -> bool {
-        if self.status == INFERENCE_ROUTER_STATUS_CREATING && now >= self.in_service_at {
+        if self.is_changing() && now >= self.in_service_at {
             self.status = INFERENCE_ROUTER_STATUS_IN_SERVICE.to_string();
             self.last_modified_time = self.in_service_at;
             return true;
         }
         false
+    }
+
+    /// Park the router in `Updating` around the routing targets `targets` and store the instant
+    /// the clock owes its return to `InService` ([`INFERENCE_ROUTER_IN_SERVICE_AFTER`] later).
+    ///
+    /// "The routing targets that you specify replace all of the router's existing routing
+    /// targets" (`UpdateInferenceRouter`), so the stored list is REPLACED rather than merged
+    /// into, and "the update is applied in full or not at all", so the whole replacement is one
+    /// write. `LastModifiedTime` moves to the instant the change was asked for, the way
+    /// [`Self::begin_deletion`] does, and the due instant is stored rather than slept on, so a
+    /// caller reading straight after the update still observes `Updating`.
+    pub fn begin_update(&mut self, targets: Vec<RoutingTarget>, now: SystemTime) {
+        self.routing_targets = targets;
+        self.status = INFERENCE_ROUTER_STATUS_UPDATING.to_string();
+        self.status_reason = None;
+        self.last_modified_time = now;
+        self.in_service_at = now + INFERENCE_ROUTER_IN_SERVICE_AFTER;
     }
 
     /// Whether a removal has been asked for, i.e. the router is on its way out.
@@ -342,6 +379,97 @@ pub fn routing_preference_needs_async(target: &str) -> String {
          {ROUTING_PREFERENCE_INSTANCE_POOL_ORDER}. That routing preference is supported only \
          for asynchronous routing targets."
     )
+}
+
+/// Why the `RoutingTargets` a request carries are ones this service will not accept, or `None`
+/// when every rule the list itself has to satisfy holds.
+///
+/// What the REQUEST says about itself, judged before any store is reached: a routing target is
+/// "a model that callers name when they invoke the router", so its name "must be unique within
+/// the router" (`RoutingTarget$Name`) and "each destination can appear only once in a routing
+/// target" (`RoutingTarget$Destinations`); and `InstancePoolOrder` "is supported only for
+/// asynchronous routing targets" (`RoutingTarget$RoutingPreference`), what makes a target
+/// asynchronous being the `AsyncInferenceConfig` it carries. None of the three is expressible in
+/// the model, so the boundary validator passes such a request and the handlers refuse it here.
+///
+/// Stated once for every operation that takes a `RoutingTargetList` — the create that mints a
+/// router and the update that replaces its targets — so the two cannot word, or weigh, the same
+/// rules differently. The targets are walked in the order the request carries them and the first
+/// offending one decides the sentence, so the refusal names the same target whichever others the
+/// request also carries.
+pub fn routing_targets_refusal(targets: &[RoutingTarget]) -> Option<String> {
+    let mut named_targets: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+    for target in targets {
+        if !named_targets.insert(target.name.as_str()) {
+            return Some(duplicate_routing_target(&target.name));
+        }
+        if target.routing_preference.as_deref() == Some(ROUTING_PREFERENCE_INSTANCE_POOL_ORDER)
+            && !routing_target_is_asynchronous(target)
+        {
+            return Some(routing_preference_needs_async(&target.name));
+        }
+        let mut destinations: ::std::collections::BTreeSet<&str> =
+            ::std::collections::BTreeSet::new();
+        for destination in &target.destinations {
+            if !destinations.insert(destination.resource_arn.as_str()) {
+                return Some(duplicate_destination(&target.name, &destination.resource_arn));
+            }
+        }
+    }
+    None
+}
+
+/// What this store ANSWERS about the destinations of `targets`: why one of them is of the wrong
+/// inference mode for the target listing it (`None` when none is), the ARNs of the endpoints
+/// whose clock-owed deployment was materialised while they were read, and whether each
+/// destination can take a request right now.
+///
+/// "In an asynchronous routing target, every destination must be an asynchronous inference
+/// endpoint. In a real-time routing target, no destination can be one"
+/// (`RoutingTarget$Destinations`), and a destination SageMaker AI cannot check is ACCEPTED
+/// ("SageMaker AI accepts an endpoint that it can't check, for example one that doesn't exist",
+/// `CreateInferenceRouter`) — so only a destination that RESOLVES here is weighed. The same
+/// reading answers the readiness the data-plane registration needs
+/// ([`register_with_data_plane`]), so the control plane and the data plane agree about one
+/// destination.
+///
+/// Stated once for every operation that configures a router's targets, for the reason
+/// [`routing_targets_refusal`] records.
+pub fn destination_modes(
+    store: &mut ComAmazonawsSagemakerSagemakerState,
+    now: SystemTime,
+    region: &str,
+    targets: &[RoutingTarget],
+) -> (Option<String>, Vec<String>, BTreeMap<String, bool>) {
+    let mut wrong_mode: Option<String> = None;
+    let mut settled_endpoints: Vec<String> = Vec::new();
+    let mut ready: BTreeMap<String, bool> = BTreeMap::new();
+    'targets: for target in targets {
+        let asynchronous = routing_target_is_asynchronous(target);
+        for destination in &target.destinations {
+            let (check, settled) = store.destination_check(now, region, &destination.resource_arn);
+            settled_endpoints.extend(settled);
+            ready.insert(
+                destination.resource_arn.clone(),
+                check.routing_status() == ROUTING_STATUS_ROUTABLE,
+            );
+            if let DestinationCheck::Resolved {
+                asynchronous: serves_asynchronously,
+                ..
+            } = check
+            {
+                if serves_asynchronously != asynchronous {
+                    wrong_mode = Some(destination_wrong_mode(
+                        &target.name,
+                        &destination.resource_arn,
+                        asynchronous,
+                    ));
+                    break 'targets;
+                }
+            }
+        }
+    }
+    (wrong_mode, settled_endpoints, ready)
 }
 
 /// The routing targets a create or an update STORES for what the request carried: the targets
@@ -586,6 +714,30 @@ pub fn register_with_data_plane<Eng: Send + Sync + 'static>(
             }
         }
         held.put_routing_target(&router.name, registered);
+    }
+    // The registration is the router's WHOLE routing configuration, not an addition to it: an
+    // update "replace[s] all of the router's existing routing targets"
+    // (`UpdateInferenceRouter`), so a target the router no longer lists is withdrawn here rather
+    // than left behind for an invocation to name. A target the router still lists is left as it
+    // was just written, keeping its selection cursor.
+    let dropped: Vec<String> = held
+        .router(&router.name)
+        .map(|registered| {
+            registered
+                .routing_targets
+                .keys()
+                .filter(|name| {
+                    !router
+                        .routing_targets
+                        .iter()
+                        .any(|target| &&target.name == name)
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    for target_name in dropped {
+        held.forget_routing_target(&router.name, &target_name);
     }
 }
 

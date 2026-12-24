@@ -41,8 +41,10 @@
 //! * an `importId` this service never issued, or one an import has already consumed, is
 //!   refused as the resource it is not, and nothing is created for it;
 //! * a READ of an import this store holds no job under is refused with the sentence that
-//!   read states for an import it cannot find, which is this read's own rather than the
-//!   sentence the bot-scoped reads state;
+//!   read states for the id it was given: its own for an id this service issued that no
+//!   import has been started under, and the sentence this service states for a resource it
+//!   does not hold for an id that names none — one it never issued, and one whose job a
+//!   delete removed;
 //! * an import that cannot be applied leaves the store exactly as it was and reports the
 //!   reasons on the job.
 //!
@@ -71,8 +73,9 @@
 //!   sortable attribute and paged on `maxResults`/`nextToken` — and a bot nothing was
 //!   imported for simply has no imports;
 //! * `DeleteImport` takes a job out of every listing and every read while the resources that
-//!   import created stay, and an `importId` no job carries is refused as the resource the
-//!   request path names;
+//!   import created stay, a read of the removed job states the sentence this service states
+//!   for a resource it does not hold — the one a read of any other deleted resource states —
+//!   and an `importId` no job carries is refused as the resource the request path names;
 //! * neither operation refuses anything else: a value outside a modelled enum, a page size
 //!   outside the modelled range and a token this service never issued are each the modelled
 //!   `ValidationException`.
@@ -3610,20 +3613,12 @@ async fn the_import_jobs_of_a_bot_are_listed_scoped_filtered_and_paged() {
         "the locale the deleted import created must stay, got {status} {described:?}"
     );
 
-    // A read of the job this service DELETED keeps the import read's own sentence — the id
-    // is still one this service issued — while an id it never issued at all is answered with
-    // the sentence this service states for a resource it does not hold.
-    for (row, import_id, expected) in [
-        (
-            "the import this call deleted",
-            locale_job.as_str(),
-            state::IMPORT_NOT_FOUND_MESSAGE,
-        ),
-        (
-            "an importId this service never issued",
-            UNCREATED_ID,
-            state::RESOURCE_NOT_FOUND_MESSAGE,
-        ),
+    // A read of the job this service DELETED names a resource this service no longer holds,
+    // so it states the sentence this service states for one — the same sentence as a read of
+    // an id it never issued at all.
+    for (row, import_id) in [
+        ("the import this call deleted", locale_job.as_str()),
+        ("an importId this service never issued", UNCREATED_ID),
     ] {
         let (status, refused) =
             call(&router, "GET", &format!("{IMPORTS_URI}/{import_id}"), None).await;
@@ -3632,11 +3627,203 @@ async fn the_import_jobs_of_a_bot_are_listed_scoped_filtered_and_paged() {
             (
                 404,
                 "ResourceNotFoundException",
-                expected.to_string()
+                state::RESOURCE_NOT_FOUND_MESSAGE.to_string()
             ),
             "case {row:?}: expected the 404 this read states for it, got {status} {refused:?}"
         );
     }
+}
+
+/// Read one import back until the read stops serving the job, or the deadline passes, and
+/// answer the status and body of the answer that no longer serves it.
+///
+/// A delete is read back by looking AGAIN rather than by waiting a fixed time for it.
+async fn read_once_deleted(
+    router: &MultiServiceRouter,
+    case: &str,
+    import_id: &str,
+) -> (u16, Value) {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, answered) =
+            call(router, "GET", &format!("{IMPORTS_URI}/{import_id}"), None).await;
+        if status != 200 {
+            return (status, answered);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the read of the deleted import to stop serving it, got \
+             {answered:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// A read of an import whose job a `DeleteImport` REMOVED names a resource this service no
+/// longer holds, so it is refused with the sentence this service states for one — the same
+/// sentence a read of any other resource a delete removed states. The import read's own
+/// sentence is kept for the one id it is worded for: an id this service ISSUED a write URL
+/// for that no import has been started under, which still names an upload waiting for its
+/// import.
+///
+/// The rows differ along what the rule generalises over: the KIND of resource the deleted job
+/// imported (one locale of a bot, that locale's custom vocabulary, and a whole bot of its
+/// own), the OUTCOME the job carried when the delete reached it (the resource it created, and
+/// the reasons it created none) and whether it had reached its terminal status by then or was
+/// still in progress.
+#[tokio::test]
+async fn a_read_of_an_import_a_delete_removed_states_the_absent_resource_sentence() {
+    let router = emulator();
+    let case = "the deleted imports of one bot";
+    let host = fixture(&router, "DeletedImportsBot").await;
+    let locale_archive = exported_archive(
+        &router,
+        case,
+        json!({
+            "botLocaleExportSpecification": {
+                "botId": &host.bot_id,
+                "botVersion": "DRAFT",
+                "localeId": FILLED_LOCALE,
+            },
+        }),
+    )
+    .await;
+    let bot_archive = exported_archive(
+        &router,
+        case,
+        json!({ "botExportSpecification": { "botId": &host.bot_id, "botVersion": "DRAFT" } }),
+    )
+    .await;
+    let vocabulary = vocabulary_archive("Phrase\tWeight\nDeleted\t1\n");
+
+    // (case, what was uploaded to the issued address, the specification the import is started
+    //  under, whether the job is read to its terminal status before the delete)
+    let rows: Vec<(&str, Option<&[u8]>, Value, bool)> = vec![
+        (
+            "a completed import of one locale of a bot",
+            Some(locale_archive.as_slice()),
+            locale_import(&host.bot_id, FILLED_LOCALE),
+            true,
+        ),
+        (
+            "a completed import of that locale's custom vocabulary",
+            Some(vocabulary.as_slice()),
+            vocabulary_import(&host.bot_id, FILLED_LOCALE),
+            true,
+        ),
+        (
+            "a completed import of a whole bot",
+            Some(bot_archive.as_slice()),
+            bot_import("DeletedImportsTarget"),
+            true,
+        ),
+        (
+            "a failed import, whose archive was never uploaded",
+            None,
+            bot_import("DeletedFailedImportBot"),
+            true,
+        ),
+        (
+            "an import deleted while it is still in progress",
+            Some(vocabulary.as_slice()),
+            vocabulary_import(&host.bot_id, FILLED_LOCALE),
+            false,
+        ),
+    ];
+
+    for (row, uploaded, specification, settle) in rows {
+        let import_id = match uploaded {
+            Some(archive) => uploaded_archive(&router, row, archive).await,
+            None => issued_upload(&router, row).await.0,
+        };
+        let (status, started) = start_import(
+            &router,
+            &import_id,
+            specification,
+            state::MERGE_STRATEGY_OVERWRITE,
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {row:?}: a start under an issued id must record a job, got {status} \
+             {started:?}"
+        );
+        if settle {
+            let described = settled_import(&router, row, &import_id).await;
+            assert_eq!(
+                text(&described, "importId"),
+                import_id,
+                "case {row:?}: the job must be served before the delete, got {described:?}"
+            );
+        }
+
+        let (status, deleted) = call(
+            &router,
+            "DELETE",
+            &format!("{IMPORTS_URI}/{import_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, text(&deleted, "importStatus")),
+            (202, state::IMPORT_STATUS_DELETING.to_string()),
+            "case {row:?}: expected DeleteImport to answer 202 deleting the job, got {status} \
+             {deleted:?}"
+        );
+
+        // What the read of the removed job then states, which is the point of this test.
+        let (status, refused) = read_once_deleted(&router, row, &import_id).await;
+        let message = text(&refused, "message");
+        assert_eq!(
+            (status, error_code(&refused), message.as_str()),
+            (
+                404,
+                "ResourceNotFoundException",
+                state::RESOURCE_NOT_FOUND_MESSAGE
+            ),
+            "case {row:?}: a read of the deleted import must state the sentence this service \
+             states for a resource it does not hold, got {status} {refused:?}"
+        );
+        assert!(
+            !message.contains(&import_id),
+            "case {row:?}: the sentence names no identifier, got {message:?}"
+        );
+    }
+
+    // The one id the import read's own sentence is worded for: issued a write URL, with no
+    // import started under it, so it names an upload of the caller's rather than nothing.
+    let (issued, _) = issued_upload(&router, "an issued id no import was started under").await;
+    let (status, refused) = call(&router, "GET", &format!("{IMPORTS_URI}/{issued}"), None).await;
+    assert_eq!(
+        (status, error_code(&refused), text(&refused, "message")),
+        (
+            404,
+            "ResourceNotFoundException",
+            state::IMPORT_NOT_FOUND_MESSAGE.to_string()
+        ),
+        "an issued id no import was started under keeps the import read's own sentence, got \
+         {status} {refused:?}"
+    );
+
+    // And the sentence the deleted jobs above state is the one a read of ANY resource this
+    // service deleted states: it belongs to the condition, not to one read.
+    let removed_bot = create_bot(&router, &create_body("DeletedSentenceBot", 300, json!({}))).await;
+    let (status, removed) = call(&router, "DELETE", &format!("/bots/{removed_bot}"), None).await;
+    assert_eq!(
+        status, 202,
+        "expected DeleteBot to answer 202, got {status} {removed:?}"
+    );
+    let (status, refused) = call(&router, "GET", &format!("/bots/{removed_bot}"), None).await;
+    assert_eq!(
+        (status, error_code(&refused), text(&refused, "message")),
+        (
+            404,
+            "ResourceNotFoundException",
+            state::RESOURCE_NOT_FOUND_MESSAGE.to_string()
+        ),
+        "a read of a deleted bot must state the same sentence a read of a deleted import \
+         states, got {status} {refused:?}"
+    );
 }
 
 /// `ListImports` and `DeleteImport` refuse what they model a refusal for, and nothing else:

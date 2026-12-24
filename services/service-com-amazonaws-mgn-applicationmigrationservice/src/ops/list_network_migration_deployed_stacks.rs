@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListNetworkMigrationDeployedStacks
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListNetworkMigrationDeployedStacks`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListNetworkMigrationDeployedStacks::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the CloudFormation stacks the deployment runs of ONE execution of ONE network
+//! migration definition of the caller's account stood up, in the order they were deployed:
+//! the stacks `StartNetworkMigrationDeployment` had CloudFormation create, each reported with
+//! the status and the failed resources CLOUDFORMATION answers about it, since CloudFormation
+//! owns the stacks. A definition or an execution the account holds no record of is refused
+//! with 404 `ResourceNotFoundException` rather than answered with an empty page, and the
+//! listing changes nothing a later caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -92,9 +90,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `ListNetworkMigrationDeployedStacksError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#ListNetworkMigrationDeployedStacks")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#ListNetworkMigrationDeployedStacks",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListNetworkMigrationDeployedStacksErrorModeled {
+    InternalServerException(InternalServerException),
     AccessDeniedException(AccessDeniedException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
@@ -152,18 +157,154 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListNetworkMigrationDeployedStacks` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListNetworkMigrationDeployedStacksErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListNetworkMigrationDeployedStacks"))
+        // IAM decides authorization ahead of this service's own state, so it is decided
+        // first, against the definition ARN the request's own id names: an identity whose
+        // policies do not allow this action is refused rather than told whether that
+        // definition exists.
+        let region = crate::state::request_region(ctx.parts());
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::network_migration_definition_arn(
+                &region,
+                &input.network_migration_definition_id,
+            ),
+        )
+        .map_err(ListNetworkMigrationDeployedStacksErrorModeled::AccessDeniedException)?;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListNetworkMigrationDeployedStacksErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        // The operation models no `accountID` member, so it reads only the records of the
+        // account the request is signed for — the same account key every other
+        // network-migration operation uses.
+        let account = crate::state::account_key(None);
+
+        // `nextToken` is this service's own cursor, and only a string this service issued is a
+        // token: the marker below plus the `stackPhysicalID` the previous page ended on. A
+        // resume-after key rather than a positional offset, so the cursor keeps its meaning
+        // when the selection changes between pages.
+        let resume_after = match input.next_token.as_deref() {
+            None | Some("") => None,
+            Some(token) => Some(
+                token
+                    .strip_prefix(PAGE_TOKEN_PREFIX)
+                    .ok_or_else(unresumable_token)?
+                    .to_string(),
+            ),
+        };
+        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+            .unwrap_or(MAX_PAGE_SIZE as usize)
+            // A `maxResults` past the list's own bound asks for more items than the model
+            // lets one page carry, so the page is capped at that bound; the modelled
+            // `MaxResultsType` range 1..1000 is already refused at the boundary, so no
+            // out-of-range value reaches this handler.
+            .clamp(1, MAX_PAGE_SIZE as usize);
+
+        // The guard is held only while this service's OWN records are read: what each stack
+        // is has to be asked of CloudFormation, which owns it, and that is an in-process call.
+        let matching = {
+            let store = state.lock();
+            // The stacks are a deployment run's, the run is an execution's, and the execution
+            // is a definition's: a request naming either id this account holds no record of
+            // asked about a resource that does not exist, which is a refusal rather than an
+            // empty page. The definition is checked first, because the execution is only
+            // addressable within it.
+            if store
+                .network_migration_definition_of(&account, &input.network_migration_definition_id)
+                .is_none()
+            {
+                return Err(
+                    ListNetworkMigrationDeployedStacksErrorModeled::ResourceNotFoundException(
+                        crate::state::network_migration_definition_not_found(
+                            &input.network_migration_definition_id,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+            if store
+                .network_migration_execution_of(
+                    &account,
+                    &input.network_migration_definition_id,
+                    &input.network_migration_execution_id,
+                )
+                .is_none()
+            {
+                return Err(
+                    ListNetworkMigrationDeployedStacksErrorModeled::ResourceNotFoundException(
+                        crate::state::network_migration_execution_not_found(
+                            &input.network_migration_execution_id,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+            store.network_migration_deployed_stacks_of(
+                &account,
+                &input.network_migration_definition_id,
+                &input.network_migration_execution_id,
+            )
+        };
+
+        // The page starts after the stack the token names. A token naming a stack this
+        // selection does not hold cannot be resumed — it is a token for a selection that no
+        // longer exists — so it is refused rather than served as some other page.
+        let start = match resume_after {
+            None => 0usize,
+            Some(last_returned) => matching
+                .iter()
+                .position(|stack| stack.stack_physical_id == last_returned)
+                .map(|index| index.saturating_add(1))
+                .ok_or_else(unresumable_token)?,
+        };
+        let page: Vec<&crate::state::NetworkMigrationDeployedStackRecord> =
+            matching.iter().skip(start).take(page_size).collect();
+        // A token only when stacks remain after this page, so a caller that follows tokens
+        // sees every stack exactly once.
+        let next_token = if start.saturating_add(page.len()) < matching.len() {
+            page.last()
+                .map(|stack| format!("{PAGE_TOKEN_PREFIX}{}", stack.stack_physical_id))
+        } else {
+            None
+        };
+
+        let mut items = Vec::with_capacity(page.len());
+        for stack in page {
+            // What a stack IS is CLOUDFORMATION's answer, read on every listing: a stack it
+            // answers nothing about is no deployed stack at all, so it is left out rather than
+            // reported from a record of this service's own.
+            if let Some(report) =
+                crate::state::deployed_stack_report(ctx, &region, &stack.stack_physical_id).await
+            {
+                items.push(stack.to_shape(&report));
+            }
+        }
+
+        Ok(ListNetworkMigrationDeployedStacksOutput {
+            items: Some(items),
+            next_token,
+        })
     }
+}
+
+/// The most stacks one page holds, and the page size used when the request names none: the
+/// model bounds `NetworkMigrationDeployedStacksList` at 0..100 items, so a page never exceeds
+/// that however large a `maxResults` the caller asks for (the modelled `MaxResultsType` range
+/// is 1..1000).
+const MAX_PAGE_SIZE: i32 = 100;
+
+/// The marker every `nextToken` this operation issues carries, ahead of the `stackPhysicalID`
+/// the page ended on, so a string the service never issued cannot be mistaken for a cursor.
+const PAGE_TOKEN_PREFIX: &str = "mgn-network-migration-deployed-stacks-";
+
+/// The refusal for a `nextToken` this operation cannot resume from: a string it never issued,
+/// or one whose anchor stack the current selection no longer holds.
+/// `ListNetworkMigrationDeployedStacks` models `ValidationException` for client input, and this
+/// is that 400, worded in the one sentence this service refuses such a token with
+/// (`crate::state::VALIDATION_FAILED`), which quotes no part of the request.
+fn unresumable_token() -> ListNetworkMigrationDeployedStacksError {
+    crate::scaffolded::Scaffolded::validation(crate::state::VALIDATION_FAILED)
 }

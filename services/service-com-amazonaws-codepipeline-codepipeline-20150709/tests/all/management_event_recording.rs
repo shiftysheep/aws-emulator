@@ -24,8 +24,8 @@
 //! the records are read back out of the SHARED log in the engine the service was built
 //! from — the one store CloudTrail's `LookupEvents` reads. The end-to-end leg through that
 //! operation, and the attribution of a decision to the reviewer's role session, is
-//! `core/router/tests/all/codepipeline_management_events.rs`, which needs CloudTrail and
-//! STS mounted beside this service.
+//! `tests/all/audited_approval_decisions.rs` and `tests/all/audited_approval_attribution.rs`,
+//! which mount CloudTrail and STS beside this service.
 
 use std::time::{Duration, Instant};
 

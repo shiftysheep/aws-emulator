@@ -456,8 +456,10 @@ pub fn announced_zone(ctx: &::smithy_server_runtime::OperationContext<'_>) -> St
     }
 }
 
-/// The host a VPC-access domain is reached on over IPv4 — what
-/// `DomainStatus$Endpoints` publishes under [`ENDPOINTS_KEY_VPC`].
+/// The host AWS names a VPC-access domain's IPv4 endpoint by — the host behind the address
+/// `DomainStatus$Endpoints` publishes under [`ENDPOINTS_KEY_VPC`], which the data plane
+/// answers host-style for a client that resolves AWS's own hosts
+/// ([`crate::service::domain_rest`]).
 ///
 /// The shape is that member's own example,
 /// `vpc-endpoint-h2dsd34efgyghrtguk5gt6j2foh4.us-east-1.es.amazonaws.com`: the
@@ -468,8 +470,8 @@ pub fn vpc_access_endpoint(suffix: &str, region: &str) -> String {
     format!("vpc-endpoint-{suffix}.{region}.{ARN_NAMESPACE}.amazonaws.com")
 }
 
-/// The host a dual-stack VPC-access domain is reached on over IPv4 *or* IPv6 — what
-/// `DomainStatus$Endpoints` publishes under [`ENDPOINTS_KEY_VPC_DUALSTACK`], beside
+/// The host AWS names a dual-stack VPC-access domain's endpoint by — the host behind the
+/// address `DomainStatus$Endpoints` publishes under [`ENDPOINTS_KEY_VPC_DUALSTACK`], beside
 /// the IPv4 host of [`vpc_access_endpoint`].
 ///
 /// The shape is that member's own example,
@@ -486,9 +488,9 @@ pub fn vpc_access_endpoint_v2(suffix: &str, region: &str) -> String {
 /// (`vpc-endpoint-<opaque-id>.aos.<region>.on.aws`), and the label is the IPv4 host's
 /// because the version 2 endpoint IS that endpoint: "it functions like a normal endpoint,
 /// except that it works with both IPv4 and IPv6 IP addresses"
-/// (`DomainStatus$EndpointV2`). The one place that knows that domain, so the host a
-/// VPC-access domain publishes in its map and the one a public domain publishes as its
-/// `EndpointV2` cannot be built differently.
+/// (`DomainStatus$EndpointV2`). The one place that knows that domain, so the host AWS names
+/// a VPC-access domain's dual-stack endpoint by and the one it names a public domain's
+/// version 2 endpoint by cannot be built differently.
 pub(super) fn dual_stack_host(label: &str, region: &str) -> String {
     format!("{label}.aos.{region}.on.aws")
 }

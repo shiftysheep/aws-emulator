@@ -10,6 +10,11 @@
 //! of THIS service that was not found, rather than as a value of some other kind — asks
 //! [`addresses_taggable_resource`] first.
 //!
+//! RULE: an ARN that resolves to nothing is a BAD REQUEST on the tagging path, not a
+//! missing resource: a tag mutation names the ARN it could not resolve
+//! ([`resource_arn_does_not_exist_message`]) and is refused 400, while a tag READ
+//! reports the tags this service holds for the ARN, which is none.
+//!
 //! The ARN itself is read by the one shared parse (`service_common::arn`), held to this
 //! service's own namespace, so both resource forms AWS writes (`<type>:<id>` and
 //! `<type>/<id>`) read alike here and nothing re-splits an ARN by hand.
@@ -25,6 +30,16 @@ pub const ARN_RESOURCE_TYPE_CONFIGURATION: &str = "configuration";
 /// two records [`super::ComAmazonawsMqMqState::tags_of`] resolves a `ResourceArn` to.
 pub const TAGGABLE_RESOURCE_TYPES: &[&str] =
     &[ARN_RESOURCE_TYPE_BROKER, ARN_RESOURCE_TYPE_CONFIGURATION];
+
+/// The sentence Amazon MQ refuses a tag MUTATION whose `ResourceArn` resolves to no
+/// resource with. The tagging path states that failure as a bad request naming the ARN
+/// it could not resolve — the value the request sent, verbatim — rather than as the
+/// resource's own not-found sentence, which is the read paths' (a `ConfigurationId` that
+/// resolves to nothing still reads as [`super::configuration_not_found_message`]).
+#[must_use]
+pub fn resource_arn_does_not_exist_message(resource_arn: &str) -> String {
+    format!("The resource name (ARN) [{resource_arn}] does not exist")
+}
 
 /// Whether `resource_arn` is ADDRESSED to one of [`TAGGABLE_RESOURCE_TYPES`] of this
 /// service's own namespace, carrying an id, whether or not such a resource is held.
@@ -117,6 +132,29 @@ mod tests {
                 got, *want,
                 "case {case:?}: expected addresses_taggable_resource({value:?}) to be {want}, \
                  got {got}"
+            );
+        }
+    }
+
+    /// RULE: the sentence a tag mutation is refused with carries the `ResourceArn` the
+    /// request sent and nothing else from it, whatever form that value takes.
+    #[test]
+    fn the_refusal_sentence_names_the_requested_arn_verbatim() {
+        // Rows span the forms a value that resolves to nothing takes: both taggable
+        // kinds, another account, a kind this service tags nothing of, and a value that
+        // is no ARN at all.
+        for value in [
+            "arn:aws:mq:eu-west-2:123456789012:configuration:c-1111",
+            "arn:aws:mq:us-east-1:000000000000:broker:name:b-2222",
+            "arn:aws:mq:us-east-1:123456789012:user:b-2222:admin",
+            "c-1111",
+            "",
+        ] {
+            let got = resource_arn_does_not_exist_message(value);
+            assert_eq!(
+                got,
+                format!("The resource name (ARN) [{value}] does not exist"),
+                "case {value:?}: the sentence must name the ARN the request sent, got {got:?}"
             );
         }
     }

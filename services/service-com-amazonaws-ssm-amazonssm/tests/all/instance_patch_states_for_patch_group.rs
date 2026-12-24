@@ -685,13 +685,15 @@ async fn a_page_is_bounded_by_the_modelled_result_list_and_resumes_from_its_toke
 }
 
 #[tokio::test]
-async fn a_next_token_this_read_never_handed_out_is_refused() {
+async fn a_next_token_this_read_never_handed_out_reports_the_empty_remainder() {
     let (router, engine) = service();
     seed_mixed_reports(&engine);
 
     // Rows differ in how the token fails to be one this read hands out — the id of a
     // managed node (`^(^i-(\w{8}|\w{17})$)|(^mi-\w{17}$)$`): an offset, a truncated id, an
-    // id of the wrong length and an opaque cursor of another service's shape.
+    // id of the wrong length and an opaque cursor of another service's shape. None of them
+    // names a position among this group's reports, which is a position past them all, so each
+    // is served the empty remainder rather than refusing the call.
     let cases: &[&str] = &[
         "5",
         "i-",
@@ -704,15 +706,14 @@ async fn a_next_token_this_read_never_handed_out_is_refused() {
     for token in cases {
         let case = format!("NextToken={token}");
         let body = json!({ "PatchGroup": GROUP, "NextToken": token });
-        let (status, parsed) = call(&router, &body).await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} with {parsed:?}"
+        let (parsed, reported) = read(&router, &case, &body).await;
+        assert!(
+            reported.is_empty(),
+            "case {case:?}: expected no reports, got {reported:?}"
         );
-        assert_eq!(
-            error_code(&parsed),
-            "InvalidNextToken",
-            "case {case:?}: expected InvalidNextToken, got {parsed:?}"
+        assert!(
+            parsed["NextToken"].is_null(),
+            "case {case:?}: expected no further page, got {parsed:?}"
         );
     }
 

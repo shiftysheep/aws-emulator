@@ -347,11 +347,14 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
                 "case {case}: {key} is supplied as {supplied_by}, got {properties}"
             );
         }
+        // The provider's token endpoint is addressed by every create that obtains a token,
+        // whoever writes the address: the caller where the catalog publishes none of the
+        // provider's own, and the service where it publishes the addresses to pick between.
         assert_eq!(
             properties["TokenUrl"]["Required"].as_bool(),
-            Some(token_url == "USER_INPUT"),
-            "case {case}: the token URL has to be stated where the caller is the one who \
-             writes it, got {properties}"
+            Some(true),
+            "case {case}: the token URL is due of every create, whoever writes it, got \
+             {properties}"
         );
         // The authorization code belongs to one grant, so it is conditional rather than
         // required of every create.
@@ -393,8 +396,9 @@ async fn every_connection_type_a_connection_can_be_created_with_has_one_catalog_
         );
         // A description written out of the catalog names the data source, not the enum token
         // the request used — except where the token IS what the catalog calls the source
-        // (`JDBC`, `SFTP`, `CMDB`).
-        if !["JDBC", "SFTP", "CMDB"].contains(connection_type) {
+        // (`JDBC`, `SFTP`, `CMDB`, and the product its own provider publishes under the
+        // token's spelling alone, `VWO`).
+        if !["JDBC", "SFTP", "CMDB", "VWO"].contains(connection_type) {
             assert!(
                 !description.contains(connection_type),
                 "case {connection_type}: the description must name the data source rather than \

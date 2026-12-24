@@ -402,6 +402,12 @@ pub struct BatchEvaluationRecord {
     pub dataset_execution_details: Option<DatasetExecutionDetails>,
     pub tags: Option<HashMap<String, String>>,
     pub kms_key_arn: Option<String>,
+    /// The WRAPPED data key this job's data is sealed under, as the key service answered it
+    /// when the start drew it ([`super::data_key_for`]): `None` for a job started under no
+    /// customer managed key, and for one whose start established nothing about the key it
+    /// named. The plaintext copy is never held; what a read of this job has to open again is
+    /// this one ([`super::decrypt_denial`]).
+    pub data_key_ciphertext: Option<Vec<u8>>,
     pub created_at: SystemTime,
     /// The instant a `StopBatchEvaluation` asked for this job to stop, or `None` while
     /// none has: the stop is what takes the job off the run's own clock
@@ -451,6 +457,7 @@ impl BatchEvaluationRecord {
             dataset_execution_details,
             tags,
             kms_key_arn,
+            data_key_ciphertext: None,
             created_at,
             stop_requested_at: None,
             seq,

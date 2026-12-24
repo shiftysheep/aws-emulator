@@ -260,16 +260,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The store is bounded: a queue is kept for the life of the process, so a
-        // create that would grow this instance's queue map past the quota is refused.
+        // create that would grow this instance's queue map past the quota is refused, in this
+        // service's one sentence for an exceeded limit.
         if instance.queues.len() >= crate::state::QUEUES_PER_INSTANCE_QUOTA {
             return Err(CreateQueueErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "The maximum number of queues ({}) for this instance has been \
-                         reached; delete a queue before creating another",
-                        crate::state::QUEUES_PER_INSTANCE_QUOTA
-                    )),
-                },
+                crate::state::limit_exceeded(),
             )
             .into());
         }

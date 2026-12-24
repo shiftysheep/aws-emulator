@@ -61,6 +61,10 @@ pub mod authorization;
 
 pub mod member_constraints;
 
+/// The bound on how large an authorization request's body may be
+/// ([`request_size::Bounded`], wired in [`gated_table`]).
+pub mod request_size;
+
 /// The error code this service answers a boundary constraint refusal with — the
 /// `ValidationException` its model declares on every operation, which is also the
 /// code the framework's own default picks on this protocol. It travels with the
@@ -238,12 +242,34 @@ fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutin
             )+
         };
     }
+    // The AUTHORIZATION calls, which carry their whole input in the request body
+    // and are bounded by the published quota on that body's size
+    // ([`request_size`]) in front of the same decision every other operation is
+    // served behind.
+    macro_rules! gated_and_bounded {
+        ($($module:ident :: $operation:ident => $addressing:expr),+ $(,)?) => {
+            $(
+                table.add_operation(
+                    <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                    Box::new(request_size::Bounded::new(authorization::Gated::new(
+                        Arc::clone(engine),
+                        <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                        $addressing,
+                    ))) as Box<dyn ErasedOperation>,
+                );
+            )+
+        };
+    }
+    gated_and_bounded!(
+        batch_is_authorized::BatchIsAuthorized => Addressing::StoreReference,
+        batch_is_authorized_with_token::BatchIsAuthorizedWithToken => Addressing::StoreReference,
+        is_authorized::IsAuthorized => Addressing::StoreReference,
+        is_authorized_with_token::IsAuthorizedWithToken => Addressing::StoreReference,
+    );
     gated!(
         // `requests[].policyStoreId`: the stores are named per item rather than once for
         // the call, so its input binds no single store ARN.
         batch_get_policy::BatchGetPolicy => Addressing::NoResource,
-        batch_is_authorized::BatchIsAuthorized => Addressing::StoreReference,
-        batch_is_authorized_with_token::BatchIsAuthorizedWithToken => Addressing::StoreReference,
         create_identity_source::CreateIdentitySource => Addressing::StoreReference,
         create_policy::CreatePolicy => Addressing::StoreReference,
         // The store is what this call CREATES, so it names none.
@@ -261,8 +287,6 @@ fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutin
         get_policy_store_alias::GetPolicyStoreAlias => Addressing::AliasName,
         get_policy_template::GetPolicyTemplate => Addressing::StoreReference,
         get_schema::GetSchema => Addressing::StoreReference,
-        is_authorized::IsAuthorized => Addressing::StoreReference,
-        is_authorized_with_token::IsAuthorizedWithToken => Addressing::StoreReference,
         list_identity_sources::ListIdentitySources => Addressing::StoreReference,
         list_policies::ListPolicies => Addressing::StoreReference,
         // The two listings are over the whole account, so neither names a resource.

@@ -389,6 +389,12 @@ pub const DELETION_PROTECTED_DB_INSTANCE: &str = "DB Instance";
 /// How [`deletion_protection_refusal_message`] names a DB cluster.
 pub const DELETION_PROTECTED_CLUSTER: &str = "Cluster";
 
+/// How [`deletion_protection_refusal_message`] names a DB CLUSTER GROUP, whose own
+/// `DeletionProtection` says "you can't delete the DB cluster group when deletion protection
+/// is enabled": the resource kind as this sentence names the others, written the way Amazon
+/// RDS writes the resource kind of a DB cluster group everywhere else.
+pub const DELETION_PROTECTED_CLUSTER_GROUP: &str = "Cluster Group";
+
 /// What a delete of a GLOBAL cluster whose deletion protection is enabled is refused with:
 /// the two halves [`deletion_protection_refusal_message`] words, with the global cluster the
 /// request NAMED between them.

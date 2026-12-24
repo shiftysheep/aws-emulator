@@ -215,6 +215,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Two filters this read does not take together: a request naming the shares it is
+        // about cannot also filter those shares' associations by status
+        // ([`crate::state::share_arns_with_status_rejection`], the one rule both reads that
+        // take the pair apply).
+        if let Some(why) = crate::state::share_arns_with_status_rejection(
+            crate::state::ASSOCIATION_STATUS_PARAMETER,
+            &requested_arns,
+            input.association_status.as_deref(),
+        ) {
+            return Err(
+                GetResourceShareAssociationsErrorModeled::InvalidParameterException(
+                    InvalidParameterException { message: why },
+                )
+                .into(),
+            );
+        }
+
         // From the two members' own documentation: `principal` "cannot be specified
         // if the association type is RESOURCE" and `resourceArn` "cannot be
         // specified if the association type is PRINCIPAL".

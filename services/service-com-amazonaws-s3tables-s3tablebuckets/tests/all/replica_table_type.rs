@@ -15,9 +15,12 @@
 //! The rows differ along what the rule generalises over: the `type` of the table being
 //! copied (a table a caller created through `CreateTable`, and a table a service provisioned
 //! for itself), the number of destinations the source is replicated to — so a replica that is
-//! disassociated is told apart from the ones left alone — and the Region. The recorded case is
-//! the first of those rows; the second is the SAME rule read on a source of the other type,
-//! derived from the rule rather than from a recording of its own.
+//! disassociated is told apart from the ones left alone — which configuration replicates the
+//! source (the table's own, set by `PutTableReplication`, and the one its table bucket
+//! carries, set by `PutTableBucketReplication`) and the Region. The recorded case is the first
+//! of those rows; the others are the SAME rule read on a source of the other type and through
+//! the other configuration scope, derived from the rule rather than from a recording of their
+//! own.
 
 use std::time::SystemTime;
 
@@ -38,8 +41,20 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/s3tables-replica-type";
 const NAMESPACE: &str = "ns_replica_type";
 const TABLE: &str = "replicated_table";
 
-/// One row of the table below: where the source table came from, and how wide its
-/// replication is.
+/// Which configuration replicates the source table: the table's own, or the one the table
+/// bucket holding it carries — "table-level replication" is defined "independently of
+/// bucket-level replication" (`PutTableReplication`), and both leave the replica at the
+/// destination, so the rule holds whichever set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// `PutTableReplication`, which names the source TABLE.
+    Table,
+    /// `PutTableBucketReplication`, which names the source table BUCKET.
+    Bucket,
+}
+
+/// One row of the table below: where the source table came from, how wide its
+/// replication is, and which configuration replicates it.
 #[derive(Debug, Clone, Copy)]
 struct Case {
     label: &'static str,
@@ -50,11 +65,14 @@ struct Case {
     source_managed_by: Option<&'static str>,
     /// How many destination table buckets the source is replicated to.
     destinations: usize,
+    /// The configuration that replicates the source.
+    scope: Scope,
     /// The `type` the source carries, and therefore the one every replica of it must report.
     expected_type: &'static str,
 }
 
-/// The rows: one per kind of table a replication can be copying.
+/// The rows: one per kind of table a replication can be copying, and per configuration that
+/// can be doing the replicating.
 const CASES: &[Case] = &[
     Case {
         label: "a source table the caller created",
@@ -62,6 +80,7 @@ const CASES: &[Case] = &[
         bucket: "replica-type-customer",
         source_managed_by: None,
         destinations: 1,
+        scope: Scope::Table,
         expected_type: "customer",
     },
     Case {
@@ -70,7 +89,18 @@ const CASES: &[Case] = &[
         bucket: "replica-type-aws",
         source_managed_by: Some("kinesis.amazonaws.com"),
         destinations: 2,
+        scope: Scope::Table,
         expected_type: "aws",
+    },
+    Case {
+        label: "a source table the caller created, replicated by its table bucket's \
+                configuration",
+        region: "us-west-2",
+        bucket: "replica-type-bucket-scope",
+        source_managed_by: None,
+        destinations: 1,
+        scope: Scope::Bucket,
+        expected_type: "customer",
     },
 ];
 
@@ -138,8 +168,15 @@ async fn create_source(emulator: &Emulator, case: &Case) -> (String, String) {
     (bucket_arn, table_arn)
 }
 
-/// Replicate `table_arn` to `destinations`.
-async fn replicate(emulator: &Emulator, case: &Case, table_arn: &str, destinations: &[String]) {
+/// Replicate `table_arn`, which stands in `bucket_arn`, to `destinations`, through the
+/// configuration `case`'s scope names.
+async fn replicate(
+    emulator: &Emulator,
+    case: &Case,
+    bucket_arn: &str,
+    table_arn: &str,
+    destinations: &[String],
+) {
     let configuration = json!({
         "role": ROLE,
         "rules": [{
@@ -149,17 +186,30 @@ async fn replicate(emulator: &Emulator, case: &Case, table_arn: &str, destinatio
                 .collect::<Vec<Value>>(),
         }],
     });
-    served(
-        emulator
-            .put_table_replication(
-                case.region,
-                &[("tableArn", table_arn.to_string())],
-                &configuration,
-            )
-            .await,
-        "PutTableReplication",
-        case.label,
-    );
+    match case.scope {
+        Scope::Table => served(
+            emulator
+                .put_table_replication(
+                    case.region,
+                    &[("tableArn", table_arn.to_string())],
+                    &configuration,
+                )
+                .await,
+            "PutTableReplication",
+            case.label,
+        ),
+        Scope::Bucket => served(
+            emulator
+                .put_table_bucket_replication(
+                    case.region,
+                    &[("tableBucketARN", bucket_arn.to_string())],
+                    &configuration,
+                )
+                .await,
+            "PutTableBucketReplication",
+            case.label,
+        ),
+    };
 }
 
 /// The `type` and `managedByService` a `GetTable` of `table_arn` reports.
@@ -214,7 +264,7 @@ async fn a_replica_carries_the_type_of_the_table_it_copies() {
     for case in CASES {
         let label = case.label;
         let emulator = Emulator::new();
-        let (_, source_arn) = create_source(&emulator, case).await;
+        let (source_bucket, source_arn) = create_source(&emulator, case).await;
 
         // The premise of the row: the source really carries the type the replicas must.
         let (source_type, _) = read_table(&emulator, case.region, &source_arn, label).await;
@@ -236,7 +286,7 @@ async fn a_replica_carries_the_type_of_the_table_it_copies() {
                 .await,
             );
         }
-        replicate(&emulator, case, &source_arn, &buckets).await;
+        replicate(&emulator, case, &source_bucket, &source_arn, &buckets).await;
         // Wait for the CONDITION — the replication having been carried out — so a replica
         // really stands at every destination.
         let reported =

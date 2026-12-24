@@ -337,18 +337,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(invalid)?;
 
         let store = state.policy_stores.get_mut(&store_id).ok_or_else(not_found)?;
-        // The identity-source map is the one structure this request grows, so the
-        // bound is checked before anything is minted.
+        // The quota on a store's identity sources is checked before anything is
+        // minted, so a refused request leaves the store holding exactly the
+        // sources it already had.
         if store.identity_sources.len() >= crate::state::MAX_IDENTITY_SOURCES_PER_STORE {
             return Err(
                 CreateIdentitySourceErrorModeled::ServiceQuotaExceededException(
                     crate::ops::per_store_quota_exceeded(
                         &store_id,
                         crate::state::RESOURCE_TYPE_IDENTITY_SOURCE,
-                        format!(
-                            "policy store {store_id} already holds the maximum of {} identity sources",
-                            crate::state::MAX_IDENTITY_SOURCES_PER_STORE
-                        ),
+                        crate::state::IDENTITY_SOURCE_LIMIT_MESSAGE.to_string(),
                     ),
                 )
                 .into(),

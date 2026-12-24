@@ -416,7 +416,7 @@ async fn an_asset_the_catalog_does_not_hold_is_refused() {
         );
         assert_eq!(
             error_message(&body),
-            format!(r#"{{"Message":"Asset not found: {identifier}"}}"#),
+            format!("Asset not found: {identifier}"),
             "case {case}: expected the asset surface's own miss wording, got {body}"
         );
     }

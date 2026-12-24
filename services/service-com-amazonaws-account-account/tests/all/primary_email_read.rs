@@ -16,12 +16,15 @@
 //!    a completion the clock still owes, and from the instant that completion
 //!    comes due the address the update was started for is what the read
 //!    reports.
-//! 3. `AccountId` is required and names a MEMBER account of the caller's
-//!    organization: the caller's own account is refused with HTTP 403
-//!    `AccessDeniedException` ("the management account can't specify its own
-//!    `AccountId`"), an account this service holds no record of is the same 403,
-//!    and an id outside `^\d{12}$` — or no id at all — is the 400
-//!    `ValidationException` the boundary answers.
+//! 3. `AccountId` names a MEMBER account of the caller's organization: the
+//!    caller's own account is refused with HTTP 403 `AccessDeniedException`
+//!    ("the management account can't specify its own `AccountId`"), an account
+//!    this service holds no record of is the same 403, and so is the standalone
+//!    call — the member left out — while the calling account has no multi-party
+//!    approval team, since omitting the member "is supported when the caller is
+//!    the management account of an organization that has multi-party approval
+//!    enabled". An id outside `^\d{12}$` is the 400 `ValidationException` the
+//!    boundary answers.
 //!
 //! Each table spans the class rather than one request: the read is exercised
 //! over several member accounts, over addresses at both published `@length`
@@ -491,8 +494,9 @@ async fn the_last_completed_update_is_what_the_read_reports() {
 
 /// The read is about a MEMBER account of the caller's organization: the caller's
 /// own account and an account the store holds no record of are both the 403
-/// authorization refusal, and an `AccountId` the modelled pattern does not admit
-/// — or none at all — is the 400 the boundary answers.
+/// authorization refusal, the standalone call is that same 403 while the calling
+/// account has no multi-party approval team, and an `AccountId` the modelled
+/// pattern does not admit is the 400 the boundary answers.
 #[tokio::test]
 async fn a_read_outside_a_member_account_of_the_organization_is_refused() {
     // (case, request, expected HTTP status, expected error code, an account id
@@ -527,10 +531,10 @@ async fn a_read_outside_a_member_account_of_the_organization_is_refused() {
             Some("999999999999"),
         ),
         (
-            "no AccountId at all, though the member is required",
+            "no AccountId at all, with no multi-party approval team on the calling account",
             json!({}),
-            400,
-            "ValidationException",
+            403,
+            "AccessDeniedException",
             None,
         ),
         (

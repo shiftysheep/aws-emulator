@@ -91,6 +91,11 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # state each of them is in — the state a generated report carries for them. DEV-ONLY — `src/`
 # reaches that store through the SDK client above.
 service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = true }
+# Mounted beside it too: CloudFormation, which deploys a template declaring an
+# `AWS::ARCRegionSwitch::Plan` by calling this service — the cross-service half of that
+# resource type, in `tests/all/cloudformation_provisioned_plans.rs`. DEV-ONLY: nothing in
+# `src/` reaches CloudFormation.
+service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 # Writes the .zip deployment package the custom-action suite uploads for the functions it
 # has Lambda run, and encodes it the way `CreateFunction`'s `Code.ZipFile` carries one.
 zip = { version = "9", default-features = false, features = ["deflate"] }

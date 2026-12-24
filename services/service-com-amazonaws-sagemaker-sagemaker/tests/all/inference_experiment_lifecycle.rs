@@ -124,9 +124,10 @@ fn create_body(name: &str, members: &Value) -> Value {
     body
 }
 
-/// Create the endpoint every experiment here runs on, in `region`: the two models its
-/// variants host, the configuration naming the production one, and the endpoint itself.
-async fn seed_endpoint(emulator: &Emulator, region: &str) {
+/// Create the two models the experiments below compare, in `region`. Models are the
+/// experiment's own configuration — the variants name them — so a create resolves them
+/// whether or not the endpoint is there.
+async fn seed_models(emulator: &Emulator, region: &str) {
     let bodies = [
         (
             "CreateModel",
@@ -148,6 +149,22 @@ async fn seed_endpoint(emulator: &Emulator, region: &str) {
                 "ExecutionRoleArn": ROLE_ARN,
             }),
         ),
+    ];
+    for (operation, body) in bodies {
+        let (status, answered) = emulator.call_in(region, operation, &body).await;
+        assert_eq!(
+            status, 200,
+            "case setup region={region}: expected {operation} to answer 200, got {status} \
+             with {answered:?}"
+        );
+    }
+}
+
+/// Create the endpoint every experiment here runs on, in `region`: the two models its
+/// variants host, the configuration naming the production one, and the endpoint itself.
+async fn seed_endpoint(emulator: &Emulator, region: &str) {
+    seed_models(emulator, region).await;
+    let bodies = [
         (
             "CreateEndpointConfig",
             json!({
@@ -730,78 +747,263 @@ async fn deleting_an_experiment_keeps_the_endpoint_and_its_variants() {
     );
 }
 
-/// RULE: an experiment the service is still moving cannot be released — a delete while its
-/// window is being served is refused with the modelled conflict and the experiment survives
-/// it.
-#[tokio::test]
-async fn a_running_experiment_is_not_released() {
-    let emulator = Emulator::new();
-    seed_endpoint(&emulator, "us-east-1").await;
-    let name = "shadow-running";
-    // A window that is open now and closes far in the future, so the experiment settles at
-    // `Running` and stays there.
-    let body = create_body(
-        name,
-        &json!({ "Schedule": { "StartTime": at_offset(-60), "EndTime": at_offset(86_400) } }),
-    );
-    emulator.ok("CreateInferenceExperiment", &body).await;
-    poll_until_status(&emulator, "running", name, "Running").await;
-
-    let (status, refused) = emulator
-        .call("DeleteInferenceExperiment", &json!({ "Name": name }))
-        .await;
-    assert_eq!(
-        status, 400,
-        "case running: expected the delete of a running experiment to be refused, got {status} \
-         with {refused:?}"
-    );
-    assert_eq!(
-        error_code(&refused),
-        "ConflictException",
-        "case running: expected the modelled conflict, got {refused:?}"
-    );
-    assert!(
-        message(&refused).contains("Running"),
-        "case running: expected the refusal to name the status the experiment is in, \
-         got {refused:?}"
-    );
-    let (status, surviving) = describe(&emulator, name).await;
-    assert_eq!(
-        status, 200,
-        "case running: expected the refused delete to keep the experiment, got {status} \
-         with {surviving:?}"
-    );
+/// The WHOLE sentence a delete of an experiment the service is still moving answers. A
+/// literal on purpose: this suite is what pins the wording. The fixed text is
+/// `Cannot delete InferenceExperiment with status ` and the closing period, and the only
+/// variable part is the `Status` the experiment is in.
+fn experiment_not_deletable(status: &str) -> String {
+    format!("Cannot delete InferenceExperiment with status {status}.")
 }
 
-/// RULE: a create is admitted only from a request whose references this account holds and
-/// whose schedule is a window the service admits — everything else is refused and stores
-/// nothing, with the failure the model declares for it.
+/// RULE: an experiment the service is still moving cannot be released — a delete in a
+/// non-terminal status is refused as a `ValidationException` naming the status it read, and
+/// the experiment survives it; the refusal is a DIFFERENT answer from the one a name the
+/// account holds nothing under gets.
+#[tokio::test]
+async fn an_experiment_the_service_is_still_moving_is_not_released() {
+    // Rows differ along WHICH non-terminal status the experiment is in when the delete
+    // arrives: the creation still in flight, and a window already being served.
+    let rows: [(&str, &str, Value); 2] = [
+        (
+            "creating",
+            "Creating",
+            // No schedule at all: the delete arrives while the creation is still in flight.
+            json!({}),
+        ),
+        (
+            "running",
+            "Running",
+            // A window that is open now and closes far in the future, so the experiment
+            // settles at `Running` and stays there.
+            json!({ "Schedule": { "StartTime": at_offset(-60), "EndTime": at_offset(86_400) } }),
+        ),
+    ];
+    for (case, expected_status, members) in rows {
+        let emulator = Emulator::new();
+        seed_endpoint(&emulator, "us-east-1").await;
+        let name = "shadow-moving";
+        emulator
+            .ok("CreateInferenceExperiment", &create_body(name, &members))
+            .await;
+        if expected_status != "Creating" {
+            poll_until_status(&emulator, case, name, expected_status).await;
+        }
+        // What the delete answers follows from the status the experiment is IN, so the case
+        // reads that status rather than assuming one: `Creating` is a transient status the
+        // clock leaves on its own, and a row that has already left it is a row about a
+        // terminal experiment, which IS released.
+        let (_, before) = describe(&emulator, name).await;
+        let observed = str_field(&before, "Status");
+
+        let (status, refused) = emulator
+            .call("DeleteInferenceExperiment", &json!({ "Name": name }))
+            .await;
+        // The statuses `InferenceExperimentStatus` declares that nothing is moving out of
+        // (smithy_query shape=InferenceExperimentStatus), i.e. the ones a delete is admitted
+        // in.
+        if ["Created", "Completed", "Cancelled"].contains(&observed.as_str()) {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the delete of a settled experiment to be admitted, \
+                 got {status} with {refused:?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the delete of a non-terminal experiment to be refused, \
+             got {status} with {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case:?}: expected the refusal class a non-terminal status answers, \
+             got {refused:?}"
+        );
+        let expected = experiment_not_deletable(&observed);
+        assert_eq!(
+            message(&refused),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            message(&refused)
+        );
+        let (status, surviving) = describe(&emulator, name).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the refused delete to keep the experiment, got {status} \
+             with {surviving:?}"
+        );
+    }
+}
+
+/// The WHOLE sentence a creation whose endpoint-runtime lookup gave up reports as its
+/// `StatusReason`. A literal on purpose: this suite is what pins the wording, so it does not
+/// ask the implementation what it is.
+const ENDPOINT_RUNTIME_TIMED_OUT: &str =
+    "Failed to fetch endpoint runtime details with reason: timed out after maximum retries";
+
+/// What a case seeds before it creates the experiment: the endpoint and its models, the
+/// models alone, or nothing at all.
+#[derive(Clone, Copy)]
+enum Seeded {
+    EndpointAndModels,
+    ModelsOnly,
+    Nothing,
+}
+
+/// RULE: the resources an inference experiment references are NOT preconditions of the
+/// create — a well-formed create is admitted with the experiment's ARN whatever those
+/// resources are doing, the experiment is readable from then on, and whether the endpoint's
+/// runtime details could be fetched is reported as the status the experiment SETTLES in:
+/// `Cancelled` with the reason the lookup gave up with where they could not be, and the
+/// experiment's own schedule where they could.
+#[tokio::test]
+async fn an_experiment_created_against_references_that_do_not_resolve_is_cancelled() {
+    // Rows differ along WHICH references resolve when the creation falls due — none of them,
+    // the models but not the endpoint, and both — and along the schedule the create named,
+    // since the lookup is owed whatever window follows it.
+    let rows: [(&str, Seeded, Value, &str); 4] = [
+        (
+            "neither the endpoint nor the models",
+            Seeded::Nothing,
+            json!({}),
+            "Cancelled",
+        ),
+        (
+            "the models but no endpoint",
+            Seeded::ModelsOnly,
+            json!({}),
+            "Cancelled",
+        ),
+        (
+            "no endpoint, with a window of its own",
+            Seeded::ModelsOnly,
+            json!({ "Schedule": { "StartTime": at_offset(3_600), "EndTime": at_offset(7_200) } }),
+            "Cancelled",
+        ),
+        (
+            "an endpoint that is still coming up",
+            Seeded::EndpointAndModels,
+            json!({ "Schedule": { "StartTime": at_offset(3_600), "EndTime": at_offset(7_200) } }),
+            "Created",
+        ),
+    ];
+    for (case, seeded, members, expected) in rows {
+        let emulator = Emulator::new();
+        match seeded {
+            Seeded::EndpointAndModels => seed_endpoint(&emulator, "us-east-1").await,
+            Seeded::ModelsOnly => seed_models(&emulator, "us-east-1").await,
+            Seeded::Nothing => {}
+        }
+        let name = "shadow-deferred";
+        let body = create_body(name, &members);
+
+        let (status, created) = emulator.call("CreateInferenceExperiment", &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the create to be admitted, got {status} with {created:?}"
+        );
+        let arn = str_field(&created, "InferenceExperimentArn");
+        assert_eq!(
+            arn,
+            format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:inference-experiment/{name}"),
+            "case {case:?}: expected the minted ARN, got {created:?}"
+        );
+
+        let described = poll_until_status(&emulator, case, name, expected).await;
+        assert_eq!(
+            described.get("StatusReason").and_then(Value::as_str),
+            (expected == "Cancelled").then_some(ENDPOINT_RUNTIME_TIMED_OUT),
+            "case {case:?}: expected the reason only for a creation that gave up, \
+             got {described:?}"
+        );
+        // Every member the read is required to carry is there, whatever the endpoint did:
+        // the record is the experiment's own (smithy_query
+        // operation=DescribeInferenceExperiment).
+        for member in ["Arn", "Name", "Type", "Status", "EndpointMetadata", "ModelVariants"] {
+            assert!(
+                described.get(member).is_some(),
+                "case {case:?}: expected the required {member}, got {described:?}"
+            );
+        }
+        assert_eq!(
+            described
+                .get("EndpointMetadata")
+                .map(|metadata| str_field(metadata, "EndpointName")),
+            Some(ENDPOINT.to_string()),
+            "case {case:?}: expected the endpoint the create named, got {described:?}"
+        );
+        // The variants the create submitted, with the infrastructure each asked for.
+        let variants = described
+            .get("ModelVariants")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case:?}: expected ModelVariants in {described:?}"));
+        let submitted = both_variants();
+        let submitted = submitted.as_array().expect("the submitted variants");
+        assert_eq!(
+            variants.len(),
+            submitted.len(),
+            "case {case:?}: expected one summary per submitted variant, got {variants:?}"
+        );
+        for (summary, sent) in variants.iter().zip(submitted) {
+            for member in ["ModelName", "VariantName", "InfrastructureConfig"] {
+                assert_eq!(
+                    summary.get(member),
+                    sent.get(member),
+                    "case {case:?}: expected {member} to be echoed, got {summary:?}"
+                );
+            }
+        }
+        assert_eq!(
+            described.get("RoleArn").and_then(Value::as_str),
+            Some(ROLE_ARN),
+            "case {case:?}: expected the role the create named, got {described:?}"
+        );
+        for member in ["Schedule", "CreationTime", "LastModifiedTime", "ShadowModeConfig"] {
+            assert!(
+                described.get(member).is_some(),
+                "case {case:?}: expected {member}, got {described:?}"
+            );
+        }
+
+        // A settled experiment is released, and answers the ARN the create minted.
+        let (status, deleted) = emulator
+            .call("DeleteInferenceExperiment", &json!({ "Name": name }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the settled experiment to be released, got {status} \
+             with {deleted:?}"
+        );
+        assert_eq!(
+            str_field(&deleted, "InferenceExperimentArn"),
+            arn,
+            "case {case:?}: expected the experiment's own ARN, got {deleted:?}"
+        );
+        let (status, read_back) = describe(&emulator, name).await;
+        assert_eq!(
+            (status, error_code(&read_back).as_str()),
+            (400, "ResourceNotFound"),
+            "case {case:?}: expected the released experiment to be unknown, got {status} \
+             with {read_back:?}"
+        );
+    }
+}
+
+/// RULE: a create is admitted only from a request the service itself can satisfy — a shadow
+/// configuration selecting nothing to compare and a schedule that is no window the service
+/// admits are refused and store nothing.
 #[tokio::test]
 async fn a_request_the_account_cannot_satisfy_is_refused() {
     let emulator = Emulator::new();
     seed_endpoint(&emulator, "us-east-1").await;
-    // Rows differ along WHAT the request cannot satisfy: an endpoint and a model this
-    // account does not hold, a shadow-mode configuration naming a variant the experiment
-    // does not declare, a window that never opens, and one longer than the documented
-    // maximum.
-    let rows: [(&str, Value, u16, &str); 6] = [
-        (
-            "an endpoint this account does not hold",
-            json!({ "EndpointName": "no-such-endpoint" }),
-            400,
-            "ValidationException",
-        ),
-        (
-            "a model this account does not hold",
-            json!({
-                "ModelVariants": [
-                    model_variant(SOURCE_VARIANT, SOURCE_MODEL, "ml.m5.large", 1),
-                    model_variant(SHADOW_VARIANT, "no-such-model", "ml.m5.large", 1),
-                ],
-            }),
-            400,
-            "ValidationException",
-        ),
+    // Rows differ along WHAT the request cannot satisfy: a shadow-mode configuration naming a
+    // variant the experiment does not declare, a window that never opens, and one longer than
+    // the documented maximum. (The ENDPOINT the experiment runs on and the MODELS its variants
+    // host are not among them: they are resolved by the experiment's own state machine, not by
+    // the create — see
+    // `an_experiment_created_against_references_that_do_not_resolve_is_cancelled`.)
+    let rows: [(&str, Value, u16, &str); 4] = [
         (
             "a source variant the experiment does not declare",
             json!({

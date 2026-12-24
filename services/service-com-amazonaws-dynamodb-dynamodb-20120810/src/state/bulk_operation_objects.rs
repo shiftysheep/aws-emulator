@@ -66,10 +66,10 @@ pub const BULK_OPERATION_ERROR_OUTPUT_FOLDER: &str = "output/errors/";
 
 /// The `OutputType` under which it reports "the attempted item and, when present, the
 /// existing item for a write whose condition expression evaluates to false" (the same
-/// member): a bulk put carries no condition expression of any kind
-/// (`smithy_query(query="closure", operation="StartBulkPutItems")`), so no write it makes can
-/// fail one and the task has no record of this kind to report — a request that asks for it
-/// gets the manifest and no data file for it.
+/// member): the records a run SKIPPED because the condition each states was not met by the
+/// item its key holds ([`ConditionCheckFailure`]) — which is how a skipped record is reported,
+/// rather than as one of the run's failed items. A run that skipped none has no record of
+/// this kind, and a request that asks for it then gets the manifest and no data file for it.
 pub const OUTPUT_TYPE_CONDITION_CHECK_FAILURE: &str = "CONDITION_CHECK_FAILURE";
 
 /// The `FailureCode` of a bulk operation whose output the object store could not hold —
@@ -116,6 +116,7 @@ pub fn bulk_operation_output_objects(
     operation: &BulkOperation,
     sources: &[ImportedSource],
     dropped: &[ImportItemError],
+    skipped: &[ConditionCheckFailure],
 ) -> Vec<ExportedObject> {
     let operation_id = bulk_operation_id(&operation.arn);
     let prefix = bulk_operation_output_prefix(
@@ -129,7 +130,7 @@ pub fn bulk_operation_output_objects(
     // per input record the task could not apply, and the object is GZIP-compressed
     // ([`BULK_OPERATION_ERROR_OUTPUT_FOLDER`]).
     for output_type in &operation.output_s3_configuration.output_type {
-        let records = reported_records(bucket, dropped, output_type);
+        let records = reported_records(bucket, dropped, skipped, output_type);
         if records.is_empty() {
             continue;
         }
@@ -159,16 +160,21 @@ pub fn bulk_operation_output_objects(
 
 /// The output records of ONE kind, each rendered as the data file carries it.
 ///
-/// The records the task has are the input records it could not apply, which is exactly what
-/// the `ERROR` output reports. No write a bulk put makes evaluates a condition expression, so
-/// the other kind has no record to report ([`OUTPUT_TYPE_CONDITION_CHECK_FAILURE`]), and a
-/// kind the model does not declare has none either — `OutputType` is a modelled enum, so no
+/// The `ERROR` kind reports the input records the task could not apply, and the
+/// `CONDITION_CHECK_FAILURE` kind the writes it SKIPPED because the condition each stated was
+/// not met ([`skipped_records`]) — the two kinds the model declares
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#OutputTypeEnum")`). A kind the
+/// model does not declare has no record either, `OutputType` being a modelled enum, so no
 /// other value reaches here.
 fn reported_records(
     bucket: &str,
     dropped: &[ImportItemError],
+    skipped: &[ConditionCheckFailure],
     output_type: &str,
 ) -> Vec<String> {
+    if output_type == OUTPUT_TYPE_CONDITION_CHECK_FAILURE {
+        return skipped_records(bucket, skipped);
+    }
     if output_type != OUTPUT_TYPE_ERROR {
         return Vec::new();
     }
@@ -204,6 +210,33 @@ fn reported_records(
         .collect()
 }
 
+/// The records of the `CONDITION_CHECK_FAILURE` kind, in the order the task read them: "the
+/// attempted item and, when present, the existing item for a write whose condition expression
+/// evaluates to false" (`OutputS3Configuration$OutputType`), beside where the record was read
+/// from — the same location every per-record output of a bulk operation names itself by.
+///
+/// The two items are rendered as DynamoDB JSON, the form the source carried the attempted one
+/// in and the form every object this service writes an item into Amazon S3 as carries it
+/// ([`item_json`]), so a consumer reads one record's items with the reader it reads the input
+/// with.
+fn skipped_records(bucket: &str, skipped: &[ConditionCheckFailure]) -> Vec<String> {
+    skipped
+        .iter()
+        .map(|failure| {
+            let mut record = ::serde_json::Map::new();
+            record.insert(
+                "itemLocation".to_string(),
+                ::serde_json::Value::Object(record_location(bucket, &failure.location)),
+            );
+            record.insert("item".to_string(), item_json(&failure.attempted));
+            if let Some(existing) = failure.existing.as_ref() {
+                record.insert("existingItem".to_string(), item_json(existing));
+            }
+            ::serde_json::Value::Object(record).to_string()
+        })
+        .collect()
+}
+
 /// One output record as the data file carries it: the JSON object on a single line, which is
 /// how a consumer reads one record of the file.
 ///
@@ -213,6 +246,25 @@ fn reported_records(
 /// the REQUEST supplied — a source object's key, an attribute name inside a reason — is
 /// escaped and cannot shape the record it sits in.
 fn output_record(bucket: &str, location: &ImportRecordLocation, messages: &[&str]) -> String {
+    let mut record = ::serde_json::Map::new();
+    record.insert(
+        "itemLocation".to_string(),
+        ::serde_json::Value::Object(record_location(bucket, location)),
+    );
+    record.insert(
+        "errorMessages".to_string(),
+        ::serde_json::Value::Array(messages.iter().map(|message| (*message).into()).collect()),
+    );
+    ::serde_json::Value::Object(record).to_string()
+}
+
+/// WHERE one input record came from, as every per-record output names it: the ARN of the
+/// source object and the record's own index inside it, so the two kinds of output locate a
+/// record the same way.
+fn record_location(
+    bucket: &str,
+    location: &ImportRecordLocation,
+) -> ::serde_json::Map<String, ::serde_json::Value> {
     let mut pointer = ::serde_json::Map::new();
     pointer.insert(
         "inputSourceArn".to_string(),
@@ -221,16 +273,7 @@ fn output_record(bucket: &str, location: &ImportRecordLocation, messages: &[&str
     if let Some(index) = item_index(location) {
         pointer.insert("itemIndex".to_string(), index.into());
     }
-    let mut record = ::serde_json::Map::new();
-    record.insert(
-        "itemLocation".to_string(),
-        ::serde_json::Value::Object(pointer),
-    );
-    record.insert(
-        "errorMessages".to_string(),
-        ::serde_json::Value::Array(messages.iter().map(|message| (*message).into()).collect()),
-    );
-    ::serde_json::Value::Object(record).to_string()
+    pointer
 }
 
 /// How an output record and a manifest entry name one INPUT object: by its own ARN in Amazon
@@ -295,6 +338,7 @@ pub fn write_bulk_operation_output<Eng: Send + Sync + 'static>(
     operation: &BulkOperation,
     sources: &[ImportedSource],
     dropped: &[ImportItemError],
+    skipped: &[ConditionCheckFailure],
 ) -> Option<ImportFailure> {
     let destination = &operation.output_s3_configuration;
     let bucket = destination.s3_bucket.clone()?;
@@ -313,7 +357,7 @@ pub fn write_bulk_operation_output<Eng: Send + Sync + 'static>(
         Ok(encryption) => encryption,
         Err(refused) => return Some(reported_failure(refused)),
     };
-    let objects = bulk_operation_output_objects(operation, sources, dropped);
+    let objects = bulk_operation_output_objects(operation, sources, dropped, skipped);
     if let Some(denied) = export_write_denial(engine, caller, &bucket, &objects) {
         return Some(reported_failure(denied));
     }

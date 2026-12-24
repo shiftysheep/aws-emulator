@@ -84,7 +84,7 @@ fn tag_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 /// hypervisor reads — no operation of this model creates one — so the store's own
 /// inventory channel is where a test that wants one puts it, exactly as the sibling suites
 /// do.
-fn record_machine(
+pub(crate) fn record_machine(
     engine: &Arc<engine::InMemoryEngine>,
     hypervisor_arn: &str,
     path: &str,

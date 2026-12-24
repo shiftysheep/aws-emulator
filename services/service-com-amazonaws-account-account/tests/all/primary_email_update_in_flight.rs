@@ -31,7 +31,13 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The values `PrimaryEmailUpdateStatus` admits, from
 /// `smithy_query(query="shape", shape="PrimaryEmailUpdateStatus")` — spelled out
 /// here, not imported, so a status outside the modelled set cannot pass.
-const PRIMARY_EMAIL_UPDATE_STATUSES: [&str; 4] = ["PENDING", "ACCEPTED", "COMPLETED", "FAILED"];
+const PRIMARY_EMAIL_UPDATE_STATUSES: [&str; 5] = [
+    "PENDING",
+    "ACCEPTED",
+    "COMPLETED",
+    "FAILED",
+    "PENDING_APPROVAL",
+];
 
 /// The status an update carries while it waits for the one-time passcode.
 const PENDING: &str = "PENDING";

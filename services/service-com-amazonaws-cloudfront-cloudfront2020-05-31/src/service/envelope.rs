@@ -320,10 +320,14 @@ const RANGE_MARKERS: [&str; 2] = [
 /// of the path a refusal about it states.
 ///
 /// A numeric constraint refusal reports the value submitted and the bound the model declares,
-/// and both are rendered in the member's OWN numeric type — a floating-point member's with a
-/// decimal fraction, an integral member's without one. The layer that writes the refusal
-/// renders an f64 that happens to be integral without its fraction, so the paths whose leaf is
-/// floating-point are restated ([`with_fractional_bounds`]) and no other refusal is touched.
+/// and both are rendered in the member's OWN numeric type — a floating-point member's the way
+/// this API writes a floating-point number (always with a fractional part, and in scientific
+/// notation outside the plain-decimal band:
+/// [`::service_common::validation_message::float_value_text`] owns that form), an integral
+/// member's as the plain integer it is. The layer that writes the refusal renders the value
+/// and the bound with Rust's own `to_string`, which drops the fraction of a whole value and
+/// expands a small one into its decimal digits, so the paths whose leaf is floating-point are
+/// restated ([`with_fractional_bounds`]) and no other refusal is touched.
 ///
 /// The list is the model's: `ResponseHeadersPolicyServerTimingHeadersConfig$SamplingRate` is
 /// the one `@range`-constrained floating-point member this service has
@@ -901,14 +905,16 @@ fn stated_pattern(pattern: &str) -> String {
 }
 
 /// `refusal` with the value and the bound of every clause about a FLOATING-POINT member
-/// rendered as that member's own type renders a number: with a decimal fraction.
+/// rendered as that member's own type renders a number.
 ///
 /// A numeric constraint refusal reports two numbers — the value submitted and the bound the
 /// model declares — and both belong to the MEMBER, whose type decides how a number of it is
-/// written. The layer that wrote the refusal renders an integral floating-point value and an
-/// integral bound without their fraction, which states the constraint of an integral member;
-/// the members this holds for are the model's own ([`FRACTIONAL_MEMBER_PATHS`]), and every
-/// other clause is handed back exactly as it stands.
+/// written: a floating-point one always carries a fractional part, and a magnitude outside
+/// the plain-decimal band is written in scientific notation rather than expanded into its
+/// decimal digits ([`fractional`]). The layer that wrote the refusal renders both with
+/// Rust's own `to_string`, which states neither; the members this holds for are the model's
+/// own ([`FRACTIONAL_MEMBER_PATHS`]), and every other clause is handed back exactly as it
+/// stands.
 fn with_fractional_bounds(refusal: &str) -> String {
     let Some(message) = element_text(refusal, "Message") else {
         return refusal.to_string();
@@ -959,8 +965,9 @@ fn names_a_fractional_member(clause: &str) -> bool {
     })
 }
 
-/// `clause` with the value it echoes and the bound it reports written as decimal fractions —
-/// or exactly as it stands when it is about a member of any other type.
+/// `clause` with the value it echoes and the bound it reports written as this service writes
+/// a floating-point number — or exactly as it stands when it is about a member of any other
+/// type.
 fn as_fractional(clause: &str) -> String {
     if !names_a_fractional_member(clause) {
         return clause.to_string();
@@ -969,8 +976,8 @@ fn as_fractional(clause: &str) -> String {
     with_fractional_bound(&stated).unwrap_or(stated)
 }
 
-/// `clause` with the VALUE it echoes written as a decimal fraction, or `None` when it echoes
-/// none or when that value already carries one.
+/// `clause` with the VALUE it echoes written as a floating-point number, or `None` when it
+/// echoes none or when that text is already written as one.
 fn with_fractional_value(clause: &str) -> Option<String> {
     for (open, close) in VIOLATED_VALUE_MARKERS {
         let Some((head, rest)) = clause.split_once(open) else {
@@ -982,9 +989,9 @@ fn with_fractional_value(clause: &str) -> Option<String> {
     None
 }
 
-/// `clause` with the BOUND it reports written as a decimal fraction, or `None` when it reports
-/// none or when that bound already carries one. One clause states one constraint, so the bound
-/// runs to the end of it.
+/// `clause` with the BOUND it reports written as a floating-point number, or `None` when it
+/// reports none or when that text is already written as one. One clause states one
+/// constraint, so the bound runs to the end of it.
 fn with_fractional_bound(clause: &str) -> Option<String> {
     for marker in RANGE_MARKERS {
         let Some((head, bound)) = clause.split_once(marker) else {
@@ -995,12 +1002,25 @@ fn with_fractional_bound(clause: &str) -> Option<String> {
     None
 }
 
-/// `number` with a decimal fraction, or `None` when it is already written with one — or is no
-/// plain decimal integer, which is the only form a fraction can be added to.
+/// `number` written the way a floating-point value is written in one of this API's
+/// constraint sentences, or `None` when it is already written that way — or is no text a
+/// floating-point value can be read out of at all, which is the only form that can be
+/// rewritten.
+///
+/// The rewriting reads the number back as the `f64` it states and renders THAT
+/// ([`::service_common::validation_message::float_value_text`], the one home for how a
+/// floating-point value is quoted in a validation clause): the text it comes in is whatever
+/// the layer that wrote the clause rendered, so the value is the only thing carried over and
+/// no digit is added to or dropped from it. A text no finite value can be read out of (an
+/// infinity, a not-a-number, anything that is not a number) is left exactly as it stands
+/// rather than given a numeric form it does not have.
 fn fractional(number: &str) -> Option<String> {
-    let digits = number.strip_prefix('-').unwrap_or(number);
-    (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| format!("{number}.0"))
+    let value: f64 = number.parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    let stated = ::service_common::validation_message::float_value_text(value);
+    (stated != number).then_some(stated)
 }
 
 /// The member path a constraint CLAUSE is about, or `None` when it states no member.
@@ -1700,13 +1720,15 @@ mod tests {
     }
 
     /// The two numbers a `@range` clause states are written as the member's own type writes a
-    /// number: a floating-point member's with a decimal fraction, every other member's exactly
-    /// as the layer that wrote the refusal rendered it.
+    /// number: a floating-point member's the way this API writes a floating-point number — a
+    /// fractional part inside the plain-decimal band and scientific notation outside it —
+    /// every other member's exactly as the layer that wrote the refusal rendered it, and so is
+    /// a value no number can be read out of at all.
     #[test]
     fn a_range_clause_about_a_double_states_both_numbers_as_doubles() {
         // (case, the member path the clause is about, the value, the requirement, the bound,
         // the sentence this service states)
-        let rows: [(&str, &str, &str, &str, &str, &str); 4] = [
+        let rows: [(&str, &str, &str, &str, &str, &str); 7] = [
             (
                 "an integral value past a double member's maximum",
                 "responseHeadersPolicyConfig.serverTimingHeadersConfig.samplingRate",
@@ -1747,6 +1769,37 @@ mod tests {
                 "1 validation error detected: Value &apos;7&apos; at \
                  &apos;distributionConfig.cacheBehaviors.items.1.member.minTTL&apos; failed to \
                  satisfy constraint: Member must have value less than or equal to 3",
+            ),
+            (
+                "a magnitude under the plain-decimal band",
+                "responseHeadersPolicyConfig.serverTimingHeadersConfig.samplingRate",
+                "-0.0001",
+                "greater",
+                "0",
+                "1 validation error detected: Value &apos;-1.0E-4&apos; at \
+                 &apos;responseHeadersPolicyConfig.serverTimingHeadersConfig.samplingRate&apos; \
+                 failed to satisfy constraint: Member must have value greater than or equal to \
+                 0.0",
+            ),
+            (
+                "a magnitude over the plain-decimal band",
+                "responseHeadersPolicyConfig.serverTimingHeadersConfig.samplingRate",
+                "12345678",
+                "less",
+                "100",
+                "1 validation error detected: Value &apos;1.2345678E7&apos; at \
+                 &apos;responseHeadersPolicyConfig.serverTimingHeadersConfig.samplingRate&apos; \
+                 failed to satisfy constraint: Member must have value less than or equal to 100.0",
+            ),
+            (
+                "a value no number can be read out of",
+                "responseHeadersPolicyConfig.serverTimingHeadersConfig.samplingRate",
+                "not-a-number",
+                "less",
+                "100",
+                "1 validation error detected: Value &apos;not-a-number&apos; at \
+                 &apos;responseHeadersPolicyConfig.serverTimingHeadersConfig.samplingRate&apos; \
+                 failed to satisfy constraint: Member must have value less than or equal to 100.0",
             ),
         ];
 

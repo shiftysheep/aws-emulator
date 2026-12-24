@@ -2,7 +2,8 @@
 
 //! @op TestWirelessDevice
 //! IMPLEMENTED: simulates a provisioned device by sending one uplink data payload of `Hello`
-//! to the destination the device's own record names, and answers the result of that test.
+//! to the destination the device's own record names, and answers that the test it has just
+//! started is running — the outcome itself is read off the state that test leaves.
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -201,8 +202,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::deliver_uplink(&*self.engine, ctx, &route, &message).await;
         }
 
+        // The answer reports that the test was ACCEPTED and is running: this call only starts
+        // it, so it asserts no outcome of its own. What the test did is read off the state it
+        // left — the device's `LastUplinkReceivedAt` and whatever the destination's target
+        // received — never off this sentence, which is the same for every test.
         Ok(TestWirelessDeviceOutput {
-            result: Some(crate::state::UPLINK_TEST_RESULT.to_string()),
+            result: Some(crate::state::UPLINK_TEST_ACCEPTED_RESULT.to_string()),
         })
     }
 }

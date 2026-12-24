@@ -146,9 +146,14 @@ pub const MAX_VERSION_ID_CHARS: usize = VERSION_ID_WIDTH_CEILING - 1;
 
 /// The characters a version id is drawn from, beside the ASCII alphanumerics.
 ///
-/// The token is opaque and travels in a `versionId` query parameter, so S3 draws it from
-/// the alphanumerics and the unreserved characters that survive that round trip.
-pub(super) const VERSION_ID_EXTRA_CHARS: [char; 3] = ['-', '_', '.'];
+/// The token is opaque, "URL-ready" (Amazon S3 User Guide, *Using versioning in S3 buckets*)
+/// and travels in a `versionId` query parameter, so S3 draws it from the alphanumerics and the
+/// two remaining characters of the URL-SAFE Base64 alphabet, which is the alphabet that survives
+/// that round trip untouched — and the one this store's own mint writes an id in
+/// ([`mint_version_id`]). A token carrying any OTHER character, the `.` among them, is written
+/// in no alphabet an issued id is written in, so it names no version of anything and is refused
+/// as the malformed argument it is ([`INVALID_VERSION_ID_MESSAGE`]). Recorded behavior.
+pub(super) const VERSION_ID_EXTRA_CHARS: [char; 2] = ['-', '_'];
 
 /// The character a version id's alphabet writes the value ZERO as: the first digit of the
 /// URL-safe Base64 alphabet S3's own published ids are written in.
@@ -440,7 +445,7 @@ pub const MAX_ANNOTATION_RESULTS_BOUNDS: ::std::ops::RangeInclusive<i32> = 1..=1
 /// this one: an integer binds and is judged against the range the member publishes
 /// ([`MAX_ANNOTATION_RESULTS_BOUNDS`]) by the boundary itself.
 pub fn withholds_max_annotation_results(value: &str) -> bool {
-    value.is_empty() || value.parse::<i32>().is_err()
+    withholds_integer_argument(value)
 }
 
 /// The request field a refused page bound of DIRECTORY buckets is reported against — the query
@@ -507,16 +512,47 @@ pub fn invalid_header_value_message(header: &str) -> String {
     format!("Value for {header} header is invalid.")
 }
 
+/// The `<Message>` the PART-SCOPED read sends — with [`INVALID_ARGUMENT_CODE`] rather than
+/// [`INVALID_REQUEST_CODE`] — for a request HEADER whose value it cannot use at all.
+///
+/// The same sentence as [`invalid_header_value_message`] with the noun left out, naming the
+/// header the caller has to change and nothing else, and carried in the envelope that names
+/// the header and the value as sent in its `<ArgumentName>` / `<ArgumentValue>` pair.
+/// Recorded behaviour for `GetPart`'s own `x-amz-checksum-mode`, where the OBJECT reads word
+/// the same refusal of the same header the other way round; neither sentence states the value,
+/// which is what the envelope's own member carries.
+pub fn invalid_header_argument_message(header: &str) -> String {
+    format!("Value for {header} is invalid.")
+}
+
 /// The two forms a request HEADER bound to a BOOLEAN member may carry, as the HTTP bindings
 /// spell a boolean: the lexical forms the codec behind this service reads, and the only two
 /// S3's own refusal of such a value names ([`BOOLEAN_ARGUMENT_MESSAGE`]).
 pub const BOOLEAN_HEADER_VALUES: [&str; 2] = ["true", "false"];
 
+/// The form of [`BOOLEAN_HEADER_VALUES`] that `value` states, in the spelling the model gives
+/// it — or `None` for text that states neither form.
+///
+/// The CASE is folded: a field bound to a boolean carries the NAME of a state rather than a
+/// case-sensitive identifier, and S3 reads `TRUE` as the `true` it spells (recorded
+/// behaviour), where refusing it would answer `InvalidArgument` for a request S3 carries out.
+/// The same reading the MODE-valued headers and parameters of this service are read under
+/// (`crate::service::wire`'s own folds), over the two forms a boolean takes.
+///
+/// The ONE reading of such a value, so the boundary that folds it onto the spelling the codec
+/// reads, the boundary that withholds text naming neither form, and the operation that
+/// refuses that text can never disagree.
+pub fn boolean_spelling(value: &str) -> Option<&'static str> {
+    BOOLEAN_HEADER_VALUES
+        .into_iter()
+        .find(|form| form.eq_ignore_ascii_case(value))
+}
+
 /// Whether `value` states one of [`BOOLEAN_HEADER_VALUES`] — the reading that decides both
 /// whether the codec is handed the value a request stated a boolean-valued header with and
 /// whether the operation refuses it, so the two can never disagree.
 pub fn states_a_boolean(value: &str) -> bool {
-    BOOLEAN_HEADER_VALUES.contains(&value)
+    boolean_spelling(value).is_some()
 }
 
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a request HEADER bound to a
@@ -605,6 +641,22 @@ pub const MAX_PARTS_ARGUMENT: &str = "max-parts";
 /// `PartNumberMarker: {httpQuery: "part-number-marker"}`; `GetObjectAttributes` binds the same
 /// position from the `x-amz-part-number-marker` header).
 pub const PART_NUMBER_MARKER_ARGUMENT: &str = "part-number-marker";
+
+/// Whether the codec must not be handed the text a request stated an INTEGER ARGUMENT with:
+/// text that is no integer of the member's own `integer` type at all, which the codec can
+/// only report as a parse failure in a sentence about Rust types where S3 states the rule the
+/// text broke ([`not_an_integer_argument_message`]) and names the parameter in members of its
+/// own — and the parameter stated with NO text, which states no count and no position, so S3
+/// serves such a request exactly as one that left the parameter out.
+///
+/// The same reading [`withholds_max_buckets`] and [`withholds_max_keys`] state for the page
+/// bounds whose own range the model publishes, over every other count and position this
+/// service takes as an integer argument: an integer binds, and the bounds that argument is
+/// taken within ([`NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS`]) are what the operation judges it
+/// by, through the one reading of an integer argument's text ([`integer_argument`]).
+pub fn withholds_integer_argument(value: &str) -> bool {
+    value.is_empty() || value.parse::<i32>().is_err()
+}
 
 /// Why an INTEGER ARGUMENT's text cannot be read as the count or the position it states.
 ///
@@ -793,12 +845,11 @@ pub const VERSION_ID_MARKER_WITHOUT_KEY_MARKER_MESSAGE: &str =
 /// marker stated without a key marker anchors to nothing and the listing is refused rather
 /// than served from the start of the bucket.
 ///
-/// A marker stated with NO value states no position at all, exactly as
-/// [`withholds_empty_listing_value`] reads the other listing parameters: an empty
-/// `version-id-marker` asks to resume from no version, so it is no fault, and an empty
-/// `key-marker` names no key, so it anchors a version marker no better than an absent one —
-/// which is what keeps a request that states a marker empty and one that leaves it out the
-/// same answer.
+/// A marker stated with NO value is refused for being empty rather than for anchoring to
+/// nothing ([`EMPTY_VERSION_ID_MARKER_MESSAGE`] is that refusal, and it is judged first), so
+/// what reaches this reading is a marker that states a position; an empty `key-marker` names no
+/// key, so it anchors such a marker no better than an absent one — which is what keeps a
+/// request that states the key marker empty and one that leaves it out the same answer.
 pub fn unanchored_version_id_marker<'v>(
     key_marker: Option<&str>,
     version_id_marker: Option<&'v str>,
@@ -809,27 +860,37 @@ pub fn unanchored_version_id_marker<'v>(
         .then_some(version_id_marker)
 }
 
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a version listing whose
+/// `version-id-marker` is stated with NO value at all.
+///
+/// Fixed text, naming the parameter and the rule its value broke; the empty value travels
+/// beside it as the envelope's `<ArgumentValue>`. A marker stated empty states no version to
+/// start from, which S3 refuses rather than serving as a listing from the start — recorded
+/// behavior, and the same shape as the refusal of a marker with no key to anchor it
+/// ([`VERSION_ID_MARKER_WITHOUT_KEY_MARKER_MESSAGE`]).
+pub const EMPTY_VERSION_ID_MARKER_MESSAGE: &str = "A version-id marker cannot be empty.";
+
 /// The query parameter every listing binds the string it rolls keys up at from: `delimiter`
 /// (`smithy_query(query="operation",operation="ListObjects,ListObjectsV2,ListObjectVersions,ListMultipartUploads")`
 /// reports `Delimiter: {httpQuery: "delimiter"}` on each of them).
 pub const DELIMITER_PARAMETER: &str = "delimiter";
 
-/// Whether the codec must not be handed the value `value` a listing stated one of its
-/// NARROWING parameters with: one stated with NO value at all.
+/// Whether the codec must not be handed the value `value` a listing stated the string it rolls
+/// keys up at with: one stated with NO value at all.
 ///
-/// A parameter stated empty states nothing — the same reading [`withholds_max_buckets`] and
-/// [`withholds_max_keys`] make of a page bound stated with no value: `?delimiter=` rolls no
-/// key up and `?encoding-type=` asks for no encoding, so S3 serves such a request exactly as
-/// one that left the parameter out. Recorded behavior. The codec instead binds the empty text
-/// as a VALUE, which a listing then echoes as an empty element — and which the boundary
-/// refuses the whole request for when the member publishes a value set the empty text is not
-/// in ([`INVALID_ENCODING_METHOD_MESSAGE`]) — so the empty text is kept from it and the
-/// listing answers from the parameters the request really stated.
+/// A `delimiter` stated empty rolls no key up — the same reading [`withholds_max_buckets`] and
+/// [`withholds_max_keys`] make of a page bound stated with no value: S3 serves such a request
+/// exactly as one that left the parameter out. Recorded behavior. The codec instead binds the
+/// empty text as a VALUE, which a listing then echoes as an empty element, so the empty text is
+/// kept from it and the listing answers from the parameters the request really stated.
 ///
-/// Read for the two narrowing parameters whose ANSWER tells an absent value from an empty
-/// one; every other (`prefix` and the markers) is echoed as the empty value
-/// whether it was stated empty or left out, so for those the two requests are already the
-/// same answer.
+/// Read for the one narrowing parameter whose ANSWER tells an absent value from an empty one
+/// and whose value names no MODE: `encoding-type` names the encoding method a listing's
+/// key-name elements are written in, and no value at all names no method, so a listing stating
+/// it empty is REFUSED rather than served ([`INVALID_ENCODING_METHOD_MESSAGE`], the boundary's
+/// own refusal of a value outside the member's published set — recorded behavior); every other
+/// (`prefix` and the markers) is echoed as the empty value whether it was stated empty or left
+/// out, so for those the two requests are already the same answer.
 pub fn withholds_empty_listing_value(value: &str) -> bool {
     value.is_empty()
 }
@@ -844,6 +905,31 @@ pub const BUCKET_REGION_ARGUMENT: &str = "bucket-region";
 /// part — so a filter stated EMPTY names an empty value in it.
 pub fn invalid_region_message(value: &str) -> String {
     format!("Argument value {value} is not a valid AWS Region")
+}
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a Region filter that names a
+/// Region OTHER than the one the endpoint the request reached serves.
+///
+/// FIXED text, naming the parameter and nothing of the request: which Region was asked for and
+/// which endpoint answered are no part of it, and the `<ArgumentName>` beside it is what names
+/// the parameter the caller has to drop or re-address. See [`names_the_endpoints_region`].
+pub const BUCKET_REGION_NEEDS_ITS_ENDPOINT_MESSAGE: &str =
+    "Requests with bucket-region specified must be made to the corresponding regional endpoint";
+
+/// Whether the Region filter `value` is one the endpoint `endpoint_region` may answer: the
+/// endpoint's OWN Region.
+///
+/// "Limits the response to buckets that are located in the specified Amazon Web Services
+/// Region" (`ListBucketsRequest$BucketRegion`), and a Region's endpoint serves that Region:
+/// recorded behaviour refuses a listing whose filter names another Region for the parameter
+/// ([`BUCKET_REGION_NEEDS_ITS_ENDPOINT_MESSAGE`]) rather than answering a listing narrowed to
+/// buckets the endpoint does not serve. A request naming NO filter asks nothing of the
+/// endpoint and is served, which is why `None` is admitted here.
+///
+/// The legacy alias a bucket's Region may be stated by is the Region it names
+/// ([`bucket_region`]), so a filter spelling the endpoint's Region either way is its own.
+pub fn names_the_endpoints_region(value: Option<&str>, endpoint_region: &str) -> bool {
+    value.is_none_or(|value| bucket_region(Some(value)) == endpoint_region)
 }
 
 /// Whether `value` is an AWS Region code.

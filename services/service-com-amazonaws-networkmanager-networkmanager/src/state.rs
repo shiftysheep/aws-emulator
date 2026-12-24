@@ -450,6 +450,7 @@ fn not_found_prose(kind: &str) -> Option<NotFoundProse> {
         SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_KIND => Some(NotFoundProse::Missing(
             SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_SUBJECT,
         )),
+        NETWORK_SCOPE_KIND => Some(NotFoundProse::Missing(NETWORK_SCOPE_SUBJECT)),
         CONTEXT_STORE_KIND => Some(NotFoundProse::DeletedOrMissing(CONTEXT_STORE_SUBJECT)),
         _ => None,
     }

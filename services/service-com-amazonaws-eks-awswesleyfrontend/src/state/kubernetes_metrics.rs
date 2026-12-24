@@ -135,37 +135,29 @@ pub fn api_resource_list_document() -> ::serde_json::Value {
 }
 
 /// Whether the cluster keyed `key` SERVES this API at `now`: whether it runs the add-on
-/// that serves it, which is an add-on nothing has asked to remove and whose status at
-/// this instant is one of the ones a running add-on reports.
+/// that serves it, which is an add-on whose install is applied in the cluster at this
+/// instant.
 ///
 /// The same reading of an add-on's state as the one that decides the workloads it
-/// installs ([`super::kubernetes_workloads`]): the status the record carries, or the one
-/// its install settles in once the clock has reached the instant that install was owed.
+/// installs ([`super::kubernetes_workloads`]), and the same one: an API an add-on
+/// registers is served for as long as that add-on's resources are on the cluster
+/// ([`super::AddonRecord::software_applied_at`]), so a change to the add-on — which
+/// reconciles those resources rather than withdrawing them — does not take the API
+/// out of service while it runs.
 #[must_use]
 pub fn cluster_serves_metrics(
     store: &ServiceStore,
     key: &(String, String),
     now: SystemTime,
 ) -> bool {
-    let Some(addon) = store.addons.get(&(
-        key.0.clone(),
-        key.1.clone(),
-        METRICS_SERVER_ADDON.to_string(),
-    )) else {
-        return false;
-    };
-    if addon.removed_at.is_some() {
-        return false;
-    }
-    let status = match addon.active_at {
-        Some(due) if now < due => return false,
-        Some(_) => addon.install_outcome.status.as_str(),
-        None => addon.status.as_str(),
-    };
-    matches!(
-        status,
-        super::ADDON_STATUS_ACTIVE | super::ADDON_STATUS_DEGRADED
-    )
+    store
+        .addons
+        .get(&(
+            key.0.clone(),
+            key.1.clone(),
+            METRICS_SERVER_ADDON.to_string(),
+        ))
+        .is_some_and(|addon| addon.software_applied_at(now))
 }
 
 /// What ONE container of `pod` holds of each measured resource: the ONE reading this

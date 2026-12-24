@@ -98,7 +98,7 @@ use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::guest_htt
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::package::PackageModule;
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::python;
 use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
-    AwsAccess, Budget, Clock, Completion, Stop, RUN_STACK_BYTES,
+    AwsAccess, Budget, Clock, Completion, Stop, MAX_CONCURRENT_RUNS, RUN_STACK_BYTES,
 };
 use ::service_common::posix_shell_session::{
     EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome, ProgramStreams,
@@ -149,11 +149,23 @@ const INTERPRETER_VALUED_FLAGS: &[char] = &['W', 'X'];
 
 /// How many guest programs this process runs AT ONCE.
 ///
-/// THIS NUMBER IS THE EMULATOR'S: each run stands an interpreter up and holds a thread of this
-/// process for as long as the container's program lasts, so without it the memory and CPU one
-/// run may take would be multiplied by however many such containers a caller places. A container
-/// that finds no interpreter free runs NOTHING and claims nothing.
-pub const MAX_CONCURRENT_GUEST_PROGRAMS: usize = 4;
+/// THIS NUMBER IS THE EMULATOR'S, and it is the one the SUBSTRATE that runs them is sized for
+/// ([`MAX_CONCURRENT_RUNS`], the runs the memory envelope of this workspace's contained Python
+/// admits): each run stands an interpreter up on a thread of its own, so what bounds how many may
+/// be live at one instant is that envelope and nothing about Amazon ECS.
+///
+/// It is deliberately NOT a smaller ceiling of this service's own. A container's program is a
+/// container's program whichever language it is written in, and this emulator already bounds how
+/// many of them it performs at once ([`super::container_runtime::MAX_CONTAINER_RUNS`]); a second,
+/// far smaller ceiling here would hold the containers of a caller that starts many PYTHON ones —
+/// the children of a wide array job, the tasks of a fanned-out workload — behind one another, each
+/// waiting for a container ahead of it to finish, while the very same containers running a shell
+/// program all run together. Nothing about either program accounts for that difference, and a
+/// client that places as many containers as its capacity admits waits out the serialisation once
+/// per container.
+///
+/// A container that finds no interpreter free runs NOTHING and claims nothing.
+pub const MAX_CONCURRENT_GUEST_PROGRAMS: usize = MAX_CONCURRENT_RUNS as usize;
 
 /// How much of THIS HOST's own time ONE guest program may take, past which the engine stops it
 /// whatever the program's own clock reads.

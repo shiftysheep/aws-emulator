@@ -367,9 +367,20 @@ async fn reported(
 ) -> Option<Value> {
     let mut request = json!({
         "associationType": row.association_type,
-        "resourceShareArns": [arn],
     });
     let map = request.as_object_mut().expect("a JSON object body");
+    // The shares the read is about and a status to filter by are not taken together, so a
+    // status-filtered read names no share and is narrowed by the entity filters below
+    // instead; this suite's store holds one share, so the association it finds is the same
+    // one either way.
+    match status_filter {
+        Some(status) => {
+            map.insert("associationStatus".to_string(), json!(status));
+        }
+        None => {
+            map.insert("resourceShareArns".to_string(), json!([arn]));
+        }
+    }
     // Each association type takes its own entity filter: `principal` for a PRINCIPAL
     // association, `resourceArn` for a RESOURCE one, and neither for a SOURCE one.
     match row.association_type {
@@ -380,9 +391,6 @@ async fn reported(
             map.insert("resourceArn".to_string(), json!(row.entity));
         }
         _ => {}
-    }
-    if let Some(status) = status_filter {
-        map.insert("associationStatus".to_string(), json!(status));
     }
     let (status, body) = get_associations(router, &request).await;
     assert_eq!(

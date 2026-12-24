@@ -206,20 +206,19 @@ async fn restore(
     )
 }
 
-/// The address a client connects to, as a CLUSTER envelope publishes it: a cluster reports
-/// the host it is reached at and the port beside it, where a DB instance reports an
-/// `Endpoint` structure carrying both.
+/// The address a client connects to, as a CLUSTER envelope publishes it: the pair its two
+/// members compose — the endpoint member's own authority where it carries one, else the `Port`
+/// published beside it ([`crate::db_clusters::dialable_endpoint`]) — where a DB instance reports
+/// an `Endpoint` structure carrying both.
 ///
 /// `pub(crate)` so the snapshot-envelope suite reads an endpoint off a cluster envelope the
 /// same way rather than writing the read again.
 pub(crate) fn cluster_endpoint(case: &str, envelope: &str) -> (String, u16) {
     let port = text(envelope, "Port");
-    (
-        text(envelope, "Endpoint"),
-        port.parse().unwrap_or_else(|_| {
-            panic!("case {case:?}: the cluster must publish a port, got {port:?}")
-        }),
-    )
+    let port: u16 = port.parse().unwrap_or_else(|_| {
+        panic!("case {case:?}: the cluster must publish a port, got {port:?}")
+    });
+    crate::db_clusters::dialable_endpoint(&text(envelope, "Endpoint"), port)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

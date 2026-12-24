@@ -536,19 +536,30 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     /// in ASCENDING order of the reported value — the total order that makes a page boundary
     /// over them meaningful, since a page marker names a position in it.
     pub fn thing_principals(&self, thing_name: &str) -> Vec<String> {
-        let mut reported: Vec<String> = self
+        self.thing_principal_attachments(thing_name)
+            .into_iter()
+            .map(|attachment| attachment.reported)
+            .collect()
+    }
+
+    /// The relation read from the THING's end: every principal attached to `thing_name`, each
+    /// with the `ThingPrincipalType` ITS OWN attachment was recorded under, in ASCENDING order
+    /// of the reported principal — the total order that makes a page boundary over the
+    /// listing meaningful, since a page marker names a position in it.
+    ///
+    /// The one reader of that relation from this end, the way
+    /// [`Self::principal_thing_attachments`] is the one reader from the other: the principals
+    /// a listing reports and whatever it reports beside them come from the same rows, so a
+    /// principal cannot be attached in one reader's view and absent from another's, and the
+    /// type reported for a pair is the one the attach that recorded it asked for.
+    pub fn thing_principal_attachments(&self, thing_name: &str) -> Vec<ThingPrincipalAttachment> {
+        let mut rows: Vec<ThingPrincipalAttachment> = self
             .things
             .get(thing_name)
-            .map(|thing| {
-                thing
-                    .principals
-                    .values()
-                    .map(|attachment| attachment.reported.clone())
-                    .collect()
-            })
+            .map(|thing| thing.principals.values().cloned().collect())
             .unwrap_or_default();
-        reported.sort();
-        reported
+        rows.sort_by(|left, right| left.reported.cmp(&right.reported));
+        rows
     }
 
     /// The principals of the thing `thing_name` whose attachment is EXCLUSIVE
@@ -559,20 +570,11 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     /// rather than kept as a second relation beside them, so a principal cannot be
     /// exclusively attached in one reader's view and not in another's.
     pub fn thing_principals_with_exclusive_attachment(&self, thing_name: &str) -> Vec<String> {
-        let mut reported: Vec<String> = self
-            .things
-            .get(thing_name)
-            .map(|thing| {
-                thing
-                    .principals
-                    .values()
-                    .filter(|attachment| attachment.is_exclusive())
-                    .map(|attachment| attachment.reported.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        reported.sort();
-        reported
+        self.thing_principal_attachments(thing_name)
+            .into_iter()
+            .filter(ThingPrincipalAttachment::is_exclusive)
+            .map(|attachment| attachment.reported)
+            .collect()
     }
 
     /// The names of the things the principal recorded under `key` is attached to, in

@@ -100,6 +100,15 @@ const SPARK_AND_ATHENA: &[&str] = &[COMPUTE_ENVIRONMENT_SPARK, COMPUTE_ENVIRONME
 /// against, and a store whose connector the catalog publishes for a catalog federation rather
 /// than for the Spark runtime.
 const ATHENA: &[&str] = &[COMPUTE_ENVIRONMENT_ATHENA];
+/// The compute environments published for a store whose connector the catalog publishes for
+/// every runtime it ships one for: the Spark runtime, the Python shell runtime and a catalog
+/// federation's own engine, which is what a store a FEDERATED QUERY reaches through a connector
+/// of this service's own is published for.
+const SPARK_PYTHON_AND_ATHENA: &[&str] = &[
+    COMPUTE_ENVIRONMENT_SPARK,
+    COMPUTE_ENVIRONMENT_PYTHON,
+    COMPUTE_ENVIRONMENT_ATHENA,
+];
 /// The compute environments published for a type no Glue compute environment uses: an Amazon
 /// Redshift view validation is run by Redshift itself.
 const NO_COMPUTE_ENVIRONMENT: &[&str] = &[];
@@ -135,8 +144,10 @@ pub struct ConnectionTypeEntry {
     /// vendor or provider that created or maintains this connection type",
     /// `ConnectionTypeBrief$Vendor`): this service's own id
     /// ([`CONNECTOR_VENDOR_SELF`](super::CONNECTOR_VENDOR_SELF)) where it maintains the
-    /// connector, and the id the connector is published under where its own vendor does.
-    pub vendor: &'static str,
+    /// connector, and the id the connector is published under where its own vendor does —
+    /// `None` for a connector the catalog publishes by the PROTOCOL it speaks rather than
+    /// under a vendor id of its own ([`rest_connector`]).
+    pub vendor: Option<&'static str>,
     /// The categories the catalog files this type under, which "help users filter and find
     /// appropriate connection types based on their use cases"
     /// (`ConnectionTypeBrief$Categories`), each a TOKEN of the catalog's own filtering
@@ -159,6 +170,13 @@ pub struct ConnectionTypeEntry {
     /// Whether the catalog publishes this type as one the service authorizes itself, which is
     /// what a connection carrying no credentials of its own is reached under.
     pub supports_service_managed_authorization: bool,
+    /// Whether the catalog publishes this type as a REST INTEGRATION — a connector reached by
+    /// calling a provider's own API with the key that provider issues
+    /// ([`published_rest_connectors`](super::published_rest_connectors)) — which is what
+    /// decides the two members such a read answers differently from every other: the
+    /// authentication the CONNECTOR declares, which this kind of connector publishes, and the
+    /// per-compute-environment configuration, which it publishes none of.
+    pub rest_integration: bool,
 }
 
 impl ConnectionTypeEntry {
@@ -185,9 +203,43 @@ pub fn connection_type_entry(connection_type: &str) -> Option<&'static Connectio
         .find(|entry| entry.connection_type == connection_type)
 }
 
-/// One row per connection type the service serves, in the order the modelled
-/// `ConnectionType` enum declares them.
-pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
+/// One row per connection type the service serves: the connectors the catalog publishes with a
+/// publication of their own ([`CATALOGUED_CONNECTORS`]), and the ones it publishes as REST
+/// integrations ([`PUBLISHED_REST_CONNECTORS`]), which carry one row each built the same way.
+pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &SERVED_CONNECTION_TYPES;
+
+/// The rows themselves, merged once at compile time: the catalogued connectors as the table
+/// below writes them out, then one row per REST integration. Held as a `static` because the
+/// merged table is larger than a `const` is meant to be inlined at each use.
+static SERVED_CONNECTION_TYPES: [ConnectionTypeEntry; SERVED_CONNECTION_TYPE_COUNT] =
+    served_connection_types();
+
+/// How many rows that is.
+const SERVED_CONNECTION_TYPE_COUNT: usize =
+    CATALOGUED_CONNECTORS.len() + PUBLISHED_REST_CONNECTORS.len();
+
+/// Builds those rows. A REST integration is published by the protocol its connector speaks, so
+/// every one of them is published the same way and its row is composed from its name alone
+/// ([`rest_connector`]).
+const fn served_connection_types() -> [ConnectionTypeEntry; SERVED_CONNECTION_TYPE_COUNT] {
+    let mut rows = [CATALOGUED_CONNECTORS[0]; SERVED_CONNECTION_TYPE_COUNT];
+    let mut catalogued = 0;
+    while catalogued < CATALOGUED_CONNECTORS.len() {
+        rows[catalogued] = CATALOGUED_CONNECTORS[catalogued];
+        catalogued += 1;
+    }
+    let mut published = 0;
+    while published < PUBLISHED_REST_CONNECTORS.len() {
+        rows[CATALOGUED_CONNECTORS.len() + published] =
+            rest_connector(PUBLISHED_REST_CONNECTORS[published]);
+        published += 1;
+    }
+    rows
+}
+
+/// One row per connection type the service publishes a CATALOGUE ENTRY of its own for, in the
+/// order the modelled `ConnectionType` enum declares them.
+const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
     entry(
         "JDBC",
         ConnectionFamily::GenericJdbc,
@@ -342,20 +394,25 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the support platform is published as reached through the vendor's own
+        // authorization server ALONE — the account's own user name and password reach its API
+        // but no connection of this type is created with them.
         "ZENDESK",
         ConnectionFamily::RestSource,
         "ZENDESK",
         SAAS,
-        BASIC_OR_OAUTH2,
+        OAUTH2_ONLY,
         READ_ONLY,
         SPARK,
     ),
     entry(
+        // Recorded beside it and published the same way: the issue tracker is reached through
+        // its vendor's authorization server alone.
         "JIRACLOUD",
         ConnectionFamily::RestSource,
         "JIRACLOUD",
         SAAS,
-        BASIC_OR_OAUTH2,
+        OAUTH2_ONLY,
         READ_ONLY,
         SPARK,
     ),
@@ -883,11 +940,14 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
     .federated()
     .service_managed(),
     entry(
+        // Recorded: the object store of a vendor whose other stores this service reaches with a
+        // service-account key is reached the same way — with the key its connector is given,
+        // whose key the connector itself defines ([`CONNECTOR_PROFILES`]).
         "GOOGLECLOUDSTORAGE",
         ConnectionFamily::RestSource,
         "GOOGLECLOUDSTORAGE",
         SAAS,
-        OAUTH2_ONLY,
+        API_TOKEN,
         READ_ONLY,
         SPARK,
     ),
@@ -928,32 +988,42 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the engines the catalog publishes BOTH as a Spark connector and as ones a
+        // federated catalog can query, whose own compute-environment rows configure each
+        // runtime ([`FEDERATED_JDBC_ENVIRONMENTS`]).
         "MYSQL",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
+        // Recorded: the identity provider is reached either through its own authorization
+        // server or with an API token the organization issues, whichever the caller holds.
         "OKTA",
         ConnectionFamily::RestSource,
         "OKTA",
         SAAS,
-        API_TOKEN,
+        OAUTH2_OR_API_TOKEN,
         READ_ONLY,
         SPARK,
     ),
     entry(
+        // Recorded: the search engine is published as a STORE this service reaches with
+        // connectors of its own — one the Spark runtime loads and one a federated catalog
+        // queries it through — which a job both reads and writes.
         "OPENSEARCH",
         ConnectionFamily::RestSource,
         "OPENSEARCH",
-        SAAS,
+        DATABASE,
         BASIC_ONLY,
-        READ_ONLY,
-        SPARK,
-    ),
+        READ_AND_WRITE,
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "ORACLE",
         ConnectionFamily::Relational,
@@ -961,8 +1031,9 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "PIPEDRIVE",
         ConnectionFamily::RestSource,
@@ -979,8 +1050,9 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "SAPHANA",
         ConnectionFamily::Relational,
@@ -1202,8 +1274,9 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         DATABASE,
         BASIC_OR_IAM,
         READ_AND_WRITE,
-        SPARK,
+        SPARK_AND_ATHENA,
     )
+    .federated()
     .service_managed(),
     entry(
         "WORKDAYLDQ",
@@ -1214,6 +1287,65 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         READ_ONLY,
         SPARK,
     ),
+    // The stores a FEDERATED CATALOG queries through a connector of this service's own, whose
+    // names the snapshot's own `ConnectionType` enum was taken before the service published
+    // them: a third Hive engine beside the two the catalog already publishes, the managed
+    // record stream, the graph store and the key-value store. Each is published the way the
+    // recorded catalog publishes a store whose connector THIS SERVICE maintains — under this
+    // service's own vendor id and filed by the kind of source it reaches — and is published for
+    // every runtime the service ships a connector of it for, the federated query among them,
+    // which is what its own compute-environment row configures
+    // ([`FEDERATED_QUERY_ENVIRONMENTS`]). A federated query READS the source it reaches, and
+    // nothing writes through such a connector, so each is published for the read alone.
+    entry(
+        "HORTONWORKSHIVE",
+        ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        BASIC_ONLY,
+        READ_ONLY,
+        SPARK_PYTHON_AND_ATHENA,
+    )
+    .federated(),
+    entry(
+        // The managed stream is reached with the credentials its own connector is configured
+        // with, the caller's identity among them, so the service authorizes the connection
+        // exactly as it does for the stream the catalog already publishes.
+        "MSK",
+        ConnectionFamily::Stream,
+        CONNECTOR_VENDOR_SELF,
+        STREAM,
+        DRIVER_SUPPLIED,
+        READ_ONLY,
+        SPARK_PYTHON_AND_ATHENA,
+    )
+    .federated()
+    .service_managed(),
+    entry(
+        // The graph store is reached at the endpoint of its cluster with the identity the
+        // caller's credentials speak for, so a connection of it carries none of its own.
+        "NEPTUNE",
+        ConnectionFamily::DocumentStore,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        IAM_ONLY,
+        READ_ONLY,
+        SPARK_PYTHON_AND_ATHENA,
+    )
+    .federated()
+    .service_managed(),
+    entry(
+        // The key-value store is reached by host and port like an engine of the same shape,
+        // with the account's own credentials.
+        "REDIS",
+        ConnectionFamily::Relational,
+        CONNECTOR_VENDOR_SELF,
+        DATABASE,
+        BASIC_ONLY,
+        READ_ONLY,
+        SPARK_PYTHON_AND_ATHENA,
+    )
+    .federated(),
 ];
 
 /// One catalog row, written out so the table above reads as data: the published values of the
@@ -1232,7 +1364,7 @@ const fn entry(
     ConnectionTypeEntry {
         connection_type,
         family,
-        vendor,
+        vendor: Some(vendor),
         categories,
         authentication_types,
         data_operations,
@@ -1240,5 +1372,29 @@ const fn entry(
         supports_catalog_federation: false,
         supports_custom_http_proxy: false,
         supports_service_managed_authorization: false,
+        rest_integration: false,
+    }
+}
+
+/// The row of a connector the catalog publishes as a REST INTEGRATION: an application read by
+/// calling the provider's own API with the key that provider issues
+/// ([`published_rest_connectors`](super::published_rest_connectors) states what such a read
+/// answers). The publication follows the PROTOCOL rather than the product, so every row is
+/// composed the same way from the type's own name: filed under the protocol token, reached
+/// with the credential key the connector defines, read and not written, run by the Spark
+/// runtime that loads its connector, and published under no vendor id of its own.
+const fn rest_connector(connection_type: &'static str) -> ConnectionTypeEntry {
+    ConnectionTypeEntry {
+        connection_type,
+        family: ConnectionFamily::RestSource,
+        vendor: None,
+        categories: REST_INTEGRATION,
+        authentication_types: API_TOKEN,
+        data_operations: READ_ONLY,
+        compute_environments: SPARK,
+        supports_catalog_federation: false,
+        supports_custom_http_proxy: false,
+        supports_service_managed_authorization: false,
+        rest_integration: true,
     }
 }

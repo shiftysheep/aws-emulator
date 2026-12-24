@@ -97,6 +97,18 @@ percent-encoding = "2"
 # evaluated here, and the text parsed is one `CedarPolicy$statement`, which the model's
 # own length constraint (35..10000 characters) bounds before the handler runs.
 cedar-policy = "4"
+# Reads the YAML spelling of the OpenAPI schema a gateway target carries, whose operations
+# the gateway advertises as its tools (src/service/mcp/open_api_schema.rs): an
+# `ApiSchemaConfiguration.inlinePayload` is an API schema definition, which is written as
+# JSON (read by `serde_json`) or as YAML, and both spellings describe the same operations.
+# yaml-rust2 is the pure-Rust YAML 1.2 implementation the other services that read a
+# caller-supplied YAML document declare, at the version and with the feature set they
+# declare it with: `default-features = false` drops the default `encoding` feature, whose
+# hand-written unsafe SIMD decoders a payload that is already required to be UTF-8 has no
+# use for. Aliases are left unresolved by the loader, so no alias expands the document, and
+# how deeply the text nests is bounded before the parse
+# (`service_common::yaml_nesting`).
+yaml-rust2 = { version = "0.10", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

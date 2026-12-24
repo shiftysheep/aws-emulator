@@ -9,17 +9,17 @@
 //! RULE under test: a refusal's message is AWS's own sentence for that error class — its fixed
 //! text verbatim, with only the names, ids and limits the request or the state supplies. The
 //! restriction on which connections this operation can test is one such class: the service
-//! states that it does not serve the kind it was handed, in the operation's modelled
-//! `InvalidInputException`, and closes the sentence with the `ConnectionType` the call was
-//! asked to test — read off the inline definition the request carried or off the stored
-//! connection its `ConnectionName` addresses. One sentence for both forms, because the
-//! restriction is the CONNECTION's kind and not the way the request named it.
+//! states that it serves the UNIFIED connections alone, in the service's modelled
+//! `ValidationException`, and echoes nothing of the request back — neither the
+//! `ConnectionType` the call was asked to test nor the name a stored connection carries. One
+//! sentence for both request forms, because the restriction is the CONNECTION's kind and not
+//! the way the request named it.
 //!
 //! The rows below span what the rule generalises over: every legacy `ConnectionType` the
 //! model declares, the two forms a definition arrives in, the catalog named explicitly or left
-//! to default, and the name the stored connection carries — of which only the connection type
-//! reaches the sentence. The recorded cases (an inline JDBC definition, and a stored JDBC
-//! connection) are one row each.
+//! to default, and the name the stored connection carries — none of which reaches the sentence.
+//! The recorded cases (an inline JDBC definition, and a stored JDBC connection) are one row
+//! each.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{messages, LEGACY_CONNECTION_TYPES};
@@ -28,12 +28,10 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID};
 
 /// AWS's own sentence for a connection kind this operation does not test, spelled out here
-/// rather than read from the service's own template: what the rule requires is this exact text
-/// on the wire, so the expectation may not be the very value under test. The one variable
-/// part is the connection type the call was asked to test.
-fn unsupported_type(connection_type: &str) -> String {
-    format!("TestConnection is not supported for the ConnectionType: {connection_type}")
-}
+/// rather than read from the service's own constant: what the rule requires is this exact text
+/// on the wire, so the expectation may not be the very value under test. It has no variable
+/// part — the sentence names the kind of connection the operation DOES serve.
+const UNSUPPORTED_SENTENCE: &str = "TestConnection is only supported for the Unified Connections";
 
 /// The legacy connection kinds a `CreateConnection` admits with the JDBC-shaped properties
 /// below, so a stored definition of each can be addressed by name. The rest of
@@ -76,21 +74,20 @@ async fn refusal_message(case: &str, router: &MultiServiceRouter, body: &Value) 
         "case {case}: expected 400, got {status} with {answer}"
     );
     assert!(
-        error_code(&answer).contains("InvalidInputException"),
-        "case {case}: expected InvalidInputException, got {answer}"
+        error_code(&answer).contains("ValidationException"),
+        "case {case}: expected ValidationException, got {answer}"
     );
     error_message(&answer)
 }
 
 /// An INLINE definition of a kind outside the unified surface earns AWS's sentence, byte for
-/// byte, naming that kind — whatever else the definition carried and whatever catalog the
-/// request addressed.
+/// byte — whatever else the definition carried and whatever catalog the request addressed.
 #[tokio::test]
 async fn an_inline_definition_is_refused_naming_its_connection_type() {
     let router = emulator();
 
     for connection_type in LEGACY_CONNECTION_TYPES {
-        let expected = unsupported_type(connection_type);
+        let expected = UNSUPPORTED_SENTENCE.to_string();
         let case = format!("inline {connection_type}");
         let actual = refusal_message(
             &case,
@@ -148,15 +145,14 @@ async fn an_inline_definition_is_refused_naming_its_connection_type() {
     }
 }
 
-/// A STORED connection of a kind outside the unified surface earns the SAME sentence, naming
-/// the kind the stored definition carries — whatever name it is stored under and whatever
-/// catalog the request addressed.
+/// A STORED connection of a kind outside the unified surface earns the SAME sentence —
+/// whatever name it is stored under and whatever catalog the request addressed.
 #[tokio::test]
 async fn a_stored_connection_is_refused_naming_its_connection_type() {
     let router = emulator();
 
     for connection_type in STORABLE_LEGACY_TYPES {
-        let expected = unsupported_type(connection_type);
+        let expected = UNSUPPORTED_SENTENCE.to_string();
         for name in [
             format!("stored-{connection_type}"),
             format!(
@@ -173,8 +169,7 @@ async fn a_stored_connection_is_refused_naming_its_connection_type() {
             );
             assert!(
                 !actual.contains(&name),
-                "case {case}: the sentence carries the connection TYPE and not its name, got \
-                 {actual:?}"
+                "case {case}: the sentence carries nothing of the request, got {actual:?}"
             );
 
             let case = format!("stored {connection_type} as {name} in the named catalog");
@@ -192,9 +187,9 @@ async fn a_stored_connection_is_refused_naming_its_connection_type() {
     }
 }
 
-/// The sentence states the restricted operation first and the refused kind last, and the two
-/// request forms word it the SAME way: the restriction is the connection's kind, so a client
-/// reads one sentence whichever form it sent.
+/// The sentence states the restricted operation first and the kind it DOES serve last, and the
+/// two request forms word it the SAME way: the restriction is the connection's kind, so a
+/// client reads one sentence whichever form it sent.
 #[tokio::test]
 async fn both_request_forms_state_one_sentence_naming_the_kind() {
     let router = emulator();
@@ -245,26 +240,22 @@ async fn both_request_forms_state_one_sentence_naming_the_kind() {
              open with {OPERATION:?}, got {actual:?}"
         );
         assert!(
-            actual.ends_with(connection_type),
-            "case {case}: the sentence closes with the refused kind, got {actual:?}"
+            !actual.contains(connection_type),
+            "case {case}: the sentence carries nothing of the request, got {actual:?}"
         );
-        let expected = unsupported_type(connection_type);
         assert_eq!(
-            actual, expected,
-            "case {case}: expected {expected:?}, got {actual:?}"
+            actual, UNSUPPORTED_SENTENCE,
+            "case {case}: expected {UNSUPPORTED_SENTENCE:?}, got {actual:?}"
         );
     }
 
     // The service states the sentence in exactly one place, which is what both of the
     // handler's branches read.
-    for connection_type in LEGACY_CONNECTION_TYPES {
-        assert_eq!(
-            messages::test_connection_type_not_supported(connection_type),
-            unsupported_type(connection_type),
-            "case {connection_type}: the crate's template must carry AWS's sentence, got {:?}",
-            messages::test_connection_type_not_supported(connection_type)
-        );
-    }
+    assert_eq!(
+        messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS, UNSUPPORTED_SENTENCE,
+        "the crate's constant must carry AWS's sentence, got {:?}",
+        messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS
+    );
 }
 
 /// The restriction's sentence is its OWN, not one of the other `TestConnection` refusals
@@ -355,7 +346,7 @@ async fn a_refused_test_leaves_the_stored_connection_as_it_was() {
     let router = emulator();
     given_connection(&router, "stored-jdbc", "JDBC").await;
 
-    let expected = unsupported_type("JDBC");
+    let expected = UNSUPPORTED_SENTENCE.to_string();
     let before = ok(&router, "GetConnection", &json!({ "Name": "stored-jdbc" })).await;
     for attempt in 0..3 {
         let case = format!("attempt {attempt}");

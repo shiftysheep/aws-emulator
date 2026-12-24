@@ -103,7 +103,7 @@ const PUBLISHED_ROWS: [(&str, &str, &str, &str, &str); 6] = [
         "maxmemory-samples",
         "3",
         "integer",
-        "1-64",
+        "1-",
         "Max memory samples.",
     ),
 ];

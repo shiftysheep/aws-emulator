@@ -95,19 +95,18 @@ pub fn created_service_role(ce_type: &str, requested: Option<String>) -> Option<
 /// What `CreateComputeEnvironment` answers when an environment AWS Batch does NOT manage is
 /// created without naming the role it is to assume.
 ///
-/// The create's own `serviceRole` documentation states the requirement, and the sentence states
-/// it the way AWS Batch words the OTHER member of a `CreateComputeEnvironment` request the TYPE
-/// it declares makes required: the member's own name, then "must be provided for a … compute
-/// environment" naming that type. That is this operation's recorded wording for the member a
-/// MANAGED environment cannot leave out ("computeResources must be provided for a MANAGED
-/// compute environment"), read as the one template of its missing-member refusals, with the
-/// member name and the type as the template's variable parts.
+/// The create's own `serviceRole` documentation states the requirement ("For `UNMANAGED`
+/// compute environments, you must explicitly specify a `serviceRole`"), and AWS Batch words the
+/// refusal of a request that leaves a required member out as that member followed by
+/// "is required." — the wording this service already answers a job queue created with no
+/// `computeEnvironmentOrder` with (`COMPUTE_ENVIRONMENT_ORDER_REQUIRED`) and a quota share
+/// created with no `capacityLimits` with (`CAPACITY_LIMITS_REQUIRED`). The sentence is a
+/// fixed one, so it carries AWS's own spelling of the member, `ServiceRole`.
 ///
 /// The type is not read off the request: by the model's own `CEType` enum
 /// (`MANAGED | UNMANAGED`) an environment the service-linked role fallback does not cover is
 /// exactly an UNMANAGED one, so the one sentence answers every request that reaches it.
-pub const SERVICE_ROLE_REQUIRED_FOR_UNMANAGED: &str =
-    "serviceRole must be provided for an UNMANAGED compute environment";
+pub const SERVICE_ROLE_REQUIRED_FOR_UNMANAGED: &str = "ServiceRole is required.";
 
 /// `Some(detail)` where a create of a compute environment of this `ce_type` names no
 /// `serviceRole` and cannot be made without one.

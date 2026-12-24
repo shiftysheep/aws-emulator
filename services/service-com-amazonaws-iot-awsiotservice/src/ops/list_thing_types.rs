@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListThingTypes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListThingTypes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListThingTypes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +140,133 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListThingTypes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListThingTypesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+
+        // Which listing a `nextToken` belongs to is resolved BEFORE the store is
+        // reached: a token this listing did not issue is refused whatever the registry
+        // holds.
+        let scope = listing_scope(input.thing_type_name.as_deref());
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_next_token(token, &scope)?),
+            None => None,
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListThingTypesErrorModeled::InternalFailureException(InternalFailureException {
+                message: Some("the IoT emulator has no state store attached".to_string()),
+            })
+        })?;
+
+        // `maxResults` is "The maximum number of results to return in this operation",
+        // modelled `range 1..250` and refused outside that before this handler runs, so
+        // a request that names it asks for at least one type and one that does not asks
+        // for every type that matches. The clamp is defensive rather than load-bearing:
+        // it keeps the page inside the modelled range without depending on a validation
+        // performed outside this module.
+        let page_size = input.max_results.map_or(usize::MAX, |max_results| {
+            max_results.clamp(1, crate::state::MAX_LIST_PAGE_SIZE) as usize
+        });
+
+        // A pure read of the thing-type registry: nothing here writes, so a later
+        // caller sees exactly what this one did.
+        let store = state.lock();
+        // Which types the request asks about. `thingTypeName` is "The name of the thing
+        // type", and a type's name is the registry's KEY, so it selects the one type
+        // registered under it — a name the registry does not hold selects none, which is
+        // an empty page rather than a refusal, since this operation models no
+        // `ResourceNotFoundException`
+        // (`smithy_query(query="operation",operation="ListThingTypes")`).
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListThingTypes"))
+        // The registry is keyed by name, so iterating it is already `thingTypeName`
+        // order — the listing's total order, which is what makes a page boundary
+        // meaningful.
+        let rows: Vec<String> = store
+            .thing_types
+            .keys()
+            .filter(|thing_type_name| {
+                input
+                    .thing_type_name
+                    .as_deref()
+                    .is_none_or(|wanted| thing_type_name.as_str() == wanted)
+            })
+            .cloned()
+            .collect();
+
+        // One page of that order, resumed after the position the caller's own token
+        // names ([`crate::state::page_of`]) — the same paging every other `@paginated`
+        // listing of this service uses, so a token is read one way. `nextToken` is "The
+        // token for the next set of results. Will not be returned if operation has
+        // returned all results.", which is exactly when `page_of` issues one.
+        let (page, next_token) =
+            crate::state::page_of(rows, &scope, resume_after.as_deref(), page_size);
+
+        Ok(ListThingTypesOutput {
+            // `ThingTypeList` carries no length constraint, so a registry holding no
+            // matching type answers with an EMPTY list rather than an absent member:
+            // "nothing matches" is an answer, not a missing one.
+            thing_types: Some(
+                page.iter()
+                    .filter_map(|thing_type_name| store.thing_types.get(thing_type_name))
+                    .map(thing_type_definition)
+                    .collect(),
+            ),
+            next_token,
+        })
     }
+}
+
+/// One registry record as the modelled `ThingTypeDefinition` a response carries.
+///
+/// Every member is read off the stored record, through the SAME accessors
+/// `DescribeThingType` answers from ([`crate::state::RegisteredThingType::properties`] and
+/// `metadata`), so a listed entry and a read of the same name cannot drift.
+/// `ThingTypeDefinition` models no `thingTypeId`, so this listing reports none.
+fn thing_type_definition(thing_type: &crate::state::RegisteredThingType) -> ThingTypeDefinition {
+    ThingTypeDefinition {
+        thing_type_name: Some(thing_type.thing_type_name.clone()),
+        thing_type_arn: Some(thing_type.thing_type_arn.clone()),
+        thing_type_properties: Some(thing_type.properties()),
+        thing_type_metadata: Some(thing_type.metadata()),
+    }
+}
+
+/// The character that separates the fields of a continuation token's SCOPE. A control
+/// character, so it is outside `ThingTypeName`'s pattern (`^[a-zA-Z0-9:_-]+$`) and cannot
+/// occur inside any field it joins.
+const SCOPE_SEPARATOR: char = '\u{1e}';
+
+/// The LISTING a continuation token belongs to: the filter that decides which types it
+/// walks and therefore what "the next set of results" means.
+///
+/// `thingTypeName` is modelled `len 1..128`, so it can never be empty and an absent one
+/// cannot be confused with a supplied one.
+fn listing_scope(thing_type_name: Option<&str>) -> String {
+    format!(
+        "thing-types{SCOPE_SEPARATOR}{}",
+        thing_type_name.unwrap_or_default()
+    )
+}
+
+/// The sentence THIS listing refuses a `nextToken` it did not issue with.
+///
+/// The refusal text of an unreadable or never-issued page token is a FIXED string that
+/// belongs to the OPERATION rather than to the token or to the store, so it carries no
+/// part of the request. This listing reads the thing registry over `GET /thing-types`, the
+/// same registry plane `ListThings` and `ListBillingGroups` read, and states that plane's
+/// sentence.
+const UNISSUED_NEXT_TOKEN_MESSAGE: &str = "Invalid NextToken";
+
+/// The thing type name a `nextToken` resumes after, or `InvalidRequestException` ("The
+/// request is not valid", HTTP 400) when the token is not one this listing issued.
+///
+/// A token is caller-supplied, so nothing read out of it may panic the handler, and one
+/// issued for another filter is refused rather than silently resuming a different listing
+/// from the middle — which is what [`crate::state::decode_page_marker`] answers `None` for.
+fn decode_next_token(token: &str, scope: &str) -> Result<String, ListThingTypesError> {
+    crate::state::decode_page_marker(token, scope).ok_or_else(|| {
+        ListThingTypesErrorModeled::InvalidRequestException(InvalidRequestException {
+            message: Some(UNISSUED_NEXT_TOKEN_MESSAGE.to_string()),
+        })
+        .into()
+    })
 }

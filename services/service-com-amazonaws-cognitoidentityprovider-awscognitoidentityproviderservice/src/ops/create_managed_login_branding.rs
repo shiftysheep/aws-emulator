@@ -62,9 +62,15 @@
 //! * `Assets` (AssetListType, len 0..40) — An array of image files that you want to apply to
 //!   functions like backgrounds, logos, and icons. Each object must also indicate whether it
 //!   is for dark mode, light mode, or browser-adaptive mode.
-//! * `ClientId` (ClientIdType, len 1..128, pattern ^[\w+]+$) **required** — The app client
-//!   that you want to create the branding style for. Each style is linked to an app client
-//!   until you delete it.
+//! * `ClientId` (OptionalClientIdType, len 0..128, pattern ^[\w+-]*$, default "") — The app
+//!   client that you want to display the new branding style. Must be an app client in the
+//!   requested user pool. When you omit this parameter, Amazon Cognito creates the style
+//!   without an app client. Assign it to app clients later with
+//!   `AssociateManagedLoginBranding`.
+//! * `ManagedLoginBrandingName` (ManagedLoginBrandingNameType, len 1..128, pattern
+//!   ^[\w\s+=,.@-]+$) — A friendly name that identifies the new branding style in responses
+//!   and in the branding editor. When you reuse a style across app clients, a name tells you
+//!   what the style is for.
 //! * `Settings` (Document) — A JSON file, encoded as a Document type, with the the settings
 //!   that you want to apply to your style. The following components are not currently
 //!   implemented and reserved for future use: signUp instructions sessionTimerDisplay
@@ -232,6 +238,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
+        // "To assign the new style to an app client immediately, provide a
+        // ClientId. To create a style that you want to assign to app clients
+        // later, omit ClientId" (`CreateManagedLoginBranding`): the member
+        // defaults to the empty string, so a request that carries no app client
+        // and one that carries an empty one both ask for a style with none.
+        let client_id = input
+            .client_id
+            .as_deref()
+            .filter(|client_id| !client_id.is_empty());
         // Every refusal is decided on a SHARED borrow of the store, because the
         // wording of an unresolved app-client lookup depends on whether the
         // `ClientId` names an app client of ANOTHER pool — a question about the
@@ -239,26 +254,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // mutably. The mutable borrow is taken once nothing can refuse.
         let pool = guard
             .pool(&input.user_pool_id)
-            .ok_or_else(|| user_pool_not_found(&input.user_pool_id, &input.client_id))?;
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id, client_id))?;
 
-        // "The app client that you want to create the branding style for"
-        // (`CreateManagedLoginBranding.ClientId`): the style is assigned to an
-        // app client of the NAMED pool, so an id that pool does not hold names
-        // nothing to assign it to.
-        if !pool.clients.contains_key(&input.client_id) {
-            return Err(client_not_found(guard.app_client_lookup_refusal(
-                &input.user_pool_id,
-                &input.client_id,
-                &crate::state::app_client_not_found_message(&input.client_id),
-            )));
+        if let Some(client_id) = client_id {
+            // "The app client that you want to display the new branding style.
+            // Must be an app client in the requested user pool"
+            // (`CreateManagedLoginBranding.ClientId`): an id that pool does not
+            // hold names nothing to assign the style to.
+            if !pool.clients.contains_key(client_id) {
+                return Err(client_not_found(guard.app_client_lookup_refusal(
+                    &input.user_pool_id,
+                    client_id,
+                    &crate::state::app_client_not_found_message(client_id),
+                )));
+            }
+
+            // "This exception is thrown when you attempt to apply a managed login
+            // branding style to an app client that already has an assigned style"
+            // (`ManagedLoginBrandingExistsException`): the stored style stays
+            // exactly as it was and the second create is refused.
+            if pool.branding_for_client(client_id).is_some() {
+                return Err(branding_exists(client_id));
+            }
         }
 
-        // "This exception is thrown when you attempt to apply a managed login
-        // branding style to an app client that already has an assigned style"
-        // (`ManagedLoginBrandingExistsException`): the stored style stays
-        // exactly as it was and the second create is refused.
-        if pool.branding_for_client(&input.client_id).is_some() {
-            return Err(branding_exists(&input.client_id));
+        // This emulator holds a pool's branding styles in memory, so the store is
+        // bounded ([`crate::state::MAX_MANAGED_LOGIN_BRANDINGS_PER_POOL`]): a
+        // style exists in the pool whether or not an app client displays it, so
+        // nothing about an app client bounds how many a caller can create.
+        if pool.managed_login_branding.len() >= crate::state::MAX_MANAGED_LOGIN_BRANDINGS_PER_POOL
+        {
+            return Err(limit_exceeded(&input.user_pool_id));
         }
 
         let pool = guard
@@ -269,7 +295,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let branding = crate::state::ManagedLoginBranding {
             branding_id: branding_id.clone(),
             user_pool_id: pool.id.clone(),
-            client_id: input.client_id.clone(),
+            // The app client the request named is assigned the style as this call
+            // creates it, which is the assignment
+            // `AssociateManagedLoginBranding` would make later; a request that
+            // named none creates the style with no app client.
+            clients: client_id
+                .map(|client_id| (client_id.to_string(), now))
+                .into_iter()
+                .collect(),
+            name: input.managed_login_branding_name.clone(),
             use_cognito_provided_values: input.use_cognito_provided_values,
             settings: input.settings.clone(),
             assets: input.assets.clone().unwrap_or_default(),
@@ -295,12 +329,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// [`crate::state::absent_pool_for_app_client_message`] words that lookup: the
 /// absent pool for an id that could name one, and the app-client lookup naming
 /// both ids for an id no pool could ever have.
-fn user_pool_not_found(user_pool_id: &str, client_id: &str) -> CreateManagedLoginBrandingError {
+///
+/// A request that names NO app client addresses the pool alone, so it reports the
+/// pool lookup every operation over a pool reports
+/// ([`crate::state::user_pool_not_found_message`]) whatever form its id takes.
+fn user_pool_not_found(
+    user_pool_id: &str,
+    client_id: Option<&str>,
+) -> CreateManagedLoginBrandingError {
+    let message = match client_id {
+        Some(client_id) => {
+            crate::state::absent_pool_for_app_client_message(user_pool_id, client_id)
+        }
+        None => crate::state::user_pool_not_found_message(user_pool_id),
+    };
     CreateManagedLoginBrandingErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::absent_pool_for_app_client_message(
-            user_pool_id,
-            client_id,
-        )),
+        message: Some(message),
     })
     .into()
 }
@@ -370,6 +414,19 @@ fn payload_too_large(payload: usize) -> CreateManagedLoginBrandingError {
         message: Some(format!(
             "Settings and Assets must not exceed {} bytes together, got {payload}.",
             crate::state::MAX_BRANDING_PAYLOAD_BYTES
+        )),
+    })
+    .into()
+}
+
+/// This operation's `LimitExceededException` for a pool that already holds as
+/// many branding styles as this emulator keeps
+/// ([`crate::state::MAX_MANAGED_LOGIN_BRANDINGS_PER_POOL`]).
+fn limit_exceeded(user_pool_id: &str) -> CreateManagedLoginBrandingError {
+    CreateManagedLoginBrandingErrorModeled::LimitExceededException(LimitExceededException {
+        message: Some(format!(
+            "User pool {user_pool_id} holds at most {} managed login branding styles.",
+            crate::state::MAX_MANAGED_LOGIN_BRANDINGS_PER_POOL
         )),
     })
     .into()

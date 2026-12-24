@@ -533,21 +533,18 @@ async fn a_deleted_identity_source_is_absent_from_every_read() {
         ("one of five", 5, 3),
     ];
 
-    let router = router();
+    let (router, engine) = crate::harness::router_with_engine();
 
     for (case, count, deleted) in cases {
         let store_id = store_with_validation_off(&router).await;
-        let mut ids: Vec<String> = Vec::new();
-        for index in 0..*count {
-            let members = json!({
-                "principalEntityType": format!("MyCorp::User{index}"),
-                "configuration": { "openIdConnectConfiguration": {
-                    "issuer": format!("{ISSUER}/{index}"),
-                    "tokenSelection": { "accessTokenOnly": { "principalIdClaim": "sub" } },
-                } },
-            });
-            ids.push(identity_source(&router, &store_id, &members).await);
-        }
+        // A policy store holds ONE identity source through `CreateIdentitySource`
+        // (the published quota), so the several a row deletes one of are seeded
+        // straight into the state every read below walks — what is under test
+        // here is the DELETE.
+        let entity_types: Vec<String> = (0..*count)
+            .map(|index| format!("MyCorp::User{index}"))
+            .collect();
+        let ids = crate::list_identity_sources::seed_sources(&engine, &store_id, &entity_types);
         let gone = ids[*deleted].clone();
 
         let (status, body) = call(

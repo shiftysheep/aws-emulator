@@ -22,8 +22,8 @@
 //! * `draining` — "the load balancer is draining connections to the target", the state
 //!   `DeregisterTargets` puts a registration in: it stops receiving NEW requests
 //!   immediately and leaves the target group only once the deregistration delay has
-//!   passed ([`deregistration_delay`]) — the delay the CALLER wrote, and for a group no
-//!   caller wrote one on the span this emulator settles its own transitions in.
+//!   passed ([`deregistration_delay`]) — the delay the attribute CARRIES, which is what a
+//!   caller wrote and otherwise the documented default a read of the group reports.
 //!
 //! Past the registration span the state is the one the CHECKS reached, never a constant:
 //! `unhealthy` once the group's `UnhealthyThresholdCount` consecutive checks failed, and the
@@ -86,24 +86,21 @@ use super::{
 pub const DEREGISTRATION_DELAY_ATTRIBUTE: &str = "deregistration_delay.timeout_seconds";
 
 /// How long a deregistering registration of `group` drains before it leaves the group: the
-/// value [`DEREGISTRATION_DELAY_ATTRIBUTE`] carries for it where a caller WROTE one, and for
-/// a group no caller asked a drain of the span this emulator owes a transition of its own
-/// ([`SETTLE_AFTER`]).
+/// value [`DEREGISTRATION_DELAY_ATTRIBUTE`] carries for it — what a caller WROTE, else the
+/// value the attribute's own catalog carries it at, which is the documented default
+/// (`TargetGroupRecord::effective_attribute`, the same reading
+/// `DescribeTargetGroupAttributes` answers from).
 ///
-/// The same reading [`health_check_interval`] performs on the checking cadence, and for the
-/// same reason. A duration the caller CONFIGURES keeps the value the attribute reports rather
-/// than being shortened: the whole point of writing it is that a client can ask for the drain
-/// it needs and then observe exactly it. The removal of a registration nobody asked a drain
-/// of is just a transition the clock owes — `draining` to gone — so it is settled in the span
-/// this emulator settles its own transitions in, and a client that asked for nothing is not
-/// made to wait out the published default before the group it drained reads empty. What a
-/// READ reports is untouched either way: `DescribeTargetGroupAttributes` answers the
-/// documented default for a group no caller has written the attribute on
-/// (`TargetGroupRecord::effective_attributes`), and the value a caller wrote for one that
-/// has.
+/// A DURATION the caller configures and reads, so it is the value the attribute reports
+/// rather than a span of this emulator's choosing: the whole point of the attribute is that a
+/// client can ask for the drain it needs — or read the one it was given — and then observe
+/// exactly it. A client that wants the registration released at once writes the zero the
+/// attribute admits; one that wrote nothing is waiting out the drain the group reports, which
+/// is what "the amount of time ... for Elastic Load Balancing to wait before changing the
+/// state of a deregistering target from `draining` to `unused`" means for it.
 ///
-/// Never zero for a group that configured no drain, because that span is not: a registration
-/// a deregistration has just put in `draining` is still reported there — with the state and
+/// Never zero for a group whose attribute is not zero, because a registration a
+/// deregistration has just put in `draining` is still reported there — with the state and
 /// reason that transition owes — to a caller acting straight after the call.
 ///
 /// A target group the attribute does not apply to — "if the target is a Lambda function,
@@ -123,14 +120,14 @@ pub fn deregistration_delay(group: &TargetGroupRecord) -> Duration {
     if !spec.applies_to(group) {
         return Duration::ZERO;
     }
-    let Some(configured) = group.attributes.get(DEREGISTRATION_DELAY_ATTRIBUTE) else {
-        return SETTLE_AFTER;
+    let Some(carried) = group.effective_attribute(DEREGISTRATION_DELAY_ATTRIBUTE) else {
+        return Duration::ZERO;
     };
     let ceiling = spec
         .domain
         .integer_ceiling()
         .and_then(|ceiling| u64::try_from(ceiling).ok());
-    configured
+    carried
         .trim()
         .parse::<u64>()
         .ok()
@@ -881,23 +878,45 @@ impl TargetGroupRecord {
             .min()
     }
 
+    /// Whether a LOAD BALANCER has connections to this target group's registrations to
+    /// drain, which is what a deregistration of one waits out.
+    ///
+    /// Connection draining is something the load balancer does: it "stops sending requests
+    /// to targets that are deregistering, but uses connection draining to ensure that
+    /// in-flight traffic completes on the existing connections" (`DeregisterTargets`), and
+    /// `draining` is the state of a target the load balancer "is draining connections to"
+    /// (`TargetHealthStateEnum`). A target group no load balancer forwards to is therefore
+    /// one nothing has ever sent a request through — its registrations are reported
+    /// `unused`/`Target.NotInUse` for exactly that reason ([`Self::health_of`]) — so there
+    /// is no in-flight traffic on it to let finish.
+    pub fn drains_connections(&self) -> bool {
+        !self.load_balancer_arns.is_empty()
+    }
+
+    /// How long a deregistration from this target group drains for: the drain the group
+    /// carries ([`deregistration_delay`]) where a load balancer has connections to it to
+    /// drain, and no time at all where none has ([`Self::drains_connections`]).
+    fn drain_of_a_deregistration(&self) -> Duration {
+        if !self.drains_connections() {
+            return Duration::ZERO;
+        }
+        deregistration_delay(self)
+    }
+
     /// Deregister the registration `key` names: the state transition
     /// `DeregisterTargets` performs.
     ///
-    /// A registration a load balancer is sending traffic to enters `draining` and stays in
-    /// the group until [`deregistration_delay`] has passed — "the amount of time ... to
-    /// wait before changing the state of a deregistering target from `draining` to
-    /// `unused`" — which is the contract a client that drains connections before tearing
-    /// a target down waits on. One nothing is sending traffic to (a target group no load
-    /// balancer forwards to, or a drain configured to take no time) has no connections to
-    /// drain, so it leaves the group at once. A deregistration asked for twice keeps the
-    /// instant the first one set: the drain does not restart.
+    /// A deregistering registration enters `draining` and stays in the group until
+    /// [`deregistration_delay`] has passed — "the amount of time ... to wait before
+    /// changing the state of a deregistering target from `draining` to `unused`" — which
+    /// is the contract a client that drains connections before tearing a target down
+    /// waits on. Only a drain that takes no time at all — a group whose attribute is
+    /// written to zero, one the attribute does not apply to, or one with no connections to
+    /// drain at all ([`Self::drains_connections`]) — removes the registration at once. A
+    /// deregistration asked for twice keeps the instant the first one set: the drain does
+    /// not restart.
     pub fn deregister(&mut self, key: &TargetKey, now: SystemTime) {
-        let drains_for = if self.load_balancer_arns.is_empty() {
-            Duration::ZERO
-        } else {
-            deregistration_delay(self)
-        };
+        let drains_for = self.drain_of_a_deregistration();
         if drains_for.is_zero() {
             self.targets.remove(key);
             return;
@@ -1510,13 +1529,13 @@ mod tests {
         }
     }
 
-    /// RULE: the drain a deregistration waits out is the value the CALLER wrote, bounded by
-    /// the attribute's documented range — so a figure no write of the attribute could have
+    /// RULE: the drain a deregistration waits out is the value the attribute CARRIES, bounded
+    /// by the attribute's documented range — so a figure no write of the attribute could have
     /// stored cannot become a span, and no value makes the clock arithmetic leave what it can
-    /// represent — and for a group no caller wrote the attribute on it is the span this
-    /// emulator owes a transition of its own, never the published default.
+    /// represent — and for a group no caller wrote the attribute on it is the documented
+    /// default the catalog carries it at, which is the value a read of the group reports.
     #[test]
-    fn the_drain_is_the_configured_value_bounded_by_the_attributes_own_range() {
+    fn the_drain_is_the_carried_value_bounded_by_the_attributes_own_range() {
         let ceiling = u64::try_from(
             target_group_attribute(DEREGISTRATION_DELAY_ATTRIBUTE)
                 .and_then(|spec| spec.domain.integer_ceiling())
@@ -1525,7 +1544,7 @@ mod tests {
         .unwrap_or_default();
 
         for (case, configured, expected) in [
-            ("nothing configured", None, Some(SETTLE_AFTER)),
+            ("nothing configured", None, Some(Duration::from_secs(300))),
             ("the documented default written by hand", Some("300"), Some(Duration::from_secs(300))),
             ("no delay", Some("0"), Some(Duration::ZERO)),
             ("one second", Some("1"), Some(Duration::from_secs(1))),

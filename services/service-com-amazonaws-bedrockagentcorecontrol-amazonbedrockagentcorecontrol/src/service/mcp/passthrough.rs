@@ -27,6 +27,21 @@
 //! gateway presents what the TARGET is configured to authenticate to its endpoint with, so
 //! the caller's `Authorization` and session token are not relayed.
 //!
+//! # The interceptors around it
+//!
+//! A gateway's INTERCEPTORS run around this call as they run around a call of its MCP
+//! surface ([`super::interceptors`]), under the HTTP flavour of their contract
+//! ([`super::interceptors::Flavour::Http`]): the request point before the forward and the
+//! response point over the answer the gateway has buffered from the target. What each
+//! answers decides the call — a transformed request's body and headers are what the TARGET
+//! is reached with, an answer returned at the request point short-circuits the forward so
+//! the target is never reached, and one returned at the response point is what the caller
+//! reads.
+//!
+//! The METHOD is the caller's own throughout: a forward is the request the caller made at
+//! the path the caller addressed, so a transformed request that states another method does
+//! not change which request is forwarded.
+//!
 //! `staticQueryParameters` are "static query parameters that the gateway always appends to
 //! the outbound URL when forwarding requests to the target", and
 //! `staticQueryParameterConflictResolution` "controls precedence when a client request
@@ -58,12 +73,14 @@ use ::std::collections::BTreeMap;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::aws_smithy_types::body::SdkBody;
+use ::serde_json::{Map, Value};
 
 use ::smithy_server_runtime::OperationContext;
 
 use crate::ops::types::PassthroughTargetConfiguration;
 use crate::state;
 
+use super::interceptors::{self, Flavour, InterceptedRequest, InterceptedResponse, Intercepted};
 use super::rest_api_stage::{encoded, QUERY_VALUE};
 use super::role_signed_call::{self, Answer};
 
@@ -177,14 +194,15 @@ pub(super) async fn serve<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &OperationContext<'_>,
     req: &RtRequest,
-    targets: &[PassthroughTarget],
+    gateway: &super::ServingGateway,
     at_endpoint: &str,
     transport_path: &str,
 ) -> RtResponse {
     let addressed = addressed_readings(at_endpoint, transport_path)
         .into_iter()
         .find_map(|(name, at_target)| {
-            targets
+            gateway
+                .passthrough_targets
                 .iter()
                 .find(|target| target.name == name)
                 .map(|target| (target, at_target))
@@ -204,7 +222,126 @@ pub(super) async fn serve<Eng: Send + Sync + 'static>(
     else {
         return endpoint_answered_nothing(&target.name, "its endpoint is not one this emulator serves");
     };
-    let mut builder = ::http::Request::builder().method(req.method()).uri(&url);
+    // What the gateway is about to forward, as the interceptors attached at the REQUEST point
+    // read it and may rewrite it: the caller's method, the path the caller addressed at this
+    // endpoint, the body as it arrived and the caller's own headers.
+    let arrived = req.body().bytes().unwrap_or_default().to_vec();
+    let mut intercepted = InterceptedRequest {
+        http_method: req.method().to_string(),
+        path: at_endpoint.to_string(),
+        raw_body: String::from_utf8_lossy(&arrived).to_string(),
+        body: interceptors::encoded_body(&arrived),
+        headers: super::request_headers(req),
+        interceptor_headers: Map::new(),
+    };
+    // The REQUEST point runs before anything is forwarded: what each interceptor answers
+    // decides whether the target is reached at all. Every interceptor of THIS call is told the
+    // same thing about it, the id of the gateway's own request included, so the context is
+    // built once for the call rather than once per invocation.
+    let context = gateway.interceptor_client_context();
+    let mut short_circuit = None;
+    for interceptor in gateway
+        .interceptors
+        .iter()
+        .filter(|interceptor| interceptor.runs_at(interceptors::POINT_REQUEST))
+    {
+        match interceptors::apply(
+            ctx,
+            Flavour::Http,
+            interceptor,
+            &intercepted,
+            None,
+            Some(context.clone()),
+        )
+        .await
+        {
+            Intercepted::Unchanged => {}
+            Intercepted::TransformedRequest(transformed) => {
+                if let Err(detail) = intercepted.apply(transformed) {
+                    return super::interception_failed(&detail);
+                }
+            }
+            // The interceptor answered the call itself, which is how it denies one: the
+            // target is never reached, and the answer the interceptor stated is the one the
+            // gateway now has in hand — an answer of this gateway like any other, so the
+            // RESPONSE point below runs over it.
+            Intercepted::TransformedResponse(transformed) => {
+                let mut answer = InterceptedResponse {
+                    status: ANSWERED_STATUS,
+                    body: Value::Null,
+                    streaming: false,
+                };
+                answer.apply(transformed);
+                short_circuit = Some(answer);
+                break;
+            }
+            Intercepted::Failed { detail } => return super::interception_failed(&detail),
+        }
+    }
+    // The answer the gateway has in hand: the one an interceptor stated in place of the call,
+    // else the one the target answered the forward with.
+    let (mut buffered, content_type) = match short_circuit {
+        Some(answer) => (answer, None),
+        None => match forwarded(engine, ctx, req, target, &url, &intercepted).await {
+            Ok(answered) => answered,
+            Err(unreached) => return *unreached,
+        },
+    };
+    // Every interceptor attached at the RESPONSE point then runs over that answer, and the
+    // answer each one transforms is what the next one — and the caller — reads.
+    for interceptor in gateway
+        .interceptors
+        .iter()
+        .filter(|interceptor| interceptor.runs_at(interceptors::POINT_RESPONSE))
+    {
+        match interceptors::apply(
+            ctx,
+            Flavour::Http,
+            interceptor,
+            &intercepted,
+            Some(&buffered),
+            Some(context.clone()),
+        )
+        .await
+        {
+            // At this point the call has been answered, so a request the interceptor
+            // transforms has nothing left to transform.
+            Intercepted::Unchanged | Intercepted::TransformedRequest(_) => {}
+            Intercepted::TransformedResponse(transformed) => buffered.apply(transformed),
+            Intercepted::Failed { detail } => return super::interception_failed(&detail),
+        }
+    }
+    // The status, the media type and the body the endpoint answered are what the caller reads,
+    // with whatever the interceptors left in their place: a body nothing rewrote decodes back
+    // to the endpoint's own bytes, and one an interceptor stated is what it stated.
+    match interceptors::decoded_body(&buffered.body) {
+        Ok(body) => relayed(
+            buffered.status,
+            content_type.as_deref().or(Some(JSON_CONTENT_TYPE)),
+            body,
+        ),
+        Err(detail) => super::interception_failed(&detail),
+    }
+}
+
+/// Make the forward itself at `url` and report what the target answered: the answer as the
+/// RESPONSE point reads it, and the media type the target stated for its body.
+///
+/// `Err` carries the answer the CALLER is given where the endpoint answered nothing at all,
+/// which is a failure inside the gateway rather than an answer to transform. It is boxed
+/// because a rendered response is the larger half of this result and the served path is the
+/// common one.
+async fn forwarded<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    req: &RtRequest,
+    target: &PassthroughTarget,
+    url: &str,
+    intercepted: &InterceptedRequest,
+) -> Result<(InterceptedResponse, Option<String>), Box<RtResponse>> {
+    // The request the gateway makes: the caller's own method at the target's endpoint,
+    // carrying the body the interception left in hand.
+    let mut builder = ::http::Request::builder().method(req.method()).uri(url);
     // The two headers that describe the BODY, which a forwarded request carries because they
     // say what is being forwarded. Everything else the caller sent — its own credential above
     // all — is the caller's to the gateway and not the gateway's to the target.
@@ -213,11 +350,26 @@ pub(super) async fn serve<Eng: Send + Sync + 'static>(
             builder = builder.header(*header, value);
         }
     }
-    let body = req.body().bytes().unwrap_or_default().to_vec();
-    let Ok(request) = builder.body(body) else {
-        return endpoint_answered_nothing(&target.name, "the call does not render a request");
+    // A header an interceptor SET on the transformed request is part of the request from
+    // there on, so the target observes it — that is what an interceptor minting a credential
+    // for the target hands over.
+    for (name, value) in &intercepted.interceptor_headers {
+        if let Some(value) = value.as_str() {
+            builder = builder.header(name, value);
+        }
+    }
+    let Ok(body) = interceptors::decoded_body(&intercepted.body) else {
+        return Err(Box::new(super::interception_failed(
+            "the interceptor's transformed request states a body this contract does not carry",
+        )));
     };
-    let answer = match target.credential.sigv4_scope() {
+    let Ok(request) = builder.body(body) else {
+        return Err(Box::new(endpoint_answered_nothing(
+            &target.name,
+            "the call does not render a request",
+        )));
+    };
+    let answer = match target.credential.sigv4_scope_at(engine, url) {
         Some((signing_name, region)) => {
             role_signed_call::send(
                 engine,
@@ -237,10 +389,26 @@ pub(super) async fn serve<Eng: Send + Sync + 'static>(
             status,
             content_type,
             body,
-        } => relayed(status, content_type.as_deref(), body),
-        Answer::Unreached(why) => endpoint_answered_nothing(&target.name, &why),
+        } => Ok((
+            InterceptedResponse {
+                status,
+                body: interceptors::encoded_body(&body),
+                // The caller is answered the forward's own answer, which is one buffered
+                // response and not a stream of server-to-client messages.
+                streaming: false,
+            },
+            content_type,
+        )),
+        Answer::Unreached(why) => Err(Box::new(endpoint_answered_nothing(&target.name, &why))),
     }
 }
+
+/// The status an answer carries when nothing stated one: the gateway served the call.
+const ANSWERED_STATUS: u16 = 200;
+
+/// The media type a body an interceptor stated travels under, where the target stated none:
+/// an interceptor states a JSON document, so that is what the caller is told it is reading.
+const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The request headers a forward carries over, which are the ones that describe the body
 /// itself.

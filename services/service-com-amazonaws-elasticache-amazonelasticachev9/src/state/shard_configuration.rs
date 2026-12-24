@@ -215,6 +215,18 @@ pub fn node_group_not_found_message(node_group_id: &str, replication_group_id: &
     format!("Node group {node_group_id} was not found for replication group {replication_group_id}")
 }
 
+/// How ElastiCache words a node group (shard) that holds no replica for the
+/// primary role to move to: `Node group <node-group-id> needs a replica in order
+/// to test failover` — no trailing stop.
+///
+/// The message of the modelled `InvalidParameterCombinationException` a failover
+/// test of such a shard is refused with: the shard the request named is the only
+/// variable part, taken from the request as it spelled it, and the rest of the
+/// sentence is fixed. One helper words every surface that answers it.
+pub fn node_group_needs_a_replica_message(node_group_id: &str) -> String {
+    format!("Node group {node_group_id} needs a replica in order to test failover")
+}
+
 /// How many replicas a shard a reshard ADDS gets when the group it joins has no shard to
 /// take a count from: none, the primary alone.
 ///

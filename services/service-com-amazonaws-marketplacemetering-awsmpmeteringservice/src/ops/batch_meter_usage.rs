@@ -70,8 +70,9 @@
 //!   two records in the ledger because the agreement is part of its de-duplication key.
 //!   A `ProductCode` submitted EMPTY names no product, so it is not a second identifier: such a
 //!   request is on the license style like one that left the member out.
-//! * A request that names neither identifies no product at all: it named nothing for the
-//!   member that names one, and is refused as that unnamed member.
+//! * A request that names neither identifies no product at all: it is on the code style with
+//!   the `""` the member defaults to, which no seller published, so the catalog refuses it
+//!   with `InvalidProductCodeException` like any other code it does not hold.
 //!
 //! A license is the agreement the usage is billed under, so it is part of the ledger's
 //! de-duplication key: one buyer holding two licenses for one product meters under each
@@ -306,12 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `ProductCode` is the REQUEST's own member, so it is resolved before the
         // records are read at all: a batch naming a product nobody published is refused
-        // for that, not for what one of its records reports. A request naming NEITHER
-        // identifier names no product for a member that must name one, so it is refused in
-        // the clause this service states for a member that names nothing — the absent one
-        // where the request carried no `ProductCode`, the too-short one where it submitted
-        // an empty value, because the `""` the model would default to is not a value a
-        // caller sent.
+        // for that, not for what one of its records reports.
         //
         // A request that names BOTH identifies its product twice, and one call identifies
         // it ONE way: the member the license integration does not take is refused for being
@@ -326,20 +322,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // And a request naming NEITHER names no product for a member that had to name one:
+        // the licences are what name it for a batch that carries them, so a batch carrying
+        // none is held to the member, and refused as the member it left out or submitted
+        // empty ([`crate::service::required_members`]) before the catalog is consulted.
+        if !license_named {
+            if let Some(message) = crate::service::required_members::product_code_refusal(
+                input.product_code.as_deref(),
+            ) {
+                return Err(BatchMeterUsageError::validation(message));
+            }
+        }
         // Past that guard exactly one style named the product: a batch whose records carry
         // licenses is on the license style, and every other batch is on the code's.
         let named_product = if license_named {
             None
         } else {
-            if let Some(clause) = crate::service::required_members::member_naming_nothing(
-                crate::service::required_members::PRODUCT_CODE_MEMBER,
-                input.product_code.as_deref(),
-            ) {
-                return Err(BatchMeterUsageError::validation(clause));
-            }
             // Whether the catalog holds the code, and the sentence a code it does not hold
             // is refused with, are the service's one decision
             // ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::published_product`]).
+            // Every batch reaching here on the code style named a code of at least one
+            // character: a member that named nothing was refused above, as the member it is.
             state
                 .published_product(&named_product_code)
                 .map_err(BatchMeterUsageErrorModeled::InvalidProductCodeException)?;
@@ -423,12 +426,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                 })?,
         };
-        // Only the set the decision below reads is taken out of the store, so the
-        // immutable borrow ends before the ledger writes without copying the whole
-        // product record. What the identified product decides about each record's
-        // dimension is read inside that borrow, through the service's one decision
+        // Only what the decisions below need is taken out of the store, so the immutable
+        // borrow ends before the ledger writes without copying the whole product record.
+        // What the identified product decides about each record's dimension is read inside
+        // that borrow, through the service's one decision
         // ([`crate::state::Product::dimension_refusal`]).
-        let entitled_customers = {
+        {
             // The same lookup as above, through the same accessor: whichever member
             // identified the product, the catalog is what the code resolves against.
             let product = state
@@ -442,8 +445,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
             }
-            product.entitled_customers.clone()
-        };
+        }
 
         let mut results = Vec::with_capacity(input.usage_records.len());
         for record in input.usage_records {
@@ -471,11 +473,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Not entitled: the record is reported back unhonored, and nothing is
             // written for it. A license IS the buyer's agreement for the product it
             // grants, so a record naming one is entitled by the license the batch already
-            // resolved; a record naming none is billable only for a customer the product's
-            // seller entitled — named in EITHER of the two forms the record identifies its
-            // buyer by, because the seller's set holds buyers in either form and both name
-            // the same buyer.
-            if license_arn.is_none() && !identity.in_set(&entitled_customers) {
+            // resolved; a record naming none is billable only for a customer who holds a
+            // grant of the product that is IN FORCE at the instant the record reports —
+            // `CustomerNotSubscribed` is owed when the buyer "does not have an active
+            // agreement or subscription with this product" (`UsageRecordResult$Status`), so
+            // a grant that ran to its end date or has not started yet honors nothing. The
+            // buyer is named in EITHER of the two forms the record identifies it by, because
+            // the seller's set holds buyers in either form and both name the same buyer (the
+            // service's one decision,
+            // [`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::entitles_at`]).
+            if license_arn.is_none() && !state.entitles_at(&product_code, identity, timestamp_secs) {
                 results.push(UsageRecordResult {
                     usage_record: Some(record),
                     metering_record_id: None,

@@ -17,7 +17,11 @@ pub struct ArchiveProjectInput {
     pub project_identifier: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrock#ArchiveProjectResponse")]
+/// `ArchiveProjectResponse`. Its schema and codec come from [`bedrock_schema_and_codec!`]
+/// rather than `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and `archivedAt`
+/// target a shape the model marks `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape", shape="ArchiveProjectResponse")`), which the derive does not
+/// put on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct ArchiveProjectOutput {
     pub id: String,
@@ -28,4 +32,26 @@ pub struct ArchiveProjectOutput {
     pub archived_at: Option<::aws_smithy_types::DateTime>,
     pub data_retention: ProjectDataRetention,
 }
+
+bedrock_schema_and_codec!(
+    ArchiveProjectOutput,
+    ARCHIVE_PROJECT_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrock#ArchiveProjectResponse",
+    "com.amazonaws.bedrock",
+    "ArchiveProjectResponse",
+    (M_ID, id, "id", 0, req, string),
+    (M_ARN, arn, "arn", 1, req, string),
+    (M_NAME, name, "name", 2, req, string),
+    (M_STATUS, status, "status", 3, req, string),
+    (M_CREATED_AT, created_at, "createdAt", 4, req, date_time),
+    (M_ARCHIVED_AT, archived_at, "archivedAt", 5, opt, date_time),
+    (
+        M_DATA_RETENTION,
+        data_retention,
+        "dataRetention",
+        6,
+        req,
+        struct_of(ProjectDataRetention)
+    ),
+);
 

@@ -44,6 +44,15 @@ pub mod apis;
 /// lifecycle that service reports.
 pub mod functions;
 
+/// `AWS::AppConfig::Deployment`, whose create STARTS a rollout in AWS AppConfig — allocating
+/// the number every later call on it is addressed by — and whose own lifecycle that service
+/// carries through the stages its deployment strategy paces.
+pub mod deployments;
+
+/// `AWS::LakeFormation::PrincipalPermissions`, whose grants AWS Lake Formation holds and whose
+/// enumeration is that service's own `ListPermissions` of the resource the request names.
+pub mod principal_permissions;
+
 use ::std::time::SystemTime;
 
 use ::serde_json::Value;
@@ -103,6 +112,18 @@ impl Refusal {
     pub fn already_exists(detail: String) -> Self {
         Self::Refused {
             code: HANDLER_ERROR_ALREADY_EXISTS,
+            detail,
+        }
+    }
+
+    /// That service holds nothing the call NAMED, in its OWN words — a create whose model
+    /// named a resource of that service it does not hold, which is a different fact from this
+    /// service being unable to find the resource a request addressed ([`Self::NotFound`], whose
+    /// sentence is this service's own). The verdict is the same; the diagnostic is that
+    /// service's, which is what a handler that relays its client's answer reports.
+    pub fn missing(detail: String) -> Self {
+        Self::Refused {
+            code: HANDLER_ERROR_NOT_FOUND,
             detail,
         }
     }
@@ -239,6 +260,7 @@ pub fn identifier_property(type_name: &str) -> Option<&'static str> {
         stacks::TYPE_NAME => Some(stacks::IDENTIFIER_PROPERTY),
         apis::TYPE_NAME => Some(apis::IDENTIFIER_PROPERTY),
         functions::TYPE_NAME => Some(functions::IDENTIFIER_PROPERTY),
+        deployments::TYPE_NAME => Some(deployments::IDENTIFIER_PROPERTY),
         _ => None,
     }
 }
@@ -275,6 +297,7 @@ impl Resolution {
     /// Called by each operation that takes an `Identifier`, BEFORE it locks this store: the
     /// read is a call on another service, and this store's guard is never held across one.
     pub async fn of(
+        native: &NativeResources,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         region: &str,
         type_name: &str,
@@ -284,6 +307,9 @@ impl Resolution {
             stacks::TYPE_NAME => stacks::read(ctx, region, identifier).await,
             apis::TYPE_NAME => apis::read(ctx, region, identifier).await,
             functions::TYPE_NAME => functions::read(ctx, region, identifier).await,
+            // The rollout's own record, read in the store the calls that made it wrote; see
+            // that module's own docs for why its reads are not calls.
+            deployments::TYPE_NAME => deployments::read(native.appconfig(), identifier),
             _ => return Self::Stored,
         };
         let Some(identifier_property) = identifier_property(type_name) else {
@@ -297,6 +323,7 @@ impl Resolution {
 /// `limit` of them, and only those whose identifier sorts after `after` — or `None` for a
 /// type whose resources live in a store this emulator holds.
 pub async fn page(
+    native: &NativeResources,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     type_name: &str,
@@ -307,6 +334,7 @@ pub async fn page(
         stacks::TYPE_NAME => stacks::list(ctx, region, after, limit).await,
         apis::TYPE_NAME => apis::list(ctx, region, after, limit).await,
         functions::TYPE_NAME => functions::list(ctx, region, after, limit).await,
+        deployments::TYPE_NAME => deployments::list(native.appconfig(), after, limit),
         _ => return None,
     };
     let identifier_property = identifier_property(type_name)?;
@@ -316,6 +344,57 @@ pub async fn page(
             .map(|(_, properties)| resolved(type_name, identifier_property, properties))
             .collect(),
     )
+}
+
+/// Whether a LISTING of `type_name` is the owning service's own enumeration OF THE RESOURCE the
+/// request's `ResourceModel` names, rather than of the type's whole inventory.
+///
+/// A type whose resources are held ON something else — the Data Catalog resource a grant is on —
+/// has no inventory of its own to walk: the owning service enumerates what is held on a resource,
+/// which is why the type's provider declares that resource `required` in the input of its list
+/// handler ([`super::list_handler_input`]) and why the model a request carries is that handler's
+/// INPUT. Two things follow for such a type, and both are what this answers: the enumeration is
+/// called with the model ([`scoped_page`]), and the answer is not narrowed by it a second time —
+/// the model selected the scope, and matching each reported resource against it would report only
+/// the grants whose own resource the request happened to spell exactly as that service holds it.
+pub fn listing_is_scoped_by_the_model(type_name: &str) -> bool {
+    type_name == principal_permissions::TYPE_NAME
+}
+
+/// The page of `type_name`'s resources the OWNING service's enumeration OF THE RESOURCE `model`
+/// names answers — at most `limit` of them, and only those whose identifier sorts after `after` —
+/// or `None` for every type whose listing is not scoped that way
+/// ([`listing_is_scoped_by_the_model`]).
+///
+/// `Err` is the refusal that service itself worded for the handler's input, which a listing reports
+/// rather than answering an empty page: "this enumeration was refused" and "the resource carries no
+/// such grant" are different facts.
+pub async fn scoped_page(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    type_name: &str,
+    model: Option<&Value>,
+    after: Option<&str>,
+    limit: usize,
+) -> Option<Result<Vec<ResolvedResource>, String>> {
+    let (identifier_property, listed) = match type_name {
+        principal_permissions::TYPE_NAME => (
+            principal_permissions::IDENTIFIER_PROPERTY,
+            principal_permissions::list(ctx, region, model, after, limit).await,
+        ),
+        _ => return None,
+    };
+    Some(listed.map(|listed| {
+        listed
+            .into_iter()
+            .map(|(identifier, properties)| ResolvedResource {
+                type_name: type_name.to_string(),
+                identifier,
+                identifier_property: identifier_property.to_string(),
+                properties,
+            })
+            .collect()
+    }))
 }
 
 /// One resource of such a type, as every answer of this service reports one: under the
@@ -571,6 +650,13 @@ pub async fn settle<Eng: Send + Sync + 'static>(
         return;
     };
     let owed = state.lock().claim_work_owed_to_owning_services(now);
+    if owed.is_empty() {
+        return;
+    }
+    // The owning STORES this engine carries, for the types whose reads are answered from the
+    // store the owning service's own calls wrote ([`deployments`]). Built once for the whole
+    // pass, with no store of this service locked, exactly as each operation builds it.
+    let native = NativeResources::for_engine(engine);
     for work in owed {
         let identifier = work.identifier.clone().unwrap_or_default();
         if work.started {
@@ -583,6 +669,9 @@ pub async fn settle<Eng: Send + Sync + 'static>(
                 }
                 functions::TYPE_NAME => {
                     functions::progress(ctx, &work.region, &identifier, &work.operation).await
+                }
+                deployments::TYPE_NAME => {
+                    deployments::progress(native.appconfig(), &identifier, &work.operation)
                 }
                 // No owning API answers for this type, so there is no lifecycle to follow:
                 // the request fails rather than being read against another type's service.
@@ -671,6 +760,29 @@ pub async fn settle<Eng: Send + Sync + 'static>(
                 )
                 .await
             }
+            (deployments::TYPE_NAME, crate::state::OPERATION_DELETE) => {
+                deployments::delete(ctx, native.appconfig(), &work.region, &identifier)
+                    .await
+                    .map(|()| identifier.clone())
+            }
+            // A rollout that has been started is not changed in place: the type's provider
+            // declares no update handler, so a patch of one is refused before any handler is
+            // asked (`crate::state::type_supports_action`) and this arm is reached only if that
+            // gate ever let one through.
+            (deployments::TYPE_NAME, crate::state::OPERATION_UPDATE) => {
+                Err(Refusal::invalid(format!(
+                    "{} cannot be updated",
+                    deployments::TYPE_NAME
+                )))
+            }
+            (deployments::TYPE_NAME, _) => {
+                deployments::create(
+                    ctx,
+                    &work.region,
+                    &work.properties.clone().unwrap_or_default(),
+                )
+                .await
+            }
             (other, _) => Err(unanswered(other)),
         };
         match started {
@@ -714,6 +826,7 @@ mod tests {
             (stacks::TYPE_NAME, stacks::IDENTIFIER_PROPERTY),
             (apis::TYPE_NAME, apis::IDENTIFIER_PROPERTY),
             (functions::TYPE_NAME, functions::IDENTIFIER_PROPERTY),
+            (deployments::TYPE_NAME, deployments::IDENTIFIER_PROPERTY),
         ] {
             assert_eq!(
                 identifier_property(type_name),

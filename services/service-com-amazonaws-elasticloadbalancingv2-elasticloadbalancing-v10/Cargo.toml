@@ -109,6 +109,17 @@ hex = { workspace = true }
 # One query component of the authorization request such a redirect sends a client with, as a
 # URL carries it (`src/service/user_authentication.rs`).
 percent-encoding = "2"
+# The QUERY of the authorization answer the identity provider sends back to a load
+# balancer's own authentication callback, read as the `application/x-www-form-urlencoded`
+# grammar it is written in rather than split by hand
+# (`src/service/authentication_session.rs`) — the maintained reader this workspace already
+# parses that grammar with.
+url = "2"
+# The opaque `state` such a redirect carries, which the callback reads back: one value
+# carrying where the client was going and the nonce the redirect set beside it, encoded in
+# the base64url alphabet of RFC 4648 §5 (`src/service/authentication_session.rs`). The coder
+# this workspace already spells that alphabet with.
+base64 = "0.22"
 # The WAFv2 web ACL in front of a load balancer, and the evaluation of it: a web ACL is
 # associated with an Application Load Balancer through `AssociateWebACL`, so the records
 # and the semantics are that service's, and the data plane here asks it for the decision
@@ -152,6 +163,14 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # accessors on the shared engine, so a policy `iam:PutRolePolicy` wrote decides the next call.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The user pool an `authenticate-cognito` action names, for the two facts this service reads
+# from the service that OWNS it: WHERE this emulator serves that pool's hosted authorization
+# server, which is the address a client the action redirects is told to dial, and the
+# EXCHANGE of the authorization code that server hands back at the load balancer's own
+# callback, which is what decides whether a user is authenticated
+# (`src/service/user_authentication.rs`). Both are read through that service's own accessors
+# on the shared engine, so a pool, a domain or a code it wrote decides the next request.
+service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice = { workspace = true }
 # The account's own DNS, for the one fact this service READS from it: which names resolve to
 # the address a load balancer published, since a client reaching a load balancer under a name
 # of its own publishes a record for that name and points it at the load balancer
@@ -181,8 +200,7 @@ rcgen = "0.13"
 service-com-amazonaws-acm-certificatemanager = { workspace = true }
 # `ByteMatchStatement$SearchString` is a blob, which travels base64-encoded in the
 # awsJson1_1 body `tests/all/web_acl_enforcement.rs` writes a web ACL's rules with — the
-# same coder the WAFv2 crate decodes it with.
-base64 = "0.22"
+# same coder the WAFv2 crate decodes it with, declared above as a normal dependency.
 # The Classic Elastic Load Balancing service, which owns the shared `elasticloadbalancing`
 # routing key both APIs are published on: `tests/all/shared_endpoint_routing.rs` drives
 # this model through that front door, the way an AWS SDK ELBv2 client reaches it.

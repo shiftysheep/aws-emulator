@@ -29,7 +29,8 @@
 //! run, IAM holds each role and its inline document, STS mints the session the function's calls
 //! are signed with, Systems Manager seals and reports the value, and KMS holds the key and takes
 //! the decrypt decision — so the suite lives here: a crate-local suite can only ever see one
-//! side of it. `ssm_securestring_ciphertext_decrypts_in_kms` pins the ciphertext and the key's
+//! side of it. The Systems Manager crate's own
+//! `securestring_ciphertext_decrypts_in_kms` suite pins the ciphertext and the key's
 //! decision for a client calling the two services itself; what only this suite reaches is the
 //! same workflow run by a handler with the SDK the runtime supplies.
 //!

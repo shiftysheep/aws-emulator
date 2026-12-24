@@ -24,7 +24,7 @@
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Answer, Emulator};
 use crate::static_catalog::listed_zones;
 
 /// Every node type the catalog offers.
@@ -440,8 +440,8 @@ async fn the_documented_max_records_window_and_marker_cursor_govern_the_page() {
         answer.text("Marker")
     );
 
-    // A cursor nobody handed out names a position past the end of the sequence:
-    // the read is SERVED with that empty last page.
+    // A cursor nobody handed out names no position in the sequence at all: the
+    // read is REFUSED with the service's own invalid-marker sentence.
     for (case, cursor) in [
         ("not a number", "not-a-cursor"),
         ("an invented offset", "7"),
@@ -451,18 +451,13 @@ async fn the_documented_max_records_window_and_marker_cursor_govern_the_page() {
             .call("DescribeOrderableClusterOptions", &[("Marker", cursor)])
             .await;
         assert_eq!(
-            (bogus.status, bogus.text("Marker")),
-            (200, None),
-            "case marker {case} ({cursor:?}): expected an empty last page, got {} / {:?} with \
-             body {}",
+            (bogus.status, bogus.text("Message")),
+            (400, Some(invalid_marker_message(cursor))),
+            "case marker {case} ({cursor:?}): expected the invalid-marker refusal, got {} / {:?} \
+             with body {}",
             bogus.status,
             bogus.error_code(),
             bogus.body
-        );
-        assert!(
-            listed_options(&bogus).is_empty(),
-            "case marker {case} ({cursor:?}): expected no option in the page, got {:?}",
-            listed_options(&bogus)
         );
     }
 }

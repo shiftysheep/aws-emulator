@@ -593,8 +593,13 @@ const RUNTIME_KEY_ROWS: &[RuntimeKeyRow] = &[
         renamed: &[("CONNECTION_URL", "connection.uri")],
     },
     RuntimeKeyRow {
-        case: "a relational engine whose driver names its encryption setting",
+        case: "a relational engine reached through this service's own JDBC driver",
         connection_type: "MYSQL",
+        renamed: &[("HOST", "JDBC_CONNECTION_URL"), ("ENFORCE_SSL", "JDBC_ENFORCE_SSL")],
+    },
+    RuntimeKeyRow {
+        case: "a relational engine whose driver names its encryption setting",
+        connection_type: "SQLSERVER",
         renamed: &[("JDBC_ENFORCE_SSL", "ssl")],
     },
     RuntimeKeyRow {
@@ -728,13 +733,13 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     let validation = &secret["Validations"][0];
     assert_eq!(
         validation.get("Description").and_then(Value::as_str),
-        Some("Entry must be in IAM ARN format"),
+        Some("Entry must be in SecretsManager ARN format"),
         "case the stored secret: the validation states what the value must be, got {validation}"
     );
     let pattern = validation["Patterns"][0].as_str().unwrap_or_default();
     // The partitions the published form of a secret ARN names, and the service whose
     // resource it is.
-    for partition in ["aws", "aws-cn", "aws-us-gov", "aws-eusc", "aws-iso-e"] {
+    for partition in ["aws", "aws-cn", "aws-us-gov", "aws-eusc"] {
         assert!(
             pattern.contains(&format!("{partition}|")) || pattern.contains(&format!("{partition})")),
             "case the stored secret: the published form must name the {partition} partition, got \

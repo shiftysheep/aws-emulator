@@ -835,6 +835,38 @@ async fn a_created_route_server_peer_becomes_available_on_the_clock() {
 // The reader
 // ---------------------------------------------------------------------------
 
+/// Look at the peer `id` until its describe reports `wanted`, answering as soon as it does.
+///
+/// The clock, not a caller, carries a `pending` peer to `available`, so a case that needs the
+/// settled state waits for the CONDITION — with a deadline generous enough that a loaded host
+/// cannot turn "not yet" into a failure.
+async fn poll_until_peer_state(
+    case: &str,
+    router: &MultiServiceRouter,
+    id: &str,
+    wanted: &str,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let read = call_ok(
+            case,
+            router,
+            "DescribeRouteServerPeers",
+            &indexed("RouteServerPeerId", &[id]),
+        )
+        .await;
+        let state = peer_member(case, &read, "state");
+        if state.as_deref() == Some(wanted) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "case {case:?}: expected the peer {id} to reach {wanted:?}, last read {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// The rule: `DescribeRouteServerPeers` REPORTS THE STORE — every stored peer unless the
 /// request narrows it by `RouteServerPeerIds` or by a filter, in `RouteServerPeerId` order,
 /// cut into `MaxResults`-sized pages; an id that names no peer of the account is an error
@@ -890,8 +922,21 @@ async fn describe_route_server_peers_selects_by_id_filter_and_page() {
         .expect("a route server peer id");
 
     // Every peer is `available` once the clock has passed their due instant, so the `state`
-    // row below is about a settled store rather than a race.
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // row below is about a settled store rather than a race: each peer is LOOKED AT until it
+    // reports that state rather than waited out for a span.
+    for (case, peer_id) in [
+        ("the first peer", &first_peer),
+        ("the second peer", &second_peer),
+        ("the third peer", &third_peer),
+    ] {
+        poll_until_peer_state(
+            case,
+            &router,
+            peer_id,
+            ec2::state::ROUTE_SERVER_PEER_STATE_AVAILABLE,
+        )
+        .await;
+    }
 
     let all = vec![first_peer.clone(), second_peer.clone(), third_peer.clone()];
     // (case, the request's form fields, the ids it must select, in order)
@@ -997,17 +1042,19 @@ async fn describe_route_server_peers_selects_by_id_filter_and_page() {
         );
     }
 
-    // An id that names no peer is an error, and an unanswered filter name is refused.
+    // An id that names no peer is an error, and an unanswered filter name is refused. The id is
+    // far beyond any identifier a run of this suite mints, so it stays one nothing was created
+    // under however much the seeded catalog grows.
     // (case, the request's form fields, the code it must be refused with)
     let refusals: Vec<(&str, Vec<Param>, &str)> = vec![
         (
             "an id nothing was created under",
-            indexed("RouteServerPeerId", &["rsp-00000000000000099"]),
+            indexed("RouteServerPeerId", &["rsp-0000000000000ffff"]),
             ec2::state::INVALID_ROUTE_SERVER_PEER_ID_NOT_FOUND,
         ),
         (
             "a known id beside an unknown one",
-            indexed("RouteServerPeerId", &[&first_peer, "rsp-00000000000000099"]),
+            indexed("RouteServerPeerId", &[&first_peer, "rsp-0000000000000ffff"]),
             ec2::state::INVALID_ROUTE_SERVER_PEER_ID_NOT_FOUND,
         ),
         (

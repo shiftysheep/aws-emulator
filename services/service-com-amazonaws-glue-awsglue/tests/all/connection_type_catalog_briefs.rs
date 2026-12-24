@@ -31,7 +31,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::ops::types::CONNECTION_TYPE_VALUES;
-use service_com_amazonaws_glue_awsglue::state::publishes_own_listing_entry;
+use service_com_amazonaws_glue_awsglue::state::{
+    is_published_rest_connector, publishes_own_listing_entry,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{emulator, ok, string_list};
@@ -162,7 +164,9 @@ const ROWS: &[Row] = &[
         description: PublishedText::CatalogEntry,
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
+        // The catalog ships a federated-catalog connector for this engine beside the Spark
+        // one, which is the pair of environments its own row records.
+        compute_environments: &["SPARK", "ATHENA"],
     },
     Row {
         case: "a record stream reached by its bootstrap servers",
@@ -436,26 +440,43 @@ async fn every_served_type_is_published_under_the_same_rules() {
             .get("Vendor")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        assert!(
-            !vendor.is_empty(),
-            "case {case}: expected the vendor id the connector is published under, got {brief}"
-        );
-        // A connector the source's own vendor publishes is published under the id that vendor
-        // publishes it as, which the catalog records per type; the only other id is this
-        // service's own.
-        assert!(
-            vendor == CONNECTOR_VENDOR_SELF || vendor == connection_type.as_str(),
-            "case {case}: expected the vendor id to be this service's own or the id the \
-             connector is published under, got {vendor:?}"
-        );
-        let documentation = brief.get("DocumentationUrl").and_then(Value::as_str);
-        let expected_documentation = published_documentation(connection_type, vendor);
-        assert_eq!(
-            documentation.map(str::to_string),
-            expected_documentation,
-            "case {case}: expected the documentation address {expected_documentation:?}, got \
-             {brief}"
-        );
+        // A connector the catalog publishes as a REST INTEGRATION is published by the
+        // PROTOCOL its connector speaks rather than under a vendor id of its own, so its brief
+        // publishes neither a vendor id nor an address in this service's documentation; every
+        // other type publishes both.
+        if is_published_rest_connector(connection_type) {
+            assert!(
+                brief.get("Vendor").is_none(),
+                "case {case}: a connector published by its protocol publishes no vendor id, got \
+                 {brief}"
+            );
+            assert!(
+                brief.get("DocumentationUrl").is_none(),
+                "case {case}: a connector published by its protocol names no page of this \
+                 service's documentation, got {brief}"
+            );
+        } else {
+            assert!(
+                !vendor.is_empty(),
+                "case {case}: expected the vendor id the connector is published under, got {brief}"
+            );
+            // A connector the source's own vendor publishes is published under the id that
+            // vendor publishes it as, which the catalog records per type; the only other id is
+            // this service's own.
+            assert!(
+                vendor == CONNECTOR_VENDOR_SELF || vendor == connection_type.as_str(),
+                "case {case}: expected the vendor id to be this service's own or the id the \
+                 connector is published under, got {vendor:?}"
+            );
+            let documentation = brief.get("DocumentationUrl").and_then(Value::as_str);
+            let expected_documentation = published_documentation(connection_type, vendor);
+            assert_eq!(
+                documentation.map(str::to_string),
+                expected_documentation,
+                "case {case}: expected the documentation address {expected_documentation:?}, got \
+                 {brief}"
+            );
+        }
         let display_name = brief
             .get("DisplayName")
             .and_then(Value::as_str)
@@ -474,8 +495,9 @@ async fn every_served_type_is_published_under_the_same_rules() {
         );
         // The description is published text about the product, so it names the product rather
         // than the token a request addresses the type by — except where the product IS what the
-        // catalog displays the type as (`JDBC`, `SFTP`, `CMDB`).
-        if !["JDBC", "SFTP", "CMDB"].contains(&connection_type.as_str()) {
+        // catalog displays the type as (`JDBC`, `SFTP`, `CMDB`, and the product its own
+        // provider publishes under the token's spelling alone, `VWO`).
+        if !["JDBC", "SFTP", "CMDB", "VWO"].contains(&connection_type.as_str()) {
             assert!(
                 !published.contains(connection_type.as_str()),
                 "case {case}: expected the description to name the product, got {published:?}"

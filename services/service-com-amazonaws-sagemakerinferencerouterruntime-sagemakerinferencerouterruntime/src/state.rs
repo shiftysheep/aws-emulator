@@ -654,6 +654,20 @@ impl ComAmazonawsSagemakerinferencerouterruntimeSagemakerinferencerouterruntimeS
         true
     }
 
+    /// Drop the routing target `target_name` from the router `router_name`, answering whether
+    /// that router held one of that name.
+    ///
+    /// The removal half of [`Self::put_routing_target`], for the same reason
+    /// [`Self::forget_router`] exists: the model binds no operation that configures a router, so
+    /// the control plane that registered a target is what withdraws it when the router stops
+    /// listing it. An invocation naming it afterwards reaches no routing target, exactly as one
+    /// naming a target nothing ever registered does.
+    pub fn forget_routing_target(&mut self, router_name: &str, target_name: &str) -> bool {
+        self.routers
+            .get_mut(router_name)
+            .is_some_and(|router| router.routing_targets.remove(target_name).is_some())
+    }
+
     /// Hand this registry what reaches the resources its destinations name, so an invocation is
     /// answered by the destination itself.
     ///

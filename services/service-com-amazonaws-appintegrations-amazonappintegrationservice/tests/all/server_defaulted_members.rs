@@ -331,7 +331,10 @@ async fn an_update_replaces_a_defaulted_member_and_never_drops_it() {
         ),
         (
             "the type changed",
-            json!({ "ApplicationType": "A2A_SERVER" }),
+            // `AuthConfig$AuthType`: "You must specify an authentication type for
+            // A2A_SERVER applications", so the step that moves the application to that
+            // type names one too.
+            json!({ "ApplicationType": "A2A_SERVER", "AuthConfig": { "AuthType": "CONNECT_JWT" } }),
             "ApplicationType",
             json!("A2A_SERVER"),
         ),

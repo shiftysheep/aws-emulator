@@ -301,6 +301,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A build of this project CHECKS OUT each secondary source into the directory its own
+        // `sourceIdentifier` names, so every secondary entry has to carry one — the rule in
+        // `crate::state::secondary_sources_violation`, which `UpdateProject` applies to the
+        // configuration one of its requests would leave behind and the starts apply to an
+        // override of it. Needs no state, so it is checked beside the rule above.
+        if let Some(message) = input
+            .secondary_sources
+            .as_deref()
+            .and_then(crate::state::secondary_sources_violation)
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(CreateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A project's BUILD BADGE reports the state of the builds of its repository, so it is
+        // refused for a source that names none — the rule in
+        // `crate::state::badge_source_violation`, which `UpdateProject` applies to the
+        // configuration one of its requests would leave behind. Needs no state either.
+        if let Some(message) = crate::state::badge_source_violation(
+            input.badge_enabled.unwrap_or(false),
+            &input.source,
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(CreateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A build of this project RUNS the environment the project declares, so that
         // environment has to be one a build could run: the image it names has to be an image
         // reference, and the compute it asks for has to be compute the environment can have —

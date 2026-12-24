@@ -157,8 +157,9 @@ pub const PLAN_EXECUTION_TIMED_OUT: &str = "planExecutionTimedOut";
 pub const FAILED: &str = "failed";
 
 /// Why a plan execution whose step drives a resource outside this emulator fails,
-/// recorded on the `executionFailed` event `ListPlanExecutionEvents` reports, so a caller
-/// is told rather than left guessing.
+/// recorded on the `stepFailed` event of the step that was not performed and on the
+/// `executionFailed` event that ends the execution, both of which
+/// `ListPlanExecutionEvents` reports, so a caller is told rather than left guessing.
 pub const UNSUPPORTED_EXECUTION_REASON: &str =
     "The step this plan execution reached configures an execution block that drives \
      another service's resources, which this emulator does not run, so the step was not \
@@ -2001,7 +2002,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 }
             }
             Err(reason) => {
-                let name = self.mark_step(key, pending.index, STEP_FAILED, at, true);
+                self.fail_step(key, pending.index, &reason, at);
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.execution_state = FAILED.to_string();
                     execution.updated_at = at;
@@ -2009,14 +2010,6 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     execution.resumes_to = None;
                     execution.owed_on_resume = None;
                 }
-                self.push_detailed_event(
-                    key,
-                    EVENT_STEP_FAILED,
-                    name,
-                    None,
-                    Some(reason.clone()),
-                    at,
-                );
                 self.push_event(key, EVENT_EXECUTION_FAILED, Some(reason), at);
                 self.finish_execution(key);
             }
@@ -2138,20 +2131,12 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 });
             }
             Advance::PerformanceWindowClosed(index) => {
-                let name = self.mark_step(key, index, STEP_FAILED, at, true);
+                self.fail_step(key, index, PERFORMANCE_TIMEOUT_REASON, at);
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.execution_state = FAILED.to_string();
                     execution.updated_at = at;
                     execution.end_time = Some(at);
                 }
-                self.push_detailed_event(
-                    key,
-                    EVENT_STEP_FAILED,
-                    name,
-                    None,
-                    Some(PERFORMANCE_TIMEOUT_REASON.to_string()),
-                    at,
-                );
                 self.push_event(
                     key,
                     EVENT_EXECUTION_FAILED,
@@ -2179,7 +2164,10 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 self.schedule(key, Some(due));
             }
             Advance::UnsupportedStep(index) => {
-                self.mark_step(key, index, STEP_FAILED, at, true);
+                // The step reached a negative outcome of its OWN — nothing performed the
+                // block it configures — so the step's own failure event is owed before the
+                // execution-level one that says what that failure did to the execution.
+                self.fail_step(key, index, UNSUPPORTED_EXECUTION_REASON, at);
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.execution_state = FAILED.to_string();
                     execution.updated_at = at;
@@ -2199,21 +2187,13 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 // execution's. The step failed, and the execution stops ON it — paused,
                 // not ended: it stamps no `endTime`, keeps holding its plan and stays
                 // open to the operator calls that move a paused execution on.
-                let name = self.mark_step(key, index, STEP_FAILED, at, true);
+                let name = self.fail_step(key, index, APPROVAL_TIMEOUT_REASON, at);
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.execution_state = PAUSED_BY_FAILED_STEP.to_string();
                     execution.updated_at = at;
                     execution.resumes_to = None;
                     execution.owed_on_resume = None;
                 }
-                self.push_detailed_event(
-                    key,
-                    EVENT_STEP_FAILED,
-                    name.clone(),
-                    None,
-                    Some(APPROVAL_TIMEOUT_REASON.to_string()),
-                    at,
-                );
                 self.push_detailed_event(key, EVENT_STEP_PAUSED_BY_ERROR, name, None, None, at);
                 // The clock owes a paused execution nothing: what it waits for now is a
                 // call.
@@ -2706,6 +2686,35 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             step.end_time = Some(at);
         }
         step.name.clone()
+    }
+
+    /// Move the step at `index` to [`STEP_FAILED`], record the [`EVENT_STEP_FAILED`] event
+    /// its negative outcome owes, and report its name.
+    ///
+    /// Every step that reaches a negative outcome of its own gets an event of its own on
+    /// the timeline, naming the step and carrying `reason`, whichever outcome it was: a
+    /// block nothing here performs, a block whose timeout closed with no answer from the
+    /// work it drove, an invocation that failed, or an approval window that closed with
+    /// nobody deciding it. What the failure then does to the EXECUTION (it ends, or it
+    /// stands paused on the step) is a separate event the caller appends after this one,
+    /// so a timeline filtered by the step's name tells a caller what became of that step.
+    fn fail_step(
+        &mut self,
+        key: &(String, String),
+        index: usize,
+        reason: &str,
+        at: DateTime,
+    ) -> Option<String> {
+        let name = self.mark_step(key, index, STEP_FAILED, at, true);
+        self.push_detailed_event(
+            key,
+            EVENT_STEP_FAILED,
+            name.clone(),
+            None,
+            Some(reason.to_string()),
+            at,
+        );
+        name
     }
 
     /// Record when the clock next owes `key` a transition — `None` for never — keeping

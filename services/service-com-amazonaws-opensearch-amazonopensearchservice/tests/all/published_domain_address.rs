@@ -7,13 +7,14 @@
 //! * **every address a control-plane answer publishes for a domain's data plane is one a
 //!   client of this emulator can OPEN A CONNECTION to, and addressing it reaches THAT
 //!   domain.** `DomainStatus$Endpoint` is the "domain-specific endpoint used to submit index,
-//!   search, and data upload requests" and `Endpoints`/`EndpointV2` are the same thing for a
-//!   domain reached inside a VPC or over both address families, so a client builds its
-//!   requests on the value it was handed and sends them there. The public endpoint is
-//!   therefore the `host:port` of the listener this emulator opened for that one domain; the
-//!   hosts beside it are AWS's own names for a domain's other addresses, which the plane
-//!   serves too. The rows span every access
-//!   mode a domain publishes an address for and every reader that publishes one;
+//!   search, and data upload requests" and `Endpoints`/`EndpointV2` are the endpoints of the
+//!   same cluster reached inside a VPC or over both address families, so a client builds its
+//!   requests on the value it was handed and sends them there. Each of those members therefore
+//!   carries an address this emulator answers THAT endpoint at — the `host:port` of the
+//!   listener it opened for the domain for the endpoint reached over IPv4, and its own endpoint
+//!   with the version 2 endpoint's own host in the reserved path for the one beside it — so a
+//!   domain with two endpoints publishes two addresses. The rows span every access mode a
+//!   domain publishes an address for and every reader that publishes one;
 //! * **a domain's access policy decides each principal its statements NAME, and a statement
 //!   naming an IAM role is about every session of that role** — because a resource policy is
 //!   written with the identity a client created, which for a role is the role's own ARN. A
@@ -32,7 +33,7 @@
 //! role, which the sibling data-plane suite's own seeding (pinned to its one delivery role)
 //! is not.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use bytes::Bytes;
@@ -352,6 +353,37 @@ pub(crate) fn served_authority(emulator: &Emulator, domain: &str) -> String {
         .unwrap_or_else(|| panic!("expected a listener to be open for {domain:?}"))
 }
 
+/// The address this emulator answers ONE endpoint of `domain` at, as the control plane
+/// publishes it in `member` — `Endpoint`, `EndpointV2` or `Endpoints.<key>`.
+///
+/// Read out of the engine's own store rather than spelled out, so what a case asserts is the
+/// derivation: the listener this emulator opened for the domain for the endpoint it is reached
+/// on over IPv4, and the other address it answers that domain at — its own endpoint with the
+/// domain named in the reserved path — for the version 2 endpoint beside it, a distinct address
+/// per endpoint, each answered by the one domain. `pub(crate)` because every suite that reads a
+/// published endpoint holds it to this one derivation.
+pub(crate) fn served_endpoint_address(emulator: &Emulator, domain: &str, member: &str) -> String {
+    let store = emulator.store();
+    let held = store.lock();
+    let record = held
+        .domains
+        .get(domain)
+        .unwrap_or_else(|| panic!("expected the store to hold the domain {domain:?}"));
+    match member {
+        "Endpoint" | "Endpoints.vpc" => record
+            .plane_authority
+            .clone()
+            .unwrap_or_else(|| panic!("expected a listener to be open for {domain:?}")),
+        "EndpointV2" | "Endpoints.vpcv2" => {
+            ::service_com_amazonaws_opensearch_amazonopensearchservice::state::published_domain_address(
+                &record.published_at,
+                domain,
+            )
+        }
+        other => panic!("no endpoint of a domain is published in the member {other:?}"),
+    }
+}
+
 /// One domain to publish an address for: how it is reached, and which members the rule says
 /// publish one.
 struct AccessRow {
@@ -474,46 +506,28 @@ async fn every_published_domain_address_is_dialled_as_published_and_reaches_that
             row.members
         );
 
-        // The PUBLIC endpoint publishes the ADDRESS this emulator answers the domain at: the
-        // `host:port` of the listener it opened for that one domain, because a client opens a
-        // connection to the value it was handed. The hosts beside it publish the
-        // names AWS gives a domain's other addresses — the `search-` label under the
-        // service's dual-stack domain for a version 2 endpoint, and the `vpc-endpoint-`
-        // shapes `DomainStatus`' own examples name for a domain reached inside a VPC, over
-        // IPv4 under the Region's `es` endpoint prefix and over both families under that
-        // dual-stack domain.
+        // EVERY member publishes an ADDRESS this emulator answers THAT endpoint of the domain
+        // at, because each of those members is a value a client opens a connection to: the
+        // `host:port` of the listener this emulator opened for the domain for the endpoint it
+        // is reached on over IPv4, and this emulator's own endpoint with the version 2
+        // endpoint's own host in the reserved path for the endpoint beside it — so a domain
+        // with two endpoints publishes two addresses, as AWS gives each of them a host of its
+        // own.
         for (member, address) in &addresses {
-            if member == "Endpoint" {
-                assert!(
-                    addresses_the_domains_plane(&emulator, address, row.domain),
-                    "case {case:?}: expected {member} to publish the address this emulator \
-                     answers the domain at, got {address:?}"
-                );
-                continue;
-            }
-            let (prefix, tail) = match member.as_str() {
-                "EndpointV2" => (
-                    format!("search-{}-", row.domain),
-                    format!(".aos.{REGION}.on.aws"),
-                ),
-                "Endpoints.vpc" => (
-                    "vpc-endpoint-".to_string(),
-                    format!(".{REGION}.es.amazonaws.com"),
-                ),
-                "Endpoints.vpcv2" => (
-                    "vpc-endpoint-".to_string(),
-                    format!(".aos.{REGION}.on.aws"),
-                ),
-                other => panic!("case {case:?}: no shape is stated for the member {other:?}"),
-            };
-            assert!(
-                !address.contains('/')
-                    && address.starts_with(&prefix)
-                    && address.ends_with(&tail),
-                "case {case:?}: expected {member} to publish the host {prefix}<suffix>{tail}, \
-                 got {address:?}"
+            assert_eq!(
+                address,
+                &served_endpoint_address(&emulator, row.domain, member),
+                "case {case:?}: expected {member} to publish the address this emulator answers \
+                 that endpoint of the domain at, got {address:?}"
             );
         }
+        let distinct: BTreeSet<&String> = addresses.iter().map(|(_, address)| address).collect();
+        assert_eq!(
+            distinct.len(),
+            addresses.len(),
+            "case {case:?}: each endpoint of a domain is an address of its own, got \
+             {addresses:?}"
+        );
 
         // Every reader publishes the SAME address, and a second read publishes it again: a
         // caller that stored what one reader told it keeps an address that works.

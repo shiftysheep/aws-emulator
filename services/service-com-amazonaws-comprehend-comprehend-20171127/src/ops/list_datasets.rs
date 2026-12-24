@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDatasets
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDatasets`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDatasets::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Enumerates the persisted dataset records in creation order — every
+//! one of them, or only those of the flywheel the request names — honours the filter,
+//! truncates at `MaxResults` and hands back an opaque `NextToken` that resumes exactly
+//! after the last dataset on the page.
+//!
+//! A pure report: it computes the page from [`crate::state`] and writes nothing a
+//! caller can tell apart from the clock's own work — the only thing it materialises is
+//! the status change, and the removal a completed flywheel deletion owes, that each
+//! record was already owed at the instant of the call, so two callers an instant apart
+//! see the same list.
 //!
 //! ## Shape of an operation
 //!
@@ -81,6 +83,58 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use std::time::SystemTime;
+
+use crate::state::{
+    datetime_parts, decode_page_cursor, encode_page_cursor, epoch_parts, Dataset,
+};
+
+/// The page size used when the request sets no `MaxResults`.
+///
+/// From the modelled member documentation of `ListDatasetsRequest$MaxResults`:
+/// "Maximum number of results to return in a response. The default is 100."
+const DEFAULT_MAX_RESULTS: usize = 100;
+
+/// The ceiling a page is clamped to: the modelled `MaxResults` maximum (`@range`
+/// 1..500), so one request can never render an unbounded number of records into one
+/// response even if a value reaches here outside that range.
+const MAX_RESULTS_CEILING: usize = 500;
+
+/// Does `dataset` satisfy `filter`?
+///
+/// Each set member narrows the list the way its own documentation states: `Status` and
+/// `DatasetType` match the dataset's own exactly, and the two creation-time members are
+/// the two ends of one range — "datasets created after the specified time" and
+/// "datasets created before the specified time" — read strictly, so a dataset created
+/// at a bound itself is outside it, exactly as `ops::list_flywheels::matches` reads the
+/// same filter form. Unlike the flywheel and analysis-job filters, `DatasetFilter`
+/// states no cardinality rule, so every member the request set narrows the list
+/// together with the others.
+fn matches(dataset: &Dataset, filter: &DatasetFilter) -> bool {
+    if let Some(status) = filter.status.as_ref() {
+        if &dataset.status != status {
+            return false;
+        }
+    }
+    if let Some(dataset_type) = filter.dataset_type.as_ref() {
+        if &dataset.dataset_type != dataset_type {
+            return false;
+        }
+    }
+    let created = epoch_parts(dataset.creation_time);
+    if let Some(before) = filter.creation_time_before.as_ref() {
+        if created >= datetime_parts(before) {
+            return false;
+        }
+    }
+    if let Some(after) = filter.creation_time_after.as_ref() {
+        if created <= datetime_parts(after) {
+            return false;
+        }
+    }
+    true
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -154,18 +208,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDatasets` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDatasetsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDatasets"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListDatasetsErrorModeled::InternalServerException(InternalServerException {
+                message: Some("The service store is unavailable. Retry your request.".to_string()),
+            })
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        // A request that narrows the listing to one flywheel resolves that flywheel by
+        // ARN, so the ARN is checked against the region serving the request BEFORE the
+        // lookup, exactly as every other operation that resolves a resource by a
+        // caller-supplied ARN does.
+        if let Some(flywheel_arn) = input.flywheel_arn.as_deref() {
+            if let Some(message) = crate::state::invalid_arn_region_message(flywheel_arn, &region) {
+                return Err(ListDatasetsErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into());
+            }
+        }
+
+        let filter = input.filter.unwrap_or_default();
+        // The modelled `@range` of 1..500 is enforced at the boundary, so a value that
+        // reaches here is already inside it; the clamp keeps the page bounded
+        // regardless.
+        let page_size = input
+            .max_results
+            .and_then(|max| usize::try_from(max).ok())
+            .unwrap_or(DEFAULT_MAX_RESULTS)
+            .clamp(1, MAX_RESULTS_CEILING);
+
+        let now = SystemTime::now();
+        let mut store = state.lock();
+        // Materialise the changes the clock already owed, so the status this page
+        // reports — and the one `Filter.Status` selects on — is the status each dataset
+        // already had at `now`, and the datasets of a flywheel whose deletion has come
+        // due are no longer listed. Reporting, not mutating: every transition applied
+        // here was due whether or not anybody called.
+        store.settle_flywheels(now);
+        store.settle_datasets(now);
+
+        // A listing narrowed to one flywheel resolves it: an ARN naming no flywheel
+        // this account holds in this Region names nothing whose datasets could be
+        // listed, which is the not-found this operation models.
+        if let Some(flywheel_arn) = input.flywheel_arn.as_deref() {
+            if !store.flywheels.contains_key(flywheel_arn) {
+                return Err(ListDatasetsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // A cursor is a creation sequence number this service has actually minted, so a
+        // well-formed string that names no page it ever issued — zero, or a sequence
+        // past the newest dataset — is refused rather than silently read as "from the
+        // beginning".
+        let cursor = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => decode_page_cursor(token)
+                .filter(|seq| (1..=store.dataset_seq).contains(seq))
+                .ok_or_else(|| {
+                    ListDatasetsErrorModeled::InvalidRequestException(InvalidRequestException {
+                        message: Some("NextToken is not a token this service issued.".to_string()),
+                        reason: None,
+                        detail: None,
+                    })
+                })?,
+        };
+
+        // Creation order, which is what the record's sequence number is: the model
+        // states no order for any `DatasetFilter` member, so one order serves every page
+        // and a cursor means the same thing on each of them. `sort_by_key` is
+        // load-bearing: the store is keyed by dataset ARN, whose order is not creation
+        // order.
+        let mut selected: Vec<&Dataset> = store
+            .datasets
+            .values()
+            .filter(|dataset| {
+                dataset.seq > cursor
+                    && input
+                        .flywheel_arn
+                        .as_deref()
+                        .is_none_or(|arn| dataset.flywheel_arn == arn)
+                    && matches(dataset, &filter)
+            })
+            .collect();
+        selected.sort_by_key(|dataset| dataset.seq);
+
+        let page: Vec<&Dataset> = selected.iter().copied().take(page_size).collect();
+        let next_token = match page.last() {
+            Some(last) if selected.len() > page.len() => Some(encode_page_cursor(last.seq)),
+            _ => None,
+        };
+
+        Ok(ListDatasetsOutput {
+            dataset_properties_list: Some(
+                page.iter()
+                    .map(|dataset| dataset.dataset_properties())
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

@@ -112,26 +112,6 @@ pub(in crate::state) const RESOURCE_IDENTIFIER_PROPERTY: &str = "ResourceIdentif
 /// `Principal`.
 const DATA_LAKE_PRINCIPAL_PROPERTY: &str = "DataLakePrincipal";
 
-/// The members of Lake Formation's `Resource` the two types publish, in the order each type's
-/// own property reference lists them — the newer type's `Resource` property, and the legacy
-/// type's under its own `…Resource` spelling.
-///
-/// Each is a member of that service's `Resource` shape
-/// (`smithy_query(query="shape", shape="Resource")`); the two members that shape carries
-/// BEYOND them (`LFTagExpression` and `RLSPolicy`) are no property of either type, so a
-/// declaration states no resource of those kinds and the projection publishes no member for
-/// them.
-pub(in crate::state) const RESOURCE_MEMBERS: &[&str] = &[
-    "Catalog",
-    "Database",
-    "Table",
-    "TableWithColumns",
-    "DataLocation",
-    "DataCellsFilter",
-    "LFTag",
-    "LFTagPolicy",
-];
-
 /// The legacy type's spelling of each `Resource` member it publishes, paired with the member
 /// of that service's `Resource` shape it is.
 ///
@@ -590,62 +570,22 @@ pub(super) async fn call_lake_formation(
 /// The newer type's `PrincipalIdentifier`: the principal half of its composite primary
 /// identifier, which is the `DataLakePrincipal` the grant was made to as its own structure.
 ///
-/// Rendered as the document that shape is — one member,
-/// [`DATA_LAKE_PRINCIPAL_IDENTIFIER_MEMBER`] — so a template reading it with `Fn::GetAtt`
-/// gets the principal the grant names, and `null` where the declaration states none.
+/// Rendered through the workspace's ONE rendering of a grant's identity
+/// ([`::service_common::lake_formation_grants`]), so a template reading it with `Fn::GetAtt` and
+/// a client reading the same grant through another API are given the same document.
 pub(in crate::state) fn principal_identifier(properties: &Value) -> String {
-    let identifier = properties
-        .get(PRINCIPAL_MEMBER)
-        .and_then(|principal| principal.get(DATA_LAKE_PRINCIPAL_IDENTIFIER_MEMBER))
-        .cloned()
-        .unwrap_or(Value::Null);
-    document(&[(DATA_LAKE_PRINCIPAL_IDENTIFIER_MEMBER, identifier)])
+    ::service_common::lake_formation_grants::principal_identifier(properties.get(PRINCIPAL_MEMBER))
 }
 
 /// The newer type's `ResourceIdentifier`: the resource half of that identifier, which is the
 /// `Resource` the grant is on as its own structure.
 ///
-/// Every member of the type's `Resource` is present ([`RESOURCE_MEMBERS`], in the order that
-/// property's own reference lists them), the one the declaration states carrying its value
-/// and the rest `null`: the identifier describes which KIND of Data Catalog resource the
-/// grant is on, and that is said by which member is populated.
+/// Rendered through that same shared rendering: every member of the type's `Resource` is present,
+/// in the order that property's own reference lists them, the one the declaration states carrying
+/// its value and the rest `null` — the identifier describes which KIND of Data Catalog resource
+/// the grant is on, and that is said by which member is populated.
 pub(in crate::state) fn resource_identifier(properties: &Value) -> String {
-    let declared = properties.get(RESOURCE_MEMBER);
-    let members: Vec<(&str, Value)> = RESOURCE_MEMBERS
-        .iter()
-        .map(|member| {
-            (
-                *member,
-                declared
-                    .and_then(|resource| resource.get(member))
-                    .cloned()
-                    .unwrap_or(Value::Null),
-            )
-        })
-        .collect();
-    document(&members)
-}
-
-/// One JSON object as the TEXT an `Fn::GetAtt` of a read-only property answers, with its
-/// members in the order given.
-///
-/// The members are written in the order the type's own property reference publishes them
-/// rather than in whatever order a map holds them in, because this document is part of the
-/// resource's IDENTITY: the identifier a `Ref` resolves to has to be the same string on every
-/// read and in every build. Each member's name and value is still rendered by the JSON
-/// serialiser ([`Value::to_string`]), so nothing here decides how a value is escaped.
-fn document(members: &[(&str, Value)]) -> String {
-    let mut rendered = String::from("{");
-    for (index, (member, value)) in members.iter().enumerate() {
-        if index > 0 {
-            rendered.push(',');
-        }
-        rendered.push_str(&Value::String((*member).to_string()).to_string());
-        rendered.push(':');
-        rendered.push_str(&value.to_string());
-    }
-    rendered.push('}');
-    rendered
+    ::service_common::lake_formation_grants::resource_identifier(properties.get(RESOURCE_MEMBER))
 }
 
 /// The legacy type's physical resource id: the principal the grant was made to and the ARN of

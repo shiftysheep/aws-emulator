@@ -153,7 +153,7 @@ impl Emulator {
     }
 
     /// `iotwireless:CreateDestination` — what a wireless device is registered against.
-    async fn create_destination(&self, name: &str) -> Answer {
+    pub(crate) async fn create_destination(&self, name: &str) -> Answer {
         self.call(
             IOTWIRELESS,
             "POST",
@@ -169,7 +169,7 @@ impl Emulator {
     }
 
     /// `iotwireless:CreateWirelessDevice`; answers the `Id` it minted.
-    async fn create_device(&self, destination: &str) -> String {
+    pub(crate) async fn create_device(&self, destination: &str) -> String {
         let created = self
             .call(
                 IOTWIRELESS,
@@ -187,7 +187,7 @@ impl Emulator {
     }
 
     /// `iotwireless:AssociateWirelessDeviceWithThing`.
-    async fn associate(&self, device_id: &str, thing_arn: &str) -> Answer {
+    pub(crate) async fn associate(&self, device_id: &str, thing_arn: &str) -> Answer {
         self.call(
             IOTWIRELESS,
             "PUT",
@@ -197,8 +197,19 @@ impl Emulator {
         .await
     }
 
+    /// `iotwireless:DisassociateWirelessDeviceFromThing` — how the holder releases a thing.
+    pub(crate) async fn disassociate(&self, device_id: &str) -> Answer {
+        self.call(
+            IOTWIRELESS,
+            "DELETE",
+            &format!("/wireless-devices/{device_id}/thing"),
+            None,
+        )
+        .await
+    }
+
     /// `iotwireless:GetWirelessDevice` for one identifier kind.
-    async fn read_device(&self, identifier_type: &str, identifier: &str) -> Answer {
+    pub(crate) async fn read_device(&self, identifier_type: &str, identifier: &str) -> Answer {
         self.call(
             IOTWIRELESS,
             "GET",
@@ -375,8 +386,8 @@ async fn the_identical_call_follows_the_things_existence_in_iot() {
 
     // A thing that stops existing: it is deleted in the plane that owns it, and the next
     // identical call is refused again — the resolution reads that plane's records rather
-    // than remembering what it once answered — while the device keeps the association the
-    // served call wrote.
+    // than remembering what it once answered — while the binding the served call wrote is
+    // RELEASED with the thing it named, so the device reports no thing at all.
     let gone = emulator.delete_thing(name).await;
     assert_eq!(
         gone.status, 200,
@@ -392,10 +403,9 @@ async fn the_identical_call_follows_the_things_existence_in_iot() {
         refused.body
     );
     let stored = emulator.read_device("WirelessDeviceId", &device_id).await;
-    assert_eq!(
-        (stored.text("/ThingArn"), stored.text("/ThingName")),
-        (arn, name.to_string()),
-        "the refused call must leave the association the served call wrote, got {:?}",
+    assert!(
+        !stored.carries("/ThingArn") && !stored.carries("/ThingName"),
+        "a binding whose thing is gone must be released, got {:?}",
         stored.body
     );
 }

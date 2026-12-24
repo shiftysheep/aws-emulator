@@ -192,7 +192,7 @@ async fn every_published_entry_reads_the_line_its_own_metric_is_logged_on() {
         LineRow {
             case: "a log loss, whose line carries neither a loss nor a score",
             metric: "validation:multiclass_log_loss",
-            line: "#quality_metric: host=algo-1, validation multiclass_logloss <None>=1.0986",
+            line: "#quality_metric: host=algo-1, validation multi_logloss <None>=1.0986",
             captured: Some("1.0986"),
         },
         LineRow {
@@ -223,6 +223,13 @@ async fn every_published_entry_reads_the_line_its_own_metric_is_logged_on() {
             case: "another metric's line against a log loss's expression",
             metric: "validation:multiclass_log_loss",
             line: "#quality_metric: host=algo-1, validation binary_logloss <None>=0.3",
+            captured: None,
+        },
+        LineRow {
+            case: "a log loss's expression against a line spelled the way it is PUBLISHED, \
+                   which its container does not write",
+            metric: "validation:multiclass_log_loss",
+            line: "#quality_metric: host=algo-1, validation multiclass_logloss <None>=1.0986",
             captured: None,
         },
     ];

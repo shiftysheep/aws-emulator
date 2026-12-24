@@ -1144,11 +1144,28 @@ struct Refused {
 }
 
 /// The rows differ along WHICH rule of an asset model definition the declaration breaks — the
-/// uniqueness of a property name within the model, the requirement that every token of a formula
-/// be a variable the definition declares, and the published limits a tumbling window lies inside
-/// — so the refusal is the owning service's whatever the fault is.
+/// uniqueness of a property name within the model, an attribute default that states no value of
+/// the data type its property declares, the requirement that every token of a formula be a
+/// variable the definition declares, and the published limits a tumbling window lies inside — so
+/// the refusal is the owning service's whatever the fault is.
 fn refused_definitions() -> Vec<Refused> {
     vec![
+        Refused {
+            case: "an attribute default that is no value of its declared data type",
+            stack_name: "sitewise-bad-default",
+            properties: json!([
+                {
+                    "LogicalId": "OperatorAttr",
+                    "Name": "Operator",
+                    "DataType": "INTEGER",
+                    "Type": {
+                        "TypeName": "Attribute",
+                        "Attribute": {"DefaultValue": "not-a-number"}
+                    }
+                }
+            ]),
+            names: "Attribute default value is not the expected type.",
+        },
         Refused {
             case: "two properties sharing one name",
             stack_name: "sitewise-duplicate-name",
@@ -1270,7 +1287,7 @@ async fn a_definition_the_owning_service_refuses_rolls_the_stack_back() {
             "CREATE_FAILED",
         )
         .await;
-        let (quoted, _) = quoted_and_class(case, &reason);
+        let (quoted, class) = quoted_and_class(case, &reason);
         assert!(
             !quoted.contains(UNRECOGNIZED_TYPES),
             "case {case:?}: expected the owning service's refusal, got {reason:?}"
@@ -1279,6 +1296,18 @@ async fn a_definition_the_owning_service_refuses_rolls_the_stack_back() {
             quoted.contains(row.names),
             "case {case:?}: expected the refusal to carry {:?}, got {reason:?}",
             row.names
+        );
+        // The provider reports what its own SDK raised: the owning service's sentence followed
+        // by that SDK's diagnostic of the refused call, and the bad declaration is filed as the
+        // invalid request it is.
+        assert!(
+            quoted.contains("(Service: IoTSiteWise, Status Code: 400, Request ID: "),
+            "case {case:?}: expected the SDK's diagnostic of the refused call, got {reason:?}"
+        );
+        assert_eq!(
+            class, "InvalidRequest",
+            "case {case:?}: expected the refused declaration to be filed as an invalid request, \
+             got {reason:?}"
         );
 
         // Nothing was created: the account holds no asset model the stack could have made.

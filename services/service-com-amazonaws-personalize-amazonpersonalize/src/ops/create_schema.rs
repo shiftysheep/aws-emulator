@@ -198,6 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 domain: input.domain.clone(),
                 creation_date_time: now,
                 last_updated_date_time: now,
+                // This operation models no `tags` member, so a schema is created holding
+                // none; `TagResource` is what attaches them afterwards.
+                tags: Vec::new(),
             },
         );
 

@@ -78,13 +78,32 @@ const HELD_VPC_CIDR_BLOCK: &str = "10.0.0.0/16";
 ///
 /// `pub(crate)` for the same reason [`router`] is.
 pub(crate) fn router_holding_vpcs(vpcs: &[(&str, &str)]) -> MultiServiceRouter {
+    mounted_on_a_fresh_engine(vpcs).0
+}
+
+/// The plain [`router`] PLUS the engine it is mounted on.
+///
+/// A suite whose rule depends on state no implemented operation can reach — a value the
+/// CLOCK stamps, a status only a failed request leaves — writes the store the handlers read,
+/// which needs the engine handle beside the router. `pub(crate)` so such a suite takes the
+/// SAME assembly every other suite of this target drives rather than growing a private copy
+/// of it.
+pub(crate) fn router_with_store() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    mounted_on_a_fresh_engine(FIXTURE_VPCS)
+}
+
+/// The one assembly both of the above answer with: this service on a fresh shared engine
+/// whose account holds `vpcs`.
+fn mounted_on_a_fresh_engine(
+    vpcs: &[(&str, &str)],
+) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     hold_vpcs(&engine, vpcs);
     let mut router = MultiServiceRouter::new();
     router.register_service(
-        service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(engine),
+        service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
 }
 
 /// Register each `(VPCId, VPCRegion)` of `vpcs` in `engine`'s Amazon EC2 VPC

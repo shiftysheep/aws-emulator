@@ -27,7 +27,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_servicequotas_servicequotasv20190624::state::APPLIED_QUOTA_PAGE_SIZE;
+use service_com_amazonaws_servicequotas_servicequotasv20190624::state::{
+    APPLIED_QUOTA_PAGE_SIZE, LEVEL_PER_RESOURCE,
+};
 
 use crate::quota_workflow::{client, emulator, walk_pages, Client};
 
@@ -334,9 +336,21 @@ async fn a_listing_reports_the_published_order_and_pages_with_a_next_token() {
             None,
         )
         .await;
+        // The applied and the default listing publish ONE order: the applied listing
+        // reports the default listing's rows in the default listing's order, less the
+        // quotas the service publishes as adjustable ONLY for an individual resource,
+        // which have no account-wide applied value for the default filter to report.
+        let account_wide: Vec<String> = codes(
+            &defaults
+                .iter()
+                .filter(|quota| {
+                    quota["QuotaContext"]["AdjustableAtLevel"] != json!(LEVEL_PER_RESOURCE)
+                })
+                .cloned()
+                .collect::<Vec<Value>>(),
+        );
         assert_eq!(
-            codes(&defaults),
-            listed,
+            account_wide, listed,
             "case {service_code}: both listings must publish one order"
         );
 

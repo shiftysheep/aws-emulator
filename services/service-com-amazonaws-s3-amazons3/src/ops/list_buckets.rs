@@ -272,6 +272,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And WHICH endpoint such a filter may be stated to: a Region's endpoint serves that
+        // Region's buckets, so a listing whose filter names ANOTHER Region asks one endpoint
+        // for a listing of another's — refused for the parameter rather than answered with a
+        // listing narrowed to buckets this endpoint does not serve
+        // ([`crate::state::names_the_endpoints_region`]). The `<ArgumentName>` names the
+        // parameter the caller has to drop or re-address; the sentence is that refusal's own
+        // fixed text. Judged after the value has been read as a Region at all, so a filter
+        // naming no Region is told that first.
+        if !crate::state::names_the_endpoints_region(
+            input.bucket_region.as_deref(),
+            &endpoint_region,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::BUCKET_REGION_ARGUMENT,
+                None,
+                crate::state::BUCKET_REGION_NEEDS_ITS_ENDPOINT_MESSAGE,
+            ));
+        }
+
         // How many buckets this page may carry. `MaxBuckets` is modeled
         // `range {min 1, max 10000}`, and a value outside it is refused above, so the clamp
         // is what keeps this handler total rather than a second statement of that bound.

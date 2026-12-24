@@ -52,7 +52,7 @@ mod delivered_streams;
 /// what `PutLoggingConfiguration` judges before it stores the configuration.
 pub mod destinations;
 
-use super::edge::{EdgeDecision, GroupActivity, InspectedRequest, MatchDetail};
+use super::edge::{EdgeDecision, GroupActivity, InspectedRequest, MatchDetail, ViewerContext};
 use crate::ops::types::{FieldToMatch, LoggingConfiguration, LoggingFilter, Rule};
 use crate::state::WebAclEntry;
 
@@ -175,6 +175,7 @@ pub(super) fn logged(
     configuration: Option<&LoggingConfiguration>,
     protected_resource: Option<&str>,
     request: &InspectedRequest,
+    context: &ViewerContext,
     decision: &EdgeDecision,
     non_terminating: &[(String, String)],
     rule_groups: &[GroupActivity],
@@ -204,6 +205,7 @@ pub(super) fn logged(
             configuration,
             protected_resource,
             request,
+            context,
             decision,
             non_terminating,
             rule_groups,
@@ -459,6 +461,7 @@ fn record(
     configuration: &LoggingConfiguration,
     protected_resource: Option<&str>,
     request: &InspectedRequest,
+    context: &ViewerContext,
     decision: &EdgeDecision,
     non_terminating: &[(String, String)],
     rule_groups: &[GroupActivity],
@@ -487,7 +490,7 @@ fn record(
             .map(rule_group_entry)
             .collect::<Vec<::serde_json::Value>>(),
         "httpSourceName": http_source_name(entry, protected_resource),
-        "httpSourceId": http_source_id(protected_resource),
+        "httpSourceId": http_source_id(protected_resource, context),
         "labels": decision
             .labels
             .iter()
@@ -495,6 +498,19 @@ fn record(
             .collect::<Vec<::serde_json::Value>>(),
         "httpRequest": http_request(request, redacted),
     });
+    // The TLS FINGERPRINTS of the client that opened the connection this request arrived
+    // on, for a plane that stated them ([`ViewerContext`]): WAF reports the fingerprint
+    // it inspected, and a request whose connection stated none — one no plane of this
+    // emulator terminated the handshake of — reports neither rather than a value nothing
+    // produced. Redaction does not reach them: a logging configuration may only redact the
+    // four request components its own note names ([`crate::state::unredactable_component`]),
+    // and a fingerprint is no component of the request at all.
+    if let Some(fingerprint) = context.ja3_fingerprint.as_deref() {
+        document["ja3Fingerprint"] = ::serde_json::json!(fingerprint);
+    }
+    if let Some(fingerprint) = context.ja4_fingerprint.as_deref() {
+        document["ja4Fingerprint"] = ::serde_json::json!(fingerprint);
+    }
     // What the rule that ended the evaluation DETECTED in the request, which only the
     // injection-detection statements report ([`EdgeDecision::terminating_match_details`]):
     // the kind of injection, the component it was found in and the text of it that
@@ -699,15 +715,28 @@ fn http_source_name(entry: &WebAclEntry, protected_resource: Option<&str>) -> &'
 /// The `httpSourceId` of a record: WHICH resource the request arrived at, as the service
 /// that took it identifies that resource.
 ///
-/// A resource is identified by the ACCOUNT that holds it and its own id within its
-/// service, joined by [`SOURCE_ID_SEPARATOR`] — for an Application Load Balancer, the
+/// The service that SERVED the request states it where it knows it
+/// ([`ViewerContext::source_id`]): a CloudFront distribution is reached through no
+/// association at all — it names its web ACL in its own configuration — so the distribution
+/// the request arrived at is the serving service's to report, and it is the id that service
+/// identifies the distribution by.
+///
+/// Otherwise the resource is identified by the ACCOUNT that holds it and its own id within
+/// its service, joined by [`SOURCE_ID_SEPARATOR`] — for an Application Load Balancer, the
 /// account and `app/<name>/<id>`, which is the load balancer id its ARN states after the
 /// resource type. Both halves are read off the ARN the association was made by
 /// ([`resource_identity`]), because that ARN is what names the resource the web ACL was
 /// put in front of. An ARN that names no account identifies the resource by its own id
 /// alone: an API Gateway stage's ARN carries none, and the path it carries instead is
 /// what names the stage.
-fn http_source_id(protected_resource: Option<&str>) -> String {
+fn http_source_id(protected_resource: Option<&str>, context: &ViewerContext) -> String {
+    if let Some(source_id) = context
+        .source_id
+        .as_deref()
+        .filter(|source_id| !source_id.is_empty())
+    {
+        return source_id.to_string();
+    }
     let Some(arn) = protected_resource else {
         return UNKNOWN_SOURCE.to_string();
     };
@@ -1293,10 +1322,30 @@ mod tests {
             ),
         ];
         for (case, resource, expected) in rows {
-            let got = http_source_id(resource);
+            let got = http_source_id(resource, &ViewerContext::default());
             assert_eq!(
                 got, expected,
                 "case {case:?}: expected the source id {expected:?}, got {got:?}"
+            );
+        }
+        // A resource the SERVING service identifies itself — a CloudFront distribution,
+        // which is reached through no association at all — is reported by the id that
+        // service states, whatever ARN the association would have carried.
+        let stated = ViewerContext {
+            source_id: Some("E1EXAMPLEDIST".to_string()),
+            ..ViewerContext::default()
+        };
+        for (case, resource) in [
+            ("a distribution naming its own web ACL", None),
+            (
+                "a serving service that states the resource beside an association",
+                Some("arn:aws:apigateway:us-west-2::/restapis/a1b2c3d4e5/stages/prod"),
+            ),
+        ] {
+            let got = http_source_id(resource, &stated);
+            assert_eq!(
+                got, "E1EXAMPLEDIST",
+                "case {case:?}: expected the stated source id, got {got:?}"
             );
         }
     }

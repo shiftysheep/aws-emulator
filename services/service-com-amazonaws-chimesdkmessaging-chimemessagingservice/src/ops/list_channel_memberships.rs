@@ -261,13 +261,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .filter(|m| m.r#type == wanted)
             .collect();
-        view.sort_by(|left, right| left.member_arn.cmp(&right.member_arn));
+        crate::state::ordered_by_cursor(&mut view, |membership| membership.member_arn.as_str());
 
-        // A `NextToken` names the last membership of the previous page, so this page
-        // resumes at the one after it in THIS ordered view — the one paging rule every
-        // listing of this service cuts its page by ([`crate::state::page_of`]).
+        // A `NextToken` names the last membership of the previous page AND the view it was
+        // issued for — this channel's and sub-channel's memberships of the requested type —
+        // so this page resumes at the one after it in THAT ordered view, and a token
+        // presented to another of this listing's views, where the same member ARN sits at
+        // another position, is refused instead ([`crate::state::page_of`]).
+        let identity = crate::state::view_identity(&[
+            Some(channel.arn.as_str()),
+            input.sub_channel_id.as_deref(),
+            Some(wanted),
+        ]);
         let page = crate::state::page_of(
             &view,
+            &identity,
             page_size,
             token_key,
             input.next_token.as_deref(),

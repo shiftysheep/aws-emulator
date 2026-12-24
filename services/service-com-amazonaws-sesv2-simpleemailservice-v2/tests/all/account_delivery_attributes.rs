@@ -11,9 +11,10 @@
 //! resource the write addresses — `PutAccountDeliveryAttributes` replaces the account's,
 //! `PutConfigurationSetDeliveryOptions` and `CreateConfigurationSet` replace one
 //! configuration set's — so the read of that resource reports the mode last written to
-//! it, the two resources' modes are independent of each other, a read changes neither,
-//! and a value outside the member's own modelled value set is refused with
-//! `BadRequestException`, leaving the stored mode as it was.
+//! it (a configuration set no mode was written for reporting the `ACCOUNT` mode its own
+//! documentation names for the absence of one), the two resources' modes are independent of
+//! each other, a read changes neither, and a value outside the member's own modelled value
+//! set is refused with `BadRequestException`, leaving the stored mode as it was.
 //!
 //! The tables span what the rule generalises over: every value of each of the two value
 //! sets (the account's `AccountSharedPoolDeliveryMode` and the set's wider
@@ -235,7 +236,7 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
             before,
             json!({}),
             "case {alone:?}: a set nobody configured delivery for must report an empty \
-             DeliveryOptions, got {before:?}"
+             DeliveryOptions structure, got {before:?}"
         );
         let written = put_set_delivery(&ses, &alone, json!({"SharedPoolDeliveryMode": mode})).await;
         assert_eq!(
@@ -306,8 +307,8 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         );
 
         // A later write states no member at all, which resets the members an earlier
-        // write stored — the mode included — and leaves the set carrying the delivery
-        // options that write gave it, with nothing configured in them.
+        // write stored — the mode included — leaving the set configured with no delivery
+        // options, which is a read reporting the structure empty.
         let cleared = put_set_delivery(&ses, &created, json!({})).await;
         assert_eq!(
             cleared.status,
@@ -320,8 +321,8 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         assert_eq!(
             reported,
             json!({}),
-            "case {created:?}: expected a write carrying no members to reset every member and \
-             keep the DeliveryOptions, got {reported:?}"
+            "case {created:?}: expected a write carrying no members to leave the set with no \
+             delivery options, got {reported:?}"
         );
     }
 }

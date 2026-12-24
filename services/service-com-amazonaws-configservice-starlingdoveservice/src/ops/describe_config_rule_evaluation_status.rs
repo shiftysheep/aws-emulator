@@ -157,13 +157,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
         let names = input.config_rule_names.unwrap_or_default();
         let now = ::std::time::SystemTime::now();
+
+        // What this read reports is Config's own record of invoking each rule — the calls
+        // it made, the deliveries that answered them and the ones that failed — so the read
+        // makes no invocation of its own: an invocation a report of the invocations
+        // performed would be an invocation nothing but the report asked for. The pump is
+        // started, because a pass this account owes is work Config owes whoever calls.
+        let region = crate::state::request_region(ctx);
+        crate::state::drive_recorder_clock(ctx, &self.engine, &region);
+
         let mut store = state.lock();
 
         // A requested name that names no rule is a failure, not an empty page. This read

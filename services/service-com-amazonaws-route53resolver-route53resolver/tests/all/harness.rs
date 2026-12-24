@@ -1001,3 +1001,107 @@ pub fn parse_time(case: &str, member: &str, raw: &str) -> aws_smithy_types::Date
             panic!("case {case:?}: {member} must be an RFC 3339 time, got {raw:?}: {error}")
         })
 }
+
+// ---------------------------------------------------------------------------
+// The account's own Amazon EC2 inventory, over that service's own wire
+// ---------------------------------------------------------------------------
+//
+// Several of this crate's resources live in the VPCs, subnets and endpoints of
+// the account's Amazon EC2 inventory, and a suite that needs one creates it
+// through that service's API — over the wire, exactly as an account does
+// ([`emulator_with_ec2`]). That wire is `ec2Query`: an
+// `application/x-www-form-urlencoded` POST answered with XML, so the helpers
+// below live here rather than in each suite that drives it.
+
+/// The Amazon EC2 API version its ec2Query wire carries.
+pub const EC2_API_VERSION: &str = "2016-11-15";
+
+/// Percent-encode one form value, leaving only RFC 3986's unreserved
+/// characters literal — a CIDR block carries a `/`, so it has to travel
+/// escaped.
+pub fn form_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(char::from(byte));
+            }
+            other => encoded.push_str(&format!("%{other:02X}")),
+        }
+    }
+    encoded
+}
+
+/// The text of every `<name>…</name>` element of an XML body, in document
+/// order.
+pub fn elements(xml: &str, name: &str) -> Vec<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let mut found: Vec<String> = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find(&open) {
+        let from = start + open.len();
+        let Some(end) = rest[from..].find(&close) else {
+            break;
+        };
+        found.push(rest[from..from + end].to_string());
+        rest = &rest[from + end + close.len()..];
+    }
+    found
+}
+
+/// The text of the first `<name>…</name>` element of an XML body.
+pub fn element(xml: &str, name: &str) -> Option<String> {
+    elements(xml, name).into_iter().next()
+}
+
+/// Call one Amazon EC2 action over its ec2Query wire, signed for `region`, and
+/// require HTTP 200.
+pub async fn ec2_ok_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
+    let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(name);
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("ec2.{region}.amazonaws.com"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        // The SigV4 credential scope is what routes the request to Amazon EC2.
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTESTONLY/20261021/{region}/ec2/aws4_request, \
+                 SignedHeaders=host;x-amz-date, Signature=not-verified-in-this-test"
+            ),
+        )
+        .body(bytes::Bytes::from(body))
+        .expect("a well-formed request");
+
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let text = String::from_utf8_lossy(response.body()).to_string();
+    assert_eq!(
+        status, 200,
+        "Amazon EC2 {action} in {region} must succeed, got {status}: {text}"
+    );
+    text
+}
+
+/// Call one Amazon EC2 action over its ec2Query wire in [`REGION`] and require
+/// HTTP 200.
+pub async fn ec2_ok(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
+    ec2_ok_in(router, REGION, action, params).await
+}

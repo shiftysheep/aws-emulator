@@ -721,3 +721,73 @@ async fn the_documented_reading_of_a_reference_decides_when_both_names_exist() {
          {prefixed:?}, got {fetched}"
     );
 }
+
+/// RULE: an id this service MINTS is unique across the account, not only inside
+/// the policy store that minted it — a client that reads two stores' resources
+/// reads one set of ids and tells them apart by the id alone.
+///
+/// The rows span the three kinds of resource a store mints an id for, and each is
+/// created the same way in two different stores: the stores are otherwise
+/// identical and each row's request is byte-identical between them, so the only
+/// thing that can make the ids differ is the minting itself.
+#[tokio::test]
+async fn an_id_minted_inside_a_store_is_unique_across_stores() {
+    let router = router();
+    let first_store = store_with_validation_off(&router).await;
+    let second_store = store_with_validation_off(&router).await;
+    assert_ne!(
+        first_store, second_store,
+        "two created policy stores must carry distinct ids, got {first_store} twice"
+    );
+
+    // (case, the operation, the response member naming what it minted, the
+    //  request members beside `policyStoreId`)
+    let rows: Vec<(&str, &str, &str, Value)> = vec![
+        (
+            "a policy",
+            "CreatePolicy",
+            "policyId",
+            json!({ "definition": { "static": { "statement": statement(1) } } }),
+        ),
+        (
+            "a policy template",
+            "CreatePolicyTemplate",
+            "policyTemplateId",
+            json!({ "statement": template_statement(1) }),
+        ),
+        (
+            "an identity source",
+            "CreateIdentitySource",
+            "identitySourceId",
+            json!({
+                "principalEntityType": "MyCorp::Person",
+                "configuration": {
+                    "openIdConnectConfiguration": {
+                        "issuer": "https://accounts.example.com",
+                        "tokenSelection": { "accessTokenOnly": { "principalIdClaim": "sub" } },
+                    }
+                },
+            }),
+        ),
+    ];
+
+    for (case, operation, id_member, members) in &rows {
+        let mut minted: Vec<String> = Vec::new();
+        for store_id in [&first_store, &second_store] {
+            let mut request = members.clone();
+            request["policyStoreId"] = json!(store_id);
+            let created = ok(&router, operation, &request).await;
+            minted.push(
+                created[*id_member]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+        }
+        assert_ne!(
+            minted[0], minted[1],
+            "case {case:?}: the same request in two stores must mint two ids, got {:?} twice",
+            minted[0]
+        );
+    }
+}

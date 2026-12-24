@@ -87,7 +87,9 @@ const EBS_ROWS: [EbsRow; 12] = [
     },
     EbsRow {
         instance_type: "m8gn.medium",
-        ebs: (625.0, 2_500.0, 10_000.0, 40_000.0),
+        // The narrowest row of the family's table, which is the floor AWS publishes rather than
+        // the 625 Mbps a single vCPU's share of the host would come to.
+        ebs: (760.0, 2_500.0, 10_000.0, 40_000.0),
         attachments: 32,
         limit_type: "dedicated",
     },
@@ -234,11 +236,13 @@ const NETWORK_ROWS: [NetworkRow; 8] = [
         card_peak: 25.0,
         cards: 1,
     },
+    // The whole Xeon 6 network optimized host: its 600 Gigabit is carried on TWO cards, so a
+    // card's own column names the 300 it carries rather than the instance's figure.
     NetworkRow {
         instance_type: "r8idn.96xlarge",
         performance: "600 Gigabit",
-        card_baseline: 600.0,
-        card_peak: 600.0,
+        card_baseline: 300.0,
+        card_peak: 300.0,
         cards: 2,
     },
 ];
@@ -549,17 +553,18 @@ async fn bandwidth_weightings_are_served_only_where_the_type_publishes_them() {
 
 /// The core counts a size publishes (`VCpuInfo$ValidCores`), for the widest sizes of these hosts:
 /// a size whose cores sit on hardware enabled two at a time publishes the even counts from four,
-/// and one that takes its cores ALL at once publishes the single count it runs with.
+/// and one that holds half a Xeon 6 host or the whole of it publishes the counts of the groups
+/// that hardware enables its cores in, from twice a group up.
 const CORE_COUNT_ROWS: [(&str, &[i64]); 4] = [
     ("m8gd.48xlarge", &[4, 6, 8]),
-    ("r8idb.48xlarge", &[96]),
-    ("r8idn.48xlarge", &[96]),
+    ("r8idb.48xlarge", &[6, 9, 12]),
+    ("r8idn.48xlarge", &[6, 9, 12]),
     ("r8idn.24xlarge", &[4, 6, 8]),
 ];
 
 /// Rule: the core counts a type can be configured with are the published ones of its hardware, so
-/// a size whose cores are taken two at a time publishes no odd count and one that takes them all
-/// at once publishes nothing but its default.
+/// a size whose cores are taken two at a time publishes no odd count and one whose cores are
+/// enabled in groups publishes the multiples of a group up to its own count.
 #[tokio::test]
 async fn published_core_counts_are_the_counts_of_the_hardware() {
     let (router, _engine) = super::ec2_query::emulator();

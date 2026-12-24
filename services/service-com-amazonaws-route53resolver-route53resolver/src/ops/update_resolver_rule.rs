@@ -90,6 +90,13 @@ use super::types::*;
 
 use crate::state::{TargetAddressFault, ENDPOINT_DIRECTION_OUTBOUND};
 
+/// The members a refusal about the new settings' name NAMES, as the model
+/// spells them: the request member carrying the settings, then the name inside
+/// it (`smithy_query(query="shape",shape="UpdateResolverRuleRequest")` and
+/// `smithy_query(query="shape",shape="ResolverRuleConfig")`).
+const CONFIG_MEMBER: &str = "Config";
+const NAME_MEMBER: &str = "Name";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -178,6 +185,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let config = &input.config;
+
+        // `Config.Name`'s pattern carries a negative lookahead the boundary
+        // validator's regex engine does not accept, so a name the MODELLED
+        // pattern excludes reaches this handler. A modelled constraint is
+        // judged on the request's own members, before anything the request
+        // NAMES is resolved, so it is refused here — with the sentence the
+        // framework states for a constraint violation, naming the member by its
+        // whole path (`crate::state::name_pattern_violation_at`), and under the
+        // `ValidationException` such a violation travels as. Refused before the
+        // store is locked, so nothing is written.
+        if let Some(name) = config.name.as_deref() {
+            if !crate::state::name_satisfies_pattern(name) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::name_pattern_violation_at(&[CONFIG_MEMBER, NAME_MEMBER], name),
+                ));
+            }
+        }
 
         let mut store = state.lock();
 

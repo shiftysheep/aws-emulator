@@ -696,28 +696,29 @@ pub fn target_batch_size_cap(target: &str) -> Option<(&str, i32)> {
         .map(|(_, cap)| (vendor, *cap))
 }
 
-/// The `BatchSize` a QUEUE or broker source polls with when that source's parameters name
-/// none, as a read of the pipe reports it and as the poller in [`data_plane`] reads the
-/// source with.
+/// The `BatchSize` a source polls with when that source's parameters name none, as a read of
+/// the pipe reports it and as the poller in [`data_plane`] reads the source with — one number
+/// for every source type, whichever member carries it.
 ///
 /// Not one of the `BatchSize` members declares a `@default` (each declares only its
 /// `@range`), so the value in force where a configuration names none is the SERVICE's own,
-/// and nothing in the model states it: it is RECORDED, from a read of a pipe over an Amazon
-/// SQS source whose stored parameters carry no `BatchSize` at all — such a read reports this
-/// number. It is NOT a value any request carried: a `BatchSize` a request DID carry is stored
-/// and reported verbatim ([`stored_source_parameters`], and the `get_or_insert` of
-/// [`SOURCE_TYPE_MEMBERS`], which fills an absent member and never replaces a supplied one),
-/// so this constant is read back only where no write ever named one. A pipe that wants
-/// another number says so.
-pub const DEFAULT_BATCH_SIZE: i32 = 1;
+/// and nothing in the model states it: it is RECORDED, from reads of pipes over an Amazon
+/// SQS source and over a stream source whose stored parameters carry no `BatchSize` at all —
+/// such a read reports this number. It is NOT a value any request carried: a `BatchSize` a
+/// request DID carry is stored and reported verbatim ([`stored_source_parameters`], and the
+/// `get_or_insert` of [`SOURCE_TYPE_MEMBERS`], which fills an absent member and never replaces
+/// a supplied one), so this constant is read back only where no write ever named one. A pipe
+/// that wants another number says so.
+pub const DEFAULT_BATCH_SIZE: i32 = 10;
 
-/// The `BatchSize` a source read PER SHARD — a DynamoDB or a Kinesis stream — polls with
-/// when that source's parameters name none.
+/// The largest batch a source read PER SHARD — a DynamoDB or a Kinesis stream — may be
+/// configured for without naming a batching window.
 ///
-/// A stream source's default is the service's own too, and this service STATES it: the
-/// refusal a configuration that batches past it without a batching window is answered with
-/// names it as the default ([`batching_window_reason`]), so the number a read reports as the
-/// value in force and the number that refusal names are one constant.
+/// It is the number this service's own refusal of such a configuration CALLS the default
+/// ([`batching_window_reason`]), so the threshold the rule applies and the number that
+/// sentence names are one constant. It is not the batch size a read reports as in force where
+/// a configuration names none, which is one number for every source type
+/// ([`DEFAULT_BATCH_SIZE`]).
 pub const DEFAULT_STREAM_BATCH_SIZE: i32 = 100;
 
 /// The batch size a pipe's source parameters configure, whichever source type they are
@@ -845,18 +846,20 @@ fn batching_window_reason() -> String {
     )
 }
 
-/// The field a configuration whose source batches MORE records than that source's default
-/// without naming a batching window is refused at, or `None` when it names one — and `None`
-/// for every source whose batch is the default or smaller.
+/// The field a configuration whose source batches MORE records than that source type may be
+/// configured for without a window is refused at, or `None` when it names one — and `None`
+/// for every source whose batch is at that threshold or smaller.
 ///
-/// A batch past the default is a batch the service has to WAIT to fill, so a configuration
+/// A batch past it is a batch the service has to WAIT to fill, so a configuration
 /// that asks for one has to say how long the service may wait: the window and the batch size
 /// are one setting in two members, which no per-member constraint can express (each passes
 /// its own `@range` independently). The rule is stated for the sources read PER SHARD — the
-/// two stream parameter shapes, whose default is [`DEFAULT_STREAM_BATCH_SIZE`] — because
-/// those are the sources whose default this service knows and whose poll a window bounds;
+/// two stream parameter shapes, whose threshold is [`DEFAULT_STREAM_BATCH_SIZE`] — because
+/// those are the sources whose poll a window bounds;
 /// which member carried the batch is enough to decide it, since a configuration carrying
-/// another source's member is already refused ([`mismatched_source_parameters_field`]).
+/// another source's member is already refused ([`mismatched_source_parameters_field`]). A
+/// configuration naming no batch size at all polls under the value in force
+/// ([`DEFAULT_BATCH_SIZE`]), which is what the absent member stands for here.
 fn batching_window_field(
     source_parameters: Option<&PipeSourceParameters>,
 ) -> Option<ValidationExceptionField> {
@@ -875,7 +878,7 @@ fn batching_window_field(
         .into_iter()
         .flatten()
         .find(|(batch_size, window)| {
-            batch_size.unwrap_or(DEFAULT_STREAM_BATCH_SIZE) > DEFAULT_STREAM_BATCH_SIZE
+            batch_size.unwrap_or(DEFAULT_BATCH_SIZE) > DEFAULT_STREAM_BATCH_SIZE
                 && window.unwrap_or_default() < MINIMUM_BATCHING_WINDOW
         })
         .map(|_| validation_field(MAXIMUM_BATCHING_WINDOW_FIELD, batching_window_reason()))
@@ -1020,7 +1023,7 @@ pub const SOURCE_TYPE_MEMBERS: &[SourceTypeMember] = &[
         carried: |parameters| parameters.kinesis_stream_parameters.is_some(),
         report_effective_batch_size: |parameters| {
             if let Some(stream) = parameters.kinesis_stream_parameters.as_mut() {
-                stream.batch_size.get_or_insert(DEFAULT_STREAM_BATCH_SIZE);
+                stream.batch_size.get_or_insert(DEFAULT_BATCH_SIZE);
             }
         },
     },
@@ -1032,7 +1035,7 @@ pub const SOURCE_TYPE_MEMBERS: &[SourceTypeMember] = &[
         carried: |parameters| parameters.dynamo_db_stream_parameters.is_some(),
         report_effective_batch_size: |parameters| {
             if let Some(stream) = parameters.dynamo_db_stream_parameters.as_mut() {
-                stream.batch_size.get_or_insert(DEFAULT_STREAM_BATCH_SIZE);
+                stream.batch_size.get_or_insert(DEFAULT_BATCH_SIZE);
             }
         },
     },
@@ -2122,6 +2125,27 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 /// The ARN of the pipe named `name`: `arn:aws:pipes:<region>:<account>:pipe/<name>`.
 pub fn pipe_arn(region: &str, name: &str) -> String {
     ::engine::emulator_arn("pipes", region, &format!("pipe/{name}"))
+}
+
+/// Where the `Name` label sits among the path segments of every URI that addresses ONE pipe:
+/// `/v1/pipes/{Name}` and `/v1/pipes/{Name}/start`, so the third segment either way
+/// (`smithy_query(query="digest")`).
+const PIPE_NAME_SEGMENT: usize = 2;
+
+/// The pipe name a refusal ECHOES: the `Name` as the request URI spelled it, before the
+/// codec that built the input resolved its percent escapes.
+///
+/// Recorded behaviour of the name-addressed operations: the not-found sentence quotes the
+/// label the request carried, so a name carrying a character a client percent-encodes is
+/// reported with that escape rather than with the character it stands for. Every name a pipe
+/// can actually HOLD is made only of characters no client escapes (`PipeName`'s pattern), so
+/// the two readings differ only for a name no pipe can carry — which is exactly the name
+/// these operations report absent. Falls back to the value the codec built for a path with
+/// no such segment.
+pub fn addressed_pipe_name(parts: &::http::request::Parts, built: &str) -> String {
+    ::service_common::nth_path_segment(parts.uri.path(), PIPE_NAME_SEGMENT)
+        .map(str::to_string)
+        .unwrap_or_else(|| built.to_string())
 }
 
 /// A stored instant as the modelled `Timestamp`, at the granularity this service REPORTS

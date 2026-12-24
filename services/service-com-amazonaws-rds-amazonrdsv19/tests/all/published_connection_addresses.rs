@@ -130,14 +130,11 @@ async fn published_address(
                     text(&settled, "Port")
                 )
             });
-            // The member is a HOST: the cluster has one `Port` for both of its endpoints, so
-            // the connection endpoint carries no port of its own.
-            assert!(
-                !endpoint.contains(':'),
-                "case {:?}: expected a bare host in <Endpoint>, got {endpoint:?}",
-                row.case
-            );
-            (endpoint, port)
+            // The pair a client composes from the two members: the endpoint member's own
+            // authority where it carries one — the write path's socket is not the one the
+            // cluster's configured `Port` names — else that `Port` beside it
+            // ([`crate::db_clusters::dialable_endpoint`]).
+            crate::db_clusters::dialable_endpoint(&endpoint, port)
         }
         Kind::Instance => {
             let created = create_instance(router, row).await;

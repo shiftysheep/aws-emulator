@@ -224,7 +224,80 @@ pub struct ImportedItem {
     pub location: ImportRecordLocation,
     /// The item itself, as the source carried it.
     pub item: Item,
+    /// The CONDITION the record states its write is made under, where it states one: a
+    /// staged record is a write request, so the reader keeps the condition beside the item
+    /// and the write site decides it ([`RecordCondition`]). `None` for a record that states
+    /// none, which is a write made unconditionally.
+    pub condition: Option<RecordCondition>,
 }
+
+/// The CONDITION one staged record states its write is made under: the expression itself and
+/// the substitution tables it resolves its names and values through, exactly as the record
+/// carried them.
+///
+/// The members are the ones a single-item conditional write states a condition through —
+/// `ConditionExpression` with `ExpressionAttributeNames` and `ExpressionAttributeValues`
+/// (`smithy_query(query="operation", operation="PutItem")`) — so a staged write states its
+/// condition in the same vocabulary a wire write does, and it is read by the one parser this
+/// service reads that language with ([`ParsedCondition`]).
+#[derive(Debug, Clone)]
+pub struct RecordCondition {
+    /// The expression's own text, as the record carried it.
+    pub expression: String,
+    /// The attribute names its `#alias` tokens stand for, where the record carried any.
+    pub names: Option<HashMap<String, String>>,
+    /// The values its `:placeholder` tokens stand for, where the record carried any.
+    pub values: Option<HashMap<String, AttributeValue>>,
+}
+
+impl RecordCondition {
+    /// Whether this condition is MET by the item the record's key currently holds — `None`
+    /// where it holds none, "which is what `attribute_not_exists` is for"
+    /// ([`ParsedCondition::evaluate`]).
+    ///
+    /// The refusal is the one the expression language states for the defect: a condition this
+    /// service cannot read, or whose tokens the record left undefined, is a record that cannot
+    /// be VALIDATED rather than one whose condition failed, and the caller of this decides
+    /// which of the two the record is counted as.
+    pub fn satisfied(&self, holds: Option<&Item>) -> Result<bool, RequestError> {
+        ParsedCondition::parse(
+            RECORD_CONDITION_EXPRESSION,
+            &self.expression,
+            Substitutions::new(self.names.as_ref(), self.values.as_ref()),
+        )?
+        .evaluate(holds)
+    }
+
+    /// How many bytes of this process the condition's own text and tables occupy, which the
+    /// reader spends from its budget beside the item's ([`ImportBudget`]).
+    fn held_bytes(&self) -> usize {
+        let names = self
+            .names
+            .iter()
+            .flat_map(|names| names.iter())
+            .map(|(alias, name)| alias.len().saturating_add(name.len()))
+            .fold(0, usize::saturating_add);
+        let values = self
+            .values
+            .iter()
+            .flat_map(|values| values.iter())
+            .map(|(placeholder, value)| {
+                placeholder
+                    .len()
+                    .saturating_add(usize::try_from(attribute_value_size(value)).unwrap_or(0))
+            })
+            .fold(0, usize::saturating_add);
+        self.expression
+            .len()
+            .saturating_add(names)
+            .saturating_add(values)
+    }
+}
+
+/// The member a staged record states its condition under, which is also the member every
+/// refusal of that condition's own text is stated through — the one name this service reads
+/// the condition language under.
+const RECORD_CONDITION_EXPRESSION: &str = "ConditionExpression";
 
 /// Count one record the task could not write, and keep WHY where the task still has room
 /// for a reason ([`MAX_LOGGED_IMPORT_ERRORS`]).
@@ -233,7 +306,7 @@ pub struct ImportedItem {
 /// rows the import's log explains cannot disagree about what failed — and the one place what
 /// is KEPT of a reason is bounded ([`MAX_LOGGED_REASON_CHARS`]), so no sentence carrying a
 /// name out of the request or the source can grow what the task holds.
-fn failed_record(
+pub(super) fn failed_record(
     error_count: &mut i64,
     errors: &mut Vec<ImportItemError>,
     location: ImportRecordLocation,
@@ -417,6 +490,7 @@ pub fn imported_items(
 /// the item COUNT allows rather than as much as the budget does.
 fn retained(
     item: Item,
+    condition: Option<RecordCondition>,
     location: ImportRecordLocation,
     read: &mut ImportedData,
     budget: &mut ImportBudget,
@@ -431,8 +505,16 @@ fn retained(
         );
         return Ok(());
     }
-    budget.spend(usize::try_from(size).unwrap_or(usize::MAX))?;
-    read.items.push(ImportedItem { location, item });
+    budget.spend(
+        usize::try_from(size)
+            .unwrap_or(usize::MAX)
+            .saturating_add(condition.as_ref().map_or(0, RecordCondition::held_bytes)),
+    )?;
+    read.items.push(ImportedItem {
+        location,
+        item,
+        condition,
+    });
     Ok(())
 }
 
@@ -474,6 +556,11 @@ pub fn keyed_items(table: &Table, items: Vec<ImportedItem>) -> KeyedImport {
     for ImportedItem {
         location,
         mut item,
+        // An import writes the items it read into a table it is CREATING, so there is no
+        // prior item state a condition could speak about: the condition a record states is
+        // decided where a record is applied to an existing table instead
+        // ([`super::bulk_put_records`]).
+        condition: _,
     } in items
     {
         if let Err(defect) = canonicalize_item(&mut item) {
@@ -592,9 +679,9 @@ fn read_dynamodb_json_object(
         let location = ImportRecordLocation::record(s3_key, record_index);
         match ::serde_json::from_slice::<::serde_json::Value>(line)
             .ok()
-            .and_then(|value| item_from_json(&value))
+            .and_then(|value| record_from_json(&value))
         {
-            Some(item) => retained(item, location, read, budget)?,
+            Some((item, condition)) => retained(item, condition, location, read, budget)?,
             None => failed_record(
                 &mut read.error_count,
                 &mut read.errors,
@@ -708,7 +795,9 @@ fn read_csv_object(
             }
         }
         match unreadable {
-            None => retained(item, location, read, budget)?,
+            // A CSV row carries cells and no members of its own, so it states no condition:
+            // the form that carries one is the JSON record ([`record_from_json`]).
+            None => retained(item, None, location, read, budget)?,
             Some(reason) => {
                 failed_record(&mut read.error_count, &mut read.errors, location, reason)
             }
@@ -750,24 +839,87 @@ fn csv_attribute_value(cell: &str, declared_type: Option<&String>) -> Option<Att
     }
 }
 
-/// One item as DynamoDB JSON carries it: the attribute map under the `Item` member a
-/// table export writes it under, or the map itself.
+/// One staged record as DynamoDB JSON carries it: the WRITE it asks for — the item, and the
+/// condition that write is made under where the record states one.
 ///
-/// `None` where the value is no item of either form, or carries an attribute the table
-/// cannot hold.
-fn item_from_json(value: &::serde_json::Value) -> Option<Item> {
+/// The two forms are the enveloped record, the attribute map under the `Item` member a table
+/// export writes it under, beside the members the write states its condition through
+/// ([`RECORD_WRITE_MEMBERS`]); and the bare attribute map, which is the item itself and
+/// states no condition.
+///
+/// `None` where the value is no record of either form, or carries an attribute the table
+/// cannot hold, or states a write member in a form this reader cannot read — a condition the
+/// reader could not read is a record it could not read, never a write made unconditionally.
+fn record_from_json(value: &::serde_json::Value) -> Option<(Item, Option<RecordCondition>)> {
     let members = value.as_object()?;
-    // The envelope FIRST, and only where the whole value is that one member: an item of
-    // its own may carry an attribute named `Item`, and such a line is read as the item it
-    // is rather than as an envelope around one attribute value.
-    if members.len() == 1 {
-        if let Some(::serde_json::Value::Object(enveloped)) = members.get("Item") {
-            if let Some(item) = attribute_map_from_json(enveloped, 1) {
-                return Some(item);
-            }
+    // The envelope FIRST, and only where every OTHER member of the value is one of the write
+    // members a record states its condition through: an item of its own may carry an
+    // attribute named `Item`, and such a line is read as the item it is rather than as an
+    // envelope around one attribute value.
+    let enveloped = members
+        .get("Item")
+        .and_then(::serde_json::Value::as_object)
+        .filter(|_| {
+            members
+                .keys()
+                .all(|name| name == "Item" || RECORD_WRITE_MEMBERS.contains(&name.as_str()))
+        })
+        .and_then(|enveloped| attribute_map_from_json(enveloped, 1));
+    if let Some(item) = enveloped {
+        // A record that carries a write member states a condition, so one this reader cannot
+        // read is a record it cannot read: the write is NOT made under no condition at all.
+        if members.len() == 1 {
+            return Some((item, None));
         }
+        return Some((item, Some(record_condition(members)?)));
     }
-    attribute_map_from_json(members, 1)
+    attribute_map_from_json(members, 1).map(|item| (item, None))
+}
+
+/// The members a staged record may carry BESIDE `Item`: the ones a conditional write states
+/// its condition through ([`RecordCondition`]). A record carrying any other member is no
+/// enveloped record, and is read as the attribute map it may be instead.
+const RECORD_WRITE_MEMBERS: [&str; 3] = [
+    "ConditionExpression",
+    "ExpressionAttributeNames",
+    "ExpressionAttributeValues",
+];
+
+/// The condition a record states through those members, or `None` where it states them in a
+/// form this reader cannot read: a table of substitutions with no expression to substitute
+/// into states nothing a write could be made under, and so does a member carrying something
+/// other than the text or the attribute values it is declared to carry.
+fn record_condition(
+    members: &::serde_json::Map<String, ::serde_json::Value>,
+) -> Option<RecordCondition> {
+    let expression = members.get("ConditionExpression")?.as_str()?.to_string();
+    let names = match members.get("ExpressionAttributeNames") {
+        None => None,
+        Some(carried) => Some(
+            carried
+                .as_object()?
+                .iter()
+                .map(|(alias, name)| Some((alias.clone(), name.as_str()?.to_string())))
+                .collect::<Option<HashMap<String, String>>>()?,
+        ),
+    };
+    let values = match members.get("ExpressionAttributeValues") {
+        None => None,
+        Some(carried) => Some(
+            carried
+                .as_object()?
+                .iter()
+                .map(|(placeholder, value)| {
+                    Some((placeholder.clone(), attribute_value_from_json(value, 1)?))
+                })
+                .collect::<Option<HashMap<String, AttributeValue>>>()?,
+        ),
+    };
+    Some(RecordCondition {
+        expression,
+        names,
+        values,
+    })
 }
 
 /// One attribute map as DynamoDB JSON carries it, at `depth` levels of nesting.

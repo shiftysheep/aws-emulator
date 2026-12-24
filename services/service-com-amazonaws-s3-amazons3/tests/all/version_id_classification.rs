@@ -12,8 +12,9 @@
 //! rejected. One that IS shaped like one and names no stored version is HTTP 404
 //! `NoSuchVersion` with `The specified version does not exist.` The shape is the published
 //! one: the literal `null`, or a token between `state::VERSION_ID_CHARS` and
-//! `state::MAX_VERSION_ID_CHARS` characters, each an ASCII alphanumeric or one of `-`, `_`,
-//! `.`, that is not the hexadecimal digest an entity tag is written in.
+//! `state::MAX_VERSION_ID_CHARS` characters, each an ASCII alphanumeric or one of `-`, `_` —
+//! the URL-safe Base64 alphabet an issued id is written in — that is not the hexadecimal
+//! digest an entity tag is written in.
 //!
 //! The same classification is asserted on the single-object READS (`GetObject`,
 //! `HeadObject`), which is where both halves of it are visible. `DeleteObject` is held to
@@ -122,8 +123,9 @@ fn entry_deleted(answer: &Answer) -> Option<(String, String)> {
 /// The rows differ along what the shape rule generalises over: LENGTH inside the published
 /// range (its minimum, a width between the bounds, its maximum) and outside it at both ends
 /// (one character, one short of the minimum, one past the maximum), the ALPHABET at a width
-/// inside the range (the alphanumerics and the `-`, `_`, `.` the shape holds, against the
-/// characters it does not — standard Base64's `+` and `/`, and an ASCII punctuation mark),
+/// inside the range (the alphanumerics and the `-`, `_` the shape holds, against the
+/// characters it does not — standard Base64's `+` and `/`, an ASCII punctuation mark, and the
+/// `.` the unreserved set holds and the shape does not),
 /// the CASE of the characters, which the shape does not restrict, the one token whose
 /// VALUE no issuer mints — the zero one, written as nothing but the alphabet's zero digit —
 /// and the token of another FORM this service publishes: an object's entity tag, which is a
@@ -153,7 +155,7 @@ fn rows() -> Vec<(String, String, Expected)> {
         ),
         (
             "carrying each character the shape holds beside the alphanumerics",
-            format!("{}-_.", "z".repeat(min - 3)),
+            format!("{}-_", "z".repeat(min - 2)),
         ),
         (
             // The published example of a version id, which is what a client that stored one
@@ -190,6 +192,12 @@ fn rows() -> Vec<(String, String, Expected)> {
         (
             "an exclamation mark",
             format!("{}!", &padded[..min - 1]),
+        ),
+        (
+            // The one character of the UNRESERVED set that the URL-safe Base64 alphabet an
+            // issued id is written in does not hold.
+            "a full stop",
+            format!("{}.", &padded[..min - 1]),
         ),
         ("the zero token, at the minimum width", "A".repeat(min)),
         ("the zero token, wider", "A".repeat(between)),

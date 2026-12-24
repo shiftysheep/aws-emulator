@@ -1078,29 +1078,22 @@ async fn the_managed_microsoft_ad_chain_from_create_to_absence_is_one_walk() {
         // The chain then runs out, and the account stops naming the directory at all.
         await_teardown(router, directory_id, case).await;
 
-        // What the account keeps is the one fact that it HAD the id: the reporting call
-        // filtered by it succeeds with an empty page, while the same call filtered by an id
-        // this account was never issued is refused as an invalid one.
-        let page = ok(
-            router,
-            "DescribeDirectories",
-            json!({ "DirectoryIds": [directory_id] }),
-            case,
-        )
-        .await;
-        assert_eq!(
-            descriptions(&page, case),
-            Vec::<Value>::new(),
-            "case {case:?}: expected an empty page for the deleted id, got {page}"
-        );
-        refused_with(
-            router,
-            "DescribeDirectories",
-            json!({ "DirectoryIds": [row.never_issued] }),
-            &invalid_directory_ids(&[row.never_issued]),
-            case,
-        )
-        .await;
+        // Once that chain has run out the account holds no directory under the id, so the
+        // reporting call filtered by it is refused as an unresolved filter value — exactly as
+        // the same call filtered by an id this account was never issued is.
+        for (which, unresolved) in [
+            ("the id whose directory is gone", directory_id.as_str()),
+            ("an id the account was never issued", row.never_issued),
+        ] {
+            refused_with(
+                router,
+                "DescribeDirectories",
+                json!({ "DirectoryIds": [unresolved] }),
+                &invalid_directory_ids(&[unresolved]),
+                &format!("{case}, {which}"),
+            )
+            .await;
+        }
 
         // And every call whose subject has to be a directory the account HOLDS is refused for
         // the gone id with the other sentence.
@@ -1566,18 +1559,18 @@ async fn a_directory_teardown_falls_due_from_the_call_that_ordered_it() {
          teardown, got {still:?}"
     );
 
-    // And once each chain has run out the account holds the one fact that it HELD the id: a
-    // reporting call filtered by it succeeds with an empty page.
+    // And once each chain has run out the account holds no directory under the id at all: a
+    // reporting call filtered by it is refused as an unresolved filter value.
     await_teardown(&router, &later, case).await;
-    let filtered = |directory_id: &str| json!({ "DirectoryIds": [directory_id] });
     for (which, directory_id) in [("the later", &later), ("the earlier", &earlier)] {
-        let page = ok(&router, "DescribeDirectories", filtered(directory_id), case).await;
-        assert_eq!(
-            descriptions(&page, case),
-            Vec::<Value>::new(),
-            "case {case:?}: expected {which} directory to have left the account's records once \
-             its teardown ran out, got {page}"
-        );
+        refused_with(
+            &router,
+            "DescribeDirectories",
+            json!({ "DirectoryIds": [directory_id] }),
+            &invalid_directory_ids(&[directory_id]),
+            &format!("{case}, {which} directory"),
+        )
+        .await;
     }
 }
 

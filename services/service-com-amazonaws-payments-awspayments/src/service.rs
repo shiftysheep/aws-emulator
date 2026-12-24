@@ -45,7 +45,10 @@
 //! the caller's IAM policies allow the actions it asks for ([`authorization`]), and then
 //! whether the request's own members satisfy the model ([`validation`]) — stated as the
 //! modelled `ValidationException`, whose `reason` and `fieldList` the framework's own
-//! refusal wording cannot carry.
+//! refusal wording cannot carry. Between the two stands the wire protocol's own refusal of a
+//! body carrying a value the modelled member it is bound to cannot be READ from
+//! ([`unreadable_values`]): that value broke no rule this model declares, so it is not a
+//! `ValidationException` at all.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -54,6 +57,7 @@ use std::sync::Arc;
 
 pub mod authorization;
 pub mod gate;
+pub mod unreadable_values;
 pub mod validation;
 
 use gate::Gated;

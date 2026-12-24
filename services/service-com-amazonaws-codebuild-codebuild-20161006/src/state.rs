@@ -125,6 +125,8 @@ mod service_role_trust;
 /// What a project identifier names: a project NAME, or an ARN whose fields are read
 /// before anything is looked up.
 mod project_reference;
+/// What a project's SOURCES have to say, and what the source they are decides it may have.
+mod project_sources;
 /// WHERE a report group's raw results are exported, as the service resolves it.
 mod report_export;
 /// What a report ARN and a report group ARN a request hands over may be.
@@ -177,6 +179,7 @@ pub use buildspec::*;
 pub use environment_overrides::*;
 pub use identifiers::*;
 pub use project_reference::*;
+pub use project_sources::*;
 pub use report_export::*;
 pub use report_references::*;
 pub use resource_policy_document::*;

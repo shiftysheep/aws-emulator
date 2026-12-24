@@ -11,6 +11,10 @@
 //! ([`crate::state::next_filter_version`]). A tuple no filter was created for is the
 //! modelled `EntityNotFoundException`.
 //!
+//! An update names its columns under the same rule a create does: a column the Data Catalog
+//! does not record for the table is refused with the modelled `InvalidInputException`
+//! ([`crate::state::unknown_filter_column`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -157,6 +161,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(message),
             })
         })?;
+
+        // And the same reading of the table's columns: an update may no more name a column the
+        // Data Catalog does not record for the table than a create may. Read BEFORE this
+        // service's store is locked, since the resolution takes Glue's lock.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) =
+            crate::state::unknown_filter_column(&*self.engine, &region, &input.table_data)
+        {
+            return Err(UpdateDataCellsFilterErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         let filter = &input.table_data;
         let key = crate::state::data_cells_filter_key(

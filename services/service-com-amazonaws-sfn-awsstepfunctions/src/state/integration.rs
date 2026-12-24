@@ -1385,7 +1385,7 @@ pub fn dataset_call(operation: &str) -> Option<Call> {
         form_maps: &[],
         form_lists: &[],
         sdk_envelope: false,
-        epoch_millis: &[],
+        instants: &[],
         // Nothing reports this answer as a state's result, so its members are read by the
         // reader that asked for them rather than reported as the operation's own.
         answer_kinds: &[],
@@ -1461,9 +1461,10 @@ pub struct Call {
     /// read rather than reported.
     pub sdk_envelope: bool,
     /// The members of this call's RESPONSE that carry an instant, which the result
-    /// reports in whole epoch milliseconds ([`EPOCH_MILLIS_MEMBERS`]). Empty for every
-    /// call that converts nothing.
-    pub epoch_millis: &'static [&'static str],
+    /// reports in the form the client serving this call's family renders one in
+    /// ([`INSTANT_MEMBERS`], [`in_instants`]). Empty for every call that converts
+    /// nothing.
+    pub instants: &'static [&'static str],
     /// The members of this call's RESPONSE whose kind is not the text its wire form
     /// carried — a header field, an element of an XML document — each reported as the
     /// value the invoked model types it as ([`ANSWER_KINDS`]). Empty for every call whose
@@ -1869,23 +1870,6 @@ const JSON_TEXT_AT_MEMBERS: &[(&str, &[&[&str]])] = &[
     // service-com-amazonaws-eventbridge-awsevents/smithy-model/
     // com-amazonaws-eventbridge-awsevents.json")`).
     ("events:putEvents", &[&["Entries", "Detail"]]),
-];
-
-/// The members of an integration's RESPONSE that carry an INSTANT, named by the
-/// spelling the invoked model gives them.
-///
-/// A `Task` state reads the SDK response of its call, and the SDK renders a timestamp
-/// as its own date type — whole MILLISECONDS since the epoch — while the `awsJson`
-/// protocol carries one on the wire as epoch SECONDS with a fractional part. The
-/// members are the invoked model's own, which this crate cannot read for another
-/// service, so there is one entry per integration and a later entry is added beside
-/// them rather than guessed at; an integration with no entry converts nothing.
-const EPOCH_MILLIS_MEMBERS: &[(&str, &[&str])] = &[
-    // `StartExecution`'s output is `executionArn` and `startDate`, "the date the
-    // execution is started", a Timestamp
-    // (`smithy_query(query="operation",operation="StartExecution")` on this crate's
-    // own model).
-    ("states:startExecution", &["startDate"]),
 ];
 
 /// The suffix a `Resource` names the run-a-job integration pattern with, and the
@@ -2600,12 +2584,10 @@ pub fn read(resource: &str) -> Result<Call, String> {
         true => &[][..],
         false => paths_of(JSON_TEXT_AT_MEMBERS, &integration),
     };
-    // The same for the instants its RESPONSE carries: the optimized family's result
-    // is the SDK response, which renders a date as epoch milliseconds.
-    let epoch_millis = match aws_sdk {
-        true => &[][..],
-        false => members_of(EPOCH_MILLIS_MEMBERS, &integration),
-    };
+    // The same for the instants its RESPONSE carries: WHICH members of an answer are
+    // instants is the invoked operation's own fact, so the entry is read for both
+    // families — and the form each reports one in is the client's ([`in_instants`]).
+    let instants = instant_members(&integration);
     let operation = operation_of(action);
     // A REST service binds each operation's members to the path, the query, the
     // headers and one payload separately, so a call is made only for an operation
@@ -2659,7 +2641,7 @@ pub fn read(resource: &str) -> Result<Call, String> {
         // The OPTIMIZED family's result is the literal SDK response; the AWS SDK
         // family's is the invoked operation's own members.
         sdk_envelope: !aws_sdk,
-        epoch_millis,
+        instants,
         answer_kinds,
         // What the call acts ON is the same resource whichever family named it, so
         // the entry is read for both.
@@ -2807,7 +2789,7 @@ fn http_invoke(shown: &str, action: &str) -> Result<Call, String> {
         form_maps: &[],
         form_lists: &[],
         sdk_envelope: false,
-        epoch_millis: &[],
+        instants: &[],
         answer_kinds: &[],
         targets: None,
         invokes: None,
@@ -2867,7 +2849,7 @@ fn direct_invocation(function: &str, shown: &str) -> Result<Call, String> {
         // The result of this form is the function's own payload, not the SDK response
         // the optimized integration reports ([`reported_result`]).
         sdk_envelope: false,
-        epoch_millis: &[],
+        instants: &[],
         // The function's own payload is the answer, read as the document it holds rather
         // than as members of an operation's output.
         answer_kinds: &[],
@@ -2959,9 +2941,9 @@ pub fn describing(
 ) -> (Call, Value) {
     let mut call = pattern_call(api, family, job.describe);
     // What this call ANSWERS is what the task reports as its result, so the instants
-    // in it are rendered as every other value a task reads from a call is: in the
-    // SDK's own date type, whole epoch milliseconds ([`in_epoch_millis`]).
-    call.epoch_millis = job.instants_at;
+    // in it are rendered as every other value a task reads from a call is: in the form
+    // the client serving the call renders one ([`in_instants`]).
+    call.instants = job.instants_at;
     (
         call,
         job_request(
@@ -3069,8 +3051,8 @@ pub fn run_child_synchronously(call: &Call) -> Call {
     synchronous.targets = Some(&SYNCHRONOUS_CHILD_TARGET);
     // The answer IS the job's report rather than the literal SDK response of a call
     // that merely started one, so it carries the instants that report carries, in the
-    // SDK's own date type, and no response envelope.
-    synchronous.epoch_millis = call.job.map_or(&[], |job| job.instants_at);
+    // form this call's own family renders one, and no response envelope.
+    synchronous.instants = call.job.map_or(&[], |job| job.instants_at);
     synchronous.sdk_envelope = false;
     synchronous
 }
@@ -3136,7 +3118,7 @@ fn pattern_call(api: &'static Api, family: Family, operation: &str) -> Call {
         form_maps: &[],
         form_lists: &[],
         sdk_envelope: false,
-        epoch_millis: &[],
+        instants: &[],
         answer_kinds: &[],
         targets: None,
         invokes: None,
@@ -3776,7 +3758,18 @@ where
             // was not taken for. A role no session could be minted for leaves the call
             // signed with this emulator's own credential, exactly as a walk with no
             // session at all does.
+            //
+            // A call this service makes IN PLACE OF the integration's own calls, to
+            // perform the very work the state's `Resource` named
+            // ([`ran_to_completion`]), is signed with this emulator's own credential
+            // whatever identity the walk holds: the role was already judged for the
+            // action that integration publishes, over the resource the request names,
+            // before the work was handed over ([`Tasks::authorize`]) — so signing the
+            // SUBSTITUTE as that role would put the same work through a second
+            // authorization, over an operation of this service the integration asks the
+            // role for nowhere, and refuse a pattern the role is granted.
             let signing = match &handover.call.acting_as {
+                _ if ran_to_completion(&handover.call) => None,
                 Some(acting) => task_signing
                     .as_ref()
                     .and_then(|mint| mint(&acting.role_arn, store)),
@@ -4116,7 +4109,11 @@ pub async fn call_api_as(
                         // reads is that operation's own output member rather than the
                         // text its wire form carried.
                         let document =
-                            in_epoch_millis(in_kinds(document, call.answer_kinds), call.epoch_millis);
+                            in_instants(
+                                in_kinds(document, call.answer_kinds),
+                                call.instants,
+                                call.family,
+                            );
                         match call.sdk_envelope {
                             true => Ok(with_sdk_envelope(document, &answered, call.rest)),
                             false => Ok(document),
@@ -4301,51 +4298,6 @@ impl<'a> Refused<'a> {
             extended_request_id: None,
         }
     }
-}
-
-/// How many milliseconds one second holds, which is the whole of the conversion
-/// between the wire form of a timestamp and the SDK's.
-const MILLIS_PER_SECOND: f64 = 1_000.0;
-
-/// The largest figure of milliseconds this conversion reports: 2^53, the last integer
-/// a double holds exactly, so a value past it is left as it came back rather than
-/// reported as an integer it is not. It is some 285 000 years from the epoch, far past
-/// any instant a service answers.
-const MAX_EPOCH_MILLIS: f64 = 9_007_199_254_740_992.0;
-
-/// `document` with each of `members` reported in whole epoch MILLISECONDS.
-///
-/// An `awsJson` timestamp is on the wire as epoch SECONDS with a fractional part,
-/// while the SDK response a `Task` state reads renders a date as the integer number of
-/// milliseconds; the instant is the same one either way, so the value is the answer's
-/// own and only its unit changes. A member the answer did not carry, or carried as
-/// something other than a number this can convert, is left exactly as it came back.
-///
-/// Pure, so the conversion is pinned by this module's own tests.
-fn in_epoch_millis(document: Value, members: &[&str]) -> Value {
-    if members.is_empty() {
-        return document;
-    }
-    let Value::Object(mut carried) = document else {
-        return document;
-    };
-    for member in members {
-        // The member is read under both spellings a response may carry it in, as the
-        // request's own members are ([`MemberCase`]).
-        for spelling in [
-            MemberCase::LowerCamel.spell(member),
-            MemberCase::Pascal.spell(member),
-        ] {
-            let Some(seconds) = carried.get(&spelling).and_then(Value::as_f64) else {
-                continue;
-            };
-            let millis = (seconds * MILLIS_PER_SECOND).round();
-            if millis.is_finite() && millis.abs() < MAX_EPOCH_MILLIS {
-                carried.insert(spelling, Value::Number((millis as i64).into()));
-            }
-        }
-    }
-    Value::Object(carried)
 }
 
 /// `document` as a `Task` state reports the literal SDK response of the call that
@@ -4993,5 +4945,11 @@ mod published_sdk_apis;
 /// The members of each integration's ANSWER that are not the text their wire form
 /// carried, each with the kind the invoked model gives them.
 mod answer_kinds;
+/// WHICH members of a call's REQUEST the invoked operation types as a blob, and the base64
+/// form a JSON document carries one in.
+mod blob_members;
+use blob_members::*;
+mod instants;
+pub use instants::*;
 use answer_kinds::*;
 pub use published_sdk_apis::*;

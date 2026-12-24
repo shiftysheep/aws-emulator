@@ -8,7 +8,7 @@
 //! carries the ownership members `ResourceOwner` and `CreatedByAccount` (the account
 //! that holds the resource, modelled `AWSAccountId` @length 12..12) and the structural
 //! member `DnsConfig`, reporting exactly what `GetService` reports for the same record,
-//! with `DnsConfig` present and naming no record for a service that registers none.
+//! with `DnsConfig` present and listing no record for a service that registers none.
 //!
 //! `tests/all/resource_ownership.rs` pins that rule for UNFILTERED pages; the rows here
 //! differ along the filter form (none, `NAMESPACE_ID` by id, `NAMESPACE_ID` by ARN,
@@ -76,9 +76,9 @@ async fn every_listed_summary_reports_the_ownership_and_record_members_of_its_se
         );
     }
     let mut dns_services = BTreeSet::new();
-    // One service that registers records and one that registers none, so the row that
-    // reports an empty `DnsConfig` and the row that reports a populated one are both in
-    // every page.
+    // One service that registers records and one that registers none, so the row whose
+    // summary lists NO record and the row that lists two are both in every page.
+    let mut services_registering_records = BTreeSet::new();
     for (index, dns_config) in [
         Value::Null,
         json!({ "DnsRecords": [{ "Type": "A", "TTL": 60 }, { "Type": "AAAA", "TTL": 300 }] }),
@@ -86,15 +86,18 @@ async fn every_listed_summary_reports_the_ownership_and_record_members_of_its_se
     .into_iter()
     .enumerate()
     {
-        dns_services.insert(
-            service_with(
-                &router,
-                &dns_namespace_id,
-                &format!("projection-dns-svc-{index}"),
-                &dns_config,
-            )
-            .await,
-        );
+        let registers_records = !dns_config.is_null();
+        let service_id = service_with(
+            &router,
+            &dns_namespace_id,
+            &format!("projection-dns-svc-{index}"),
+            &dns_config,
+        )
+        .await;
+        if registers_records {
+            services_registering_records.insert(service_id.clone());
+        }
+        dns_services.insert(service_id);
     }
     let every_service: BTreeSet<String> = http_services.union(&dns_services).cloned().collect();
 
@@ -180,10 +183,18 @@ async fn every_listed_summary_reports_the_ownership_and_record_members_of_its_se
                     );
                 }
                 let dns_config = summary["DnsConfig"].clone();
+                let registers_records = services_registering_records.contains(&service_id);
                 assert!(
                     dns_config.is_object(),
                     "case {case:?}: expected ServiceSummary.DnsConfig of {service_id} to be a \
                      structure, got {dns_config:?} in {summary}"
+                );
+                assert_eq!(
+                    dns_config["DnsRecords"].is_array(),
+                    registers_records,
+                    "case {case:?}: ServiceSummary.DnsConfig of {service_id} lists records only \
+                     where the service registers some (expected listed: {registers_records}), \
+                     got {dns_config:?} in {summary}"
                 );
                 for member in ["ResourceOwner", "CreatedByAccount", "DnsConfig", "Arn"] {
                     assert_eq!(

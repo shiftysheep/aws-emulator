@@ -37,12 +37,12 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use bytes::Bytes;
-use serde_json::{json, Value};
+use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The Region every call below is signed for, which is what each handler reads its Region from.
-const REGION: &str = "us-east-1";
+// The ONE wire every Pipes suite of this directory drives, and the sources and the queue they
+// stand up: written once in the sibling that owns it rather than copied in here.
+use crate::pipes_wire::{dynamodb, given_queue, given_stream, kinesis, pipes, sqs};
 
 /// The role every pipe below names. Nothing here turns on its policies: this engine carries no IAM
 /// store, which says nothing about what the role may do.
@@ -96,122 +96,6 @@ fn emulator() -> MultiServiceRouter {
     router
 }
 
-/// A SigV4 `Authorization` header whose credential scope names `service` in [`REGION`], which is
-/// what routes the request. The signature is never checked: this router runs with request
-/// authentication off.
-fn authorization(service: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
-    )
-}
-
-/// One `awsJson` RPC call against the service whose signing name is `signing_name`.
-async fn rpc(
-    router: &MultiServiceRouter,
-    signing_name: &str,
-    target_prefix: &str,
-    operation: &str,
-    body: &Value,
-) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.0")
-        .header("x-amz-target", format!("{target_prefix}.{operation}"))
-        .header("authorization", authorization(signing_name))
-        .body(Bytes::from(body.to_string()))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload = response.into_body();
-    let parsed = if payload.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice::<Value>(&payload).unwrap_or(Value::Null)
-    };
-    (status, parsed)
-}
-
-/// One Kinesis Data Streams call.
-async fn kinesis(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    rpc(router, "kinesis", "Kinesis_20131202", operation, body).await
-}
-
-/// One DynamoDB call.
-async fn dynamodb(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    rpc(router, "dynamodb", "DynamoDB_20120810", operation, body).await
-}
-
-/// One Amazon SQS call.
-async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    rpc(router, "sqs", "AmazonSQS", operation, body).await
-}
-
-/// One EventBridge Pipes call over its `restJson1` wire, on the URI the operation's `@http`
-/// binding declares.
-async fn pipes(
-    router: &MultiServiceRouter,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-) -> (u16, Value) {
-    let payload = body
-        .map(|body| Bytes::from(body.to_string()))
-        .unwrap_or_default();
-    let request = http::Request::builder()
-        .method(method)
-        .uri(path)
-        .header("host", format!("pipes.{REGION}.amazonaws.com"))
-        .header("content-type", "application/json")
-        .header("authorization", authorization("pipes"))
-        .body(payload)
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    (status, parsed)
-}
-
-/// A single-shard Kinesis stream called `name`, waited out until it reports ACTIVE; answers its
-/// ARN. One shard, so every record below is read through one position.
-async fn given_stream(router: &MultiServiceRouter, case: &str, name: &str) -> String {
-    let (status, created) = kinesis(
-        router,
-        "CreateStream",
-        &json!({ "StreamName": name, "ShardCount": 1 }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: CreateStream answered {status} {created}"
-    );
-    let deadline = Instant::now() + BUDGET;
-    loop {
-        let (status, described) = kinesis(
-            router,
-            "DescribeStreamSummary",
-            &json!({ "StreamName": name }),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: DescribeStreamSummary answered {status} {described}"
-        );
-        let summary = &described["StreamDescriptionSummary"];
-        let arn = summary["StreamARN"].as_str().unwrap_or_default().to_string();
-        if summary["StreamStatus"].as_str() == Some("ACTIVE") && !arn.is_empty() {
-            return arn;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected the stream to reach ACTIVE with an ARN, got {described}"
-        );
-        tokio::time::sleep(LOOK_AGAIN).await;
-    }
-}
-
 /// A table called `name` with its stream turned on, waited out until it is ACTIVE; answers the
 /// stream's ARN.
 async fn given_streamed_table(router: &MultiServiceRouter, case: &str, name: &str) -> String {
@@ -253,34 +137,6 @@ async fn given_streamed_table(router: &MultiServiceRouter, case: &str, name: &st
         );
         tokio::time::sleep(LOOK_AGAIN).await;
     }
-}
-
-/// A queue called `name`; answers its url and the ARN a pipe names it by.
-async fn given_queue(router: &MultiServiceRouter, case: &str, name: &str) -> (String, String) {
-    let (status, created) = sqs(router, "CreateQueue", &json!({ "QueueName": name })).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: CreateQueue answered {status} {created}"
-    );
-    let url = created["QueueUrl"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: no QueueUrl in {created}"))
-        .to_string();
-    let (status, attributes) = sqs(
-        router,
-        "GetQueueAttributes",
-        &json!({ "QueueUrl": url, "AttributeNames": ["QueueArn"] }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: GetQueueAttributes answered {status} {attributes}"
-    );
-    let arn = attributes["Attributes"]["QueueArn"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: no QueueArn in {attributes}"))
-        .to_string();
-    (url, arn)
 }
 
 /// Which KIND of sharded source a row reads, which is what carries the position the rule is

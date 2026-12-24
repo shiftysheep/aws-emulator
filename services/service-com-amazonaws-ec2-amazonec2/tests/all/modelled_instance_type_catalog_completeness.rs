@@ -14,8 +14,10 @@
 //!
 //! The rows span what the rule generalises over: the catalog as a whole, and three families
 //! named one by one — an accelerated family whose sizes carry local devices, a fractional-GPU
-//! one whose ladder is four sizes long, and the newest graphics one — each asked for as a
-//! named list and as a wildcard filter, which must report the same ladder.
+//! one whose ladder is the shortest of the three, and the newest graphics one — each asked for
+//! as a named list and as a wildcard filter, which must report the same ladder. Each family's
+//! ladder is read off the modelled `InstanceType` value list rather than written out here, so a
+//! model refresh that adds a size to a family is held to the same rule the day it lands.
 
 use super::ec2_query::{call, element, elements, filters, indexed};
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -75,41 +77,28 @@ async fn the_whole_modelled_catalog_is_described() {
 async fn a_familys_whole_ladder_is_described_however_it_is_selected() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    // (the family, its sizes as the model declares them)
-    let rows: [(&str, &[&str]); 3] = [
-        (
-            "g4dn",
-            &[
-                "g4dn.xlarge",
-                "g4dn.2xlarge",
-                "g4dn.4xlarge",
-                "g4dn.8xlarge",
-                "g4dn.12xlarge",
-                "g4dn.16xlarge",
-                "g4dn.metal",
-            ],
-        ),
-        ("g6f", &["g6f.large", "g6f.xlarge", "g6f.2xlarge", "g6f.4xlarge"]),
-        (
-            "g7",
-            &[
-                "g7.2xlarge",
-                "g7.4xlarge",
-                "g7.8xlarge",
-                "g7.12xlarge",
-                "g7.24xlarge",
-                "g7.48xlarge",
-            ],
-        ),
-    ];
+    // The families named one by one. Each one's sizes are the ones the modelled `InstanceType`
+    // value list declares under that family, so the ladder under test is the model's own.
+    let rows: [&str; 3] = ["g4dn", "g6f", "g7"];
 
-    for (family, sizes) in rows {
+    for family in rows {
+        let sizes: Vec<&str> = ec2::ops::types::INSTANCE_TYPE_VALUES
+            .iter()
+            .copied()
+            .filter(|value| value.split('.').next() == Some(family))
+            .collect();
+        assert!(
+            sizes.len() > 1,
+            "case {family:?}: expected the model to declare a ladder of sizes for the family, \
+             got {sizes:?}"
+        );
+
         let case = format!("the {family} ladder named one by one");
         let (status, body) = call(
             &router,
             REGION,
             "DescribeInstanceTypes",
-            &indexed("InstanceType", sizes),
+            &indexed("InstanceType", &sizes),
         )
         .await;
         assert_eq!(

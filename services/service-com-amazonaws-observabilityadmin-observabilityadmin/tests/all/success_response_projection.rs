@@ -2119,3 +2119,390 @@ async fn an_enrichment_start_persists_the_record_a_read_and_a_listing_report() {
         );
     }
 }
+
+// =============================================================================
+// Rule 8 — a tag listing reports the tags the addressed resource holds
+// =============================================================================
+
+/// One resource this service holds tags on: the create that stores it, where that
+/// create's response carries the resource's ARN, and the status it answers.
+///
+/// The `Tags` member is written into `request` per tag set below, so one row spans every
+/// tag set rather than one row spelling one of them.
+struct TaggedResource {
+    case: &'static str,
+    create_uri: &'static str,
+    request: Value,
+    /// A JSON pointer into the create's response, at the ARN the resource is held by.
+    arn_pointer: &'static str,
+    /// The create's own modelled success status.
+    created_status: u16,
+}
+
+/// Every resource kind this service stores tags on, with a create that stores one.
+///
+/// The rows are the kinds themselves: each keeps its tags on its own record, so the rule
+/// — a tag listing reports the tags the addressed resource holds — generalises over them,
+/// and each is addressed by an ARN of its own resource type.
+fn tagged_resources() -> Vec<TaggedResource> {
+    vec![
+        TaggedResource {
+            case: "a telemetry rule",
+            create_uri: "/CreateTelemetryRule",
+            request: json!({ "RuleName": "tagged-rule", "Rule": { "TelemetryType": "Logs" } }),
+            arn_pointer: "/RuleArn",
+            created_status: 200,
+        },
+        TaggedResource {
+            case: "a telemetry pipeline",
+            create_uri: "/CreateTelemetryPipeline",
+            request: json!({
+                "Name": "tagged-pipeline",
+                "Configuration": { "Body": PIPELINE_BODY },
+            }),
+            arn_pointer: "/Arn",
+            created_status: 200,
+        },
+        TaggedResource {
+            case: "an organization centralization rule",
+            create_uri: "/CreateCentralizationRuleForOrganization",
+            request: json!({
+                "RuleName": "tagged-centralization",
+                "Rule": {
+                    "Source": { "Regions": [HOME_REGION] },
+                    "Destination": { "Region": "us-east-1" },
+                },
+            }),
+            arn_pointer: "/RuleArn",
+            created_status: 200,
+        },
+        TaggedResource {
+            case: "an S3 Table integration",
+            create_uri: "/CreateS3TableIntegration",
+            request: json!({
+                "Encryption": { "SseAlgorithm": "AES256" },
+                "RoleArn": "arn:aws:iam::000000000000:role/telemetry-s3-tables",
+            }),
+            arn_pointer: "/Arn",
+            created_status: 200,
+        },
+        TaggedResource {
+            case: "the account's dataset integration",
+            create_uri: "/CreateDatasetIntegration",
+            request: json!({
+                "RoleArn": "arn:aws:iam::000000000000:role/CloudWatchDatasetIntegration",
+            }),
+            arn_pointer: "/Arn",
+            created_status: 201,
+        },
+        TaggedResource {
+            case: "a connector to a third-party cloud provider",
+            create_uri: "/CreateConnector",
+            request: json!({
+                "Name": "tagged-connector",
+                "RoleArn": CONNECTOR_ROLE_ARN,
+                "ConnectorConfiguration": {
+                    "Azure": { "TenantIdentifier": TENANT_ID, "ClientIdentifier": CLIENT_ID },
+                },
+            }),
+            arn_pointer: "/Connector/Arn",
+            created_status: 201,
+        },
+        TaggedResource {
+            case: "a third-party telemetry enrichment",
+            create_uri: "/StartThirdPartyTelemetryEnrichment",
+            request: json!({
+                "Name": "tagged-enrichment",
+                "TelemetrySourceConfiguration": {
+                    "Azure": { "AwsConfigConnectorArn": CONFIG_CONNECTOR_ARN },
+                },
+            }),
+            arn_pointer: "/Arn",
+            created_status: 202,
+        },
+    ]
+}
+
+/// A tag map of `count` tags, the keys and values each satisfying `TagKey` and
+/// `TagValue`'s own patterns, used where a case needs a tag set of a given size.
+fn tag_map_of(count: usize) -> Value {
+    let mut tags = Map::new();
+    for index in 0..count {
+        tags.insert(format!("key-{index}"), json!(format!("value-{index}")));
+    }
+    Value::Object(tags)
+}
+
+/// The tag sets a create carries, and the map a tag listing of the resource it stored
+/// must report.
+///
+/// The rows differ along what the rule generalises over: how many tags the create
+/// carried (none at all, one, several, and the 50 `TagMapInput`'s own `@length` admits
+/// at most — `smithy_query(query="shape",shape="TagMapInput")`), and what a value may be
+/// (`TagValue` is `@length(min: 0)`, so the empty string is a value a tag can carry).
+fn tag_sets() -> Vec<(&'static str, Option<Value>)> {
+    vec![
+        ("no tags at all", None),
+        ("one tag", Some(json!({ "team": "observability" }))),
+        (
+            "several tags, one of them carrying the empty value",
+            Some(json!({ "team": "observability", "tier": "1", "owner": "" })),
+        ),
+        (
+            "the 50 tags the modelled map admits at most",
+            Some(tag_map_of(50)),
+        ),
+    ]
+}
+
+async fn list_tags(emulator: &Emulator, region: &str, arn: &str) -> (u16, Value) {
+    call(
+        emulator,
+        region,
+        "/ListTagsForResource",
+        &json!({ "ResourceARN": arn }),
+    )
+    .await
+}
+
+/// A tag listing reports the tags the resource its `ResourceARN` addresses HOLDS — the
+/// tag set that resource's create stored, always as a map — for every resource kind this
+/// service tags; it changes nothing, and the ARN resolves only in the region the resource
+/// lives in.
+#[tokio::test]
+async fn a_tag_listing_reports_the_tags_the_addressed_resource_holds() {
+    for resource in tagged_resources() {
+        for (tag_case, tags) in tag_sets() {
+            let case = format!("{} with {tag_case}", resource.case);
+            // One emulator per case: two of these resources are the account's one per
+            // regional endpoint, so each create needs an endpoint holding none.
+            let emulator = emulator();
+            let mut request = resource.request.clone();
+            if let Some(tags) = &tags {
+                request["Tags"] = tags.clone();
+            }
+            let (status, created) =
+                call(&emulator, HOME_REGION, resource.create_uri, &request).await;
+            assert_eq!(
+                status, resource.created_status,
+                "case {case:?}: expected the create to answer {}, got {status} {created:?}",
+                resource.created_status
+            );
+            let arn = created
+                .pointer(resource.arn_pointer)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                !arn.is_empty(),
+                "case {case:?}: expected the create to report the resource's ARN at {}, got \
+                 {created:?}",
+                resource.arn_pointer
+            );
+
+            let expected = tags.clone().unwrap_or_else(|| json!({}));
+            let (status, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the tag listing to answer 200, got {status} {listed:?}"
+            );
+            assert_eq!(
+                listed.get("Tags"),
+                Some(&expected),
+                "case {case:?}: expected the tags the create stored ({expected}), got {listed:?}"
+            );
+
+            // The listing is a read: a second one answers the same map, so nothing the
+            // first one did changed what the resource holds.
+            let (status, again) = list_tags(&emulator, HOME_REGION, &arn).await;
+            assert_eq!(
+                (status, again.get("Tags")),
+                (200, Some(&expected)),
+                "case {case:?}: expected a second listing to answer the same tags, got {status} \
+                 {again:?}"
+            );
+
+            // The ARN names a resource of the region it was created in: the same ARN
+            // asked for at another endpoint resolves to nothing there.
+            let (status, elsewhere) = list_tags(&emulator, "eu-west-1", &arn).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected the modelled 404 at another endpoint, got {status} \
+                 {elsewhere:?}"
+            );
+            assert_eq!(
+                error_code(&elsewhere),
+                "ResourceNotFoundException",
+                "case {case:?}: expected the modelled not-found shape, got {elsewhere:?}"
+            );
+        }
+    }
+}
+
+/// A tag listing of an ARN no record of the caller's own endpoint answers is the modelled
+/// 404, worded as a read of the addressed resource kind words it, carrying the requested
+/// ARN as `ResourceId` and that kind's own API name as `ResourceType`.
+#[tokio::test]
+async fn a_tag_listing_of_an_unheld_resource_is_the_modelled_not_found() {
+    let arn_of = |resource: &str| {
+        format!("arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:{resource}")
+    };
+    // The rows span the resource kinds this service tags, a resource type of this service
+    // that holds no tags, and an ARN of another vendor altogether — the last two
+    // addressing no resource kind of this service, so neither names one to report.
+    let rows: Vec<(&str, String, String, Option<&str>)> = vec![
+        (
+            "a telemetry rule no create stored",
+            arn_of("telemetry-rule/absent"),
+            "Rule not found.".to_string(),
+            Some("Rule"),
+        ),
+        (
+            "a telemetry pipeline no create stored",
+            arn_of("telemetry-pipeline/0123456789abcdef0123456789abcdef"),
+            "Pipeline not found".to_string(),
+            Some("Pipeline"),
+        ),
+        (
+            "an S3 Table integration no create stored",
+            arn_of("s3tableintegration/0123456789abcdef0123456789abcdef"),
+            "Integration not found".to_string(),
+            Some("Integration"),
+        ),
+        (
+            "the account's dataset integration, at an endpoint holding none",
+            arn_of("dataset-integration/default"),
+            "Dataset integration not found.".to_string(),
+            Some("DatasetIntegration"),
+        ),
+        (
+            "a connector no create stored",
+            arn_of("connector/azure/abc123"),
+            "The specified connector does not exist.".to_string(),
+            Some("Connector"),
+        ),
+        (
+            "an enrichment no start stored",
+            arn_of("telemetry-enrichments/e0123456"),
+            "Telemetry enrichment not found".to_string(),
+            Some("TelemetryEnrichment"),
+        ),
+        (
+            "a resource type of this service that carries no tags",
+            arn_of("managed-view/abc123"),
+            format!(
+                "Resource arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:\
+                 managed-view/abc123 does not exist."
+            ),
+            None,
+        ),
+        (
+            "an ARN of another vendor",
+            format!("arn:aws:logs:{HOME_REGION}:{ACCOUNT}:log-group:/aws/telemetry"),
+            format!(
+                "Resource arn:aws:logs:{HOME_REGION}:{ACCOUNT}:log-group:/aws/telemetry \
+                 does not exist."
+            ),
+            None,
+        ),
+    ];
+
+    let emulator = emulator();
+    for (case, arn, message, resource_type) in rows {
+        let (status, refused) = list_tags(&emulator, HOME_REGION, &arn).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected the modelled 404, got {status} {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ResourceNotFoundException",
+            "case {case:?}: expected the modelled not-found shape, got {refused:?}"
+        );
+        assert_eq!(
+            refused.get("Message").and_then(Value::as_str),
+            Some(message.as_str()),
+            "case {case:?}: expected the message {message:?}, got {refused:?}"
+        );
+        assert_eq!(
+            refused.get("ResourceId").and_then(Value::as_str),
+            Some(arn.as_str()),
+            "case {case:?}: expected the requested ARN as ResourceId, got {refused:?}"
+        );
+        assert_eq!(
+            refused.get("ResourceType").and_then(Value::as_str),
+            resource_type,
+            "case {case:?}: expected the ResourceType {resource_type:?}, got {refused:?}"
+        );
+    }
+}
+
+/// `TagMapInput` admits at most the 50 tags its own `@length` states, so a create
+/// carrying 51 is refused with the modelled 400 and stores no resource for a tag listing
+/// to report — while the 50 at the bound are stored and reported.
+#[tokio::test]
+async fn a_create_past_the_modelled_tag_maximum_stores_nothing_to_list() {
+    // (case, how many tags the create carries, whether the create is served)
+    let rows: [(&str, usize, bool); 3] = [
+        ("one under the bound", 49, true),
+        ("the bound itself", 50, true),
+        ("one past the bound", 51, false),
+    ];
+    for (case, count, served) in rows {
+        let emulator = emulator();
+        let tags = tag_map_of(count);
+        let (status, created) = call(
+            &emulator,
+            HOME_REGION,
+            "/CreateS3TableIntegration",
+            &json!({
+                "Encryption": { "SseAlgorithm": "AES256" },
+                "RoleArn": "arn:aws:iam::000000000000:role/telemetry-s3-tables",
+                "Tags": tags,
+            }),
+        )
+        .await;
+        if !served {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the modelled 400, got {status} {created:?}"
+            );
+            assert_eq!(
+                error_code(&created),
+                "ValidationException",
+                "case {case:?}: expected the modelled validation shape, got {created:?}"
+            );
+            // Nothing was stored, so the listing of the one integration an endpoint
+            // holds has nothing to answer.
+            let (status, listed) = call(
+                &emulator,
+                HOME_REGION,
+                "/ListS3TableIntegrations",
+                &json!({}),
+            )
+            .await;
+            assert_eq!(
+                (status, listed.get("IntegrationSummaries")),
+                (200, Some(&json!([]))),
+                "case {case:?}: expected the refused create to have stored nothing, got \
+                 {status} {listed:?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the create to answer 200, got {status} {created:?}"
+        );
+        let arn = created
+            .get("Arn")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let (status, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
+        assert_eq!(
+            (status, listed.get("Tags")),
+            (200, Some(&tags)),
+            "case {case:?}: expected all {count} stored tags back, got {status} {listed:?}"
+        );
+    }
+}

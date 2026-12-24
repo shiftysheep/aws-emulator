@@ -149,6 +149,33 @@ fn failover(interface_arn: &str, first_port: i64, second_port: i64) -> Value {
     }})
 }
 
+/// The FAILOVER configuration [`failover`] asks for, as the service STORES it: each RTP
+/// source carries the forward error correction state the service resolved for a request that
+/// named none.
+fn stored_failover(interface_arn: &str, first_port: i64, second_port: i64) -> Value {
+    json!({ "failover": {
+        "networkInterfaceArn": interface_arn,
+        "sourcePriorityMode": "PRIMARY_SECONDARY",
+        "primarySourceIndex": 0,
+        "protocolConfigurations": [
+            { "rtp": { "port": first_port,
+                "forwardErrorCorrection": mc::FORWARD_ERROR_CORRECTION_STATE_DISABLED } },
+            { "rtp": { "port": second_port,
+                "forwardErrorCorrection": mc::FORWARD_ERROR_CORRECTION_STATE_DISABLED } },
+        ],
+    }})
+}
+
+/// One content quality analysis feature as the SERVICE configures it for a request that
+/// configured none: switched off, at the threshold it resolves
+/// (`mc::ROUTER_CQA_DEFAULT_THRESHOLD_SECONDS`).
+fn resolved_feature() -> Value {
+    json!({
+        "state": mc::CONTENT_QUALITY_ANALYSIS_STATE_DISABLED,
+        "thresholdSeconds": mc::ROUTER_CQA_DEFAULT_THRESHOLD_SECONDS,
+    })
+}
+
 /// A MEDIACONNECT FLOW configuration carrying `decryption`, naming the flow and the flow
 /// output only where the case carries one: "to connect the router input to the flow output,
 /// provide both `flowArn` and `flowOutputArn`. To disconnect it, call the update operation and
@@ -292,6 +319,7 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
     let other_standard_stored =
         stored_standard(&targets.other_interface_arn, srt_listener, "SRT_LISTENER");
     let other_failover = failover(&targets.interface_arn, 5100, 5102);
+    let other_failover_stored = stored_failover(&targets.interface_arn, 5100, 5102);
     let other_flow = mediaconnect_flow(
         Some(&targets.other_flow_arn),
         Some(&targets.other_flow_output_arn),
@@ -301,6 +329,13 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
     let preferred_maintenance = json!({ "preferredDayTime": { "day": "TUESDAY", "time": "22:00" } });
     let analysed = json!({ "contentLevel": {
         "blackFrames": { "state": "ENABLED", "thresholdSeconds": 10 },
+        "silentAudio": { "state": "ENABLED", "thresholdSeconds": 60 },
+    }});
+    // The feature the request leaves out is the one the SERVICE configures, so the stored
+    // analysis reports all three.
+    let analysed_stored = json!({ "contentLevel": {
+        "blackFrames": { "state": "ENABLED", "thresholdSeconds": 10 },
+        "frozenFrames": resolved_feature(),
         "silentAudio": { "state": "ENABLED", "thresholdSeconds": 60 },
     }});
 
@@ -360,7 +395,7 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
             case: "ContentQualityAnalysisConfiguration alone",
             create: standard_create(targets, "ri-update-cqa"),
             update: json!({ "contentQualityAnalysisConfiguration": analysed.clone() }),
-            changed: vec![("contentQualityAnalysisConfiguration", analysed)],
+            changed: vec![("contentQualityAnalysisConfiguration", analysed_stored)],
         },
         UpdateCase {
             case: "Configuration onto another interface and another protocol",
@@ -375,7 +410,7 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                 failover(&targets.interface_arn, 5002, 5004),
             ),
             update: json!({ "configuration": other_failover.clone() }),
-            changed: vec![("configuration", other_failover)],
+            changed: vec![("configuration", other_failover_stored)],
         },
         UpdateCase {
             case: "a MEDIACONNECT_FLOW input repointed at another flow's output",
@@ -440,7 +475,9 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                 (
                     "contentQualityAnalysisConfiguration",
                     json!({ "contentLevel": {
-                        "frozenFrames": { "state": "DISABLED", "thresholdSeconds": 30 } } }),
+                        "blackFrames": resolved_feature(),
+                        "frozenFrames": { "state": "DISABLED", "thresholdSeconds": 30 },
+                        "silentAudio": resolved_feature() } }),
                 ),
             ],
         },

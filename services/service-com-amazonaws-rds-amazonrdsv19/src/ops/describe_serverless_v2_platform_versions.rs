@@ -14,6 +14,13 @@
 //! The entries of one engine are reported NEWEST platform version first, the order a release
 //! catalogue is read in ([`catalogue`]).
 //!
+//! Each entry is described by what its RELEASE published — the capacity ceiling the platform
+//! version scales a cluster up to and, where the release published a performance improvement
+//! over the release before it, that improvement and the version it is measured against
+//! ([`PlatformVersion::description`]) — because `ServerlessV2PlatformVersionDescription` is
+//! "the description of the serverless platform" and a platform release is published by its
+//! limits, not by a restatement of its own version number.
+//!
 //! The platform is the service-managed infrastructure Aurora Serverless v2 capacity runs
 //! on, which is why `DBCluster$ServerlessV2PlatformVersion` reports "the version of the
 //! Aurora Serverless V2 platform used by the DB cluster" rather than anything a request
@@ -325,6 +332,10 @@ struct PlatformVersion {
     max_capacity: f64,
     /// Whether the platform version is still in use, which is what its `Status` reports.
     in_use: bool,
+    /// The performance improvement, as the whole percent its release published, that the
+    /// release claimed over the release before it, and `None` for a release that published
+    /// none ([`PlatformVersion::description`]).
+    improvement_percent: Option<u32>,
 }
 
 impl PlatformVersion {
@@ -348,11 +359,50 @@ impl PlatformVersion {
     }
 
     /// `ServerlessV2PlatformVersionDescription`, documented only as "the description of the
-    /// serverless platform": the platform this entry reports, named the way the platform's
-    /// own documentation names it, rather than a per-entry sentence nothing publishes.
+    /// serverless platform": what the platform RELEASE publishes about itself — the capacity
+    /// ceiling the version scales a cluster up to, and, where the release published a
+    /// performance improvement over the release before it, that improvement together with the
+    /// version it is measured against. A release that moved no published limit and claimed no
+    /// improvement is described by its ceiling alone.
     fn description(&self) -> String {
-        format!("Aurora Serverless v2 platform version {}", self.version)
+        let ceiling = whole_acus(self.max_capacity);
+        let mut described = format!(
+            "Version {} offering scaling up to {ceiling} ACUs",
+            self.version
+        );
+        if let Some((percent, previous)) = self.improvement_published() {
+            described.push_str(&format!(
+                ", and performance improvement up to {percent}% compared to version {previous}"
+            ));
+        }
+        described
     }
+
+    /// The performance improvement this release published and the platform version it is
+    /// measured against — the release immediately before it — for a release that published one,
+    /// and `None` for one that did not (the first release, which has nothing before it,
+    /// included).
+    fn improvement_published(&self) -> Option<(u32, u32)> {
+        let percent = self.improvement_percent?;
+        let previous = self
+            .version
+            .parse::<u32>()
+            .ok()
+            .filter(|version| *version > 1)?
+            - 1;
+        Some((percent, previous))
+    }
+}
+
+/// A published capacity bound as the whole number of Aurora Capacity Units a platform
+/// description names it by.
+///
+/// Every ceiling this catalogue publishes is a whole number of ACUs — the published limits are
+/// `128`, `256` and the raised [`RAISED_MAX_CAPACITY`] — so the description carries no
+/// fractional part, unlike the capacity MEMBER, which is a double and reports the half-step
+/// increments capacity is configured in.
+fn whole_acus(capacity: f64) -> String {
+    format!("{capacity:.0}")
 }
 
 /// The engines that run on the Aurora Serverless v2 platform, as this operation's `Engine`
@@ -376,21 +426,50 @@ fn catalogue() -> Vec<PlatformVersion> {
     SERVERLESS_V2_ENGINES
         .iter()
         .flat_map(|engine| {
-            PLATFORM_GENERATIONS.iter().rev().map(
-                move |(version, min_capacity, max_capacity, in_use)| PlatformVersion {
+            PLATFORM_GENERATIONS
+                .iter()
+                .rev()
+                .map(move |generation| PlatformVersion {
                     engine,
-                    version,
-                    min_capacity: *min_capacity,
-                    max_capacity: *max_capacity,
-                    in_use: *in_use,
-                },
-            )
+                    version: generation.version,
+                    min_capacity: generation.min_capacity,
+                    max_capacity: generation.max_capacity,
+                    in_use: generation.in_use,
+                    improvement_percent: generation.improvement_percent,
+                })
         })
         .collect()
 }
 
-/// The Aurora Serverless v2 platform versions this service publishes for each engine, as
-/// `(version, minimum capacity, maximum capacity, still in use)`.
+/// One RELEASE of the Aurora Serverless v2 platform, as the catalogue publishes it for every
+/// engine that runs on the platform.
+struct PlatformGeneration {
+    /// `ServerlessV2PlatformVersion`: the platform version, a whole number written as a
+    /// string.
+    version: &'static str,
+    /// The release's published capacity floor, in Aurora Capacity Units.
+    min_capacity: f64,
+    /// The release's published capacity ceiling, in Aurora Capacity Units.
+    max_capacity: f64,
+    /// Whether the release is still in use, which is what its `Status` reports.
+    in_use: bool,
+    /// The performance improvement the release published over the release before it, as the
+    /// whole percent its publication states, and `None` for a release that published none.
+    improvement_percent: Option<u32>,
+}
+
+/// The upper Serverless v2 capacity bound the CURRENT platform release publishes.
+///
+/// `ServerlessV2FeaturesSupport` reports "any Aurora Serverless v2 properties or limits that
+/// differ between Aurora engine versions and platform versions", so a PLATFORM release that
+/// raised the ceiling past the one an engine version publishes
+/// (`crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY`) publishes the
+/// raised figure on its own row: the limit belongs to the platform the cluster runs on, and
+/// this member exists precisely to report where the two disagree.
+const RAISED_MAX_CAPACITY: f64 = 384.0;
+
+/// The Aurora Serverless v2 platform versions this service publishes for each engine, one
+/// row per platform RELEASE ([`PlatformGeneration`]).
 ///
 /// Source: the facts this operation's own members publish about a platform version — it is
 /// a whole number (`ServerlessV2PlatformVersion` "Example: 3"); the capacity ceiling it
@@ -403,10 +482,10 @@ fn catalogue() -> Vec<PlatformVersion> {
 /// the catalogue carries retired versions as well as current ones. Each row is therefore a
 /// published difference between platform versions: the earlier ceiling, the raised one, the
 /// floor that reaches zero, and the version new clusters run on
-/// ([`crate::state::DEFAULT_SERVERLESS_V2_PLATFORM_VERSION`]) — not every platform release
-/// moves a published limit, so the current default carries the limits of the version before
-/// it. The capacity figures are the ones the engine-version catalogue publishes for the
-/// same limits, so the two reports cannot disagree about the window Serverless v2 scales in.
+/// ([`crate::state::DEFAULT_SERVERLESS_V2_PLATFORM_VERSION`]), whose ceiling the platform
+/// raised past the one an engine version publishes ([`RAISED_MAX_CAPACITY`]) — not every
+/// platform release moves a published limit, so a release that moved none carries the limits
+/// of the version before it.
 ///
 /// Like that catalogue, this is NOT the real service's live, per-Region platform list, which
 /// moves with every platform release. What a caller can rely on is that every entry is a
@@ -414,35 +493,41 @@ fn catalogue() -> Vec<PlatformVersion> {
 /// default is in use and is the version a new DB cluster reports, that the capacity window
 /// of a later version is no narrower than an earlier one's, and that a retired version is
 /// reported only under `IncludeAll`.
-const PLATFORM_GENERATIONS: [(&str, f64, f64, bool); 4] = [
+const PLATFORM_GENERATIONS: [PlatformGeneration; 4] = [
     // The original Serverless v2 platform: half an ACU at the floor and the earlier
-    // ceiling, and no longer in use.
-    (
-        "1",
-        crate::ops::describe_db_engine_versions::SERVERLESS_V2_MIN_CAPACITY,
-        crate::ops::describe_db_engine_versions::SERVERLESS_V2_EARLIER_MAX_CAPACITY,
-        false,
-    ),
-    // The ceiling raised to the current maximum.
-    (
-        "2",
-        crate::ops::describe_db_engine_versions::SERVERLESS_V2_MIN_CAPACITY,
-        crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY,
-        true,
-    ),
+    // ceiling, and no longer in use. The first release improves on nothing.
+    PlatformGeneration {
+        version: "1",
+        min_capacity: crate::ops::describe_db_engine_versions::SERVERLESS_V2_MIN_CAPACITY,
+        max_capacity: crate::ops::describe_db_engine_versions::SERVERLESS_V2_EARLIER_MAX_CAPACITY,
+        in_use: false,
+        improvement_percent: None,
+    },
+    // The ceiling raised to the maximum an Aurora engine version publishes.
+    PlatformGeneration {
+        version: "2",
+        min_capacity: crate::ops::describe_db_engine_versions::SERVERLESS_V2_MIN_CAPACITY,
+        max_capacity: crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY,
+        in_use: true,
+        improvement_percent: None,
+    },
     // The floor reaching zero, which is how a platform version reports that it supports
-    // automatic pause and resume.
-    (
-        "3",
-        crate::ops::describe_db_engine_versions::SERVERLESS_V2_PAUSE_MIN_CAPACITY,
-        crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY,
-        true,
-    ),
-    // The platform version a new DB cluster of either engine runs on.
-    (
-        "4",
-        crate::ops::describe_db_engine_versions::SERVERLESS_V2_PAUSE_MIN_CAPACITY,
-        crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY,
-        true,
-    ),
+    // automatic pause and resume, together with the release's published performance
+    // improvement over the platform before it.
+    PlatformGeneration {
+        version: "3",
+        min_capacity: crate::ops::describe_db_engine_versions::SERVERLESS_V2_PAUSE_MIN_CAPACITY,
+        max_capacity: crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY,
+        in_use: true,
+        improvement_percent: Some(30),
+    },
+    // The platform version a new DB cluster of either engine runs on: the raised ceiling and
+    // another published performance improvement over the platform before it.
+    PlatformGeneration {
+        version: "4",
+        min_capacity: crate::ops::describe_db_engine_versions::SERVERLESS_V2_PAUSE_MIN_CAPACITY,
+        max_capacity: RAISED_MAX_CAPACITY,
+        in_use: true,
+        improvement_percent: Some(30),
+    },
 ];

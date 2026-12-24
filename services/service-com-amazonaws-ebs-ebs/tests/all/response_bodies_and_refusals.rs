@@ -220,7 +220,7 @@ async fn completing_a_snapshot_seals_it_and_acknowledges_the_status_it_sealed() 
         assert_eq!(
             member(&accepted, "Status"),
             "pending",
-            "case {case:?}: the acknowledgement must report the status the seal was applied to, got {}",
+            "case {case:?}: the acknowledgement must report the sealing request, got {}",
             accepted.json()
         );
 
@@ -248,13 +248,13 @@ async fn completing_a_snapshot_seals_it_and_acknowledges_the_status_it_sealed() 
             refused.error_code()
         );
 
-        // Reading the status back reports the sealed value: the seal was applied by the
-        // accepted call, not left outstanding.
+        // The acknowledgement of a repeat reports that request too, never the record the
+        // first one sealed; the listing below is what reads the sealed record.
         let read_back = complete_snapshot(&router, &snapshot_id, count).await;
         let observed = member(&read_back, "Status");
         assert_eq!(
-            observed, "completed",
-            "case {case:?}: a later call must read the sealed status back, observed {observed:?}"
+            observed, "pending",
+            "case {case:?}: a repeat acknowledges its own request, observed {observed:?}"
         );
 
         // A completed snapshot still serves everything that was written into it.
@@ -1351,22 +1351,14 @@ async fn a_judged_complete_snapshot_header_is_refused_by_its_modelled_constraint
         accepted.json()
     );
 
-    // And the seal that completion applied is what every later call reads back, so the
-    // accepted request really did the work the refused ones did not.
-    let repeated = complete_snapshot(&router, &snapshot_id, 0).await;
-    assert_eq!(
-        repeated.status, 202,
-        "case \"the snapshot read back after it was sealed\": expected 202, got {} with body {}",
-        repeated.status,
-        String::from_utf8_lossy(&repeated.body)
-    );
-    assert_eq!(
-        member(&repeated, "Status"),
-        "completed",
-        "case \"the snapshot read back after it was sealed\": the stored snapshot must read \
-         back completed, got {}",
-        repeated.json()
-    );
+    // And the seal that completion applied is what the calls that REPORT the record then
+    // show, so the accepted request really did the work the refused ones did not.
+    crate::changed_blocks_count_decides_the_terminal_status::assert_finalised_completed(
+        &router,
+        "the snapshot read back after it was sealed",
+        &snapshot_id,
+    )
+    .await;
 }
 
 /// The modelled `@range` of `com.amazonaws.ebs#PutSnapshotBlockRequest$Progress`

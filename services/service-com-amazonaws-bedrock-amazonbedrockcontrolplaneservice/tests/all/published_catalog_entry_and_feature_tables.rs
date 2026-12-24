@@ -440,7 +440,7 @@ async fn a_model_published_with_video_understanding_carries_the_clip_formats_a_t
         ("amazon.nova-2-lite-v1:0", true, "a model published with video understanding"),
         ("amazon.nova-lite-v1:0", true, "a model of the earlier line, published with it too"),
         (
-            "anthropic.claude-sonnet-4-20250514-v1:0",
+            "anthropic.claude-sonnet-4-5-20250929-v1:0",
             false,
             "a model that takes text and an image and no clip",
         ),
@@ -493,11 +493,11 @@ async fn a_batch_job_and_a_reasoning_block_answer_what_the_models_entry_publishe
     // across regions alone, and one it accepts in both.
     let cases = [
         (
-            "anthropic.claude-sonnet-4-20250514-v1:0",
-            (false, true),
+            "minimax.minimax-m2",
+            (true, false),
             Some(true),
-            "a model a job accepts from another region alone, whose reasoning arrives in the \
-             answer text",
+            "a model a job accepts where the model is offered alone, whose reasoning arrives \
+             in the answer text",
         ),
         (
             "anthropic.claude-sonnet-4-5-20250929-v1:0",

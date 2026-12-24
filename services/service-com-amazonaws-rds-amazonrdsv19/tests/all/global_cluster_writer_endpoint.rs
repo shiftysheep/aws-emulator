@@ -18,8 +18,9 @@
 //! `GlobalCluster$Endpoint` is "the writer endpoint for the new global database cluster. This
 //! endpoint always points to the writer DB instance in the current primary cluster", and the
 //! shape carries no port, so the address is composed with the PRIMARY member cluster's own
-//! `Port`: the last test dials that pair and runs a statement on it, which is what holds the
-//! published value to a plane this emulator really answers.
+//! `Port` — the port that cluster's engine is CONFIGURED on: the last test opens a session on
+//! exactly that pair, which is what holds the published value to a plane this emulator really
+//! answers.
 //!
 //! The rows below span what the rule generalises over: both engines a global database runs on,
 //! both create paths (created empty and joined by its members, and created AROUND the cluster
@@ -29,13 +30,12 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::cluster_reader_endpoint_is_a_minted_host::session_on;
 use crate::db_clusters::assert_own_endpoint_host;
-use crate::db_instance_engine_endpoint::{
-    wire_login as login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
-};
+use crate::db_instance_engine_endpoint::{DATABASE, MASTER_PASSWORD, MASTER_USER};
 use crate::db_instances::{
-    call, call_addressed_to, emulator, expect_ok, optional_text, text, texts, AWS_ENDPOINT,
-    REGION,
+    call, call_addressed_to, emulator, emulator_with_engine, expect_ok, optional_text, text,
+    texts, AWS_ENDPOINT, REGION,
 };
 use crate::lifecycle_poll_loops::poll_until;
 
@@ -227,7 +227,10 @@ async fn the_writer_endpoint_is_the_address_the_primary_cluster_is_answered_at()
                 assert_publishes_an_own_address(case, "the create that adopts a primary", &created);
             assert_eq!(
                 published,
-                text(&created_cluster, "Endpoint"),
+                service_common::data_plane_addressing::host_only(&text(
+                    &created_cluster,
+                    "Endpoint"
+                )),
                 "case {case:?}: the global writer endpoint must be the address the primary's own \
                  writer endpoint publishes, got {created}"
             );
@@ -262,15 +265,19 @@ async fn the_writer_endpoint_is_the_address_the_primary_cluster_is_answered_at()
         }
 
         // Whichever create path it came through, the global database now holds a primary, and
-        // what it publishes is the address that primary's writer plane is answered at.
+        // what it publishes is the address that primary's writer plane is answered at — the HOST
+        // of it, this shape carrying no port of its own while the primary's own member carries
+        // the port of the socket its write path is answered on.
         let primary_endpoint = text(
             &described_cluster(&router, row, REGION, row.primary).await,
             "Endpoint",
         );
+        let primary_host =
+            service_common::data_plane_addressing::host_only(&primary_endpoint).to_string();
         let read_back = described_global(&router, row, row.global).await;
         let published = assert_publishes_an_own_address(case, "with one member", &read_back);
         assert_eq!(
-            published, primary_endpoint,
+            published, primary_host,
             "case {case:?}: the global writer endpoint must be its primary's own writer address, \
              got {read_back}"
         );
@@ -422,7 +429,8 @@ async fn a_promotion_moves_the_endpoint_onto_the_new_primarys_writer_plane() {
         "Endpoint",
     );
     assert_eq!(
-        moved, new_primary,
+        moved,
+        service_common::data_plane_addressing::host_only(&new_primary),
         "case {case:?}: the promotion must point the endpoint at the new primary's writer \
          address, got {promoted}"
     );
@@ -438,6 +446,11 @@ async fn a_promotion_moves_the_endpoint_onto_the_new_primarys_writer_plane() {
 /// answers the writer in its primary cluster there, so the pair it forms with that cluster's own
 /// `Port` ("the port that the database engine is listening on", the only port either shape
 /// carries) opens a session on that writer.
+///
+/// The session is opened as an IN-PROCESS client of this emulator opens one, through the
+/// register of the planes this process has opened ([`session_on`]): that register holds the
+/// addresses each plane answers at, the published pair among them, so WHICH plane answers is
+/// decided by the address the client was handed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_published_writer_endpoint_reaches_the_writer_in_the_primary_cluster() {
     let row = &EndpointCase {
@@ -450,7 +463,7 @@ async fn the_published_writer_endpoint_reaches_the_writer_in_the_primary_cluster
         adopts_primary: false,
     };
     let case = row.case;
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     let created = call_row(
         &router,
@@ -502,22 +515,34 @@ async fn the_published_writer_endpoint_reaches_the_writer_in_the_primary_cluster
         &described_global(&router, row, row.global).await,
     );
 
-    let mut session = login(case, Wire::Postgres, &published, port, DATABASE).await;
+    let mut session = session_on(
+        &engine,
+        case,
+        "the global database's writer endpoint",
+        &published,
+        port,
+    )
+    .await;
     session
-        .run(
-            case,
-            "CREATE TABLE global_writer (id integer PRIMARY KEY, note varchar(64))",
-        )
-        .await;
+        .query("CREATE TABLE global_writer (id integer PRIMARY KEY, note varchar(64))")
+        .await
+        .unwrap_or_else(|refusal| {
+            panic!("case {case:?}: the published pair must take the create, got {refusal:?}")
+        });
     session
-        .run(
-            case,
+        .query(
             "INSERT INTO global_writer (id, note) VALUES (1, 'wrote through the global endpoint')",
         )
-        .await;
+        .await
+        .unwrap_or_else(|refusal| {
+            panic!("case {case:?}: the published pair must take the write, got {refusal:?}")
+        });
     let read = session
-        .run(case, "SELECT note FROM global_writer WHERE id = 1")
-        .await;
+        .query("SELECT note FROM global_writer WHERE id = 1")
+        .await
+        .unwrap_or_else(|refusal| {
+            panic!("case {case:?}: the published pair must serve the read, got {refusal:?}")
+        });
     assert_eq!(
         read.only(),
         Some("wrote through the global endpoint"),

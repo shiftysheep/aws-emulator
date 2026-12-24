@@ -523,7 +523,7 @@ async fn a_parent_intent_signature_must_name_a_published_built_in_intent() {
 }
 
 /// RULE: a slot elicits values for a slot type that RESOLVES — a custom slot type of its own
-/// locale, or a built-in one Amazon Lex publishes ([`state::BUILT_IN_SLOT_TYPE_SIGNATURES`]) —
+/// locale, or a built-in one Amazon Lex publishes ([`state::BUILT_IN_SLOT_TYPES`]) —
 /// and a reference naming neither is refused with the modelled `PreconditionFailedException`
 /// (HTTP 412) stating the sentence this service has for a parent that does not resolve,
 /// creating nothing.
@@ -596,7 +596,8 @@ async fn a_slot_type_reference_must_name_a_published_built_in_or_one_of_the_loca
 
     // Every signature the catalogue publishes IS accepted, and the created slot carries it
     // back. Each gets a name of its own, since a slot name is unique in its intent.
-    for (index, signature) in state::BUILT_IN_SLOT_TYPE_SIGNATURES.iter().enumerate() {
+    for (index, built_in) in state::BUILT_IN_SLOT_TYPES.iter().enumerate() {
+        let signature = built_in.signature;
         let (status, created) = call(
             &router,
             "PUT",
@@ -609,7 +610,7 @@ async fn a_slot_type_reference_must_name_a_published_built_in_or_one_of_the_loca
         .await;
         assert_eq!(
             (status, text(&created, "slotTypeId")),
-            (200, (*signature).to_string()),
+            (200, signature.to_string()),
             "case {signature:?}: a published signature must be accepted, got {status} \
              {created:?}"
         );

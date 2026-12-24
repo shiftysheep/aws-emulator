@@ -25,7 +25,7 @@
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{assert_refusal, Answer, Emulator};
+use crate::cluster_lifecycle::{assert_refusal, invalid_marker_message, Answer, Emulator};
 
 /// The error code this service answers a parameter it cannot honour with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
@@ -555,17 +555,26 @@ async fn a_marker_no_cursor_of_this_service_could_be_is_refused_before_the_page_
         "DescribeSnapshotCopyGrants",
     ];
 
-    // A cursor this service issues is an offset, a separator and a short tag, so a
-    // value this much longer than that could not have come from its pager at all.
-    // The rows differ along the alphabet and the length of the oversized value.
-    let oversized = [
+    // A cursor this service issues is an offset, a separator and a short tag, so
+    // none of these could have come from its pager. The rows differ along the
+    // alphabet, the FORM of the forgery (a digest, a bare offset, an offset under
+    // a forged tag, a word) and the length, from a handful of characters to the
+    // kilobytes a corrupted cursor can carry.
+    let unplaceable = [
         ("a repeated hexadecimal digest", "2a13edda77ba6298".repeat(10)),
         ("a long run of one letter", "a".repeat(64)),
         ("a long run of digits", "7".repeat(120)),
+        (
+            "a cursor of several kilobytes",
+            "b792c425a18119e9f01d11ae46da9d9d".repeat(128),
+        ),
+        ("not a cursor at all", "bogus".to_string()),
+        ("a bare offset", "4".to_string()),
+        ("an offset with a forged tag", "4.deadbeef".to_string()),
     ];
 
     for action in paginated {
-        for (why, cursor) in &oversized {
+        for (why, cursor) in &unplaceable {
             let case = format!("{action} with {why}");
             let answer = emulator.call(action, &[("Marker", cursor)]).await;
             assert_refusal(
@@ -573,28 +582,17 @@ async fn a_marker_no_cursor_of_this_service_could_be_is_refused_before_the_page_
                 &answer,
                 400,
                 INVALID_PARAMETER_VALUE,
-                &format!("Invalid marker: {cursor}"),
+                &invalid_marker_message(cursor),
             );
         }
 
-        // A short value the pager cannot place is NOT this refusal: it names a
-        // position past the end of the sequence, so the read is served with that
-        // empty last page.
-        for (why, cursor) in [
-            ("not a cursor at all", "bogus"),
-            ("a bare offset", "4"),
-            ("an offset with a forged tag", "4.deadbeef"),
-        ] {
-            let case = format!("{action} with {why}");
-            let answer = emulator.call(action, &[("Marker", cursor)]).await;
-            assert_eq!(
-                (answer.status, answer.text("Marker")),
-                (200, None),
-                "case {case}: expected an empty last page, got {} / {:?} with body {}",
-                answer.status,
-                answer.error_code(),
-                answer.body
-            );
-        }
+        // The read itself is served when it carries no cursor, so the refusals
+        // above are the member and not the operation.
+        let listed = emulator.call(action, &[]).await;
+        assert_eq!(
+            listed.status, 200,
+            "case {action} with no cursor: expected 200, got {} with body {}",
+            listed.status, listed.body
+        );
     }
 }

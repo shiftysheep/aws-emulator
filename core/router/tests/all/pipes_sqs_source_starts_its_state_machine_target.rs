@@ -51,9 +51,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
+
+// The ONE wire every Pipes suite of this directory drives: written once in the sibling that
+// owns it rather than copied in here.
+use crate::pipes_wire::{pipes, sfn, sqs};
 
 /// The Region every call below is signed for, which is what each handler reads its Region from, and
 /// so what the record envelopes report as the Region the records were polled in.
@@ -139,79 +142,6 @@ fn emulator() -> MultiServiceRouter {
     ));
     router.register_service(service_com_amazonaws_sfn_awsstepfunctions::EmulatedService::new(engine));
     router
-}
-
-/// A SigV4 `Authorization` header whose credential scope names `service` in [`REGION`], which is
-/// what routes the request. The signature is never checked: this router runs with request
-/// authentication off.
-fn authorization(service: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
-    )
-}
-
-/// One `awsJson` RPC call against the service whose signing name is `signing_name`.
-async fn rpc(
-    router: &MultiServiceRouter,
-    signing_name: &str,
-    target_prefix: &str,
-    operation: &str,
-    body: &Value,
-) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.0")
-        .header("x-amz-target", format!("{target_prefix}.{operation}"))
-        .header("authorization", authorization(signing_name))
-        .body(Bytes::from(body.to_string()))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload = response.into_body();
-    let parsed = if payload.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice::<Value>(&payload).unwrap_or(Value::Null)
-    };
-    (status, parsed)
-}
-
-/// One Amazon SQS call.
-async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    rpc(router, "sqs", "AmazonSQS", operation, body).await
-}
-
-/// One Step Functions call.
-async fn sfn(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    rpc(router, "states", "AWSStepFunctions", operation, body).await
-}
-
-/// One EventBridge Pipes call over its `restJson1` wire, on the URI the operation's `@http` binding
-/// declares.
-async fn pipes(
-    router: &MultiServiceRouter,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-) -> (u16, Value) {
-    let payload = body
-        .map(|body| Bytes::from(body.to_string()))
-        .unwrap_or_default();
-    let request = http::Request::builder()
-        .method(method)
-        .uri(path)
-        .header("host", format!("pipes.{REGION}.amazonaws.com"))
-        .header("content-type", "application/json")
-        .header("authorization", authorization("pipes"))
-        .body(payload)
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    (status, parsed)
 }
 
 /// A queue called `name`; answers its url and the ARN a pipe names it by.

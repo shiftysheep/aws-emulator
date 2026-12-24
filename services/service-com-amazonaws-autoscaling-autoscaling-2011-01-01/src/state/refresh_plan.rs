@@ -31,15 +31,22 @@
 //! so the window decides the ORDER of the two moves and nothing here replaces more at once
 //! than the narrowest range would allow.
 //!
-//! That one instance is taken out first only while the instances left behind still MEET the
-//! floor: the member "specifies the minimum percentage of the group to keep in service,
-//! healthy, and ready to use to support your workload to allow the operation to continue",
-//! expressed as a percentage of the group's desired capacity, with "90 percent" its
-//! documented default. A refresh whose floor leaves no room to dip into therefore replaces
-//! the other way round — it launches the replacement first and takes the instance it replaces
-//! out once that replacement is in service — which is what a group serving a single instance
-//! under the default floor does, since taking that instance out would leave the group serving
-//! nothing at all ([`StoredInstanceRefresh::replacement_window`]).
+//! That one instance is taken out first unless a STATED ceiling leaves it nowhere to be taken
+//! out to. `MaxHealthyPercentage`'s own documentation draws that line: "explicitly setting
+//! MaxHealthyPercentage to 100 is not equivalent to omitting it. When MaxHealthyPercentage is
+//! explicitly set and it is mathematically impossible to replace instances while honoring both
+//! MinHealthyPercentage and MaxHealthyPercentage bounds simultaneously, Auto Scaling launches a
+//! new instance before terminating an old one (temporarily exceeding the desired capacity).
+//! When MaxHealthyPercentage is omitted, Auto Scaling terminates an instance and launches its
+//! replacement simultaneously." So the floor — "the minimum percentage of the group to keep in
+//! service, healthy, and ready to use to support your workload to allow the operation to
+//! continue", expressed as a percentage of the group's desired capacity, with "90 percent" its
+//! documented default — sends a replacement the other way round only where a ceiling was stated
+//! at all: a group serving a single instance under the default floor and a stated ceiling
+//! launches the replacement first and takes the instance it replaces out once that replacement
+//! is in service, while the same group under NO stated ceiling replaces in place and never
+//! holds more instances than its desired capacity
+//! ([`StoredInstanceRefresh::replacement_window`]).
 //!
 //! # One replacement, two moves and the span between them
 //!
@@ -163,20 +170,29 @@ impl StoredInstanceRefresh {
     /// on the instances themselves is this store's own
     /// ([`StoredGroup::launch_headroom`]).
     ///
-    /// A refresh under no such room surges all the same when the FLOOR leaves it none to dip
-    /// into: `MinHealthyPercentage` "specifies the minimum percentage of the group to keep in
-    /// service, healthy, and ready to use to support your workload to allow the operation to
-    /// continue. The value is expressed as a percentage of the desired capacity of the Auto
-    /// Scaling group" (that member's own documentation, whose default is "90 percent, or the
-    /// percentage set in the instance maintenance policy for the Auto Scaling group, if
+    /// A refresh under a STATED ceiling surges all the same when the FLOOR leaves it no room
+    /// to dip into, and one under no stated ceiling never does: "explicitly setting
+    /// MaxHealthyPercentage to 100 is not equivalent to omitting it. When MaxHealthyPercentage
+    /// is explicitly set and it is mathematically impossible to replace instances while
+    /// honoring both MinHealthyPercentage and MaxHealthyPercentage bounds simultaneously, Auto
+    /// Scaling launches a new instance before terminating an old one (temporarily exceeding the
+    /// desired capacity). When MaxHealthyPercentage is omitted, Auto Scaling terminates an
+    /// instance and launches its replacement simultaneously" (that member's own
+    /// documentation). `MinHealthyPercentage` "specifies the minimum percentage of the group to
+    /// keep in service, healthy, and ready to use to support your workload to allow the
+    /// operation to continue. The value is expressed as a percentage of the desired capacity of
+    /// the Auto Scaling group" (that member's own documentation, whose default is "90 percent,
+    /// or the percentage set in the instance maintenance policy for the Auto Scaling group, if
     /// defined" — resolved onto the refresh when it is recorded,
     /// [`super::refresh_preferences::effective`]). An instance cannot serve a fraction of
     /// itself, so the count that has to keep serving is that percentage of the capacity
-    /// rounded UP, and a refresh may take an instance out BEFORE its replacement is in service
-    /// only while the instances left behind still meet it. One in-service instance under the
-    /// default floor is the case this decides: taking it out would leave the group serving
-    /// nothing, so the replacement is launched first and the instance it replaces stays in
-    /// service until that replacement is in service too.
+    /// rounded UP, and a refresh under a stated ceiling may take an instance out BEFORE its
+    /// replacement is in service only while the instances left behind still meet it. One
+    /// in-service instance under the default floor is the case this decides: with a ceiling
+    /// stated, taking it out would leave the group serving nothing, so the replacement is
+    /// launched first and the instance it replaces stays in service until that replacement is
+    /// in service too; with none stated the group never holds more than its desired capacity,
+    /// whatever the floor.
     #[must_use]
     pub fn replacement_window(&self, group: Option<&StoredGroup>) -> ReplacementWindow {
         let stated = self
@@ -193,13 +209,12 @@ impl StoredInstanceRefresh {
         // capacity, so a ceiling that rounds down to that capacity itself (105 percent of
         // ten instances is ten) opens no room, exactly as 100 percent opens none.
         let desired_capacity = group.map_or(0, |group| group.desired_capacity).max(0);
-        let admitted = stated
-            .map(|ceiling| {
-                i64::from(desired_capacity)
-                    .saturating_mul(i64::from(ceiling.max(0)))
-                    / 100
-            })
-            .unwrap_or_default();
+        let Some(ceiling) = stated else {
+            // No ceiling was stated anywhere, so the default is "100 percent" of the desired
+            // capacity and the two moves are made the one way that never exceeds it.
+            return ReplacementWindow::InPlace;
+        };
+        let admitted = i64::from(desired_capacity).saturating_mul(i64::from(ceiling.max(0))) / 100;
         if admitted > i64::from(desired_capacity) || self.dips_below_its_floor(desired_capacity) {
             ReplacementWindow::Surge
         } else {

@@ -41,6 +41,24 @@ const REGION: &str = "us-east-1";
 /// The code EC2 answers a parameter value it will not take.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
+/// The code EC2 answers something that is not a transit gateway attachment id at all with,
+/// before any attachment is resolved.
+const MALFORMED_ATTACHMENT_ID: &str = "InvalidTransitGatewayAttachmentID.Malformed";
+
+/// The sentence that code carries: entirely fixed, interpolating nothing a caller sent.
+const MALFORMED_ATTACHMENT_ID_MESSAGE: &str = "Invalid Transit Gateway Attachment id.";
+
+/// The code EC2 answers a well-formed attachment id this account holds no attachment for with.
+const ATTACHMENT_ID_NOT_FOUND: &str = "InvalidTransitGatewayAttachmentID.NotFound";
+
+/// The code EC2 answers a `DryRun` request whose permissions are in order with, and the status
+/// it carries: a precondition of the request itself rather than a bad parameter.
+const DRY_RUN_OPERATION: &str = "DryRunOperation";
+const DRY_RUN_OPERATION_STATUS: u16 = 412;
+
+/// The sentence that code carries.
+const DRY_RUN_OPERATION_MESSAGE: &str = "Request would have succeeded, but DryRun flag is set.";
+
 /// How long a poll waits for a move the clock owes: generously past [`TRANSITION_DELAY`], so a
 /// loaded or a fast machine both see the condition rather than a span.
 fn generous_deadline() -> Duration {
@@ -170,12 +188,23 @@ async fn modify(
     .await
 }
 
-/// One `GetTransitGatewayAttachmentNatConfiguration` for `attachment_id`.
-async fn read_configuration(router: &MultiServiceRouter, attachment_id: &str) -> (u16, String) {
+/// One `GetTransitGatewayAttachmentNatConfiguration` carrying `params` exactly as written —
+/// the attachment id among them — for a case that names an id no attachment answers to, or
+/// that sets `DryRun`.
+async fn read_configuration_with(router: &MultiServiceRouter, params: &[Param]) -> (u16, String) {
     call(
         router,
         REGION,
         "GetTransitGatewayAttachmentNatConfiguration",
+        params,
+    )
+    .await
+}
+
+/// One `GetTransitGatewayAttachmentNatConfiguration` for `attachment_id`.
+async fn read_configuration(router: &MultiServiceRouter, attachment_id: &str) -> (u16, String) {
+    read_configuration_with(
+        router,
         &[param("TransitGatewayAttachmentId", attachment_id)],
     )
     .await
@@ -489,4 +518,204 @@ async fn an_unconfigured_attachment_rests_disabled_and_cannot_be_enabled_over_no
         INVALID_PARAMETER_VALUE,
         "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {body}"
     );
+}
+
+/// RULE: the get resolves the attachment the request names before it reports anything — a value
+/// that is not an attachment id at all (an id of the wrong resource kind, or a digit string
+/// outside the two published id forms) is refused as MALFORMED before any lookup, while a
+/// well-formed id this account holds no attachment for is refused as ABSENT, naming the id as
+/// the request stated it.
+///
+/// The two published id forms come from the model's own resource-id patterns —
+/// `smithy_query(query="shape",shape="VpcId")` reads `^vpc-([0-9a-f]{8}|[0-9a-f]{17})$` — so the
+/// rows below span the digit counts around both of them, the digits outside lowercase
+/// hexadecimal, and the wrong prefix.
+#[tokio::test]
+async fn the_attachment_an_id_names_is_resolved_before_any_configuration_is_reported() {
+    let (router, _engine) = super::ec2_query::emulator();
+
+    // (case, the id the request carries, the code, the sentence AWS words for that class)
+    let rows: Vec<(&str, &str, &str, String)> = vec![
+        (
+            "an id of another resource kind",
+            "vpc-0123456789abcdef0",
+            MALFORMED_ATTACHMENT_ID,
+            MALFORMED_ATTACHMENT_ID_MESSAGE.to_string(),
+        ),
+        (
+            "the attachment prefix with no digits at all",
+            "tgw-attach-",
+            MALFORMED_ATTACHMENT_ID,
+            MALFORMED_ATTACHMENT_ID_MESSAGE.to_string(),
+        ),
+        (
+            "a digit outside hexadecimal",
+            "tgw-attach-0123456789abcdefg",
+            MALFORMED_ATTACHMENT_ID,
+            MALFORMED_ATTACHMENT_ID_MESSAGE.to_string(),
+        ),
+        (
+            "hexadecimal digits in upper case",
+            "tgw-attach-0123456789ABCDEF0",
+            MALFORMED_ATTACHMENT_ID,
+            MALFORMED_ATTACHMENT_ID_MESSAGE.to_string(),
+        ),
+        (
+            "one digit short of the short form",
+            "tgw-attach-0123abc",
+            MALFORMED_ATTACHMENT_ID,
+            MALFORMED_ATTACHMENT_ID_MESSAGE.to_string(),
+        ),
+        (
+            "a digit count between the two forms",
+            "tgw-attach-0123456789",
+            MALFORMED_ATTACHMENT_ID,
+            MALFORMED_ATTACHMENT_ID_MESSAGE.to_string(),
+        ),
+        (
+            "one digit past the long form",
+            "tgw-attach-0123456789abcdef01",
+            MALFORMED_ATTACHMENT_ID,
+            MALFORMED_ATTACHMENT_ID_MESSAGE.to_string(),
+        ),
+        (
+            "a short-form id this account holds no attachment for",
+            "tgw-attach-0123abcd",
+            ATTACHMENT_ID_NOT_FOUND,
+            "Transit Gateway Attachment tgw-attach-0123abcd was deleted or does not exist."
+                .to_string(),
+        ),
+        (
+            "a long-form id this account holds no attachment for",
+            "tgw-attach-0123456789abcdef0",
+            ATTACHMENT_ID_NOT_FOUND,
+            "Transit Gateway Attachment tgw-attach-0123456789abcdef0 was deleted or does not \
+             exist."
+                .to_string(),
+        ),
+        (
+            "another long-form id this account holds no attachment for",
+            "tgw-attach-fedcba98765432100",
+            ATTACHMENT_ID_NOT_FOUND,
+            "Transit Gateway Attachment tgw-attach-fedcba98765432100 was deleted or does not \
+             exist."
+                .to_string(),
+        ),
+    ];
+
+    for (case, attachment_id, expected_code, expected_message) in rows {
+        let (status, body) = read_configuration(&router, attachment_id).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected_message,
+            "case {case:?}: expected {expected_message:?}, got {:?}",
+            error_message(&body)
+        );
+        assert!(
+            element(&body, "natGatewaySupport").is_none(),
+            "case {case:?}: a refusal must report no configuration at all, got {body}"
+        );
+    }
+}
+
+/// RULE: `DryRun` asks about PERMISSION rather than about the named resource, so it is answered
+/// once the request's own form has been read and before the attachment is resolved — `DryRun`
+/// over a well-formed id answers `DryRunOperation` whether or not an attachment answers to it,
+/// `DryRun` over a value that is no id at all is still refused as malformed, and a request that
+/// does not set the flag is served.
+#[tokio::test]
+async fn dry_run_is_answered_on_the_requests_form_and_before_the_attachment_is_resolved() {
+    let case = "the dry run table";
+    let (router, _engine) = super::ec2_query::emulator();
+    let attachment_id = an_available_attachment(&router, case, 14).await;
+
+    // (case, the id, what DryRun carries, the expected status, the expected code)
+    let rows: Vec<(&str, &str, Option<&str>, u16, &str)> = vec![
+        (
+            "the flag set over an attachment that exists",
+            attachment_id.as_str(),
+            Some("true"),
+            DRY_RUN_OPERATION_STATUS,
+            DRY_RUN_OPERATION,
+        ),
+        (
+            "the flag set over a well-formed id no attachment answers to",
+            "tgw-attach-0123456789abcdef0",
+            Some("true"),
+            DRY_RUN_OPERATION_STATUS,
+            DRY_RUN_OPERATION,
+        ),
+        (
+            "the flag set over a value that is no id at all",
+            "tgw-attach-nope",
+            Some("true"),
+            400,
+            MALFORMED_ATTACHMENT_ID,
+        ),
+        (
+            "the flag explicitly cleared over an attachment that exists",
+            attachment_id.as_str(),
+            Some("false"),
+            200,
+            "",
+        ),
+        (
+            "the flag left out over an attachment that exists",
+            attachment_id.as_str(),
+            None,
+            200,
+            "",
+        ),
+    ];
+
+    for (case, id, dry_run, expected_status, expected_code) in rows {
+        let mut params = vec![param("TransitGatewayAttachmentId", id)];
+        if let Some(dry_run) = dry_run {
+            params.push(param("DryRun", dry_run));
+        }
+        let (status, body) = read_configuration_with(&router, &params).await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with {body}"
+        );
+        if expected_code.is_empty() {
+            assert_eq!(
+                element(&body, "transitGatewayAttachmentId").as_deref(),
+                Some(id),
+                "case {case:?}: the get must report the attachment it was asked about, got {body}"
+            );
+            assert_eq!(
+                element(&body, "natGatewaySupport").as_deref(),
+                Some(NAT_GATEWAY_SUPPORT_STATE_DISABLED),
+                "case {case:?}: an unconfigured attachment must rest disabled, got {body}"
+            );
+            continue;
+        }
+        assert_eq!(
+            error_code(&body),
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body}"
+        );
+        if expected_code == DRY_RUN_OPERATION {
+            assert_eq!(
+                error_message(&body),
+                DRY_RUN_OPERATION_MESSAGE,
+                "case {case:?}: expected {DRY_RUN_OPERATION_MESSAGE:?}, got {:?}",
+                error_message(&body)
+            );
+        }
+        assert!(
+            element(&body, "natGatewaySupport").is_none(),
+            "case {case:?}: a request that is not served must report no configuration, got {body}"
+        );
+    }
 }

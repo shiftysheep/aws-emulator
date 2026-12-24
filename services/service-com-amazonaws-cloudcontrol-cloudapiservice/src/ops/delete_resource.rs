@@ -304,6 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ...and, for a type that service answers for, what its own read says about the
         // resource this delete names: a call, so it is made with no store locked.
         let resolution = crate::state::owning_api::Resolution::of(
+            &native,
             ctx,
             &region,
             &input.type_name,
@@ -363,142 +364,153 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .await
             }
         };
-        let mut store = state.lock();
-        store.materialise_due(now, &native);
+        // Everything this call decides against the store, decided under ONE lock whose SCOPE
+        // ends before the call the request's work is made of, which is made below once this
+        // scope has released it.
+        let (request_token, progress_event) = {
+            let mut store = state.lock();
+            store.materialise_due(now, &native);
 
-        match store.judge_client_token(input.client_token.as_deref(), &fingerprint) {
-            crate::state::ClientTokenVerdict::Replay(request_token) => {
-                if let Some(record) = store.request(&request_token) {
-                    let progress_event = crate::state::progress_event(record);
-                    crate::state::audit(
-                        ctx.parts(),
-                        Self::NAME,
-                        &crate::state::resource_label(&input.type_name, &input.identifier),
-                        &request_token,
-                        crate::state::OUTCOME_REPLAYED,
-                    );
-                    return Ok(DeleteResourceOutput {
-                        progress_event: Some(progress_event),
-                    });
+            match store.judge_client_token(input.client_token.as_deref(), &fingerprint) {
+                crate::state::ClientTokenVerdict::Replay(request_token) => {
+                    if let Some(record) = store.request(&request_token) {
+                        let progress_event = crate::state::progress_event(record);
+                        crate::state::audit(
+                            ctx.parts(),
+                            Self::NAME,
+                            &crate::state::resource_label(&input.type_name, &input.identifier),
+                            &request_token,
+                            crate::state::OUTCOME_REPLAYED,
+                        );
+                        return Ok(DeleteResourceOutput {
+                            progress_event: Some(progress_event),
+                        });
+                    }
+                }
+                crate::state::ClientTokenVerdict::Conflict(first_use) => {
+                    return Err(DeleteResourceErrorModeled::ClientTokenConflictException(
+                        ClientTokenConflictException {
+                            message: Some(crate::state::client_token_conflict_message(
+                                input.client_token.as_deref().unwrap_or_default(),
+                                &first_use,
+                            )),
+                        },
+                    )
+                    .into());
+                }
+                crate::state::ClientTokenVerdict::Fresh => {}
+            }
+
+            // A resource is acted on by one operation at a time, so a delete that arrives
+            // while another operation is still running against this identifier is refused
+            // rather than racing it — naming the resource under contention and the request
+            // that holds it.
+            //
+            // Asked BEFORE the resource is resolved, so a request already running against an
+            // identifier nothing has provisioned yet — a create still in flight — is reported
+            // as the contention it is rather than as a resource that cannot be found.
+            if let Some(holding) = store.in_flight_request(&input.type_name, &input.identifier) {
+                return Err(contention(&input.identifier, holding));
+            }
+            // A delete is ASYNCHRONOUS: "after you have initiated a resource deletion request,
+            // you can monitor the progress of your request by calling
+            // GetResourceRequestStatus using the RequestToken of the ProgressEvent returned by
+            // DeleteResource". Whether the resource is there at all is the owning HANDLER's
+            // verdict, which the request record reports when the work falls due — so a
+            // syntactically valid request is admitted either way, and a request naming a
+            // resource nothing holds is answered with the event the caller polls rather than
+            // refused at the front door.
+            let resolved = store.resolve_as(
+                &resolution,
+                &native,
+                &region,
+                &input.type_name,
+                &input.identifier,
+            );
+            // Where the resource resolves, the guard is asked again under the identifier the
+            // RESOURCE answers to: a type whose owning service assigns that identifier
+            // resolves more than one reference to one resource, and the operation already
+            // running on it was recorded under that one identifier
+            // ([`crate::state::ComAmazonawsCloudcontrolCloudapiserviceState::in_flight_request_on_either`]).
+            if let Some(resolved) = resolved.as_ref() {
+                if let Some((contended, holding)) = store.in_flight_request_on_either(
+                    &input.type_name,
+                    &input.identifier,
+                    &resolved.identifier,
+                ) {
+                    return Err(contention(contended, holding));
                 }
             }
-            crate::state::ClientTokenVerdict::Conflict(first_use) => {
-                return Err(DeleteResourceErrorModeled::ClientTokenConflictException(
-                    ClientTokenConflictException {
-                        message: Some(crate::state::client_token_conflict_message(
-                            input.client_token.as_deref().unwrap_or_default(),
-                            &first_use,
-                        )),
+            // The request acts on the resource's OWN primary identifier where one resolves, so
+            // the event it reports names the resource the way every other answer does, and on
+            // the identifier the request carried where nothing resolves — which is what the
+            // handler's not-found verdict is then about.
+            let acting_on = resolved
+                .map(|resolved| resolved.identifier)
+                .unwrap_or_else(|| input.identifier.clone());
+
+            let Some(request_token) = store.allocate_request_token() else {
+                return Err(DeleteResourceErrorModeled::ServiceInternalErrorException(
+                    ServiceInternalErrorException {
+                        message: Some("could not allocate a free request token".to_string()),
+                    },
+                )
+                .into());
+            };
+            // The request is answered while the delete is still running: the resource stays
+            // readable until the work this record owes falls due, which is when it is
+            // removed from the store.
+            let record = crate::state::RequestRecord::accepted(
+                request_token.clone(),
+                input.type_name.clone(),
+                Some(acting_on),
+                crate::state::OPERATION_DELETE,
+                now,
+                crate::state::ResourceEffect::Delete {
+                    // Where the resource is removed by the service that OWNS the type, this
+                    // is the Region it is removed from — the one this call was signed for.
+                    region,
+                },
+                // The role this delete is to be carried out as, whose permissions the work it
+                // owes is judged against when it falls due.
+                input.role_arn.clone(),
+            );
+            let record = match hooks {
+                // "FAIL: this will fail the Hook invocation and the request associated with
+                // it": the resource is never removed, so the request is recorded in its
+                // terminal status owing nothing.
+                Some(hooks) => {
+                    let refused = hooks.refused.clone();
+                    let recorded = record.with_hooks(hooks);
+                    match refused {
+                        Some(reason) => recorded.vetoed(reason),
+                        None => recorded,
+                    }
+                }
+                None => record,
+            };
+            let progress_event = crate::state::progress_event(&record);
+            if store.record_request(record).is_err() {
+                return Err(DeleteResourceErrorModeled::ThrottlingException(
+                    ThrottlingException {
+                        message: Some(crate::state::THROTTLING_MESSAGE.to_string()),
                     },
                 )
                 .into());
             }
-            crate::state::ClientTokenVerdict::Fresh => {}
-        }
-
-        // A resource is acted on by one operation at a time, so a delete that arrives
-        // while another operation is still running against this identifier is refused
-        // rather than racing it — naming the resource under contention and the request
-        // that holds it.
-        //
-        // Asked BEFORE the resource is resolved, so a request already running against an
-        // identifier nothing has provisioned yet — a create still in flight — is reported
-        // as the contention it is rather than as a resource that cannot be found.
-        if let Some(holding) = store.in_flight_request(&input.type_name, &input.identifier) {
-            return Err(contention(&input.identifier, holding));
-        }
-        // A delete is ASYNCHRONOUS: "after you have initiated a resource deletion request,
-        // you can monitor the progress of your request by calling
-        // GetResourceRequestStatus using the RequestToken of the ProgressEvent returned by
-        // DeleteResource". Whether the resource is there at all is the owning HANDLER's
-        // verdict, which the request record reports when the work falls due — so a
-        // syntactically valid request is admitted either way, and a request naming a
-        // resource nothing holds is answered with the event the caller polls rather than
-        // refused at the front door.
-        let resolved = store.resolve_as(
-            &resolution,
-            &native,
-            &region,
-            &input.type_name,
-            &input.identifier,
-        );
-        // Where the resource resolves, the guard is asked again under the identifier the
-        // RESOURCE answers to: a type whose owning service assigns that identifier
-        // resolves more than one reference to one resource, and the operation already
-        // running on it was recorded under that one identifier
-        // ([`crate::state::ComAmazonawsCloudcontrolCloudapiserviceState::in_flight_request_on_either`]).
-        if let Some(resolved) = resolved.as_ref() {
-            if let Some((contended, holding)) = store.in_flight_request_on_either(
-                &input.type_name,
-                &input.identifier,
-                &resolved.identifier,
-            ) {
-                return Err(contention(contended, holding));
-            }
-        }
-        // The request acts on the resource's OWN primary identifier where one resolves, so
-        // the event it reports names the resource the way every other answer does, and on
-        // the identifier the request carried where nothing resolves — which is what the
-        // handler's not-found verdict is then about.
-        let acting_on = resolved
-            .map(|resolved| resolved.identifier)
-            .unwrap_or_else(|| input.identifier.clone());
-
-        let Some(request_token) = store.allocate_request_token() else {
-            return Err(DeleteResourceErrorModeled::ServiceInternalErrorException(
-                ServiceInternalErrorException {
-                    message: Some("could not allocate a free request token".to_string()),
-                },
-            )
-            .into());
+            store.remember_client_token(
+                input.client_token.as_deref(),
+                fingerprint,
+                &request_token,
+                now,
+            );
+            (request_token, progress_event)
         };
-        // The request is answered while the delete is still running: the resource stays
-        // readable until the work this record owes falls due, which is when it is
-        // removed from the store.
-        let record = crate::state::RequestRecord::accepted(
-            request_token.clone(),
-            input.type_name.clone(),
-            Some(acting_on),
-            crate::state::OPERATION_DELETE,
-            now,
-            crate::state::ResourceEffect::Delete {
-                // Where the resource is removed by the service that OWNS the type, this is
-                // the Region it is removed from — the one this call was signed for.
-                region,
-            },
-            // The role this delete is to be carried out as, whose permissions the work it
-            // owes is judged against when it falls due.
-            input.role_arn.clone(),
-        );
-        let record = match hooks {
-            // "FAIL: this will fail the Hook invocation and the request associated with it":
-            // the resource is never removed, so the request is recorded in its terminal status
-            // owing nothing.
-            Some(hooks) => {
-                let refused = hooks.refused.clone();
-                let recorded = record.with_hooks(hooks);
-                match refused {
-                    Some(reason) => recorded.vetoed(reason),
-                    None => recorded,
-                }
-            }
-            None => record,
-        };
-        let progress_event = crate::state::progress_event(&record);
-        if store.record_request(record).is_err() {
-            return Err(DeleteResourceErrorModeled::ThrottlingException(
-                ThrottlingException {
-                    message: Some(crate::state::THROTTLING_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        }
-        store.remember_client_token(
-            input.client_token.as_deref(),
-            fingerprint,
-            &request_token,
-            now,
-        );
+        // The work owed to an owning service's own API is STARTED BY THIS CALL, for the
+        // reason `ops::create_resource` states: that service's own delete is what removes the
+        // resource, so it is being removed there from the moment this call answers
+        // ([`crate::state::owning_api::settle`]).
+        crate::state::owning_api::settle(&*self.engine, ctx, now).await;
         crate::state::audit(
             ctx.parts(),
             Self::NAME,

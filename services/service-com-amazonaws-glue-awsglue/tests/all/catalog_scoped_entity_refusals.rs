@@ -36,11 +36,11 @@ use crate::wire::{call, emulator, error_code, error_message, ACCOUNT_ID, REGION}
 
 /// The database every row addresses, created on the emulator so that a refusal below is
 /// about the CATALOG and not about a database that happens to be absent.
-const DATABASE: &str = "catalog_scope_db";
+pub(crate) const DATABASE: &str = "catalog_scope_db";
 
 /// The table in it, partitioned by one key, so every partition-addressed operation has a
 /// table to name.
-const TABLE: &str = "catalog_scope_tbl";
+pub(crate) const TABLE: &str = "catalog_scope_tbl";
 
 /// The partition key of that table, and the column the statistics rows address.
 const KEY: &str = "day";
@@ -66,7 +66,7 @@ fn with(mut body: Value, extra: Value) -> Value {
 /// it `CatalogId`, while the column-statistics TASK operations spell it `CatalogID`
 /// (`smithy_query(query="operation", operation="GetColumnStatisticsTaskSettings")`), so a row
 /// addressing one of those has to name the member that operation declares.
-fn catalog_member(operation: &str) -> &'static str {
+pub(crate) fn catalog_member(operation: &str) -> &'static str {
     match operation {
         "GetColumnStatisticsTaskSettings"
         | "DeleteColumnStatisticsTaskSettings"
@@ -80,7 +80,7 @@ fn catalog_member(operation: &str) -> &'static str {
 ///
 /// Source for each member list: `smithy_query(query="operation", operation="<Operation>")` on
 /// this crate's model.
-fn request_for(operation: &str, catalog_id: &str) -> Value {
+pub(crate) fn request_for(operation: &str, catalog_id: &str) -> Value {
     let mut base = json!({
         "DatabaseName": DATABASE,
         "TableName": TABLE,
@@ -113,6 +113,12 @@ fn request_for(operation: &str, catalog_id: &str) -> Value {
             }),
         ),
         "DeletePartition" | "GetPartition" => with(base, json!({ "PartitionValues": values })),
+        // The TABLE VERSION surface, which addresses the versions of that same table: the
+        // single-version read and delete name one version, the batch delete names a list of
+        // them, and the listing names none.
+        "DeleteTableVersion" | "GetTableVersion" => with(base, json!({ "VersionId": "1" })),
+        "BatchDeleteTableVersion" => with(base, json!({ "VersionIds": ["1"] })),
+        "GetTableVersions" => base,
         "GetPartitions" | "GetPartitionIndexes" | "GetColumnStatisticsTaskSettings"
         | "DeleteColumnStatisticsTaskSettings" | "StopColumnStatisticsTaskRun" => base,
         "CreatePartitionIndex" => with(
@@ -147,7 +153,7 @@ fn request_for(operation: &str, catalog_id: &str) -> Value {
 
 /// Every operation that addresses an entity inside the catalog its `CatalogId` names and can
 /// report BOTH the grammar verdict and the catalog miss.
-const CATALOG_SCOPED_OPERATIONS: &[&str] = &[
+pub(crate) const CATALOG_SCOPED_OPERATIONS: &[&str] = &[
     "BatchDeletePartition",
     "BatchCreatePartition",
     "BatchUpdatePartition",
@@ -198,7 +204,7 @@ const OPERATIONS_WITHOUT_AUTHORIZATION: &[&str] = &[
 ];
 
 /// Stage the database and table every row addresses.
-async fn given_table(router: &MultiServiceRouter) {
+pub(crate) async fn given_table(router: &MultiServiceRouter) {
     seed_table(router, DATABASE, TABLE, &[KEY]).await;
 }
 

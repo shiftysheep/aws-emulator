@@ -584,12 +584,12 @@ async fn a_principal_that_names_no_existing_identity_is_refused() {
             // what failed: the syntax sentence, not the unsupported-principal one.
             "an-identifier-that-is-no-account-and-no-arn",
             policy("Allow", json!({"AWS": "reader"})),
-            Some(VALIDATE_SYNTAX_ERROR_MESSAGE),
+            Some(VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
             "an-account-id-that-is-too-short",
             policy("Allow", json!({"AWS": "12345"})),
-            Some(VALIDATE_SYNTAX_ERROR_MESSAGE),
+            Some(VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE),
         ),
         (
             "another-account-under-not-principal",

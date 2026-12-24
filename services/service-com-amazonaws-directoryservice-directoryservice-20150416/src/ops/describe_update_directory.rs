@@ -208,7 +208,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(::std::time::SystemTime::now());
 
-        let directory = store.directories.get(&input.directory_id).ok_or_else(|| {
+        // THE existence check: a directory the account still HOLDS
+        // ([`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::directory_in_service`]).
+        // A delete takes the directory out of service inside the call that orders it, and the
+        // record it leaves behind is there only so `DescribeDirectories` can report the stage
+        // the teardown has reached — so an id whose directory has been deleted is answered
+        // here as one that does not exist, exactly as an id the account never held is.
+        let directory = store.directory_in_service(&input.directory_id).ok_or_else(|| {
             DescribeUpdateDirectoryErrorModeled::DirectoryDoesNotExistException(
                 crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),
             )

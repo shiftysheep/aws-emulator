@@ -12,13 +12,15 @@
 //! clinical text
 //! (`smithy_query(query="doc",shape="StartMedicalCodingJob",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`),
 //! so the stored document carries THOSE CODES: the single top-level `medicalCodes` array of
-//! the recorded object, each entry naming its code set, its code, its unit and the passages
-//! of the job's OWN input text the code was read from, at the offsets those passages sit at.
-//! The codes themselves are not this service's: they are what the plane that links clinical
-//! text to a code set returned for the job's text ([`super::medical_codes`], which makes that
-//! call and states the document's composition). Nothing in the document is stated about the
-//! run itself: the API answers which job ran and when, and the object answers what the
-//! linking found.
+//! the recorded object, each entry naming its ordinal, its code set, its code, that set's
+//! descriptor for it, its unit, the coding pass's own score, the entries that justify it, the
+//! modifiers that apply to it and the statements of the job's OWN input text it was read
+//! from, at the offsets those statements sit at. The codes themselves are not this service's:
+//! the diagnoses are what the plane that links clinical text to a code set returned for the
+//! job's text, and the procedure is what the encounter the start configured is billed as
+//! ([`super::medical_codes`], which makes that call and states the document's composition).
+//! Nothing in the document is stated about the run itself: the API answers which job ran and
+//! when, and the object answers what the coding found.
 //!
 //! The object itself is real: it is written into the caller's bucket through the one place
 //! this crate writes into an object store ([`super::object_store_write`]), so the location
@@ -323,13 +325,13 @@ pub async fn deliver_medical_codes<Eng: Send + Sync + 'static>(
             .and_then(|job| {
                 job.output_delivery
                     .clone()
-                    .map(|delivery| (delivery, job.spec.text.clone()))
+                    .map(|delivery| (delivery, job.spec.clone()))
             })
     };
-    let Some((delivery, text)) = owed else {
+    let Some((delivery, spec)) = owed else {
         return;
     };
-    let codes = match super::infer_medical_codes(callback, &delivery.region, &text).await {
+    let diagnoses = match super::infer_medical_codes(callback, &delivery.region, &spec.text).await {
         super::CodingAnswer::Coded(codes) => codes,
         // Nothing established: the write stays owed, and the next read makes it.
         super::CodingAnswer::Unanswered => return,
@@ -344,6 +346,15 @@ pub async fn deliver_medical_codes<Eng: Send + Sync + 'static>(
             return;
         }
     };
+    // The note is coded into BOTH ontologies the operation generates codes in: the diagnoses
+    // that plane read off the text, and the procedure the encounter the start configured is
+    // billed as, which names the diagnoses that justify it.
+    let codes = super::coded_entries(
+        &spec.text,
+        diagnoses,
+        spec.patient_context.as_ref(),
+        spec.encounter_context.as_ref(),
+    );
     // A document this service built from the codes that plane returned, so it serializes.
     let document = ::serde_json::to_vec(&super::medical_codes_document(&codes)).unwrap_or_default();
     let stored = super::object_store_write::write_objects(

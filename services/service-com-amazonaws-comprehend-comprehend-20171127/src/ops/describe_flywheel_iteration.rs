@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeFlywheelIteration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeFlywheelIteration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeFlywheelIteration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Reports the iteration of the flywheel the request names, exactly as
+//! `StartFlywheelIteration` persisted it plus the status the clock already owed it.
+//! This is the ONLY file to touch for this operation.
+//!
+//! A REPORTING operation: it materialises the clock-owed status changes (which were
+//! due at this instant whether or not anybody called) and writes nothing else, so
+//! reading an iteration never changes what a later caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -77,6 +76,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use std::time::SystemTime;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -149,18 +150,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeFlywheelIteration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeFlywheelIterationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeFlywheelIteration"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeFlywheelIterationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "The service store is unavailable. Retry your request.".to_string(),
+                    ),
+                },
+            )
+        })?;
+
+        // The ARN is checked against the region serving this request BEFORE the
+        // lookup, for the reason `describe_flywheel` states: an ARN naming another
+        // region is a well-formed ARN this region cannot resolve, which is not the
+        // same answer as a store that holds no such flywheel.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) = crate::state::invalid_arn_region_message(&input.flywheel_arn, &region)
+        {
+            return Err(
+                DescribeFlywheelIterationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let now = SystemTime::now();
+        let mut store = state.lock();
+        // Reporting, not mutating: the sweeps only materialise the transitions the
+        // clock already owed at `now`, which were due whether or not anybody called.
+        store.settle_flywheels(now);
+        store.settle_flywheel_iterations(now);
+
+        // Both halves of the request are resolved against the store, and both refuse
+        // with the one sentence [`crate::state::RESOURCE_NOT_FOUND_MESSAGE`] states
+        // for a resource this service does not hold: an iteration id naming no
+        // iteration of a flywheel that DOES exist is as much a resource that is not
+        // there as a flywheel nobody created, and neither refusal echoes the request.
+        let not_found = || {
+            DescribeFlywheelIterationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+        };
+        if !store.flywheels.contains_key(&input.flywheel_arn) {
+            return Err(not_found().into());
+        }
+        let iteration = store
+            .flywheel_iteration(&input.flywheel_arn, &input.flywheel_iteration_id)
+            .ok_or_else(not_found)?;
+
+        Ok(DescribeFlywheelIterationOutput {
+            flywheel_iteration_properties: Some(iteration.flywheel_iteration_properties()),
+        })
     }
 }

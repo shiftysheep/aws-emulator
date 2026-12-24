@@ -29,7 +29,7 @@
 use std::time::SystemTime;
 
 use super::patch_catalog::{
-    published_patches, PublishedPatch, FILTER_KEY_ADVISORY_ID, FILTER_KEY_ARCH,
+    catalog_order, published_patches, PublishedPatch, FILTER_KEY_ADVISORY_ID, FILTER_KEY_ARCH,
     FILTER_KEY_BUGZILLA_ID, FILTER_KEY_CVE_ID, FILTER_KEY_EPOCH, FILTER_KEY_NAME,
     FILTER_KEY_PATCH_ID, FILTER_KEY_PATCH_SET, FILTER_KEY_RELEASE, FILTER_KEY_REPOSITORY,
     FILTER_KEY_VERSION, FILTER_VALUE_WILDCARD,
@@ -286,7 +286,8 @@ fn publishes_product(operating_system: &str, product: &str) -> bool {
         .any(|group| group.products.contains(&product))
 }
 
-/// The patches an available-patch read carrying `filters` reports, newest release first.
+/// The patches an available-patch read carrying `filters` reports, in the catalogue's own
+/// order ([`super::patch_catalog::catalog_order`]).
 ///
 /// The catalogues of the addressed operating systems ([`addressed_operating_systems`]),
 /// narrowed to the patches meeting EVERY filter the request carries, in a total order taken
@@ -307,13 +308,10 @@ pub fn available_patches(
                 .all(|filter| patch.matches_filter(filter.key, filter.values))
         })
         .collect();
-    patches.sort_by(|left, right| {
-        right
-            .release_date
-            .cmp(&left.release_date)
-            .then_with(|| left.product.cmp(&right.product))
-            .then_with(|| left.id.cmp(&right.id))
-    });
+    // The one order both patch reads of this service report the catalogue in, so a read
+    // narrowed by filters reports the records in the sequence the whole catalogue holds them
+    // in rather than in one of its own.
+    patches.sort_by(catalog_order);
     patches
 }
 

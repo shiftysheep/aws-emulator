@@ -139,33 +139,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        let Some(experiment) = store.inference_experiments.get_mut(&input.name) else {
+        // The statuses the clock already owed are materialised BEFORE the status is judged,
+        // so an experiment whose creation, cancellation or conclusion had fallen due takes
+        // this delete rather than being refused for a status it had already left. The move
+        // needs no record of its own: it is immediately followed by the removal recorded
+        // below, of the same resource at the same instant.
+        let _ = store.settle_inference_experiment(&input.name, now);
+        let Some(experiment) = store.inference_experiments.get(&input.name) else {
             return Err(DeleteInferenceExperimentErrorModeled::ResourceNotFound(ResourceNotFound {
                 message: Some(crate::state::inference_experiment_not_found(&input.name)),
             })
             .into());
         };
 
-        // The statuses the clock already owed are materialised BEFORE the status is judged,
-        // so an experiment whose creation or conclusion had fallen due takes this delete
-        // rather than being refused for a status it had already left. The move needs no record
-        // of its own: it is immediately followed by the removal recorded below, of the same
-        // resource at the same instant.
-        let _ = experiment.settle_status(now);
-
-        // An experiment the service is still moving cannot be released at the same time: that
-        // is the conflict this operation models. What reaches this branch is an experiment
-        // whose creation is still in flight, one the scheduled window has already begun, and
-        // one a stop is still concluding.
+        // An experiment the service is still moving cannot be released at the same time: the
+        // delete is refused for the status it is IN, which is a different answer from "no
+        // such experiment" — the first is worth retrying once the experiment settles, the
+        // second never is. What reaches this branch is an experiment whose creation is still
+        // in flight, one the scheduled window has already begun, and one a stop is still
+        // concluding. The model gives this operation no error for it, so the refusal is a 400
+        // `ValidationException` carrying the service's own sentence.
         if !experiment.accepts_deletion() {
             let status = experiment.status.clone();
-            return Err(DeleteInferenceExperimentErrorModeled::ConflictException(ConflictException {
-                message: Some(crate::state::inference_experiment_not_deletable(
-                    &input.name,
-                    &status,
-                )),
-            })
-            .into());
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::inference_experiment_not_deletable(&status),
+            ));
         }
 
         // "This operation does not delete your endpoint, variants, or any underlying

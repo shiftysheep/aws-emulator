@@ -15,15 +15,16 @@
 //!    unique ID that you can use to track the progress of the instance refresh"
 //!    (`smithy_query(query="operation",operation="StartInstanceRefresh")`) over instances it
 //!    really replaced.
-//! 3. The member being replaced stays `InService` until that replacement is in service: the
-//!    refresh runs under a floor — `MinHealthyPercentage` "specifies the minimum percentage of
-//!    the group to keep in service, healthy, and ready to use to support your workload to
-//!    allow the operation to continue", "expressed as a percentage of the desired capacity",
-//!    whose default is "90 percent, or the percentage set in the instance maintenance policy
-//!    for the Auto Scaling group, if defined"
-//!    (`smithy_query(query="doc",shape="RefreshPreferences",member="MinHealthyPercentage")`)
-//!    — and a refresh does not take an instance out while the hook's hold means the
-//!    replacement cannot serve in its place.
+//! 3. The member being replaced stays `InService` until that replacement is in service, where
+//!    the refresh states a CEILING to hold the two side by side: `MaxHealthyPercentage`
+//!    "specifies the maximum percentage of the group that can be in service and healthy, or
+//!    pending, to support your workload when replacing instances", and "when
+//!    MaxHealthyPercentage is omitted, Auto Scaling terminates an instance and launches its
+//!    replacement simultaneously"
+//!    (`smithy_query(query="doc",shape="RefreshPreferences",member="MaxHealthyPercentage")`)
+//!    — so every refresh here states that ceiling with the floor it requires, and under it a
+//!    refresh does not take an instance out while the hook's hold means the replacement cannot
+//!    serve in its place.
 //! 4. `CancelInstanceRefresh` "cancels an instance refresh or rollback that is in progress"
 //!    while that launch is still held: the refresh ends, both instances stay exactly where
 //!    they are, and the hold is still the client's to complete.
@@ -387,10 +388,17 @@ async fn the_held_replacement_rule_holds_for(index: usize, row: &Row) {
     let group = format!("asg-held-replacement-{index}");
     let serving = serving_group(&router, &engine, row, &group, &subnet).await;
 
+    // The ceiling that lets the refresh hold a replacement beside the member it replaces, with
+    // the floor that member requires: without a stated ceiling the two moves are made
+    // simultaneously and no member waits for its replacement to serve (rule 3).
     let (status, body) = query(
         &router,
         "StartInstanceRefresh",
-        &[("AutoScalingGroupName", group.as_str())],
+        &[
+            ("AutoScalingGroupName", group.as_str()),
+            ("Preferences.MinHealthyPercentage", "100"),
+            ("Preferences.MaxHealthyPercentage", "200"),
+        ],
     )
     .await;
     assert_eq!(
@@ -412,7 +420,7 @@ async fn the_held_replacement_rule_holds_for(index: usize, row: &Row) {
     );
 
     // RULE 3: every member the refresh set out to replace is still serving while that hold
-    // stands.
+    // stands, the refresh having stated the ceiling that holds the two side by side.
     let while_held = members(&router, case, &group).await;
     for member in &serving {
         assert_eq!(

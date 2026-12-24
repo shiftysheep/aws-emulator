@@ -14,7 +14,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-account-account.json");
 #[smithy_macros::smithy(shape = "com.amazonaws.account#StartPrimaryEmailUpdateRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct StartPrimaryEmailUpdateInput {
-    pub account_id: String,
+    pub account_id: Option<String>,
     pub primary_email: String,
 }
 

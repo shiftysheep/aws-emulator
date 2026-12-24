@@ -236,28 +236,135 @@ pub const STAGED_LOAD_ENVIRONMENTS: &[EnvironmentProfile] =
 ///
 /// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
 pub const FEDERATED_QUERY_ENVIRONMENTS: &[EnvironmentProfile] =
-    &[environment(COMPUTE_ENVIRONMENT_ATHENA).properties(&[
+    &[environment(COMPUTE_ENVIRONMENT_ATHENA).properties(FEDERATED_QUERY_SPILL_PROPERTIES)];
+
+/// What the engine running a FEDERATED QUERY hands the connector it queries a source through:
+/// the bucket the rows a query cannot hold in memory are spilled to, where within it they are
+/// written, and how they are encrypted. One set for every source queried that way, because
+/// what is configured there is the federated engine's own spill and not the source's.
+const FEDERATED_QUERY_SPILL_PROPERTIES: &[PropertySpec] = &[
+    SPILL_BUCKET,
+    SPILL_PREFIX,
+    PropertySpec::new(
+        "spill_kms_key_id",
+        "The KMS key the spilled rows are encrypted with.",
+    ),
+    SPILL_ENCRYPTION_SWITCH,
+];
+
+/// The bucket a federated query spills to; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
+const SPILL_BUCKET: PropertySpec = PropertySpec::new(
+    "spill_bucket",
+    "The Amazon S3 bucket a federated query's spilled rows are written to.",
+)
+.required()
+.matching(S3_BUCKET_NAME_PATTERN, S3_BUCKET_NAME_VALIDATION);
+
+/// Where within it they are written; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
+const SPILL_PREFIX: PropertySpec = PropertySpec::new(
+    "spill_prefix",
+    "The prefix within that bucket the spilled rows are written under.",
+);
+
+/// Whether they are written unencrypted; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
+const SPILL_ENCRYPTION_SWITCH: PropertySpec = PropertySpec::new(
+    "disable_spill_encryption",
+    "Whether the spilled rows are written unencrypted.",
+)
+.admitting(BOOLEAN_CHOICES)
+.defaulting_to("false");
+
+/// The keys the Glue runtimes address a FEDERATED JDBC engine's create properties by. Both
+/// runtimes reach such an engine through a JDBC driver of this service's own, which is handed
+/// the address it connects to and the encryption of that connection under the keys the legacy
+/// JDBC connection states them under (`ConnectionPropertyKey$JDBC_CONNECTION_URL` and
+/// `ConnectionPropertyKey$JDBC_ENFORCE_SSL`) — so what the connection's own properties are
+/// CALLED in those runtimes is those keys, whichever runtimes a job may use the connection
+/// from.
+const JDBC_DRIVER_KEYS: &[(&str, &str)] = &[
+    (HOST_PROPERTY, "JDBC_CONNECTION_URL"),
+    (ENGINE_ENCRYPTION_PROPERTY, ENFORCE_SSL_PROPERTY),
+];
+
+/// The compute environments of a relational engine this service ships both a runtime driver
+/// and a FEDERATED-CATALOG connector for: the Spark and Python runtimes reach it through that
+/// driver, under the keys the driver names ([`JDBC_DRIVER_KEYS`]), and the engine running a
+/// federated query hands the connector a bucket to spill through
+/// ([`FEDERATED_QUERY_SPILL_PROPERTIES`]).
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+pub const FEDERATED_JDBC_ENVIRONMENTS: &[EnvironmentProfile] = &[
+    environment(COMPUTE_ENVIRONMENT_SPARK).addressing(JDBC_DRIVER_KEYS),
+    environment(COMPUTE_ENVIRONMENT_PYTHON).addressing(JDBC_DRIVER_KEYS),
+    environment(COMPUTE_ENVIRONMENT_ATHENA).properties(FEDERATED_QUERY_SPILL_PROPERTIES),
+];
+
+/// The compute environments of a DOCUMENT STORE: the Python shell runtime reaches it through
+/// the same driver the Spark runtime does ([`DOCUMENT_STORE_DRIVER_KEYS`], which is what that
+/// family publishes for the Spark runtime), so the store's address is called the same thing in
+/// both.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+pub const DOCUMENT_STORE_ENVIRONMENTS: &[EnvironmentProfile] =
+    &[environment(COMPUTE_ENVIRONMENT_PYTHON).addressing(DOCUMENT_STORE_DRIVER_KEYS)];
+
+/// The key the driver of a document store is handed the store's address under: the one
+/// connection string it connects with, which is what both runtimes that load it call the
+/// connection's address.
+pub const DOCUMENT_STORE_DRIVER_KEYS: &[(&str, &str)] = &[("CONNECTION_URL", "connection.uri")];
+
+/// The compute environments of a SEARCH ENGINE reached over its own HTTP API: the Spark
+/// runtime reads and writes an index through the engine's own connector, which names the index
+/// it works on, the query it reads by and whether a read's filters are evaluated by the engine
+/// rather than by the job; the federated catalog queries that same engine through a connector
+/// whose waits on the cluster and on a search are bounded, and which spills through a bucket.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+pub const SEARCH_ENGINE_ENVIRONMENTS: &[EnvironmentProfile] = &[
+    environment(COMPUTE_ENVIRONMENT_SPARK).options(&[
         PropertySpec::new(
-            "spill_bucket",
-            "The Amazon S3 bucket a federated query's spilled rows are written to.",
+            "opensearch.resource",
+            "The index of the engine a job reads or writes.",
         )
-        .required()
-        .matching(S3_BUCKET_NAME_PATTERN, S3_BUCKET_NAME_VALIDATION),
+        .required(),
         PropertySpec::new(
-            "spill_prefix",
-            "The prefix within that bucket the spilled rows are written under.",
-        ),
+            "opensearch.query",
+            "The query whose matching documents are read.",
+        )
+        .scoped_to(&[DATA_OPERATION_READ]),
         PropertySpec::new(
-            "spill_kms_key_id",
-            "The KMS key the spilled rows are encrypted with.",
-        ),
-        PropertySpec::new(
-            "disable_spill_encryption",
-            "Whether the spilled rows are written unencrypted.",
+            "pushdown",
+            "Whether the filters of a read are evaluated by the engine rather than by the job.",
         )
         .admitting(BOOLEAN_CHOICES)
-        .defaulting_to("false"),
-    ])];
+        .defaulting_to("true")
+        .scoped_to(&[DATA_OPERATION_READ]),
+    ]),
+    environment(COMPUTE_ENVIRONMENT_ATHENA).properties(&[
+        PropertySpec::new(
+            "query_timeout_cluster",
+            "The seconds a call to the cluster's own API waits before it is given up on.",
+        )
+        .required()
+        .matching(WHOLE_SECONDS_PATTERN, WHOLE_SECONDS_VALIDATION),
+        PropertySpec::new(
+            "query_timeout_search",
+            "The seconds a search of an index waits before it is given up on.",
+        )
+        .required()
+        .matching(WHOLE_SECONDS_PATTERN, WHOLE_SECONDS_VALIDATION),
+        SPILL_BUCKET,
+        SPILL_PREFIX,
+        SPILL_ENCRYPTION_SWITCH,
+    ]),
+];
+
+/// The form a wait published in whole seconds is written in: a count of seconds, which is a
+/// whole number of at least one.
+const WHOLE_SECONDS_PATTERN: &str = r"^[1-9]\d*$";
+
+/// What that form requires of the value.
+const WHOLE_SECONDS_VALIDATION: &str = "Entry must be a whole number of seconds";
 
 /// The create property both JDBC-reached families publish for the encryption of the
 /// connection ([`ENFORCE_SSL_PROPERTY`]), which a vendor's own driver addresses under no key

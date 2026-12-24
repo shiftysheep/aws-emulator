@@ -14,11 +14,11 @@
 //! > service never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
 //! > DISABLED."
 //!
-//! So the create answers with the value it resolves, and an update that names none keeps the
-//! value a REQUEST set on the service — whatever else that update changes, the placement it
-//! states included: no later call recomputes the create's own default. A service whose create
-//! named none never had a value SET, so the first update that names none settles it at the
-//! closing sentence's `DISABLED`.
+//! So the create answers with the value it resolves, and an update that names none leaves the
+//! value the service already reports standing — whatever else that update changes, the
+//! placement it states included: no later call recomputes or drops the value the create
+//! resolved, and the closing sentence's `DISABLED` is what a record carrying no value at all
+//! would read as.
 //! `CreateService`,
 //! `DescribeServices`, `UpdateService`
 //! and `DeleteService` all answer with the same `Service` record, so all four report the one
@@ -126,7 +126,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: desired_count,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that names no value, the update stating a placement strategy",
@@ -135,7 +135,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: spread,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that names no value, the update changing nothing but the deployment",
@@ -144,7 +144,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: deployment_configuration,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that states where its tasks pack, moved onto another revision",
@@ -220,9 +220,8 @@ async fn describe(router: &MultiServiceRouter, service_name: &str, case: &str) -
 }
 
 /// RULE: the `availabilityZoneRebalancing` every call that reports the service renders is the
-/// one its record holds — an update that names none keeps a value a request SET, whatever else
-/// that update changes, settles a service that never had one on `DISABLED`, and only a request
-/// naming a value replaces it.
+/// one its record holds — an update that names none leaves that value standing, whatever else
+/// that update changes, and only a request naming a value replaces it.
 #[tokio::test]
 async fn every_view_of_a_service_reports_the_rebalancing_value_it_carries() {
     let router = service();

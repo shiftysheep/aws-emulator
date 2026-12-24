@@ -78,11 +78,12 @@ pub fn certificate_not_found_message(arn: &str) -> String {
 ///
 /// `Endpoint$CertificateArn` is "the Amazon Resource Name (ARN) used for SSL connection to
 /// the endpoint", so an endpoint that names this certificate is USING it and the delete
-/// would leave that endpoint pointing at material the account no longer holds. The one
-/// variable part is the certificate the request named, as the caller addressed it; which
-/// resource is using it is not part of the sentence.
+/// would leave that endpoint pointing at material the account no longer holds. Fixed text —
+/// "Certificate " and " is being used for one or more endpoints." — around the one variable
+/// part, the certificate the request named, as the caller addressed it; WHICH endpoints are
+/// using it, and how many, are not part of the sentence.
 pub fn certificate_in_use_message(arn: &str) -> String {
-    format!("Certificate {arn} is in use.")
+    format!("Certificate {arn} is being used for one or more endpoints.")
 }
 
 /// What DMS answers an `ImportCertificate` that supplies neither form of the material.

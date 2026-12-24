@@ -164,15 +164,16 @@ const ROWS: &[Row] = &[
     },
     // Reached otherwise: a JDBC URL, a relational engine, a document store, a record stream,
     // a VPC path and a view validation — each published with the environments its own catalog
-    // row records, which for the engine a view's Athena dialect is validated against is that
-    // one environment alone.
+    // row records, which for the engine the catalog ships a federated connector for as well is
+    // that catalog's environment beside the Spark runtime, and for the engine a view's Athena
+    // dialect is validated against is that one environment alone.
     Row {
         connection_type: "JDBC",
         environments: SPARK_ONLY,
     },
     Row {
         connection_type: "ORACLE",
-        environments: SPARK_ONLY,
+        environments: &["SPARK", "ATHENA"],
     },
     Row {
         connection_type: "MONGODB",

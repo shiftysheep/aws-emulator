@@ -90,7 +90,7 @@ use super::types::*;
 
 use crate::state::{
     retention_rules_refusal, snapmirror_policy_is_deleting_message,
-    snapmirror_policy_not_found_message, ONTAP_LIFECYCLE_DELETING,
+    snapmirror_policy_not_found_message, OntapLookup, ONTAP_LIFECYCLE_DELETING,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -186,11 +186,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 UpdateSnapmirrorPolicyErrorModeled::SnapmirrorPolicyNotFound(
                     SnapmirrorPolicyNotFound {
-                        // Built from the id the caller asked about, so the response says
-                        // WHICH policy was missing.
-                        message: Some(snapmirror_policy_not_found_message(
-                            &input.snapmirror_policy_id,
-                        )),
+                        // The sentence AWS words this class with names what was asked and
+                        // the resource, and echoes no id.
+                        message: Some(snapmirror_policy_not_found_message(OntapLookup::Update)),
                     },
                 )
                 .into(),

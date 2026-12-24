@@ -21,6 +21,16 @@
 //! rule is [`InstanceLookup::resolve`], which is where both pushes resolve the instance a
 //! key is pushed at.
 //!
+//! A FAILED hop is read by the same rule, from the error code EC2 answered it with
+//! ([`refusal_code`]): a code exists only because a service answered the hop with an error
+//! envelope, so a refusal carrying one is an ANSWER. A refusal of the ID is an answer about
+//! the id — EC2 holds no such instance ([`InstanceLookup::Absent`]). A refusal of the CALL —
+//! the rate it was made at, the caller making it, anything else EC2 would not serve — is an
+//! answer that establishes nothing about the id ([`InstanceLookup::Refused`]), so this
+//! service's own registry does not decide the push either: the push is refused with that
+//! failure ([`super::push_refusal::hop_refused`]). Only a failure carrying NO code at all is
+//! a hop nothing answered.
+//!
 //! A fact MISSING from an answer EC2 did give is not an answer that was never given: the
 //! record EC2 reported is carried back with that one fact unestablished — which refuses
 //! nothing — rather than discarded in favour of this service's own registry.
@@ -33,31 +43,61 @@ use super::{
 };
 
 /// What EC2 said about one instance id.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstanceLookup {
     /// EC2 holds an instance with that id: this much of the record it reported.
     Owned(Instance),
     /// EC2 answered, and holds no instance with that id.
     Absent,
+    /// EC2 answered, refusing the CALL rather than the id ([`HopRefusal`]), so its answer
+    /// establishes nothing about which instances it holds.
+    ///
+    /// An answer all the same, so this service's own registry does not decide the push: the
+    /// push is refused with the hop's own failure.
+    Refused(HopRefusal),
     /// EC2 could not be asked at all, so nothing is known about the id.
     ///
     /// The ABSENCE of an answer, not an answer missing a fact: an instance EC2 reported
     /// without one of the members a push reads is [`Self::Owned`] with that member
-    /// unestablished, because EC2 did answer for it.
+    /// unestablished, because EC2 did answer for it. Nor is it an answer EC2 refused the
+    /// call with, which is [`Self::Refused`].
     Unanswered,
 }
 
+/// How EC2 refused a hop it ANSWERED with a refusal of the call rather than of the resource
+/// the call named.
+///
+/// An error code exists only because a service answered the hop with an error envelope
+/// ([`refusal_code`]), so such a refusal is an answer — it is simply not an answer about the
+/// instance: it establishes neither that EC2 holds one under that id nor that it holds none,
+/// so nothing this service keeps of its own may stand in for it. Which answer each of these
+/// becomes, and the sentence it carries, is stated for both pushes in
+/// [`super::push_refusal::hop_refused`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HopRefusal {
+    /// EC2 refused the RATE the call was made at.
+    Throttled,
+    /// EC2 refused the CALLER: credentials it could not validate, or a principal that is
+    /// not authorized to ask it what the call asked.
+    NotAuthorized,
+    /// EC2 answered the call with something else no fact can be read through.
+    Failed,
+}
+
 impl InstanceLookup {
-    /// The record a push is served against, or `None` for an id whose owner holds no
-    /// instance.
+    /// The record a push is served against, `None` for an id whose owner holds no instance,
+    /// and the hop's own refusal for a call EC2 refused.
     ///
     /// This is the fallback rule, in one place for both pushes: EC2's answer decides — an
-    /// instance it reported IS the instance the push is served against, and an id it
-    /// answered "absent" for is not found whatever this service's own registry holds — and
-    /// the fallback registry ([`super::seed_instances`]) is read ONLY when EC2 could not be
+    /// instance it reported IS the instance the push is served against, an id it answered
+    /// "absent" for is not found whatever this service's own registry holds, and a call it
+    /// refused is answered with that refusal rather than from anything held here — and the
+    /// fallback registry ([`super::seed_instances`]) is read ONLY when EC2 could not be
     /// asked at all. Both operations map the `None` to their own
-    /// `EC2InstanceNotFoundException`, so the rule lives here rather than once per handler,
-    /// the way the state-to-outcome rule lives on [`InstanceState::blocks_connect`].
+    /// `EC2InstanceNotFoundException` and the `Err` through
+    /// [`super::push_refusal::hop_refused`], so the rule lives here rather than once per
+    /// handler, the way the state-to-outcome rule lives on
+    /// [`InstanceState::blocks_connect`].
     ///
     /// `fallback` is this service's store ([`super::service_state`]); it is locked only on
     /// the branch that reads it, so the registry is never touched while EC2's answer stands.
@@ -65,11 +105,12 @@ impl InstanceLookup {
         self,
         instance_id: &str,
         fallback: &::engine::ServiceState<ServiceStore>,
-    ) -> Option<Instance> {
+    ) -> Result<Option<Instance>, HopRefusal> {
         match self {
-            Self::Owned(instance) => Some(instance),
-            Self::Absent => None,
-            Self::Unanswered => fallback.lock().instance(instance_id).cloned(),
+            Self::Owned(instance) => Ok(Some(instance)),
+            Self::Absent => Ok(None),
+            Self::Refused(refusal) => Err(refusal),
+            Self::Unanswered => Ok(fallback.lock().instance(instance_id).cloned()),
         }
     }
 }
@@ -142,23 +183,22 @@ pub async fn instance(
     let described = match answer {
         Ok(output) => output,
         Err(error) => {
-            // EC2 refusing the id — an id it does not hold, or one it reads as malformed —
-            // IS an answer: it holds no such instance. Anything else means the hop never
-            // reached a service that could answer for an instance.
-            return match refusal_code(&error).as_deref() {
-                Some("InvalidInstanceID.NotFound") | Some("InvalidInstanceID.Malformed") => {
-                    InstanceLookup::Absent
-                }
-                _ => {
-                    ::tracing::debug!(
-                        %region,
-                        %instance_id,
-                        error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                        "Amazon EC2 could not be asked about the instance a key push named"
-                    );
-                    InstanceLookup::Unanswered
-                }
-            };
+            // EC2 refusing the ID — an id it does not hold, or one it reads as malformed —
+            // IS an answer: it holds no such instance. A refusal of the CALL is an answer
+            // too, since only a service that answered the hop can have put an error code on
+            // it, and it establishes nothing about the id; only a failure carrying no code
+            // at all was never answered. That reading is one function for every hop into
+            // EC2 ([`refused_lookup`]).
+            let established = refused_lookup(refusal_code(&error).as_deref());
+            ::tracing::debug!(
+                %region,
+                %instance_id,
+                ?established,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "a hop asking Amazon EC2 about the instance a key push named came back with \
+                 a failure"
+            );
+            return established;
         }
     };
 
@@ -312,18 +352,115 @@ pub async fn instance_type_is_nitro(
 
 /// Whether the account may use the EC2 serial console, as EC2 reports it
 /// (`GetSerialConsoleAccessStatus`, the status EC2's own `EnableSerialConsoleAccess` and
-/// `DisableSerialConsoleAccess` move); `None` when EC2 did not answer, so the caller falls
-/// back to the toggle this service keeps.
+/// `DisableSerialConsoleAccess` move); `Ok(None)` when NOTHING answered the hop, so the
+/// caller falls back to the toggle this service keeps.
+///
+/// A hop EC2 refused is `Err`, by the same reading as the instance hop above: EC2 answered,
+/// so the toggle this service keeps does not stand in for its answer, and the push is refused
+/// with the hop's own failure ([`super::push_refusal::hop_refused`]).
 pub async fn serial_console_access_enabled(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-) -> Option<bool> {
-    client(ctx, region)
+) -> Result<Option<bool>, HopRefusal> {
+    match client(ctx, region)
         .get_serial_console_access_status()
         .send()
         .await
-        .ok()?
-        .serial_console_access_enabled()
+    {
+        Ok(answered) => Ok(answered.serial_console_access_enabled()),
+        Err(error) => {
+            let established = answered_refusal(refusal_code(&error).as_deref());
+            ::tracing::debug!(
+                %region,
+                ?established,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "a hop asking Amazon EC2 for the account's serial-console access came back \
+                 with a failure"
+            );
+            match established {
+                Some(refusal) => Err(refusal),
+                None => Ok(None),
+            }
+        }
+    }
+}
+
+/// The EC2 error codes in which EC2 answers that it holds NO instance under the id a request
+/// named: an id that is not one of its instances, and one it cannot read as an instance id at
+/// all (the two `InvalidInstanceID.*` codes the EC2 API Reference lists among its client error
+/// codes). Either is an answer ABOUT THE ID.
+const INSTANCE_ABSENT_CODES: &[&str] = &[
+    "InvalidInstanceID.NotFound",
+    "InvalidInstanceID.Malformed",
+];
+
+/// The error codes in which EC2 refuses the RATE a call was made at: the code the EC2 API
+/// Reference lists for a request rate above the permitted one, beside the codes every AWS
+/// service shares for a throttled request.
+const THROTTLED_CODES: &[&str] = &[
+    "RequestLimitExceeded",
+    "Throttling",
+    "ThrottlingException",
+    "RequestThrottled",
+];
+
+/// The error codes in which EC2 refuses the CALLER rather than the call's values: the two the
+/// EC2 API Reference lists for credentials it could not validate and for a principal that may
+/// not perform the operation, beside the codes every AWS service shares for a credential or a
+/// signature it refuses.
+///
+/// A code NEITHER catalog names is [`HopRefusal::Failed`] rather than an unasked hop, which is
+/// why the 501 `NotImplemented` of an operation this emulator has not written yet refuses the
+/// push instead of letting this service's own registry answer for an EC2 that did answer: a
+/// discarded answer is the one thing the records kept here must never stand in for.
+const NOT_AUTHORIZED_CODES: &[&str] = &[
+    "AuthFailure",
+    "UnauthorizedOperation",
+    "AccessDenied",
+    "AccessDeniedException",
+    "InvalidClientTokenId",
+    "MissingAuthenticationToken",
+    "SignatureDoesNotMatch",
+];
+
+/// What a FAILED hop asking EC2 about one instance id established, from the code EC2 answered
+/// the refusal with.
+///
+/// The one reading of a refused instance hop: a code among [`INSTANCE_ABSENT_CODES`] is EC2
+/// answering about the id, every other code is EC2 answering a refusal of the CALL
+/// ([`answered_refusal`]) — which decides nothing about the id and is not this service's
+/// registry's to answer either — and no code at all is a hop nothing answered.
+fn refused_lookup(code: Option<&str>) -> InstanceLookup {
+    if code.is_some_and(|code| INSTANCE_ABSENT_CODES.contains(&code)) {
+        return InstanceLookup::Absent;
+    }
+    match answered_refusal(code) {
+        Some(refusal) => InstanceLookup::Refused(refusal),
+        None => InstanceLookup::Unanswered,
+    }
+}
+
+/// How EC2 refused a hop, from the error code it answered the refusal with; `None` for a
+/// failure carrying no code at all, which no service answered.
+///
+/// A code is by this crate's own reading of it "the error code EC2 answered a refusal with"
+/// ([`refusal_code`]), so a refusal carrying one reached a service and came back from it: it
+/// is never read as a hop that could not be made. An unrecognised code is an answer all the
+/// same — [`HopRefusal::Failed`], a call EC2 would not serve — because reading it as "nothing
+/// answered" is exactly what would let this service's own records decide a call EC2 took.
+///
+/// Taking the CODE rather than the error keeps this classification one body for every hop and
+/// every SDK error type that reaches it, which the workspace's single integration-test binary
+/// links unoptimised, and leaves it a function of nothing but EC2's answer.
+fn answered_refusal(code: Option<&str>) -> Option<HopRefusal> {
+    let code = code?;
+    if THROTTLED_CODES.contains(&code) {
+        return Some(HopRefusal::Throttled);
+    }
+    if NOT_AUTHORIZED_CODES.contains(&code) {
+        return Some(HopRefusal::NotAuthorized);
+    }
+    Some(HopRefusal::Failed)
 }
 
 /// The error code EC2 answered a refusal with, when the failure carries one at all.
@@ -339,6 +476,81 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Region every hop below is made in, and the one its requests are addressed to.
+    const REGION: &str = "us-east-1";
+
+    /// This service's own identity, as the framework hands it to a handler — the shape id and
+    /// the signing name the router routes this service's requests on.
+    const IDENTITY: ::smithy_server_runtime::ServiceIdentity =
+        ::smithy_server_runtime::ServiceIdentity::new(
+            "com.amazonaws.ec2instanceconnect#AWSEC2InstanceConnectService",
+            "ec2-instance-connect",
+        );
+
+    /// The request parts a hop is made from; nothing here is read by the hop itself, which
+    /// takes its Region as an argument.
+    fn request_parts() -> ::http::request::Parts {
+        ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("ec2-instance-connect.{REGION}.amazonaws.com"))
+            .body(())
+            .expect("build the request")
+            .into_parts()
+            .0
+    }
+
+    /// RULE, over a REAL hop: an emulator that mounts no Amazon EC2 answers the hop with
+    /// nothing that carries an EC2 error code, so nothing answered it — and that, and only
+    /// that, is where this service's own registry decides the push.
+    #[tokio::test]
+    async fn a_hop_no_ec2_answers_is_unanswered_and_the_registry_decides() {
+        let engine = ::std::sync::Arc::new(::engine::InMemoryEngine::new());
+        let mut router = ::smithy_server_runtime::MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        // Only this service: there is no EC2 in this emulator to ask about an instance.
+        router.register_service(crate::EmulatedService::new(::std::sync::Arc::clone(&engine)));
+        let parts = request_parts();
+        let ctx = ::smithy_server_runtime::OperationContext::new(
+            &parts,
+            &IDENTITY,
+            ::smithy_server_runtime::EmbeddedEmulator::from_router(router),
+        );
+        let store = super::super::service_state(&*engine).expect("the service state");
+        let seeded = super::super::seed_instances();
+        let seeded = seeded.first().expect("the fallback registry seeds entries");
+        {
+            let mut guard = store.lock();
+            for instance in super::super::seed_instances() {
+                guard.register_instance(instance);
+            }
+        }
+
+        let lookup = instance(&ctx, REGION, &seeded.instance_id).await;
+        assert_eq!(
+            lookup,
+            InstanceLookup::Unanswered,
+            "a hop into an emulator that mounts no EC2 must be unanswered, got {lookup:?}"
+        );
+        let resolved = lookup.resolve(&seeded.instance_id, &store);
+        assert_eq!(
+            resolved,
+            Ok(Some(seeded.clone())),
+            "an unanswered hop must leave this service's own registry to decide, got \
+             {resolved:?}"
+        );
+
+        // The account's serial-console grant is read over the same transport, by the same
+        // rule: nothing answered it, so the toggle this service keeps decides.
+        let access = serial_console_access_enabled(&ctx, REGION).await;
+        assert_eq!(
+            access,
+            Ok(None),
+            "a hop into an emulator that mounts no EC2 must establish no account grant, got \
+             {access:?}"
+        );
+    }
 
     /// How EC2 reported an instance's placement: no `Placement` at all, a placement carrying
     /// no `AvailabilityZone`, or one carrying `Some(zone)`.
@@ -445,13 +657,15 @@ mod tests {
             let resolved =
                 InstanceLookup::Owned(record.clone()).resolve(&record.instance_id, &store);
             assert_eq!(
-                resolved.as_ref(),
+                resolved.as_ref().ok().and_then(Option::as_ref),
                 Some(&record),
                 "case {case:?}: expected EC2's own record to be served, got {resolved:?}"
             );
             assert_eq!(
                 resolved
                     .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
                     .and_then(|instance| instance.instance_type.as_deref()),
                 Some(REPORTED_INSTANCE_TYPE),
                 "case {case:?}: expected the instance type EC2 reported, got {resolved:?}"
@@ -470,9 +684,20 @@ mod tests {
         }
     }
 
-    /// The fallback registry decides a push ONLY where EC2 could not be asked at all: an
-    /// instance EC2 reported is served against EC2's record, and an id EC2 answered "absent"
-    /// for is not found whatever the registry holds.
+    /// One row of the resolution table: what the case is called, what EC2 said about the id,
+    /// the id the push named, and the record the push is then served against (`Err` for a hop
+    /// EC2 refused, which no record of this service answers).
+    type ResolveRow<'a> = (
+        &'static str,
+        InstanceLookup,
+        &'a str,
+        Result<Option<Instance>, HopRefusal>,
+    );
+
+    /// The fallback registry decides a push ONLY where NOTHING answered the hop into EC2: an
+    /// instance EC2 reported is served against EC2's record, an id EC2 answered "absent" for
+    /// is not found whatever the registry holds, and a call EC2 REFUSED is answered with that
+    /// refusal — the registry standing in for none of them.
     #[test]
     fn the_fallback_registry_is_read_only_where_ec2_could_not_be_asked() {
         let seeded = super::super::seed_instances();
@@ -486,36 +711,60 @@ mod tests {
             instance_id: unseeded.to_string(),
             ..owned.clone()
         };
-        let rows: Vec<(&str, InstanceLookup, &str, Option<Instance>)> = vec![
+        let rows: Vec<ResolveRow<'_>> = vec![
             (
                 "EC2 reported the instance, in no state it named",
                 InstanceLookup::Owned(owned.clone()),
                 &seeded.instance_id,
-                Some(owned.clone()),
+                Ok(Some(owned.clone())),
             ),
             (
                 "EC2 reported an id the registry does not hold",
                 InstanceLookup::Owned(elsewhere.clone()),
                 unseeded,
-                Some(elsewhere),
+                Ok(Some(elsewhere)),
             ),
             (
                 "EC2 answered that it holds no such instance",
                 InstanceLookup::Absent,
                 &seeded.instance_id,
-                None,
+                Ok(None),
             ),
             (
                 "EC2 could not be asked, and the registry holds the id",
                 InstanceLookup::Unanswered,
                 &seeded.instance_id,
-                Some(seeded.clone()),
+                Ok(Some(seeded.clone())),
             ),
             (
                 "EC2 could not be asked, and the registry does not hold the id",
                 InstanceLookup::Unanswered,
                 unseeded,
-                None,
+                Ok(None),
+            ),
+            (
+                "EC2 refused the rate the call was made at, for an id the registry holds",
+                InstanceLookup::Refused(HopRefusal::Throttled),
+                &seeded.instance_id,
+                Err(HopRefusal::Throttled),
+            ),
+            (
+                "EC2 refused the caller, for an id the registry holds",
+                InstanceLookup::Refused(HopRefusal::NotAuthorized),
+                &seeded.instance_id,
+                Err(HopRefusal::NotAuthorized),
+            ),
+            (
+                "EC2 refused the call some other way, for an id the registry holds",
+                InstanceLookup::Refused(HopRefusal::Failed),
+                &seeded.instance_id,
+                Err(HopRefusal::Failed),
+            ),
+            (
+                "EC2 refused the call, for an id the registry does not hold",
+                InstanceLookup::Refused(HopRefusal::Failed),
+                unseeded,
+                Err(HopRefusal::Failed),
             ),
         ];
 
@@ -524,6 +773,94 @@ mod tests {
             assert_eq!(
                 resolved, expected,
                 "case {case:?}: expected {expected:?}, got {resolved:?}"
+            );
+        }
+    }
+
+    /// One row of the refusal table: what the case is called, the error code EC2 answered the
+    /// hop with (`None` for a failure carrying none at all), and what that establishes about
+    /// the instance id the hop named.
+    type RefusalRow = (&'static str, Option<&'static str>, InstanceLookup);
+
+    /// What a hop EC2 refused establishes is read from the error CODE EC2 answered it with: a
+    /// code exists only because a service answered the hop, so EVERY code is an answer — the
+    /// `InvalidInstanceID.*` codes an answer about the id, every other code an answer refusing
+    /// the call, which decides nothing about the id — and only a failure carrying NO code at
+    /// all is a hop nothing answered.
+    ///
+    /// The rows span what the rule generalises over: both codes EC2 answers about an id, a
+    /// throttled call, a call refused for its caller, codes nothing here anticipated, and a
+    /// failure with no code.
+    #[test]
+    fn a_refused_hop_is_read_from_the_code_ec2_answered_it_with() {
+        let rows: Vec<RefusalRow> = vec![
+            (
+                "an id EC2 holds no instance under",
+                Some("InvalidInstanceID.NotFound"),
+                InstanceLookup::Absent,
+            ),
+            (
+                "an id EC2 cannot read as an instance id",
+                Some("InvalidInstanceID.Malformed"),
+                InstanceLookup::Absent,
+            ),
+            (
+                "a request rate above the permitted one",
+                Some("RequestLimitExceeded"),
+                InstanceLookup::Refused(HopRefusal::Throttled),
+            ),
+            (
+                "the throttling code every AWS service shares",
+                Some("ThrottlingException"),
+                InstanceLookup::Refused(HopRefusal::Throttled),
+            ),
+            (
+                "credentials EC2 could not validate",
+                Some("AuthFailure"),
+                InstanceLookup::Refused(HopRefusal::NotAuthorized),
+            ),
+            (
+                "a principal not authorized to perform the operation",
+                Some("UnauthorizedOperation"),
+                InstanceLookup::Refused(HopRefusal::NotAuthorized),
+            ),
+            (
+                "a signature EC2 refused",
+                Some("SignatureDoesNotMatch"),
+                InstanceLookup::Refused(HopRefusal::NotAuthorized),
+            ),
+            (
+                "a dry-run probe EC2 answered",
+                Some("DryRunOperation"),
+                InstanceLookup::Refused(HopRefusal::Failed),
+            ),
+            (
+                "an operation no EC2 of this emulator serves yet",
+                Some("NotImplemented"),
+                InstanceLookup::Refused(HopRefusal::Failed),
+            ),
+            (
+                "a parameter value EC2 refused",
+                Some("InvalidParameterValue"),
+                InstanceLookup::Refused(HopRefusal::Failed),
+            ),
+            (
+                "a fault of EC2 itself",
+                Some("InternalError"),
+                InstanceLookup::Refused(HopRefusal::Failed),
+            ),
+            (
+                "a failure carrying no code at all",
+                None,
+                InstanceLookup::Unanswered,
+            ),
+        ];
+
+        for (case, code, expected) in rows {
+            let read = refused_lookup(code);
+            assert_eq!(
+                read, expected,
+                "case {case:?} (code {code:?}): expected {expected:?}, got {read:?}"
             );
         }
     }

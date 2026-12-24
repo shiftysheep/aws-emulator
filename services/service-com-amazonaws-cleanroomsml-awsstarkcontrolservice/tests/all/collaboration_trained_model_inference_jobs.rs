@@ -55,8 +55,10 @@
 //! ran the trained model and the model version the request filters on, each projected as a
 //! `TrainedModelInferenceJobSummary` (the projection that names no creator account), in
 //! the one stable order the store's ARN keys give, paged by `maxResults` with `nextToken`
-//! resuming — so a membership holding none is reported as an empty list rather than
-//! refused. Its cases live here for the same reason the cancel's do: they read the one
+//! resuming — so a membership this endpoint HOLDS that holds no job is reported as an
+//! empty list, while a `membershipIdentifier` this endpoint holds no membership for is
+//! refused as that membership not being there, in the membership kind's own sentence.
+//! Its cases live here for the same reason the cancel's do: they read the one
 //! persisted job record, the cancel is the write they read back, and this crate still
 //! declares its suites by hand in `tests/all.rs`, which a fix may not edit.
 
@@ -1381,7 +1383,7 @@ async fn a_job_is_cancellable_only_under_its_own_address() {
             path_arn: arn.clone(),
             status: 404,
             code: "ResourceNotFoundException",
-            sentence: format!("Membership {absent_membership} does not exist."),
+            sentence: format!("Membership: {absent_membership} not found."),
         },
         Refusal {
             case: "another region's endpoint, where the membership is not held",
@@ -1390,7 +1392,7 @@ async fn a_job_is_cancellable_only_under_its_own_address() {
             path_arn: arn.clone(),
             status: 404,
             code: "ResourceNotFoundException",
-            sentence: format!("Membership {membership} does not exist."),
+            sentence: format!("Membership: {membership} not found."),
         },
         Refusal {
             case: "another region's endpoint, under a membership that region does hold",
@@ -1466,9 +1468,9 @@ fn job_arn_in(partition: &str, region: &str, account: &str, membership: &str, id
 ///
 /// So the sentence follows the kind AND the operation: the two calls that resolve a job
 /// inside a membership word the same miss differently, while either of them words an
-/// unresolvable MEMBERSHIP in the membership kind's own sentence — no colon, no
-/// collaboration — and the identifier in each is the one the request carried for the kind
-/// that was looked for.
+/// unresolvable MEMBERSHIP in the membership kind's own sentence — a colon after the kind,
+/// the clause that closes a lookup that reached nothing, and no collaboration — and the
+/// identifier in each is the one the request carried for the kind that was looked for.
 ///
 /// The rows differ along what the rule generalises over: the shape of the job id the ARN
 /// carries (a UUID, the dots and slashes and underscores its pattern admits, a single
@@ -1628,11 +1630,12 @@ async fn an_unresolvable_inference_job_is_refused_as_the_call_that_answers_it_wo
     }
 
     // The same operation, a different KIND: a membership this endpoint holds none of is
-    // reported in the membership kind's own sentence, which carries no colon. So the colon
-    // above belongs to the job kind and not to this call.
+    // reported in the membership kind's own sentence, which closes on the clause of a
+    // lookup that reached nothing wherever it is stated. So the closing clause above
+    // belongs to the cancel of a JOB and not to every miss this call answers.
     let absent_membership = uuid(911);
     let answer = cancel(&router, REGION, &absent_membership, &seeded).await;
-    let expected = format!("Membership {absent_membership} does not exist.");
+    let expected = format!("Membership: {absent_membership} not found.");
     assert_eq!(
         answer.status, 404,
         "case \"an absent membership\": expected HTTP 404, got {} with {:?}",
@@ -2116,19 +2119,22 @@ fn membership_listed_arns(answer: &Answer) -> Vec<String> {
         .collect()
 }
 
-/// Until a job is started under it, every membership holds none — and a membership holding
-/// none is reported as an empty list, not refused: the operation models no not-found error
-/// for a membership.
+/// Until a job is started under it, every membership this endpoint HOLDS holds none — and
+/// one holding none is reported as an empty list rather than refused: the membership is
+/// there, its collection is simply empty. (A `membershipIdentifier` this endpoint holds no
+/// membership for is the other case, and is refused — see
+/// `a_membership_this_endpoint_does_not_hold_is_refused_as_that_membership_not_being_there`.)
 ///
 /// The rows differ along why the membership holds nothing: an empty store, a store holding
 /// another membership's jobs only, and a store holding that membership's own jobs in
 /// another region only.
 #[tokio::test]
 async fn a_membership_holding_no_inference_jobs_reports_an_empty_list() {
-    let (router, engine) = emulator();
-    let collaboration = uuid(300);
-    let membership = uuid(301);
-    let other_membership = uuid(302);
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-empty").await;
+    let (other_collaboration, other_membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-empty-other").await;
 
     let cases: &[&str] = &[
         "an empty store",
@@ -2140,7 +2146,12 @@ async fn a_membership_holding_no_inference_jobs_reports_an_empty_list() {
             "another membership's jobs only" => {
                 seed(
                     &engine,
-                    inference_job(&collaboration, &other_membership, REGION, "elsewhere-0"),
+                    inference_job(
+                        &other_collaboration,
+                        &other_membership,
+                        REGION,
+                        "elsewhere-0",
+                    ),
                 );
             }
             "its own jobs, in another region only" => {
@@ -2182,9 +2193,9 @@ async fn a_membership_holding_no_inference_jobs_reports_an_empty_list() {
 /// and the create/update instants.
 #[tokio::test]
 async fn a_membership_summary_projects_the_stored_record() {
-    let (router, engine) = emulator();
-    let collaboration = uuid(310);
-    let membership = uuid(311);
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-summary").await;
 
     let mut expected: Vec<(String, Value)> = Vec::new();
     for (index, status) in INFERENCE_JOB_STATUSES.iter().enumerate() {
@@ -2296,13 +2307,21 @@ async fn a_membership_summary_projects_the_stored_record() {
 
 /// The membership-scoped list reports the jobs of the membership the request names, held
 /// by the region the request reached, and no others: a job of another membership, and one
-/// of this membership in another region, is reported by neither endpoint's call for it.
+/// of this membership held by another region, is reported by neither endpoint's call for
+/// it \u2014 the one endpoint that holds the membership leaves out the other region's job, and
+/// the endpoint that holds that region holds no such membership to report it under.
 #[tokio::test]
 async fn inference_jobs_are_reported_only_through_their_own_membership_and_region() {
-    let (router, engine) = emulator();
-    let collaboration = uuid(320);
-    let membership = uuid(321);
-    let other_membership = uuid(322);
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-scope").await;
+    let (other_collaboration, other_membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-scope-other").await;
+    // A membership the OTHER region's endpoint holds, so the region rows address a
+    // membership that endpoint really has.
+    let (collaboration_elsewhere, membership_elsewhere) =
+        collaboration_with_membership(&router, OTHER_REGION, "membership-list-scope-elsewhere")
+            .await;
 
     let here = seed(
         &engine,
@@ -2310,11 +2329,22 @@ async fn inference_jobs_are_reported_only_through_their_own_membership_and_regio
     );
     let other_member = seed(
         &engine,
-        inference_job(&collaboration, &other_membership, REGION, "other-member-0"),
+        inference_job(&other_collaboration, &other_membership, REGION, "other-member-0"),
     );
+    // This membership's own job, held by the other region only: its own endpoint reports
+    // it and this one must not, even though the membership in the path is the same.
     let other_region = seed(
         &engine,
         inference_job(&collaboration, &membership, OTHER_REGION, "other-region-0"),
+    );
+    let elsewhere = seed(
+        &engine,
+        inference_job(
+            &collaboration_elsewhere,
+            &membership_elsewhere,
+            OTHER_REGION,
+            "elsewhere-0",
+        ),
     );
 
     // (case, the endpoint's region, the membership addressed, the jobs it must report)
@@ -2327,16 +2357,10 @@ async fn inference_jobs_are_reported_only_through_their_own_membership_and_regio
             &[&other_member],
         ),
         (
-            "the same membership through the other region",
+            "the other region's own membership, through that region",
             OTHER_REGION,
-            &membership,
-            &[&other_region],
-        ),
-        (
-            "the other membership through the other region",
-            OTHER_REGION,
-            &other_membership,
-            &[],
+            &membership_elsewhere,
+            &[&elsewhere],
         ),
     ];
 
@@ -2357,6 +2381,23 @@ async fn inference_jobs_are_reported_only_through_their_own_membership_and_regio
             answer.body
         );
     }
+
+    // The job seeded under this membership in the other region is reported by neither
+    // call above: its own membership's endpoint does not hold it, and the endpoint that
+    // holds the region does not hold the membership.
+    let refused = list_under_membership(&router, OTHER_REGION, &membership, "").await;
+    assert_eq!(
+        refused.status, 404,
+        "case \"this membership through the other region\": the other region holds no such \
+         membership, expected HTTP 404, got {} with {:?}",
+        refused.status, refused.body
+    );
+    assert!(
+        !refused.body.to_string().contains(other_region.as_str()),
+        "case \"this membership through the other region\": a refusal reports no job, yet it \
+         carries {other_region}: {:?}",
+        refused.body
+    );
 }
 
 /// The request filters on the trained model, and on the version of that model: a job of
@@ -2368,10 +2409,11 @@ async fn inference_jobs_are_reported_only_through_their_own_membership_and_regio
 /// unversioned jobs, and a job of another membership that ran one of those models.
 #[tokio::test]
 async fn the_membership_list_narrows_to_the_model_and_version_a_job_ran() {
-    let (router, engine) = emulator();
-    let collaboration = uuid(330);
-    let membership = uuid(331);
-    let other_membership = uuid(332);
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-filters").await;
+    let (other_collaboration, other_membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-filters-other").await;
     let model_a = trained_model_arn(&membership, "model-a", REGION);
     let model_b = trained_model_arn(&membership, "model-b", REGION);
     let version_one = uuid(333);
@@ -2388,7 +2430,13 @@ async fn the_membership_list_narrows_to_the_model_and_version_a_job_ran() {
     ];
     let mut arns = Vec::new();
     for (id, started_under, model, version) in stored.iter().copied() {
-        let mut record = inference_job(&collaboration, started_under, REGION, id);
+        // Each job is seeded under the collaboration of the membership it belongs to.
+        let collaboration_of = if started_under == other_membership {
+            &other_collaboration
+        } else {
+            &collaboration
+        };
+        let mut record = inference_job(collaboration_of, started_under, REGION, id);
         record.trained_model_arn = model.to_string();
         record.trained_model_version_identifier = version.map(str::to_string);
         arns.push((id, seed(&engine, record)));
@@ -2503,9 +2551,11 @@ async fn the_membership_list_narrows_to_the_model_and_version_a_job_ran() {
 /// longer than was asked for.
 #[tokio::test]
 async fn paging_a_membership_enumerates_every_inference_job_exactly_once() {
-    let (router, engine) = emulator();
-    let collaboration = uuid(340);
-    let membership = uuid(341);
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-paging").await;
+    let (other_collaboration, other_membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-paging-other").await;
     let mut expected = Vec::new();
     for index in 0..7 {
         expected.push(seed(
@@ -2516,7 +2566,12 @@ async fn paging_a_membership_enumerates_every_inference_job_exactly_once() {
     // A job of another membership, so a walk that forgets the scope reports eight.
     seed(
         &engine,
-        inference_job(&collaboration, &uuid(342), REGION, "paged-elsewhere"),
+        inference_job(
+            &other_collaboration,
+            &other_membership,
+            REGION,
+            "paged-elsewhere",
+        ),
     );
     expected.sort();
 
@@ -2583,9 +2638,9 @@ async fn paging_a_membership_enumerates_every_inference_job_exactly_once() {
 /// a value past either one is refused.
 #[tokio::test]
 async fn max_results_outside_the_modelled_range_is_refused_by_the_membership_list() {
-    let (router, engine) = emulator();
-    let collaboration = uuid(350);
-    let membership = uuid(351);
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-bounds").await;
     seed(
         &engine,
         inference_job(&collaboration, &membership, REGION, "bounded-0"),
@@ -2632,9 +2687,9 @@ async fn max_results_outside_the_modelled_range_is_refused_by_the_membership_lis
 /// empty tail.
 #[tokio::test]
 async fn an_unissued_next_token_is_refused_by_the_membership_list() {
-    let (router, engine) = emulator();
-    let collaboration = uuid(360);
-    let membership = uuid(361);
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-token").await;
     seed(
         &engine,
         inference_job(&collaboration, &membership, REGION, "token-0"),
@@ -2729,9 +2784,9 @@ async fn an_unissued_next_token_is_refused_by_the_membership_list() {
 /// owed whichever call arrived.
 #[tokio::test]
 async fn the_membership_list_reports_the_status_the_clock_owes() {
-    let (router, engine) = emulator();
-    let collaboration = uuid(370);
-    let membership = uuid(371);
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "membership-list-clock").await;
     let now = SystemTime::now();
 
     // (case, the stored status, when the transition falls due, the status it moves to,
@@ -3203,7 +3258,7 @@ async fn a_job_is_readable_only_under_its_own_address() {
             path_arn: arn.clone(),
             status: 404,
             code: "ResourceNotFoundException",
-            sentence: format!("Membership {absent_membership} does not exist."),
+            sentence: format!("Membership: {absent_membership} not found."),
         },
         Refusal {
             case: "another region's endpoint, where the membership is not held",
@@ -3212,7 +3267,7 @@ async fn a_job_is_readable_only_under_its_own_address() {
             path_arn: arn.clone(),
             status: 404,
             code: "ResourceNotFoundException",
-            sentence: format!("Membership {membership} does not exist."),
+            sentence: format!("Membership: {membership} not found."),
         },
         Refusal {
             case: "another region's endpoint, under a membership that region does hold",
@@ -3588,5 +3643,149 @@ async fn the_reads_not_found_names_the_membership_the_request_addressed_as_its_s
         Some(seeded.as_str()),
         "the seeded job must still be read under its own address, got {:?}",
         answer.body
+    );
+}
+
+/// A `membershipIdentifier` this regional endpoint holds no membership for names no scope
+/// at all, so the call stops at the MEMBERSHIP: `ResourceNotFoundException` (404) stating
+/// the membership kind's own sentence, `Membership: <identifier> not found.`, with the
+/// identifier echoed from the path label the request carried and nothing else — whichever
+/// call resolved the membership, because the membership is the SCOPE of these calls and
+/// never the resource they act on. The membership-scoped LIST answers that refusal too:
+/// an empty page is the answer for a membership that IS held and holds no job, and a
+/// collection that does not exist is not an empty one.
+///
+/// The rows differ along what the rule generalises over: the form of the identifier (a
+/// UUID nothing minted, the all-zero and all-f UUIDs the pattern's hex digits admit, a
+/// membership of this account another region's endpoint holds, and this region's own
+/// membership addressed through that other endpoint) and the call that resolves it (the
+/// read, the cancel and the membership-scoped list).
+#[tokio::test]
+async fn a_membership_this_endpoint_does_not_hold_is_refused_as_that_membership_not_being_there() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, held) =
+        collaboration_with_membership(&router, REGION, "membership-scope-held").await;
+    let (_, held_elsewhere) =
+        collaboration_with_membership(&router, OTHER_REGION, "membership-scope-elsewhere").await;
+    // One job really exists under the held membership, so every refusal below is answered
+    // by a store that holds records rather than by an empty one.
+    let seeded = seed(
+        &engine,
+        inference_job(&collaboration, &held, REGION, "scope-held-0"),
+    );
+
+    // (case, the endpoint the call reaches, the membership identifier it addresses). Each
+    // identifier matches `UUID`'s `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
+    // so the boundary validator admits every row and the handler is what refuses it.
+    let unheld: Vec<(&str, &str, String)> = vec![
+        ("a UUID nothing minted", REGION, uuid(940)),
+        (
+            "the all-zero UUID the pattern admits",
+            REGION,
+            "00000000-0000-0000-0000-000000000000".to_string(),
+        ),
+        (
+            "a UUID of nothing but the pattern's highest hex digit",
+            REGION,
+            "ffffffff-ffff-ffff-ffff-ffffffffffff".to_string(),
+        ),
+        (
+            "a membership another region's endpoint holds",
+            REGION,
+            held_elsewhere.clone(),
+        ),
+        (
+            "this region's own membership, through the other region's endpoint",
+            OTHER_REGION,
+            held.clone(),
+        ),
+        (
+            "a UUID nothing minted, through the other region's endpoint",
+            OTHER_REGION,
+            uuid(941),
+        ),
+    ];
+
+    for (case, region, addressed) in &unheld {
+        let expected = format!("Membership: {addressed} not found.");
+        // Both labels of the job routes name the SAME membership, so no row is refused for
+        // addressing two memberships at once: what each row varies is the membership alone.
+        let arn = trained_model_inference_job_arn(addressed, "scope-unheld", region);
+        let answers = [
+            (
+                "GetTrainedModelInferenceJob",
+                get_job(&router, region, addressed, &arn).await,
+            ),
+            (
+                "CancelTrainedModelInferenceJob",
+                cancel(&router, region, addressed, &arn).await,
+            ),
+            (
+                "ListTrainedModelInferenceJobs",
+                list_under_membership(&router, region, addressed, "").await,
+            ),
+        ];
+        for (operation, answer) in &answers {
+            assert_eq!(
+                answer.status, 404,
+                "case {case:?} through {operation}: expected HTTP 404, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code(),
+                "ResourceNotFoundException",
+                "case {case:?} through {operation}: expected ResourceNotFoundException, got {:?}",
+                answer.body
+            );
+            let message = answer.at("message").as_str().unwrap_or_default().to_string();
+            assert_eq!(
+                message, expected,
+                "case {case:?} through {operation}: expected the refusal to say {expected:?}, \
+                 got {message:?}"
+            );
+            // The refusal stops at the membership: it names the kind that was looked for and
+            // the identifier the request carried, and no job identifier at all.
+            assert!(
+                !message.contains("Trained Model Inference Job"),
+                "case {case:?} through {operation}: a membership-scope refusal names no job \
+                 kind, got {message:?}"
+            );
+            assert!(
+                !message.contains(&arn),
+                "case {case:?} through {operation}: a membership-scope refusal carries only the \
+                 membership identifier, yet it states {arn}: {message:?}"
+            );
+        }
+    }
+
+    // A membership this endpoint DOES hold is answered, not refused: its list reports the
+    // job it holds, which is how a caller tells an empty collection from one that is not
+    // there, and none of the refusals above persisted or removed anything.
+    let listed = list_under_membership(&router, REGION, &held, "").await;
+    assert_eq!(
+        listed.status, 200,
+        "a membership this endpoint holds must be reported, got {} with {:?}",
+        listed.status, listed.body
+    );
+    assert_eq!(
+        membership_listed_arns(&listed),
+        vec![seeded.clone()],
+        "a held membership must still report exactly the job it holds, got {:?}",
+        listed.body
+    );
+    // The membership the other region holds is served by its own endpoint for the same
+    // reason, so the refusals above follow the endpoint and not the identifier.
+    let listed_elsewhere =
+        list_under_membership(&router, OTHER_REGION, &held_elsewhere, "").await;
+    assert_eq!(
+        listed_elsewhere.status, 200,
+        "the other region's own membership must be reported by its own endpoint, got {} with \
+         {:?}",
+        listed_elsewhere.status, listed_elsewhere.body
+    );
+    assert!(
+        membership_listed_arns(&listed_elsewhere).is_empty(),
+        "that membership holds no job, so its list is empty, got {:?}",
+        listed_elsewhere.body
     );
 }

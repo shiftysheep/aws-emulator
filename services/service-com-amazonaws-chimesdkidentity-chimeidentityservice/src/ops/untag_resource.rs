@@ -99,11 +99,23 @@ impl ::aws_smithy_schema::serde::SerializableStruct for UntagResourceOutput {
 // here — hence the `UntagResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.chimesdkidentity#UntagResource")]
+//
+// `NotFoundException` is widened in through `extra_errors`: this SERVICE models the shape
+// (`smithy_query(query="shape",shape="NotFoundException")` — `Code` and `Message`,
+// `@httpError 404`) and this operation's own error list omits it, but this service is the
+// family's declared owner of the generic `/tags` space and answers it for ANY member's
+// resource — including a member whose refusal for a resource it holds nothing under is the
+// not-found one. The status is part of what that owner answers, so it is carried through
+// rather than re-stated as a refusal of the input (see `crate::state::TaggingArnRefusal`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.chimesdkidentity#UntagResource",
+    extra_errors = ["NotFoundException"]
+)]
 #[derive(Debug)]
 pub enum UntagResourceErrorModeled {
     BadRequestException(BadRequestException),
     ForbiddenException(ForbiddenException),
+    NotFoundException(NotFoundException),
     ServiceFailureException(ServiceFailureException),
     ServiceUnavailableException(ServiceUnavailableException),
     ThrottledClientException(ThrottledClientException),
@@ -196,6 +208,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 crate::state::TaggingArnRefusal::Forbidden { code, message } => {
                     UntagResourceErrorModeled::ForbiddenException(ForbiddenException {
+                        code: Some(code),
+                        message: Some(message),
+                    })
+                }
+                crate::state::TaggingArnRefusal::NotFound { code, message } => {
+                    UntagResourceErrorModeled::NotFoundException(NotFoundException {
                         code: Some(code),
                         message: Some(message),
                     })

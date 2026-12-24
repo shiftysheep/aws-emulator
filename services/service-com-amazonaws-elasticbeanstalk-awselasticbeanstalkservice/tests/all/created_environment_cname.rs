@@ -394,19 +394,15 @@ async fn the_prefix_a_launch_took_is_held_before_any_name_is_published() {
         );
         let expected = format!(
             "DNS name ({}) is not available.",
-            match row.cname_prefix.is_some() {
-                // The holder STATED its prefix, so it reports the name it carries
-                // for it from its launching call onwards: the prefix, a label of
-                // the environment's own, and its Region.
-                true => eb::state::published_environment_cname(
-                    row.region,
-                    &row.held_prefix(),
-                    created.expect("EnvironmentId", case),
-                ),
-                // A holder whose prefix was GENERATED reports nothing while its
+            match published.as_deref() {
+                // The holder PUBLISHES a value for the name it carries — a launch
+                // that STATED its prefix does so from its accepting call onwards —
+                // so the refusal quotes that very value.
+                Some(published) => published.to_string(),
+                // A holder whose prefix was GENERATED publishes nothing while its
                 // initial deployment runs, so the refusal names the bare name the
                 // prefix reserves — the value the check reported above.
-                false => reserved.clone(),
+                None => reserved.clone(),
             }
         );
         assert_eq!(

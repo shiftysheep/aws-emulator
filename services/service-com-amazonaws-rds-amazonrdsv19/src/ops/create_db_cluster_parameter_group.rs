@@ -242,7 +242,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateDBClusterParameterGroupErrorModeled::DBParameterGroupAlreadyExistsFault(
                     DBParameterGroupAlreadyExistsFault {
-                        message: Some(format!("Parameter group {name} already exists")),
+                        // The unqualified sentence: the CREATE reports a taken name with
+                        // the one text a parameter group carries at either level
+                        // (`crate::state::parameter_group_already_exists_message`), which is
+                        // also what the COPY of a group of a control plane that does not
+                        // qualify the cluster level answers
+                        // (`crate::state::cluster_parameter_group_already_exists_message`).
+                        message: Some(crate::state::parameter_group_already_exists_message(
+                            &name,
+                        )),
                     },
                 )
                 .into(),

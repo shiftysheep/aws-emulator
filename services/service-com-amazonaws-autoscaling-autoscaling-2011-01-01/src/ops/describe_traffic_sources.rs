@@ -13,10 +13,12 @@
 //! from what the group holds and changes nothing else about the answer.
 //!
 //! The state is DERIVED, every time, from the registrations the attachment owes and the ones
-//! Elastic Load Balancing v2 holds ([`crate::state::elbv2_targets::attachment_states`]) — the
-//! same reading `DescribeLoadBalancerTargetGroups` reports for an attachment named under the
-//! group's own `TargetGroupARNs`, because the two members carry the same association and a
-//! client must not read two states for one attachment.
+//! the service that holds them has
+//! ([`crate::state::elbv2_targets::traffic_source_states`]) — a target group against Elastic
+//! Load Balancing v2's records, a Classic Load Balancer against Elastic Load Balancing's, which
+//! is the same reading `DescribeLoadBalancerTargetGroups` and `DescribeLoadBalancers` report
+//! for the same association, because those members carry the same association and a client must
+//! not read two states for one attachment.
 //!
 //! ## Shape of an operation
 //!
@@ -239,12 +241,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     None => true,
                 })
                 .collect();
-        let identifiers: Vec<String> = held
-            .iter()
-            .map(|source| source.identifier.clone())
-            .collect();
+        // The state each of them is in, read where the registrations that attachment owes are
+        // KEPT — a target group against Elastic Load Balancing v2's own records, a Classic Load
+        // Balancer against Elastic Load Balancing's — so one association is reported in one
+        // state whether a client asks for it here or through the read of its own kind
+        // ([`crate::state::elbv2_targets::traffic_source_states`]).
         let states =
-            crate::state::elbv2_targets::attachment_states(&*self.engine, group, &identifiers, now);
+            crate::state::elbv2_targets::traffic_source_states(&*self.engine, group, &held, now);
         let reported: Vec<TrafficSourceState> = held
             .into_iter()
             .zip(states)

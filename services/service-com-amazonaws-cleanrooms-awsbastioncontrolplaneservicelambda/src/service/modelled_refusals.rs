@@ -275,6 +275,12 @@ impl<O> InModelledEnvelope<O> {
     pub fn new(operation: O) -> Self {
         Self { operation }
     }
+
+    /// The operation itself, for the one seam that stands in FRONT of this one and needs the
+    /// operation's own `handle` ([`super::unapplied_schema_type_set`]).
+    pub(super) fn operation(&self) -> &O {
+        &self.operation
+    }
 }
 
 impl<O> ErasedOperation for InModelledEnvelope<O>
@@ -328,7 +334,7 @@ where
 /// the author's `Service::override_protocol` where it states one — this service states none
 /// — else the model-derived codec. The SAME codec, so a value this wrapper reads is the
 /// value the walk behind it reads.
-fn served_protocol(svc: &dyn Service) -> &dyn ServerHttpProtocol {
+pub(super) fn served_protocol(svc: &dyn Service) -> &dyn ServerHttpProtocol {
     svc.override_protocol()
         .unwrap_or_else(|| svc.definition().protocol())
 }
@@ -407,6 +413,10 @@ macro_rules! wrap_operations {
 /// Every operation, not only the ones a recording exercised: the refusal a modelled
 /// constraint owes is the same refusal whichever operation declared the member, and
 /// `ValidationException` is this service's common error, declared on all of them.
+///
+/// ONE of them stands behind a second seam as well — the operation whose input carries the
+/// value set this service does not apply ([`super::unapplied_schema_type_set`]) — so that
+/// judgement is compiled for the one operation it can decide rather than for all of them.
 pub fn in_modelled_envelope<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
 ) -> OperationRoutingTable {
@@ -491,7 +501,6 @@ pub fn in_modelled_envelope<Eng: Send + Sync + 'static>(
         list_privacy_budgets::ListPrivacyBudgets,
         list_protected_jobs::ListProtectedJobs,
         list_protected_queries::ListProtectedQueries,
-        list_schemas::ListSchemas,
         list_tags_for_resource::ListTagsForResource,
         populate_id_mapping_table::PopulateIdMappingTable,
         populate_intermediate_table::PopulateIntermediateTable,
@@ -517,6 +526,16 @@ pub fn in_modelled_envelope<Eng: Send + Sync + 'static>(
         update_privacy_budget_template::UpdatePrivacyBudgetTemplate,
         update_protected_job::UpdateProtectedJob,
         update_protected_query::UpdateProtectedQuery,
+    );
+    // The one operation that also stands behind the seam for the modelled value set this
+    // service does not apply: it is the only one whose input carries that member, so the
+    // judgement and the steps that serve a request past the walk are compiled for it alone
+    // (see [`super::unapplied_schema_type_set`]).
+    table.add_operation(
+        stringify!(ListSchemas),
+        ::std::boxed::Box::new(super::unapplied_schema_type_set::ServedPastTheWalk::new(
+            InModelledEnvelope::new(crate::ops::list_schemas::ListSchemas::new(Arc::clone(engine))),
+        )) as ::std::boxed::Box<dyn ErasedOperation>,
     );
     table
 }

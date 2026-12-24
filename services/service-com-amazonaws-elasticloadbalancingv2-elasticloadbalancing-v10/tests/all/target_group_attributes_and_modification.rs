@@ -1027,6 +1027,27 @@ async fn deregistering_removes_the_named_registrations_and_is_idempotent() {
     let (router, _engine) = emulator();
     let arn = create_http_target_group(&router, "dereg-tg").await;
 
+    // The subject here is WHICH registrations a deregistration matches, not the drain one
+    // waits out, so the group is given a drain of no length at all
+    // (`deregistration_delay.timeout_seconds`, "the amount of time ... to wait before
+    // changing the state of a deregistering target from `draining` to `unused`"): every
+    // registration this suite deregisters then leaves the group inside the call, and what
+    // remains is exactly what was not matched. The drain itself is
+    // `tests/all/target_deregistration_and_health_spans.rs`'s subject.
+    let mut form = action("ModifyTargetGroupAttributes");
+    form.push(p("TargetGroupArn", &arn));
+    form.push(p(
+        "Attributes.member.1.Key",
+        "deregistration_delay.timeout_seconds",
+    ));
+    form.push(p("Attributes.member.1.Value", "0"));
+    let reply = call(&router, &form).await;
+    assert_eq!(
+        reply.status, 200,
+        "case set a zero drain: expected 200, got {} body {}",
+        reply.status, reply.body
+    );
+
     // Three registrations: one on the group's port, and the same id plus another id on
     // overridden ports — "you can register each EC2 instance or IP address with the same
     // target group multiple times using different ports", so one request may ask for two

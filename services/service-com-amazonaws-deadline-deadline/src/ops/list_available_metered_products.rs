@@ -178,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let metered_products = page
             .iter()
             .filter_map(|product_id| crate::state::available_metered_product(product_id))
-            .map(crate::state::AvailableMeteredProduct::summary)
+            .map(|product| product.summary())
             .collect();
 
         Ok(ListAvailableMeteredProductsOutput {

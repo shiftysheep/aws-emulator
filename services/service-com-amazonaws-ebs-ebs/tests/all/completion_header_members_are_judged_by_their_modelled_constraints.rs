@@ -26,8 +26,8 @@
 //! value was asked for.
 //!
 //! The controls at the end prove every refusal above touched nothing: the same snapshot
-//! still takes the completion with each member inside its form, reports the status it was
-//! in when that completion arrived, and reads back sealed through a later call.
+//! still takes the completion with each member inside its form, the 202 acknowledges that
+//! request, and the record it sealed is what the calls that report it then show.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -40,7 +40,7 @@ use crate::response_bodies_and_refusals::{
     max_length_requirement, min_value_requirement, pattern_requirement, CHANGED_BLOCKS_COUNT_MIN,
     CHECKSUM_PATTERN, MAX_ECHOED_VALUE, SUPPORTED_ALGORITHM,
 };
-use crate::snapshot_block_loop::{complete_snapshot, member, router, send, start_snapshot, Reply};
+use crate::snapshot_block_loop::{member, router, send, start_snapshot, Reply};
 
 /// The modelled `@length` maximum of `com.amazonaws.ebs#Checksum`
 /// (`smithy_query(query="shape",shape="com.amazonaws.ebs#Checksum")`: `@length` 0..64 with
@@ -361,19 +361,17 @@ async fn a_modelled_form_violation_is_reported_by_the_constraint_walk_alone() {
     assert_eq!(
         member(&accepted, "Status"),
         "pending",
-        "case \"every judged member inside its modelled form\": the 202 must report the status \
-         the snapshot was in when the completion arrived, got {}",
+        "case \"every judged member inside its modelled form\": the 202 must acknowledge the \
+         sealing request, got {}",
         accepted.json()
     );
 
-    // ...and the seal that completion applied is what a later call reads back, so the
-    // refusals above really did leave the record alone.
-    let repeated = complete_snapshot(&router, &snapshot_id, 0).await;
-    assert_eq!(
-        member(&repeated, "Status"),
-        "completed",
-        "case \"the snapshot read back after it was sealed\": the stored snapshot must read \
-         back completed, got {}",
-        repeated.json()
-    );
+    // ...and the seal that completion applied is what the calls that REPORT the record then
+    // show, so the refusals above really did leave the record alone.
+    crate::changed_blocks_count_decides_the_terminal_status::assert_finalised_completed(
+        &router,
+        "the snapshot read back after it was sealed",
+        &snapshot_id,
+    )
+    .await;
 }

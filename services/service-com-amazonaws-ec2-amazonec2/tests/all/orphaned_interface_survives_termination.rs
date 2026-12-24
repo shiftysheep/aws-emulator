@@ -22,14 +22,14 @@
 //! The recorded case — one independently created interface attached to an instance that is
 //! then terminated — is one row among them.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{
-    call, described_instance_state, element, elements, envelope_children, error_code,
-    error_message, filters, indexed, primary_network_interface,
+    POLL_INTERVAL, assert_unit_success, call, element, error_code, error_message, indexed,
+    poll_deadline, poll_until_instance_state, primary_network_interface,
 };
 use super::wire::{Param, child, child_text, document, param};
 
@@ -67,17 +67,6 @@ const DEPENDENCY_VIOLATION: &str = "DependencyViolation";
 /// The code a subnet id the account holds no subnet for is answered with.
 const INVALID_SUBNET_ID_NOT_FOUND: &str = "InvalidSubnetID.NotFound";
 
-/// The deadline every poll below gives up at: a large multiple of the service's own
-/// transition span, so what is waited on is the CONDITION and never a span of time — all the
-/// deadline bounds is a hang.
-fn poll_deadline() -> Duration {
-    ec2::state::TRANSITION_DELAY * 60
-}
-
-/// One look inside that deadline, short enough that the deadline costs many looks rather than
-/// one.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
-
 /// One call that must succeed, as its body.
 async fn ok(case: &str, router: &MultiServiceRouter, action: &str, params: &[Param]) -> String {
     let (status, body) = call(router, REGION, action, params).await;
@@ -86,20 +75,6 @@ async fn ok(case: &str, router: &MultiServiceRouter, action: &str, params: &[Par
         "case {case:?}: expected HTTP 200 from {action}, got {status} with body {body}"
     );
     body
-}
-
-/// Assert `action` answered the `requestId` + `return=true` success envelope EC2 serves for a
-/// call whose modelled output is `Unit`, which both deletes below are.
-fn assert_unit_success(case: &str, action: &str, status: u16, body: &str) {
-    assert_eq!(
-        status, 200,
-        "case {case:?}: {action} must answer HTTP 200, got {status} with body {body}"
-    );
-    assert_eq!(
-        envelope_children(case, body, action, "return"),
-        vec!["true".to_string()],
-        "case {case:?}: expected {action}Response to carry return=true, got {body}"
-    );
 }
 
 /// How the surviving interface of a row came to be attached to its instance.
@@ -158,33 +133,9 @@ async fn create_interface(case: &str, router: &MultiServiceRouter, subnet_id: &s
         .unwrap_or_else(|| panic!("case {case:?}: the create must report an interface: {body}"))
 }
 
-/// Look again until `instance_id` reports `wanted`, or the deadline passes: what is waited on
-/// is the STATE the instance reports, never a span of time.
-async fn poll_until_state(case: &str, router: &MultiServiceRouter, instance_id: &str, wanted: &str) {
-    let deadline = Instant::now() + poll_deadline();
-    loop {
-        let reported = described_instance_state(router, REGION, instance_id).await;
-        if reported == wanted {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: {instance_id} never reached {wanted:?}, last reported {reported:?}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
-
 /// The interface ids the `subnet-id`-narrowed `DescribeNetworkInterfaces` reports, sorted.
 async fn interfaces_in_subnet(case: &str, router: &MultiServiceRouter, subnet_id: &str) -> Vec<String> {
-    let body = ok(
-        case,
-        router,
-        "DescribeNetworkInterfaces",
-        &filters(&[("subnet-id", &[subnet_id])]),
-    )
-    .await;
-    let mut held = elements(&body, "networkInterfaceId");
+    let mut held = super::ec2_query::interfaces_in_subnets(case, router, REGION, &[subnet_id]).await;
     held.sort();
     held
 }
@@ -357,7 +308,7 @@ async fn an_interface_that_outlives_its_instance_is_detached_and_holds_its_subne
             !instance_id.is_empty(),
             "case {case:?}: the launch reported no instance: {body}"
         );
-        poll_until_state(case, &router, &instance_id, RUNNING).await;
+        poll_until_instance_state(case, &router, REGION, &instance_id, RUNNING).await;
 
         // Which interfaces are to survive the termination: the ones this row attached by
         // their own call, or the eth0 of a launch that named or kept one.
@@ -411,7 +362,7 @@ async fn an_interface_that_outlives_its_instance_is_detached_and_holds_its_subne
             !body.is_empty(),
             "case {case:?}: TerminateInstances answered an empty body"
         );
-        poll_until_state(case, &router, &instance_id, TERMINATED).await;
+        poll_until_instance_state(case, &router, REGION, &instance_id, TERMINATED).await;
 
         // The rule: the interfaces the instance did not take with it are still in the subnet,
         // detached and available, and nothing else of the instance's is left there.

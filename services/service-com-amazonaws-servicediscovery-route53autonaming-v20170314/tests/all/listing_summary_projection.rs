@@ -7,7 +7,9 @@
 //! members the record has — the ownership members `ResourceOwner` / `CreatedByAccount`
 //! and the structural member `DnsConfig` among them — with exactly the value the
 //! per-resource read reports for the same record, however many entries the page holds
-//! and whatever page size cut it.
+//! and whatever page size cut it. A member the record has nothing to report for (the
+//! `InstanceCount` of a service that holds no instance) is absent from the entry exactly
+//! as it is absent from the per-resource read.
 //!
 //! The rows span the listings this service paginates (`ListNamespaces`, `ListServices`,
 //! `ListInstances`, `ListOperations`), the optional configuration a record may carry
@@ -47,15 +49,20 @@ const NAMESPACE_SUMMARY_MEMBERS: &[&str] = &[
 
 /// The `ServiceSummary` members every service has, whatever it was created with: the
 /// shape's members minus `Description`, `HealthCheckConfig` and
-/// `HealthCheckCustomConfig`, which only a service created with them carries
+/// `HealthCheckCustomConfig`, which only a service created with them carries, and minus
+/// `InstanceCount`, which counts instances a service without any has none of
 /// (`smithy_query(query="shape",shape="ServiceSummary")`).
+///
+/// That `InstanceCount` is carried by exactly the services that hold instances — on the
+/// create's answer, on `GetService` and on the summary — is pinned per record in
+/// `tests/all/reported_service_members.rs`; what this suite adds is that a member an
+/// entry DOES carry is the value the per-resource read reports for the same record.
 const SERVICE_SUMMARY_MEMBERS: &[&str] = &[
     "Id",
     "Arn",
     "ResourceOwner",
     "Name",
     "Type",
-    "InstanceCount",
     "DnsConfig",
     "CreateDate",
     "CreatedByAccount",

@@ -42,7 +42,8 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     DnsConfig, DuplicateRequest, HealthCheckConfig, HealthCheckCustomConfig, HttpProperties,
     Instance, InstanceSummary, Namespace, NamespaceAlreadyExists, NamespaceProperties,
-    NamespaceSummary, Operation, Service, ServiceAttributes, ServiceSummary, Tag, SOA,
+    NamespaceSummary, Operation, ReportedDnsConfig, Service, ServiceAttributes, ServiceSummary,
+    Tag, SOA,
 };
 
 /// The region an ARN carries when the request is unsigned, matching the region a
@@ -649,6 +650,13 @@ impl ServiceRecord {
     /// `InstanceCount`, derived from what is stored rather than counted by hand.
     pub fn instance_count(&self) -> i32 {
         i32::try_from(self.instances.len()).unwrap_or(i32::MAX)
+    }
+
+    /// `InstanceCount` as a read REPORTS it: the count of the instances currently
+    /// associated with the service, and nothing at all while none is.
+    pub fn reported_instance_count(&self) -> Option<i32> {
+        let count = self.instance_count();
+        (count > 0).then_some(count)
     }
 
     /// Whether the service configures health checking at all. Documented on
@@ -1468,10 +1476,21 @@ pub fn decode_next_token(scope: &str, token: &str) -> Option<String> {
     (encoded_scope == scope).then(|| cursor.to_string())
 }
 
-/// A stored instant as the wire `timestamp` the modelled shapes carry.
+/// A stored instant as the wire `timestamp` the modelled shapes carry, TRUNCATED to
+/// whole milliseconds.
+///
+/// Every timestamp this service reports is documented with the same sentence — of
+/// `Operation$CreateDate` / `$UpdateDate` and `Service$CreateDate`, "The value of
+/// CreateDate is accurate to milliseconds. For example, the value 1516925490.087
+/// represents Friday, January 26, 2018 12:11:30.087 AM." — so the fractional part of the
+/// epoch-seconds number a read carries is a MILLISECOND quantity and nothing finer: the
+/// sub-millisecond remainder of the stored instant is dropped here, once, for every view
+/// that renders a timestamp.
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
     match at.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(since_epoch) => ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64()),
+        Ok(since_epoch) => ::aws_smithy_types::DateTime::from_millis(
+            i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX),
+        ),
         Err(_) => ::aws_smithy_types::DateTime::from_secs(0),
     }
 }
@@ -1589,15 +1608,20 @@ pub fn service_view(record: &ServiceRecord) -> Service {
         name: Some(record.name.clone()),
         namespace_id: Some(record.namespace_id.clone()),
         description: record.description.clone(),
-        instance_count: Some(record.instance_count()),
+        // `InstanceCount` is "the number of instances that are currently associated with
+        // the service": a service that holds none has no associated instance to count,
+        // so the member is left out rather than reported as a zero the caller cannot
+        // tell from "no count reported".
+        instance_count: record.reported_instance_count(),
         // `DnsConfig` describes "the Route 53 DNS records that you want Cloud Map to
-        // create when you register an instance", which every service has — one that
-        // registers no record simply has none of them — so the member is part of the
-        // service's shape rather than something a read leaves out: it carries the stored
-        // configuration, and an EMPTY one (no record, and so none of the members a
-        // stored configuration resolves for itself either) for a service that registers
-        // no record at all.
-        dns_config: Some(record.dns_config.clone().unwrap_or_default()),
+        // create when you register an instance", which every service has a configuration
+        // structure for — so the member is part of the service's shape rather than
+        // something a read leaves out. What it CARRIES is only what the service has: the
+        // stored configuration for a service that registers records, and no member at all
+        // for one that registers none, which is every service of an HTTP namespace (one
+        // "can't include a DnsConfig element") and every service an update deleted the
+        // last record configuration of.
+        dns_config: Some(ReportedDnsConfig::new(record.dns_config.clone())),
         r#type: Some(record.service_type.clone()),
         health_check_config: record.health_check_config.clone(),
         health_check_custom_config: record.health_check_custom_config.clone(),
@@ -1747,15 +1771,85 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     //! The operation store's half of a clock-owed transition: which terminal status a
-    //! record lands in, and the change that status carries with it.
+    //! record lands in, and the change that status carries with it — plus the resolution
+    //! every view renders a stored instant at.
     //!
     //! The wire behaviour these tests sit under is asserted end to end in
-    //! `tests/all/async_namespace_operations.rs`; what is checked here is the ONE case no
+    //! `tests/all/async_namespace_operations.rs` and
+    //! `tests/all/reported_service_members.rs`; what is checked here is the ONE case no
     //! request sequence can drive from outside — a failure reported for an operation the
     //! clock has already settled, which happens when the call that resolves the
-    //! asynchronous work is still running while another request advances the store.
+    //! asynchronous work is still running while another request advances the store — and
+    //! the rounding of an instant whose sub-millisecond part no request can choose.
 
     use super::*;
+
+    /// A reported timestamp is "accurate to milliseconds", so an instant is truncated to
+    /// whole milliseconds however fine the clock that produced it: the fractional part of
+    /// the epoch-seconds number a read carries is a millisecond quantity and nothing
+    /// finer.
+    #[test]
+    fn a_reported_timestamp_is_truncated_to_whole_milliseconds() {
+        // (case, the stored instant as an offset from the epoch, the millisecond value
+        // the wire timestamp must carry)
+        let cases: [(&str, Duration, i64); 6] = [
+            ("the epoch itself", Duration::ZERO, 0),
+            (
+                "a whole second, with nothing to drop",
+                Duration::from_secs(1_516_925_490),
+                1_516_925_490_000,
+            ),
+            (
+                // The example the model's own documentation gives.
+                "a whole number of milliseconds",
+                Duration::new(1_516_925_490, 87_000_000),
+                1_516_925_490_087,
+            ),
+            (
+                "one nanosecond past a millisecond",
+                Duration::new(1_516_925_490, 87_000_001),
+                1_516_925_490_087,
+            ),
+            (
+                "one nanosecond short of the next millisecond",
+                Duration::new(1_516_925_490, 87_999_999),
+                1_516_925_490_087,
+            ),
+            (
+                "an instant the system clock reports to the nanosecond",
+                Duration::new(1_797_808_594, 747_921_700),
+                1_797_808_594_747,
+            ),
+        ];
+
+        for (case, since_epoch, expected_millis) in cases {
+            let rendered = timestamp(SystemTime::UNIX_EPOCH + since_epoch);
+            assert_eq!(
+                rendered.to_millis().ok(),
+                Some(expected_millis),
+                "case {case:?}: expected the instant truncated to {expected_millis} ms, got \
+                 {rendered:?}"
+            );
+            assert_eq!(
+                rendered.subsec_nanos() % 1_000_000,
+                0,
+                "case {case:?}: a reported timestamp carries no sub-millisecond part, got \
+                 {rendered:?}"
+            );
+        }
+    }
+
+    /// An instant before the epoch names no Unix time this service can report, so it
+    /// renders as the epoch rather than as a negative one.
+    #[test]
+    fn an_instant_before_the_epoch_renders_as_the_epoch() {
+        let rendered = timestamp(SystemTime::UNIX_EPOCH - Duration::from_millis(1));
+        assert_eq!(
+            rendered.to_millis().ok(),
+            Some(0),
+            "an instant before the epoch reports the epoch, got {rendered:?}"
+        );
+    }
 
     /// A namespace record of the kind a create stages, and the operation that created it
     /// carrying the roll-back its failure applies.

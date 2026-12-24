@@ -146,7 +146,10 @@ const RECORDS: &[Record] = &[
         title: "Security Update for Windows 7 for x64-based Systems (KB2032276)",
         classification: "Updates",
         msrc_severity: "Unspecified",
-        release_date: 1_279_040_400.0,
+        // The day the catalogue publishes this article under: 2014-09-02 at ten in the
+        // vendor's own morning, a day inside that zone's daylight saving, so seventeen
+        // hundred UTC.
+        release_date: 1_409_677_200.0,
     },
 ];
 
@@ -157,7 +160,11 @@ fn article_url(kb_number: &str) -> String {
 
 /// `CreatePatchBaseline` at [`REGION`]'s endpoint, asserting it succeeded and returning the
 /// `BaselineId` it minted.
-async fn create_baseline(router: &MultiServiceRouter, case: &str, body: &Value) -> String {
+pub(crate) async fn create_baseline(
+    router: &MultiServiceRouter,
+    case: &str,
+    body: &Value,
+) -> String {
     let (status, response) = call_in_region(router, REGION, "CreatePatchBaseline", body).await;
     assert_eq!(
         status, 200,
@@ -170,7 +177,7 @@ async fn create_baseline(router: &MultiServiceRouter, case: &str, body: &Value) 
 }
 
 /// The `EffectivePatches` of `baseline_id`, asserting the read succeeded.
-async fn effective_patches(
+pub(crate) async fn effective_patches(
     router: &MultiServiceRouter,
     case: &str,
     baseline_id: &str,
@@ -192,6 +199,55 @@ async fn effective_patches(
         .cloned()
         .unwrap_or_default()
 }
+
+/// Every effective patch of `baseline_id`, walked page by page: "the token for the next set
+/// of items to return" is the record the next page starts at, so a walk that follows it
+/// reports the WHOLE list rather than its first page — which is where the records of the
+/// catalogue's latest releases are, the list being ordered by release
+/// (`crate::state::patch_catalog::catalog_order`).
+pub(crate) async fn all_effective_patches(
+    router: &MultiServiceRouter,
+    case: &str,
+    baseline_id: &str,
+) -> Vec<Value> {
+    let mut collected: Vec<Value> = Vec::new();
+    let mut token: Option<String> = None;
+    // The catalogue is a vendor's year of monthly releases per product, so a walk of one
+    // product's effective patches takes a handful of pages; a walk that passes this bound is
+    // looping rather than paging.
+    for _ in 0..MAX_EFFECTIVE_PATCH_PAGES {
+        let mut body = json!({ "BaselineId": baseline_id });
+        if let Some(token) = &token {
+            body["NextToken"] = json!(token);
+        }
+        let (status, response) = call_in_region(
+            router,
+            REGION,
+            "DescribeEffectivePatchesForPatchBaseline",
+            &body,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: a page of the effective patches of {baseline_id:?} must be served, \
+             got {status} {response}"
+        );
+        collected.extend(
+            response["EffectivePatches"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        match response["NextToken"].as_str() {
+            Some(next) => token = Some(next.to_string()),
+            None => return collected,
+        }
+    }
+    panic!("case {case}: the walk did not reach a last page in {MAX_EFFECTIVE_PATCH_PAGES} pages")
+}
+
+/// How many pages such a walk may take before the test gives up.
+const MAX_EFFECTIVE_PATCH_PAGES: usize = 200;
 
 /// RULE 1: every member a catalogue read reports for a published record is the vendor's own
 /// published data for that record — its catalogue id, title, description, article URL,
@@ -484,7 +540,10 @@ async fn only_a_rule_approval_reports_the_date_the_patch_is_approved_on() {
         }),
     )
     .await;
-    let entries = effective_patches(&router, case, &baseline).await;
+    // Walked whole rather than read a page at a time: the list is ordered by release
+    // (`crate::state::patch_catalog::catalog_order`), so the records whose approval date has
+    // not arrived are the latest releases at the END of it.
+    let entries = all_effective_patches(&router, case, &baseline).await;
     assert!(
         !entries.is_empty(),
         "case {case}: the rule selects the product's patches, got none"

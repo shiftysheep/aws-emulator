@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteFlywheel
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteFlywheel`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteFlywheel::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Deletes the flywheel the request's ARN names: the record goes
+//! `DELETING` and leaves the store once the clock owes its removal, taking the
+//! flywheel's iteration history with it. This is the ONLY file to touch for this
+//! operation.
+//!
+//! "When you delete the flywheel, Amazon Comprehend does not delete the data lake or
+//! the model associated with the flywheel": the custom model a flywheel started from
+//! is a resource of its own and stays exactly as it was.
 //!
 //! ## Shape of an operation
 //!
@@ -75,6 +75,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use std::time::SystemTime;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -149,18 +151,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteFlywheel` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteFlywheelErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteFlywheel"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteFlywheelErrorModeled::InternalServerException(InternalServerException {
+                message: Some("The service store is unavailable. Retry your request.".to_string()),
+            })
+        })?;
+
+        // The ARN is checked against the region serving this request BEFORE the
+        // lookup: an ARN naming another region is a well-formed ARN this region cannot
+        // resolve, which is a caller-side mistake rather than the "no such flywheel" a
+        // lookup miss reports.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) = crate::state::invalid_arn_region_message(&input.flywheel_arn, &region)
+        {
+            return Err(DeleteFlywheelErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    reason: None,
+                    detail: None,
+                },
+            )
+            .into());
+        }
+
+        let now = SystemTime::now();
+        let mut store = state.lock();
+        store.settle_flywheels(now);
+
+        // The refusal states only that this service holds no such resource: its
+        // sentence is the one [`crate::state::RESOURCE_NOT_FOUND_MESSAGE`] states for
+        // every operation that resolves a resource by ARN, so the ARN the caller sent
+        // is not echoed back into it.
+        let flywheel = store.flywheels.get_mut(&input.flywheel_arn).ok_or_else(|| {
+            DeleteFlywheelErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+            })
+        })?;
+
+        // A flywheel still being created or updated is not a flywheel a caller can
+        // delete yet, which is the modelled in-use refusal. One already `DELETING` is
+        // left as it is — the deletion it is already serving stands, so a repeated
+        // delete is not a second one.
+        if flywheel.status != "ACTIVE" && flywheel.status != "DELETING" {
+            return Err(DeleteFlywheelErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(format!(
+                        "The flywheel {} is {} and cannot be deleted until it is ACTIVE.",
+                        flywheel.flywheel_arn, flywheel.status
+                    )),
+                },
+            )
+            .into());
+        }
+        if flywheel.status != "DELETING" {
+            flywheel.request_deletion(now);
+        }
+
+        Ok(DeleteFlywheelOutput {})
     }
 }

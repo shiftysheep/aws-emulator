@@ -18,8 +18,9 @@
 //!
 //! The rules every operation over these records follows:
 //!
-//! * a tracker is addressed by an ARN minted from its own name, so a duplicate-name
-//!   create collides on an ARN that is already present;
+//! * a tracker is addressed by an ARN minted from an id the create generates for it, while
+//!   its NAME identifies it among the account's trackers, so a create under a name a
+//!   tracker already holds collides with that tracker;
 //! * "[o]nly one event tracker can be associated with a dataset group", so a second
 //!   create naming a group that already has one collides as well;
 //! * the status a read reports is a function of the stored due instant and the clock
@@ -43,12 +44,29 @@ use crate::state::{creation_status, timestamp_of};
 pub const MAX_STORED_EVENT_TRACKERS: usize = 10_000;
 
 /// An event tracker's ARN:
-/// `arn:aws:personalize:<region>:<account>:event-tracker/<name>`.
+/// `arn:aws:personalize:<region>:<account>:event-tracker/<id>`.
 ///
-/// Derived from the name, so the name's uniqueness IS the ARN's and the value is
-/// reproducible rather than per-run.
-pub fn event_tracker_arn(region: &str, name: &str) -> String {
-    ::emulator_server::emulator_arn("personalize", region, &format!("event-tracker/{name}"))
+/// The resource segment is the id minted for the tracker ([`mint_event_tracker_id`]), never
+/// the name the create was asked for: the name is reported as the resource's `name` member
+/// and nowhere else, so the ARN stays an opaque identity of THIS tracker and a tracker
+/// created again under a name a deleted one used is addressed by an ARN of its own.
+pub fn event_tracker_arn(region: &str, event_tracker_id: &str) -> String {
+    ::emulator_server::emulator_arn(
+        "personalize",
+        region,
+        &format!("event-tracker/{event_tracker_id}"),
+    )
+}
+
+/// A fresh event-tracker id, the lowercase-hexadecimal identifier the ARN's resource
+/// segment is built from.
+///
+/// Drawn from the maintained `uuid` crate in its unhyphenated form — the same source this
+/// service's other minted identifiers come from ([`crate::state::mint_tracking_id`]), read
+/// out as hexadecimal digits alone, which is the character set an id addressed through an
+/// ARN keeps. Minted ONCE, by the create, so every later read reports the same ARN.
+pub fn mint_event_tracker_id() -> String {
+    ::uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// What `CreateEventTracker` persists, and what `DescribeEventTracker` /

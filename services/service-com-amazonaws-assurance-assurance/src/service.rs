@@ -22,12 +22,15 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly, or serve one through a front that answers ahead of the generated
-//!   walk. THIS SERVICE USES IT: an operation whose input reaches a union is served
+//!   walk. THIS SERVICE USES IT TWICE: an operation whose input reaches a union is served
 //!   through [`union_arity`], which refuses a request that does not set exactly one
-//!   member of that input member.
+//!   member of that input member, and an operation whose input carries an ARN-typed member
+//!   is served through [`published_patterns`], which holds such a value to the expression
+//!   this service applies rather than to the placeholder its model publishes.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. THIS SERVICE USES IT: every constraint refusal is worded by
+//!   [`stated_refusals`] — no submitted value, a `@pattern` quoted as the service
+//!   publishes it, and a member's expression stated before its bounds.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -64,6 +67,16 @@ mod wire;
 /// cannot carry. See that module's own docs.
 mod union_arity;
 
+/// How this service words a request its own request boundary refused: the clause, the value
+/// half it withholds and the order the clauses of one member are stated in. See that module's
+/// own docs.
+mod stated_refusals;
+
+/// The expression this service holds an ARN-typed member to, which its model publishes only a
+/// placeholder for: both applied to the request and quoted by the clause about it. See that
+/// module's own docs.
+mod published_patterns;
+
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
@@ -80,9 +93,10 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The front that refuses a union-typed input member set other than exactly once, one per
-    /// operation whose input reaches a union — see [`union_arity`].
-    union_arity_front: HashMap<&'static str, Box<dyn ErasedOperation>>,
+    /// The fronts that answer ahead of the generated walk, keyed by the operation each stands
+    /// in front of: the union-arity refusal ([`union_arity`]) and the expression this service
+    /// holds an ARN-typed member to ([`published_patterns`]).
+    request_fronts: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -93,12 +107,33 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         let entry = crate::ServiceDefinition::new(engine);
         // Every implemented operation whose input reaches a union: `GetEnvironment`'s
         // `lookup` is the only one (see `union_arity::union_declaring`).
-        let union_arity_front = HashMap::from([union_arity::UnionArity::<
+        let mut request_fronts = HashMap::from([union_arity::UnionArity::<
             crate::ops::get_environment::GetEnvironment<Eng>,
         >::serving(&entry)]);
+        // Every operation whose input carries a member declaring the open ARN placeholder —
+        // `ResourceArn`, which this model gives one input member of each of these four
+        // (`grep -l 'pattern \^arn:\.\+\$' src/ops/*.rs`, reading each file's `## Input`
+        // section). The class itself is read off the schema, so none of them names a member
+        // here; an operation whose input carries no such member would pay for a second
+        // reading of its request and find nothing, which is why the front is wired only to
+        // these.
+        request_fronts.extend([
+            published_patterns::PublishedClass::serving::<
+                crate::ops::start_resource_activities_query::StartResourceActivitiesQuery<Eng>,
+            >(&entry),
+            published_patterns::PublishedClass::serving::<
+                crate::ops::tag_resource::TagResource<Eng>,
+            >(&entry),
+            published_patterns::PublishedClass::serving::<
+                crate::ops::untag_resource::UntagResource<Eng>,
+            >(&entry),
+            published_patterns::PublishedClass::serving::<
+                crate::ops::list_tags_for_resource::ListTagsForResource<Eng>,
+            >(&entry),
+        ]);
         Self {
             entry,
-            union_arity_front,
+            request_fronts,
         }
     }
 }
@@ -219,27 +254,28 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // so a request that sets that member other than exactly once is refused in this
         // service's own `ValidationException` — stating the rule the union documents —
         // instead of in the generated reader's internal phrasing, which no handler can
-        // replace because the arity is decided while the request is read. Every other
-        // request, and every request the front finds nothing to state, resolves through the
-        // generated routing table unchanged.
+        // replace because the arity is decided while the request is read. An operation whose
+        // input carries an ARN-typed member is served through its `PublishedClass` front, so
+        // a value outside the expression this service applies to one is refused at the
+        // boundary rather than carried into a handler; neither rule can be applied in
+        // `override_refusal`, which is handed the violations alone. Every other request, and
+        // every request a front finds nothing to state, resolves through the generated
+        // routing table unchanged.
         let routing_key = self.routing_key(req).ok()?;
-        self.union_arity_front
+        self.request_fronts
             .get(routing_key)
             .map(::std::convert::AsRef::as_ref)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // The centralized walk calls this on a framework-level refusal (an absent required
+        // member, or a value outside a declared bound) to let this service reword it. This
+        // service words every such refusal in [`stated_refusals`] — the member and the
+        // requirement with no submitted value between them, a `@pattern` quoted as this
+        // service publishes it, and a member's expression stated before its bounds — and that
+        // answer carries the code the message belongs with. A refusal that is not a
+        // constraint failure keeps the framework's own wording and its own code.
+        stated_refusals::constraint_refusal(refusal)
     }
 
     fn override_routing_error(

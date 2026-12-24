@@ -46,11 +46,10 @@
 //! metastore client's own error, and anything else keeps the cluster runner's own
 //! not-executed failure. Nothing here reports a success for work nothing performed.
 
-use std::ops::ControlFlow;
 use std::time::SystemTime;
 
 use ::service_com_amazonaws_glue_awsglue::state as glue_state;
-use sqlparser::ast::{visit_relations, ObjectName, SetExpr, Statement, Use};
+use sqlparser::ast::{ObjectName, SetExpr, Statement, Use};
 use sqlparser::dialect::{Dialect, GenericDialect, HiveDialect};
 use sqlparser::parser::Parser;
 
@@ -367,17 +366,16 @@ pub(super) fn statement_tables(statement: &Statement, database: &str) -> Vec<Tab
 /// qualifier of its own, appended to `work`.
 fn collect_tables(statement: &Statement, database: &str, work: &mut StepWork) {
     let defined = cte_names(statement);
-    let _: ControlFlow<()> = visit_relations(statement, |name| {
+    for name in super::step_sql_engine::relation_names(statement) {
         if work.tables.len() >= MAX_TABLES_PER_STEP {
-            return ControlFlow::Continue(());
+            break;
         }
-        if let Some(reference) = table_reference(name, database, &defined) {
+        if let Some(reference) = table_reference(&name, database, &defined) {
             if !work.tables.contains(&reference) {
                 work.tables.push(reference);
             }
         }
-        ControlFlow::Continue(())
-    });
+    }
 }
 
 /// The table a relation of a statement names, or `None` when it names one the statement

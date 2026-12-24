@@ -440,13 +440,14 @@ impl ZoneRow {
     }
 
     /// The `AcceleratedRecoveryStatus` a projection of this zone must report while nothing
-    /// has configured the feature on it: NOTHING, whatever kind of zone it is — the zone
-    /// holds no setting of the feature, so there is no status of one to report.
+    /// has configured the feature on it: the OFF status on a PUBLIC zone, which has the
+    /// feature and has not turned it on, and NOTHING on a private zone, which the feature
+    /// cannot be configured on at all.
     ///
     /// Kept a row accessor, like [`ZoneRow::expected_fallback`] beside it, so a table row
     /// names what the projection of THAT row must carry in one place.
     fn expected_accelerated(&self) -> Option<&'static str> {
-        None
+        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
     }
 
     /// The public-DNS fallback status the ACCOUNT-WIDE listing must report for
@@ -576,9 +577,9 @@ async fn every_projection_of_an_unconfigured_zone_reports_the_statuses_that_appl
         ids.push(zone_id);
     }
 
-    // The account-wide listing reports the fallback posture of every zone it projects, and
-    // the status of the feature something configured on it — nothing here configured one;
-    // the name-ordered listing projects each zone as the single-zone readers do.
+    // The account-wide listing reports the fallback posture of every zone it projects and
+    // the accelerated-recovery status of every zone the feature applies to; the
+    // name-ordered listing projects each zone as the single-zone readers do.
     for (case, uri, reports_fallback) in [
         ("ListHostedZones", "/2013-04-01/hostedzone", true),
         (
@@ -611,13 +612,7 @@ async fn every_projection_of_an_unconfigured_zone_reports_the_statuses_that_appl
                 } else {
                     row.expected_fallback()
                 },
-                accelerated: if reports_fallback {
-                    // The account-wide listing reports the status of a zone something
-                    // CONFIGURED the feature on, and nothing configured it on any row.
-                    None
-                } else {
-                    row.expected_accelerated()
-                },
+                accelerated: row.expected_accelerated(),
             };
             assert_zone_features(&format!("{case} / {}", row.case), &held, block.as_deref());
         }
@@ -780,7 +775,7 @@ struct FeatureState {
     /// the zone only reaches once the propagation span is up.
     settled: Option<&'static str>,
     /// The `AcceleratedRecoveryStatus` the `Features` container must report in this state,
-    /// and `None` for a state in which the feature has no state on the zone at all.
+    /// and `None` for a state the feature has none in at all.
     expected: Option<&'static str>,
 }
 
@@ -792,7 +787,7 @@ fn feature_states() -> [FeatureState; 5] {
             case: "no features configuration at all",
             updates: &[],
             settled: None,
-            expected: None,
+            expected: Some(ACCELERATED_RECOVERY_DISABLED),
         },
         FeatureState {
             case: "an accepted enable, still moving",
@@ -825,10 +820,9 @@ fn feature_states() -> [FeatureState; 5] {
 async fn every_state_of_the_feature_is_reported_in_the_zones_own_container() {
     // The rule along the axis it generalises over: a zone with a features
     // configuration serialises its `Features` container on every projection, and the
-    // accelerated-recovery status inside it is the setting the zone HOLDS — the moving
+    // accelerated-recovery status inside it is the status the zone IS IN — the moving
     // status while an accepted `UpdateHostedZoneFeatures` is still propagating, the settled
-    // one after that, and no status at all for a zone nothing configured, which holds no
-    // setting of the feature. The rows cross
+    // one after that, and the off status for a zone nothing configured. The rows cross
     // every zone of the table (label count, public/private, commented or not) with every
     // state the configuration can be in: none at all, both settings while they are
     // still moving and both once they have settled. A private zone cannot have
@@ -868,10 +862,10 @@ async fn every_state_of_the_feature_is_reported_in_the_zones_own_container() {
                 assert_no_features(&case, &reply);
             }
 
-            // A private zone's update was refused, so it is still a zone with no
-            // features configuration whatever the row asked for, and holds no setting of the
-            // feature to report a status of; a public zone reports the setting the updates
-            // of its row left, and no status while they left none.
+            // A private zone's update was refused, so it is still a zone with no features
+            // configuration whatever the row asked for, and the feature is one no projection
+            // of a private zone reports at all; a public zone reports the setting the
+            // updates of its row left, and the off status while they left none.
             let expected = if row.private { None } else { state.expected };
             if let (false, Some(want)) = (row.private, state.settled) {
                 let (status, body) = poll_until_status(&router, &zone_id, want).await;
@@ -1223,14 +1217,15 @@ struct SelectedZone {
 
 impl SelectedZone {
     /// What this zone's own `Features` container must report wherever the
-    /// listing projects it: the public-DNS fallback posture it is in, and no
-    /// accelerated-recovery status, because nothing has configured that feature
-    /// on it.
+    /// listing projects it: the public-DNS fallback posture it is in, and the
+    /// accelerated-recovery status of a zone the feature applies to — the off
+    /// status, nothing having configured that feature on it, and no status at all
+    /// for a private zone.
     fn held(&self) -> Held {
         Held {
             name: canonical_name(self.name),
             fallback: Some(PUBLIC_DNS_FALLBACK_DISABLED),
-            accelerated: None,
+            accelerated: (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED),
         }
     }
 }
@@ -1493,14 +1488,18 @@ impl PostureRow {
     }
 
     /// The `AcceleratedRecoveryStatus` a SINGLE-ZONE read of this zone must report: the
-    /// settled ON status for a zone an accepted update configured, and NOTHING for a zone
-    /// that holds no setting of the feature — a public zone nothing configured no less than
-    /// a private one, which the feature cannot be configured on.
+    /// settled ON status for a zone an accepted update configured, the OFF status for a
+    /// public zone nothing configured, and NOTHING for a private one, which the feature
+    /// cannot be configured on.
     fn read_accelerated(&self) -> Option<&'static str> {
         if self.private {
             return None;
         }
-        self.configure.then_some(ACCELERATED_RECOVERY_ENABLED)
+        Some(if self.configure {
+            ACCELERATED_RECOVERY_ENABLED
+        } else {
+            ACCELERATED_RECOVERY_DISABLED
+        })
     }
 }
 
@@ -1602,7 +1601,7 @@ async fn the_zone_listing_reports_each_zones_own_fallback_posture() {
         expected.push(Held {
             name: canonical_name(row.name),
             fallback: row.listed_fallback(),
-            accelerated: row.configure.then_some(ACCELERATED_RECOVERY_ENABLED),
+            accelerated: row.read_accelerated(),
         });
         ids.push((row.case, zone_id));
     }
@@ -1789,9 +1788,9 @@ async fn the_listing_pairs_every_drawn_zone_with_its_own_fallback_posture() {
                 } else {
                     PUBLIC_DNS_FALLBACK_DISABLED
                 }),
-                // Nothing configures accelerated recovery on a drawn zone, so no
-                // zone of these accounts has a status for it.
-                accelerated: None,
+                // Nothing configures accelerated recovery on a drawn zone, and every drawn
+                // zone is a public one, so each reports the off status for the feature.
+                accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
             });
         }
 
@@ -2095,7 +2094,7 @@ async fn every_listed_zones_features_container_reads_back_as_a_structure() {
             }
             expected.push((
                 canonical_name(row.name),
-                row.configure.then_some(ACCELERATED_RECOVERY_ENABLED),
+                row.read_accelerated(),
                 row.listed_fallback()
                     .expect("every listed zone reports the fallback posture it is in"),
             ));

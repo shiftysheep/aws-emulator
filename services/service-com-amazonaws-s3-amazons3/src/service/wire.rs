@@ -1084,6 +1084,25 @@ fn carries_notification_document(input_schema: &Schema) -> bool {
         == Some(NOTIFICATION_CONFIGURATION_MEMBER)
 }
 
+/// Whether the input's XML document payload is an `ObjectLockConfiguration` — the one document
+/// whose RETENTION PERIODS `PutObjectLockConfiguration` is the place that refuses, so the
+/// rewrite of a period stating no number is scoped to it by the member the codec would bind
+/// rather than by anything the document happens to spell (every other document of this service
+/// that carries a `Days` element means something else by it).
+fn carries_object_lock_document(input_schema: &Schema) -> bool {
+    input_schema
+        .members()
+        .iter()
+        .find(|member| is_xml_document_payload(member))
+        .and_then(|payload| payload.member_name())
+        == Some(OBJECT_LOCK_CONFIGURATION_MEMBER)
+}
+
+/// The input member `PutObjectLockConfiguration` binds its document as
+/// (`smithy_query(query="operation",operation="PutObjectLockConfiguration")` reports
+/// `ObjectLockConfiguration` as the `@httpPayload`).
+const OBJECT_LOCK_CONFIGURATION_MEMBER: &str = "ObjectLockConfiguration";
+
 /// The input member `PutBucketNotificationConfiguration` binds its document as
 /// (`smithy_query(query="operation",operation="PutBucketNotificationConfiguration")` reports
 /// `NotificationConfiguration` as the `@httpPayload`).
@@ -2020,9 +2039,37 @@ pub(crate) fn rejected_boolean_header(
             return None;
         }
         let header = member.http_header()?.value();
+        if reads_a_boolean_as_an_ask(header) {
+            return None;
+        }
         let value = parts.headers.get(header).and_then(|sent| sent.to_str().ok())?;
         (!crate::state::states_a_boolean(value)).then(|| header.to_string())
     })
+}
+
+/// The request headers bound to a BOOLEAN member that only ASK S3 to do something for this one
+/// request, whose value naming NEITHER state asks for nothing rather than refusing the call.
+///
+/// One entry. `x-amz-skip-destination-validation` asks a notification write to skip the check
+/// S3 otherwise makes on the destinations the configuration names
+/// (`smithy_query(query="operation",operation="PutBucketNotificationConfiguration")` reports
+/// `SkipDestinationValidation: {httpHeader: "x-amz-skip-destination-validation",
+/// type: boolean}`): recorded behaviour is that S3 stores the configuration and answers the
+/// write whatever text the header carried, so text naming no state leaves the check made —
+/// the reading the header's own absence has — where refusing it would leave a bucket AWS
+/// configures unconfigured.
+///
+/// Every OTHER boolean header keeps the refusal that states the two forms a boolean takes
+/// ([`crate::scaffolded::Scaffolded::invalid_boolean_header`]), recorded for the SSE bucket-key
+/// header of the object writes: those values are SETTINGS the answer reports back, so a value
+/// S3 cannot read is one the caller has to re-spell.
+const BOOLEAN_HEADERS_READ_AS_AN_ASK: [&str; 1] = ["x-amz-skip-destination-validation"];
+
+/// Whether `name` is one of [`BOOLEAN_HEADERS_READ_AS_AN_ASK`].
+fn reads_a_boolean_as_an_ask(name: &str) -> bool {
+    BOOLEAN_HEADERS_READ_AS_AN_ASK
+        .iter()
+        .any(|ask| ask.eq_ignore_ascii_case(name))
 }
 
 /// The header of [`HEADER_VALUES_READ_BY_THE_HANDLER`] `parts` carried with a value the member
@@ -2153,12 +2200,36 @@ pub(crate) fn rejected_max_annotation_results(
     parts: &::http::request::Parts,
     input_schema: &Schema,
 ) -> Option<String> {
-    let value = bound_query_value(
-        parts.uri.query().unwrap_or_default(),
+    rejected_integer_argument(
+        parts,
         input_schema,
         crate::state::MAX_ANNOTATION_RESULTS_ARGUMENT,
-    )?;
-    (!value.is_empty() && crate::state::withholds_max_annotation_results(&value)).then_some(value)
+    )
+}
+
+/// The text `parts` stated the INTEGER ARGUMENT `argument` with that states no integer at all,
+/// as the request spelled it — or `None` for a request whose text states one, for one carrying
+/// none, for one stating the parameter with no text at all, and for an operation that binds no
+/// such parameter.
+///
+/// The ONE reader every count and position this service takes as an integer argument is read
+/// through, for the reason the page bounds above are read from the request's own query: S3's
+/// refusal of such text names the parameter and echoes it as sent in members only a handler's
+/// envelope can carry, and text the codec cannot read as the member's type is text it can only
+/// report as a parse failure, so it is withheld from the codec
+/// ([`QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER`]) through the one reading of which text that is
+/// ([`crate::state::withholds_integer_argument`]) — the same reading this asks, so the
+/// boundary that withholds a value and the handler that refuses it cannot disagree. The
+/// parameter stated with NO text bounds no page and names no position, so it is served, which
+/// is why it is withheld and NOT refused; an integer binds, and the bounds the argument is
+/// taken within are what the operation judges it by.
+pub(crate) fn rejected_integer_argument(
+    parts: &::http::request::Parts,
+    input_schema: &Schema,
+    argument: &str,
+) -> Option<String> {
+    let value = bound_query_value(parts.uri.query().unwrap_or_default(), input_schema, argument)?;
+    (!value.is_empty() && crate::state::withholds_integer_argument(&value)).then_some(value)
 }
 
 /// The `bucket-region` value `parts` carried that names no AWS Region, or `None` for a
@@ -2333,21 +2404,22 @@ fn binds_a_response_header_override(input_schema: &Schema) -> bool {
     })
 }
 
-/// The `encoding-type` text `parts` carried, or `None` for a listing that carried none and
-/// for one that carried it with no value, which asks for no encoding
-/// ([`crate::state::withholds_empty_listing_value`]).
+/// The `encoding-type` text `parts` carried, or `None` for a listing that carried none.
 ///
 /// What a listing ECHOES in its `<EncodingType>`: S3 reads the value as a MODE NAME, so it
 /// serves a listing that spells it in another case ([`MODE_QUERY_VALUES`] is the fold the
 /// codec is given) and reports it back as the REQUEST spelled it — recorded behavior. The
 /// bound member carries the model's spelling, which is what decides whether the key-name
 /// elements are encoded; this is the text that says what was asked for.
+///
+/// A parameter STATED with no value names no encoding method, so the whole listing is refused
+/// ([`crate::state::INVALID_ENCODING_METHOD_MESSAGE`]) and no answer of this is ever echoed:
+/// the value reaches the codec like any other, which is what makes that refusal the boundary's.
 pub(crate) fn encoding_type_as_sent(parts: &::http::request::Parts) -> Option<String> {
     super::sigv4::query_parameter(
         parts.uri.query().unwrap_or_default(),
         crate::state::ENCODING_TYPE_PARAMETER,
     )
-    .filter(|value| !value.is_empty())
 }
 
 /// The `response-expires` text `parts` carried, or `None` for a read that carried none and
@@ -2419,19 +2491,28 @@ type WithholdsValue = fn(&str) -> bool;
 /// `<ArgumentName>` / `<ArgumentValue>` pair naming the parameter and the value as sent,
 /// which only a handler can answer, where the codec can only report a parse failure in a
 /// sentence about Rust types; the PART NUMBER a read addresses a part by, refused in that same
-/// envelope and against the published range ([`rejected_part_number`]); a narrowing parameter
-/// stated with NO value, which states nothing at all
+/// envelope and against the published range ([`rejected_part_number`]); the `delimiter` a
+/// listing rolls its keys up at stated with NO value, which rolls nothing up
 /// ([`crate::state::withholds_empty_listing_value`]); and a response override
 /// S3 ECHOES as the text it arrived as, which the codec would refuse the whole read for.
 ///
 /// So the value is kept from the codec, exactly as the two headers an operation judges are
 /// ([`HEADERS_JUDGED_BY_THE_HANDLER`]), and the operation reads it from the request's own
-/// query ([`rejected_max_buckets`], [`rejected_max_keys`], [`response_expires_as_sent`]).
+/// query ([`rejected_max_buckets`], [`rejected_max_keys`], [`rejected_integer_argument`],
+/// [`response_expires_as_sent`]).
 /// Each rule is still enforced, in that one place.
-const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 8] = [
+const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 9] = [
     (
         crate::state::MAX_BUCKETS_ARGUMENT,
         crate::state::withholds_max_buckets,
+    ),
+    (
+        crate::state::MAX_PARTS_ARGUMENT,
+        crate::state::withholds_integer_argument,
+    ),
+    (
+        crate::state::MAX_UPLOADS_ARGUMENT,
+        crate::state::withholds_integer_argument,
     ),
     (
         crate::state::MAX_DIRECTORY_BUCKETS_ARGUMENT,
@@ -2451,10 +2532,6 @@ const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 8] = [
     ),
     (
         crate::state::DELIMITER_PARAMETER,
-        crate::state::withholds_empty_listing_value,
-    ),
-    (
-        crate::state::ENCODING_TYPE_PARAMETER,
         crate::state::withholds_empty_listing_value,
     ),
     (
@@ -2482,13 +2559,24 @@ const MODE_QUERY_VALUES: &[(&str, &[&str])] = &[(
     crate::ops::types::ENCODING_TYPE_VALUES,
 )];
 
-/// One `name=value` pair of a query string re-spelled with its MODE value in the spelling the
-/// model gives that mode — `None` when `parameter` carries no value, when it names no
-/// [`MODE_QUERY_VALUES`] parameter, when the operation binds no such parameter, and when the
-/// value is already spelled the way the model spells it.
+/// One `name=value` pair of a query string re-spelled with its value in the spelling the
+/// model gives that value — `None` when `parameter` carries no value, when the operation binds
+/// no member to it, when nothing about its value is re-spelled, and when the value is already
+/// spelled the way the model spells it.
+///
+/// Two kinds of value are folded, both of them the NAME OF A STATE rather than a
+/// case-sensitive identifier: a parameter bound to a BOOLEAN member, read the one way this
+/// service reads a boolean ([`crate::state::boolean_spelling`]), and a MODE value
+/// ([`MODE_QUERY_VALUES`]).
 fn folded_query_parameter(parameter: &str, input_schema: &Schema) -> Option<String> {
     let (name, value) = parameter.split_once('=')?;
     let spelled = super::sigv4::percent_decoded(value);
+    if query_member(input_schema, name)
+        .is_some_and(|member| matches!(member.shape_type(), ShapeType::Boolean))
+    {
+        let form = crate::state::boolean_spelling(&spelled)?;
+        return (form != spelled).then(|| format!("{name}={form}"));
+    }
     let modelled = MODE_QUERY_VALUES
         .iter()
         .filter(|(published, _)| *published == name)
@@ -2500,7 +2588,7 @@ fn folded_query_parameter(parameter: &str, input_schema: &Schema) -> Option<Stri
 }
 
 /// `query` as the codec behind this protocol is given it, or `None` when nothing about it
-/// changes — which is every request that needs neither rule below.
+/// changes — which is every request that needs none of the rules below.
 ///
 /// Both rules are driven off `input_schema`, so each applies only to a parameter the operation
 /// being served really binds, and each is about a value the framework's own codec would
@@ -2508,23 +2596,35 @@ fn folded_query_parameter(parameter: &str, input_schema: &Schema) -> Option<Stri
 ///
 /// * a value the OPERATION judges is withheld
 ///   ([`QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER`]);
-/// * a MODE value spelled in another case is folded to the model's spelling
+/// * a BOOLEAN parameter whose text names NEITHER state is withheld, which asks for nothing
+///   ([`unreadable_boolean_parameters`]);
+/// * a MODE value, and a boolean spelled in another case, are folded to the model's spelling
 ///   ([`folded_query_parameter`]).
+///
+/// Whichever values were withheld are recorded for this request
+/// ([`remember_withheld_query_values`]), so a refusal of a parameter the model makes REQUIRED
+/// can still echo the text the caller sent for it.
 fn normalized_query(query: &str, input_schema: &Schema) -> Option<String> {
+    let judged: Vec<(String, String)> = QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER
+        .iter()
+        .filter_map(|(name, withholds)| {
+            let value = bound_query_value(query, input_schema, name)?;
+            withholds(&value).then(|| ((*name).to_string(), value))
+        })
+        .collect();
+    remember_withheld_query_values(judged.clone());
     if query.is_empty() {
         return None;
     }
-    let withheld: Vec<&str> = QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER
-        .iter()
-        .filter(|(name, withholds)| {
-            bound_query_value(query, input_schema, name).is_some_and(|value| withholds(&value))
-        })
-        .map(|(name, _)| *name)
-        .collect();
+    let mut withheld: Vec<String> = judged.into_iter().map(|(name, _)| name).collect();
+    withheld.extend(unreadable_boolean_parameters(query, input_schema));
     let mut changed = !withheld.is_empty();
     let mut kept: Vec<String> = Vec::new();
     for parameter in query.split('&') {
-        if withheld.contains(&parameter.split('=').next().unwrap_or(parameter)) {
+        if withheld
+            .iter()
+            .any(|dropped| dropped == parameter.split('=').next().unwrap_or(parameter))
+        {
             continue;
         }
         match folded_query_parameter(parameter, input_schema) {
@@ -2536,6 +2636,34 @@ fn normalized_query(query: &str, input_schema: &Schema) -> Option<String> {
         }
     }
     changed.then(|| kept.join("&"))
+}
+
+/// The QUERY PARAMETERS of `input_schema` bound to a BOOLEAN member that `query` states with
+/// text naming NEITHER state — the parameters as the model binds them.
+///
+/// Such a parameter only ASKS S3 for something: "if you want to return the owner field with
+/// each key in the result, then set the `FetchOwner` field to `true`"
+/// (`ListObjectsV2Request$FetchOwner`, the one boolean parameter this service binds), so text
+/// that names no state asks for nothing — the reading the parameter's own absence has — and
+/// S3 serves the request rather than refusing it (recorded behaviour). It is withheld from the
+/// codec because the codec reads only the two lexical forms and could report such text no
+/// other way than as a parse failure, in a sentence about Rust types under a code no S3 client
+/// models. Text that names a state in ANOTHER CASE is not withheld: it is folded onto the
+/// spelling the codec reads ([`folded_query_parameter`]), so the ask the request made is the
+/// ask that is served.
+fn unreadable_boolean_parameters(query: &str, input_schema: &Schema) -> Vec<String> {
+    input_schema
+        .members()
+        .iter()
+        .filter_map(|member| {
+            if !matches!(member.shape_type(), ShapeType::Boolean) {
+                return None;
+            }
+            let name = member.http_query()?.value();
+            let value = super::sigv4::query_parameter(query, name)?;
+            (!crate::state::states_a_boolean(&value)).then(|| name.to_string())
+        })
+        .collect()
 }
 
 /// The member a create's configuration names the Region the bucket is to be created in, as
@@ -2696,6 +2824,29 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
                     return false;
                 }
                 None => {}
+            }
+        } else if matches!(member.shape_type(), ShapeType::Boolean) {
+            // A header bound to a BOOLEAN member carries the NAME OF A STATE, which S3 reads
+            // case-insensitively: the form the value states is folded onto the spelling the
+            // codec reads ([`crate::state::boolean_header_spelling`]), so a request that
+            // spelled a state in another case is served rather than refused for a value it
+            // did state. Text naming NEITHER state is withheld from the codec, whose own
+            // report of it is a sentence about Rust types, and the operation that binds the
+            // header answers S3's own refusal of it ([`rejected_boolean_header`]) — except
+            // where the header only ASKS S3 for something, in which case text naming no state
+            // asks for nothing ([`BOOLEAN_HEADERS_READ_AS_AN_ASK`]) and is dropped the same
+            // way, leaving the request served with the ask unmade.
+            match crate::state::boolean_spelling(value) {
+                Some(spelled) => {
+                    if spelled != value.as_str() {
+                        *value = spelled.to_string();
+                        changed = true;
+                    }
+                }
+                None => {
+                    changed = true;
+                    return false;
+                }
             }
         } else if ((HEADERS_JUDGED_BY_THE_HANDLER
             .iter()
@@ -3268,8 +3419,42 @@ fn with_status(response: Response, status: u16) -> Response {
 /// out in HTTP's own date format.
 const DATE_TIME_TIMESTAMP_HEADERS: [&str; 1] = ["x-amz-object-lock-retain-until-date"];
 
+::std::thread_local! {
+    /// The instant the answer now being built reports as the end of the addressed version's
+    /// retention period, or `None`.
+    ///
+    /// A request-scoped note, held under the same discipline as the notes above: the handler
+    /// records it as the last thing it does, the serializer TAKES it before anything that can
+    /// fail, and every request this service deserializes clears whatever this thread may
+    /// still hold. It exists because the framework renders that header from a value it has
+    /// already reduced to HTTP's own date format, whose resolution is one second — so the
+    /// instant has to reach [`with_date_time_timestamp_headers`] from the record itself for
+    /// the header to report the date the version is locked to.
+    static REPORTED_RETAIN_UNTIL_DATE: ::std::cell::RefCell<Option<::std::time::SystemTime>> =
+        const { ::std::cell::RefCell::new(None) };
+}
+
+/// Record the instant the answer to this request reports the addressed version's retention
+/// period as running to — [`crate::state::ObjectRetention::retain_until`] as the record
+/// stands, or `None` for a version carrying no retention, which reports no such header.
+pub fn note_reported_retain_until_date(instant: Option<::std::time::SystemTime>) {
+    REPORTED_RETAIN_UNTIL_DATE.with(|slot| slot.replace(instant));
+}
+
+/// The note for the response now being serialized, TAKEN rather than read, so a note one
+/// response left behind can never describe a later one.
+fn reported_retain_until_date() -> Option<::std::time::SystemTime> {
+    REPORTED_RETAIN_UNTIL_DATE.with(|slot| slot.take())
+}
+
+/// Drop whatever note this thread may still hold, called at the START of every request this
+/// service deserializes.
+fn forget_any_unanswered_retain_until_date() {
+    let _ = reported_retain_until_date();
+}
+
 /// `response` with every header of [`DATE_TIME_TIMESTAMP_HEADERS`] re-rendered in the
-/// `date-time` format the model binds it with.
+/// `date-time` format the model binds it with, at the WIDTH S3 reports an instant in.
 ///
 /// The rule lives here, once, for the same reason [`with_partial_content_status`] does: the
 /// framework's header serializer renders a bound timestamp in HTTP's date format unless the
@@ -3278,23 +3463,70 @@ const DATE_TIME_TIMESTAMP_HEADERS: [&str; 1] = ["x-amz-object-lock-retain-until-
 /// the other format is one no client reads as the date the API publishes. Only a header the
 /// response actually carries is touched, and a value that does not read back as a date is
 /// left exactly as it is rather than dropped.
-fn with_date_time_timestamp_headers(mut response: Response) -> Response {
+///
+/// `retain_until` is the instant the handler recorded for the retention header
+/// ([`note_reported_retain_until_date`]), and that header is rendered from IT rather than
+/// from the text the framework wrote: HTTP's date format carries whole seconds, so re-reading
+/// that text reports an instant EARLIER than the one the version is locked to whenever that
+/// date names a sub-second component. The rendered text is re-read only for a header no
+/// handler recorded an instant for.
+fn with_date_time_timestamp_headers(
+    mut response: Response,
+    retain_until: Option<::std::time::SystemTime>,
+) -> Response {
     for name in DATE_TIME_TIMESTAMP_HEADERS {
         let Some(rendered) = response.headers().get(name).map(str::to_string) else {
             continue;
         };
-        let Ok(instant) =
-            DateTime::from_str(&rendered, aws_smithy_types::date_time::Format::HttpDate)
-        else {
-            continue;
-        };
-        let Ok(published) = instant.fmt(aws_smithy_types::date_time::Format::DateTime) else {
+        let instant = retain_until
+            .filter(|_| name == crate::state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER)
+            .map(DateTime::from)
+            .or_else(|| {
+                DateTime::from_str(&rendered, aws_smithy_types::date_time::Format::HttpDate).ok()
+            });
+        let Some(published) = instant.and_then(as_millisecond_date_time) else {
             continue;
         };
         let _ = response.headers_mut().try_insert(name, published);
     }
     response
 }
+
+/// `instant` rendered the way S3 writes one into a `date-time` header: the whole seconds the
+/// library renders, and the three-digit fraction every instant S3 reports carries.
+///
+/// S3 reports an instant at ONE width wherever it appears — the fixed-width
+/// `YYYY-MM-DDTHH:MM:SS.sssZ` its documents carry too — so a header reporting one carries
+/// three fraction digits as well, and a client that reads S3's fixed-width timestamp (or
+/// compares one by shape) rejects any other width. The framework's own renderer drops
+/// trailing zeros from a fraction, which for a whole second leaves no fraction at all.
+///
+/// The fraction here is the MILLISECONDS of the instant itself, because the instant a
+/// retain-until header reports is the one the caller asked the version to be locked to;
+/// anything finer than a millisecond is resolution no S3 answer carries, so it is dropped
+/// rather than rounded. A document reports the instants it carries at that same width with a
+/// zero fraction ([`as_second_resolution_date_time`] says why), and both go out through
+/// [`as_fixed_width_date_time`], so the width has ONE spelling in this module.
+fn as_millisecond_date_time(instant: DateTime) -> Option<String> {
+    as_fixed_width_date_time(instant, instant.subsec_nanos() / NANOS_PER_MILLISECOND)
+}
+
+/// The instant `instant` names with `milliseconds` as its fraction, in the fixed width S3
+/// writes an instant in: the whole seconds the library renders (the calendar is its own) and a
+/// three-digit fraction.
+fn as_fixed_width_date_time(instant: DateTime, milliseconds: u32) -> Option<String> {
+    let whole_seconds = DateTime::from_secs(instant.secs())
+        .fmt(aws_smithy_types::date_time::Format::DateTime)
+        .ok()?;
+    Some(format!(
+        "{}.{milliseconds:03}Z",
+        whole_seconds.strip_suffix('Z')?
+    ))
+}
+
+/// How many nanoseconds one millisecond is — the finest resolution S3 reports an instant at
+/// (see [`as_millisecond_date_time`]).
+const NANOS_PER_MILLISECOND: u32 = 1_000_000;
 
 /// The header naming the request a response answers: "`x-amz-request-id`: A value created
 /// by Amazon S3 that uniquely identifies the request" (Amazon S3 API Reference, *Common
@@ -3462,6 +3694,42 @@ fn with_attribute_members(mut response: Response) -> Response {
     /// see [`bound_header`].
     static BOUND_HEADERS: ::std::cell::RefCell<Vec<(String, String)>> =
         const { ::std::cell::RefCell::new(Vec::new()) };
+    /// The QUERY PARAMETERS withheld from the codec for the request this thread is serving,
+    /// each with the text that request stated it with — see [`withheld_query_value`].
+    static WITHHELD_QUERY_VALUES: ::std::cell::RefCell<Vec<(String, String)>> =
+        const { ::std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record the query parameters withheld from the codec for the request being read, each with
+/// the text it carried.
+///
+/// Called for EVERY request this service reads, under the same discipline as
+/// [`remember_bound_headers`]: the list overwrites whatever the previous request on this
+/// thread recorded, so no refusal can read another request's query.
+///
+/// What a refusal needs it for: a parameter the model makes REQUIRED and the boundary withheld
+/// binds no member at all, so the refusal is worded for a member that is MISSING and the
+/// violation carries no value to echo — where S3's document for such a parameter names it and
+/// echoes the text the caller sent (`crate::service::refused_argument`). The request's own
+/// query is the only place that text survives.
+fn remember_withheld_query_values(withheld: Vec<(String, String)>) {
+    WITHHELD_QUERY_VALUES.with(|note| {
+        *note.borrow_mut() = withheld;
+    });
+}
+
+/// The text the request this thread is serving stated the WITHHELD query parameter
+/// `parameter` with, or `None` when that parameter was not withheld from the codec.
+///
+/// Read under the same discipline as [`spelled_in_request`]: the refusal that reads it is
+/// worded in the same stretch of the one dispatch that recorded it.
+pub fn withheld_query_value(parameter: &str) -> Option<String> {
+    WITHHELD_QUERY_VALUES.with(|note| {
+        note.borrow()
+            .iter()
+            .find(|(withheld, _)| withheld == parameter)
+            .map(|(_, value)| value.clone())
+    })
 }
 
 /// Record which HEADER each `@httpHeader` member of the operation being served binds its
@@ -3821,10 +4089,11 @@ fn binds_content_type(output_schema: &Schema) -> bool {
     })
 }
 
-/// The fraction every instant S3 writes into a document carries: three zero digits, because
-/// the instants it records have one-second resolution (see
-/// [`as_second_resolution_date_time`]). Fixed text, so the form is fixed-width.
-const SECOND_RESOLUTION_FRACTION: &str = ".000";
+/// The fraction every instant S3 writes into a document carries: no milliseconds at all,
+/// because the instants it records have one-second resolution (see
+/// [`as_second_resolution_date_time`]) and the width is fixed at three digits
+/// ([`as_fixed_width_date_time`] writes them).
+const SECOND_RESOLUTION_MILLISECONDS: u32 = 0;
 
 /// The elements a response DOCUMENT of this service reports an instant in.
 ///
@@ -3956,21 +4225,14 @@ fn with_second_resolution_text(document: &str, element: &str) -> Option<String> 
 /// The instant `text` names, rendered the way S3 writes one into a document, or `None` for
 /// text that does not read back as an ISO-8601 instant at all.
 ///
-/// The whole seconds are rendered by the library (the calendar is its own) and the fraction
-/// is written as the three zero digits S3's own values carry: S3 records an instant at
-/// ONE-SECOND resolution — a bucket's creation date, an object's last-modified date — and
-/// renders it with a three-digit fraction, so every value it sends ends in `.000Z`. Anything
-/// finer in the value is resolution the service does not keep, so it is dropped rather than
-/// reported.
+/// The width is the one [`as_fixed_width_date_time`] writes, and the fraction is the three
+/// zero digits S3's own document values carry: S3 records the instants a document reports at
+/// ONE-SECOND resolution — a bucket's creation date, an object's last-modified date — so every
+/// one of them ends in `.000Z`. Anything finer in the value is resolution the service does not
+/// keep, so it is dropped rather than reported.
 fn as_second_resolution_date_time(text: &str) -> Option<String> {
     let instant = DateTime::from_str(text, aws_smithy_types::date_time::Format::DateTime).ok()?;
-    let whole_seconds = DateTime::from_secs(instant.secs())
-        .fmt(aws_smithy_types::date_time::Format::DateTime)
-        .ok()?;
-    Some(format!(
-        "{}{SECOND_RESOLUTION_FRACTION}Z",
-        whole_seconds.strip_suffix('Z')?
-    ))
+    as_fixed_width_date_time(instant, SECOND_RESOLUTION_MILLISECONDS)
 }
 
 impl ServerProtocol for UnwrappedXmlRestXml {
@@ -4009,8 +4271,10 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         forget_any_unanswered_representation();
         forget_any_unanswered_allowed_methods();
         // And the encryption context an answer about a stored object reports, under the same
-        // discipline (see [`REPORTED_ENCRYPTION_CONTEXT`]).
+        // discipline (see [`REPORTED_ENCRYPTION_CONTEXT`]), together with the instant the
+        // retention header of such an answer carries (see [`REPORTED_RETAIN_UNTIL_DATE`]).
         forget_any_unanswered_encryption_context();
+        forget_any_unanswered_retain_until_date();
         // Whether this request asked for its target's METADATA alone, which is what decides
         // whether the answer describes a representation it does not send (see
         // [`ANSWERING_HEAD_REQUEST`]). Recorded for EVERY request this service reads.
@@ -4344,6 +4608,23 @@ impl ServerProtocol for UnwrappedXmlRestXml {
                     normalized = Some(document);
                 }
             }
+            // And a TWELFTH, for a RETENTION PERIOD the one document that states one opened and
+            // closed around nothing: such an element states a period of none, which that
+            // operation refuses for what it is — no positive period, named with the element and
+            // the text as submitted — rather than as a document the codec could read nothing
+            // from ([`unstated_retention_periods_as_zero`]). Scoped to that document
+            // ([`carries_object_lock_document`]), and the byte scan comes first, so only a
+            // document that carries such an element at all is walked.
+            let current: &[u8] = normalized.as_deref().unwrap_or(body);
+            if carries_object_lock_document(input_schema)
+                && XML_RETENTION_PERIOD_DOCUMENT_ELEMENTS
+                    .iter()
+                    .any(|element| holds(current, format!("<{element}").as_bytes()))
+            {
+                if let Some(document) = unstated_retention_periods_as_zero(current) {
+                    normalized = Some(document);
+                }
+            }
             if let Some(document) = normalized {
                 let uri = request.uri();
                 let binding = HttpBindingDeserializer::new(
@@ -4426,6 +4707,9 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         // And the encryption context this answer reports about the object it is about, which
         // a SUCCESS is what carries (see [`REPORTED_ENCRYPTION_CONTEXT`]).
         let encryption_context = reported_encryption_context();
+        // The same for the instant the retention header reports (see
+        // [`REPORTED_RETAIN_UNTIL_DATE`]).
+        let retain_until = reported_retain_until_date();
         if UNWRAPPED_XML_OUTPUT_OPERATIONS.contains(&operation_name) {
             if let Some(body) =
                 unwrapped_document(output, output_schema).map_err(ProtocolError::Serde)?
@@ -4463,14 +4747,17 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         // no media type unless the operation is a HEAD, whose answer carries the header
         // fields of the matching GET.
         let served = without_unbound_body(
-            with_date_time_timestamp_headers(with_accepted_status(
-                with_partial_content_status(with_second_resolution_timestamps(
-                    with_served_root_element(with_attribute_members(response), operation_name),
-                    output_schema,
-                )),
-                operation_name,
-                accepted,
-            )),
+            with_date_time_timestamp_headers(
+                with_accepted_status(
+                    with_partial_content_status(with_second_resolution_timestamps(
+                        with_served_root_element(with_attribute_members(response), operation_name),
+                        output_schema,
+                    )),
+                    operation_name,
+                    accepted,
+                ),
+                retain_until,
+            ),
             output_schema,
             answering_head_request(),
         );
@@ -4494,10 +4781,12 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         // The same for the two notes a refusal of its own carries.
         let representation = not_modified_representation();
         let allowed = allowed_methods();
-        // And for the one only a served answer carries: a refusal reports nothing about an
-        // object's encryption, so the note is taken and dropped here rather than left to
-        // describe a later response (see [`REPORTED_ENCRYPTION_CONTEXT`]).
+        // And for the two only a served answer carries: a refusal reports nothing about an
+        // object's encryption and nothing about its retention, so those notes are taken and
+        // dropped here rather than left to describe a later response (see
+        // [`REPORTED_ENCRYPTION_CONTEXT`]).
         let _ = reported_encryption_context();
+        let _ = reported_retain_until_date();
         // A read whose caller already holds the current representation is answered with the
         // bare status, the validators of that representation and the version it is held as,
         // and NO document: see [`NOT_MODIFIED_STATUS`].

@@ -4,7 +4,8 @@
 //! Removes the named tags from the resource an ARN names.
 //!
 //! A `ResourceArn` that names no resource this service holds is refused with the
-//! modelled `NotFoundException` (HTTP 404) and nothing is removed; otherwise each key
+//! modelled `BadRequestException` (HTTP 400) naming the ARN and nothing is removed;
+//! otherwise each key
 //! the request names is removed from that resource and the modelled 204 is answered.
 //!
 //! ## Shape of an operation
@@ -172,13 +173,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = service_state.lock();
         // The same ARN resolution every tag operation of this service uses: an ARN
-        // naming no resource is refused before any tag is removed.
+        // naming no resource is refused before any tag is removed, as the bad request
+        // the tagging path states that failure with.
         let Some(tags) = store.tags_of_mut(&input.resource_arn) else {
-            return Err(DeleteTagsErrorModeled::NotFoundException(NotFoundException {
-                error_attribute: None,
-                message: Some(state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
-                resource_share_errors: None,
-            })
+            return Err(DeleteTagsErrorModeled::BadRequestException(
+                BadRequestException {
+                    error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
+                    message: Some(state::resource_arn_does_not_exist_message(
+                        &input.resource_arn,
+                    )),
+                    resource_share_errors: None,
+                },
+            )
             .into());
         };
 

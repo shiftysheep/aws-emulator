@@ -1,37 +1,38 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHERE the protected header of a `RegisterClient` secret sits, read off the service's own
-//! model FILE rather than transcribed into this suite.
+//! WHERE the protected header of a `RegisterClient` secret sits, with the header itself read
+//! off the service's own model FILE rather than transcribed into this suite.
 //!
-//! RULE: a registration's `clientSecret` is the secret material the service drew for that
-//! registration followed by the base64url of its compact-JWS protected header — the header
-//! is the value's LAST segment, the material stands AHEAD of it, and the header decodes to
-//! a JSON object naming the key the secret was authenticated under and the MAC algorithm
-//! that authenticated it, in that member order. Only the material and the epoch second the
-//! `kid` names its key by vary from one issued secret to the next.
+//! RULE: a registration's `clientSecret` is vended in the compact serialization of a JWS
+//! (RFC 7515 §7.1) — three base64url segments separated by `.` — whose FIRST segment is the
+//! protected header, a JSON object naming the key the credential was authenticated under
+//! and the MAC algorithm that authenticated it, in that member order. Only the key's own
+//! id and the claims the header covers vary from one issued credential to the next.
 //!
-//! The form is the one AWS publishes for such a value, and this suite reads it where it is
-//! published instead of restating it: the `CreateToken` examples of this service's model
+//! Where the header sits is what the serialization states: RFC 7515 §7.1 puts the
+//! base64url of the protected header first, the payload it covers second and the
+//! authenticator over the two last. What the header SAYS is the service's own, and this
+//! suite reads that where it is published instead of restating it: the `CreateToken`
+//! examples of this service's model
 //! (`smithy_query(query="operation",operation="CreateToken")`, `smithy.api#examples`, whose
 //! `clientId`/`clientSecret` are a `RegisterClient`-issued pair) are parsed out of
-//! `smithy-model/*.json` at test time, the header segment is LOCATED in the example by
-//! decoding alone, and every secret the service then mints is required to carry its own
-//! header in the same PLACE and with the same member order. `ClientSecret` is a bare
+//! `smithy-model/*.json` at test time, the header is LOCATED in the published secret by
+//! decoding alone, and every secret the service then mints is required to lead with its own
+//! header carrying those same members in that same order. `ClientSecret` is a bare
 //! `@sensitive` string with no `@length` and no `@pattern`
 //! (`smithy_query(query="shape",shape="ClientSecret")`), so the example is the whole of
-//! what AWS states about the value's shape, and the material and the key's creation instant
-//! are what the service draws per registration — no case here expects a recorded secret.
+//! what the model states about the value, and the key's creation instant and the claims are
+//! what the service draws per registration — no case here expects a recorded secret.
 //!
 //! The suites beside this one assert the rest of the pair, and none of it is restated
 //! here: that each member wears its own form over a table of Regions
-//! (`registration_credential_form.rs`), the header template compared byte for byte against
-//! a secret's tail over a table of registration metadata, with the width floor the material
-//! keeps and the service's own reader of the form
+//! (`registration_credential_form.rs`), what the LAST segment of the serialization is and
+//! what the claims between the two carry, over a table of registration metadata
 //! (`registration_secret_recorded_tail.rs`), what a registration may publish
 //! (`registration_secret_publishes_no_key_material.rs`) and the binding of the pair to its
 //! registration (`client_secret_binding.rs`). What is left to THIS suite is the one thing
-//! none of them can carry: the form taken from the model FILE, and the PLACE the header
-//! sits in across the Regions a registration can be made at.
+//! none of them can carry: the header taken from the model FILE, and the PLACE it sits in
+//! across the Regions a registration can be made at.
 //!
 //! Every case drives the service through the router the production emulator serves, using
 //! the harness the device-flow suite beside this file builds.
@@ -43,7 +44,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 use service_common::jwt::decode_base64url;
-use ssooidc::state::CLIENT_SECRET_ALGORITHM;
+use ssooidc::state::{client_secret_segments, CLIENT_SECRET_ALGORITHM};
 
 use crate::device_authorization_flow::{text, Emulator};
 
@@ -136,38 +137,29 @@ fn decoded_header(segment: &str) -> Option<Value> {
         .filter(|value| value.get("kid").is_some_and(Value::is_string))
 }
 
-/// The protected-header segment of `client_secret`, located by DECODING alone: the shortest
-/// suffix of the value that decodes to a protected header. This suite writes out no segment
-/// width, so what it compares is the PLACE the header sits in, not an arithmetic the minter
-/// and it would both have to agree on.
-fn header_segment(case: &str, client_secret: &str) -> (String, Value) {
+/// The protected header published inside `client_secret`, located by DECODING alone: the
+/// shortest run of characters anywhere in the value that decodes to one. The model's own
+/// example carries the header inside a value whose other characters stand in for what the
+/// service draws per registration, so what this reads off the model is the header's TEXT —
+/// its members and their order — and nothing about where a vended credential carries it.
+fn published_header(case: &str, client_secret: &str) -> (String, Value) {
     (1..=client_secret.len())
-        .find_map(|width| {
-            let segment = client_secret.get(client_secret.len().checked_sub(width)?..)?;
-            decoded_header(segment).map(|header| (segment.to_string(), header))
+        .flat_map(|width| {
+            (0..=client_secret.len().saturating_sub(width)).map(move |at| (at, width))
+        })
+        .find_map(|(at, width)| {
+            let run = client_secret.get(at..at.checked_add(width)?)?;
+            decoded_header(run).map(|header| (run.to_string(), header))
         })
         .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: no suffix of the clientSecret decodes to a protected header: \
-                 {client_secret:?}"
-            )
+            panic!("case {case:?}: nothing inside the clientSecret decodes to a protected header: {client_secret:?}")
         })
 }
 
-/// The width and the header of the shortest PREFIX of `client_secret` that decodes to a
-/// protected header, or `None` where no prefix does — which is what a value carrying its
-/// header at the END has, and what a value that leads with it does not.
-fn leading_header(client_secret: &str) -> Option<(usize, Value)> {
-    (1..=client_secret.len())
-        .find_map(|width| decoded_header(client_secret.get(..width)?).map(|header| (width, header)))
-}
-
-/// What a secret states and where it states it: the header is the value's LAST segment,
-/// material stands ahead of it, and the header names exactly the two published members in
-/// the published order. Reports the segment, the header's own text and the object it
-/// decodes to, so a minted secret can be compared with the published one member by member.
-fn assert_header_last(case: &str, client_secret: &str) -> (String, String, Value) {
-    let (segment, header) = header_segment(case, client_secret);
+/// What a published header states: exactly the two members the rule names. Reports its own
+/// text and the object it decodes to, so a minted header can be compared with it member by
+/// member.
+fn assert_header_members(case: &str, segment: &str, header: &Value) -> String {
     let members: BTreeSet<&str> = header
         .as_object()
         .unwrap_or_else(|| panic!("case {case:?}: the header is no object: {header}"))
@@ -179,28 +171,10 @@ fn assert_header_last(case: &str, client_secret: &str) -> (String, String, Value
         HEADER_MEMBERS.into_iter().collect::<BTreeSet<&str>>(),
         "case {case:?}: expected a protected header of exactly {HEADER_MEMBERS:?}, got {header}"
     );
-    assert!(
-        client_secret.ends_with(&segment),
-        "case {case:?}: expected the protected header at the END of the value, got \
-         {client_secret:?} against {segment:?}"
-    );
-    let leading = leading_header(client_secret);
-    assert!(
-        leading.is_none(),
-        "case {case:?}: the value LEADS with a protected header instead of carrying it last: \
-         {leading:?} in {client_secret:?}"
-    );
-    let material = &client_secret[..client_secret.len() - segment.len()];
-    assert!(
-        !material.is_empty(),
-        "case {case:?}: the value carries no material ahead of its protected header: \
-         {client_secret:?}"
-    );
-    let decoded = decode_base64url(&segment)
+    let decoded = decode_base64url(segment)
         .unwrap_or_else(|| panic!("case {case:?}: the header segment {segment:?} is no base64url"));
-    let text = String::from_utf8(decoded)
-        .unwrap_or_else(|error| panic!("case {case:?}: the header is no text: {error}"));
-    (segment, text, header)
+    String::from_utf8(decoded)
+        .unwrap_or_else(|error| panic!("case {case:?}: the header is no text: {error}"))
 }
 
 /// The `kid` a protected header names its key by.
@@ -211,15 +185,15 @@ fn key_id(case: &str, header: &Value) -> String {
         .to_string()
 }
 
-/// RULE (above): the pair AWS publishes for a registration carries its protected header as
-/// the LAST segment of the secret, with material ahead of it — so every case below is a
-/// comparison with the published form and not with this implementation, the member order
-/// and the algorithm included.
+/// RULE (above): the secret AWS publishes for a registration carries a protected header of
+/// exactly those two members, with that `alg` — so every case below is a comparison with
+/// the published header and not with this implementation, the member order included.
 #[test]
-fn every_secret_the_model_publishes_carries_its_protected_header_last() {
+fn every_secret_the_model_publishes_carries_a_protected_header() {
     for secret in model_example_secrets() {
         let case = format!("the model's published secret {secret:?}");
-        let (_, header_text, header) = assert_header_last(&case, &secret);
+        let (segment, header) = published_header(&case, &secret);
+        let header_text = assert_header_members(&case, &segment, &header);
         assert_eq!(
             header["alg"].as_str(),
             Some(CLIENT_SECRET_ALGORITHM),
@@ -229,20 +203,20 @@ fn every_secret_the_model_publishes_carries_its_protected_header_last() {
     }
 }
 
-/// RULE (above): every registration is answered with a secret carrying its own protected
-/// header in that same PLACE and with that same member order, whichever Region it was
-/// addressed to.
+/// RULE (above): every registration is answered with a credential whose FIRST segment is
+/// its own protected header, carrying the published members in the published order,
+/// whichever Region it was addressed to.
 #[tokio::test]
-async fn every_registration_secret_carries_its_protected_header_where_the_model_does() {
+async fn every_registration_secret_leads_with_the_protected_header_the_model_publishes() {
     // The published headers, each as its own text beside the key id it names: the template
     // every minted header is compared against, read off the model and not written out.
     let published: Vec<(String, String)> = model_example_secrets()
         .iter()
         .map(|secret| {
             let case = "the model's published secret";
-            let (_, header_text, header) = assert_header_last(case, secret);
-            let published_key_id = key_id(case, &header);
-            (header_text, published_key_id)
+            let (segment, header) = published_header(case, secret);
+            let header_text = assert_header_members(case, &segment, &header);
+            (header_text, key_id(case, &header))
         })
         .collect();
     let emulator = Emulator::new();
@@ -257,7 +231,32 @@ async fn every_registration_secret_carries_its_protected_header_where_the_model_
             "case {case:?}: expected HTTP 200, got {status} with {response}"
         );
         let client_secret = text(&response, "clientSecret");
-        let (_, header_text, header) = assert_header_last(&case, &client_secret);
+        let [header_segment, claims_segment, authenticator_segment] =
+            client_secret_segments(&client_secret).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the clientSecret is not the compact serialization of a JWS: \
+                     {client_secret:?}"
+                )
+            });
+
+        // The header is the FIRST segment: it is the serialization's leading segment and
+        // neither of the two behind it decodes to one.
+        let header = decoded_header(header_segment).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the first segment of the clientSecret is no protected header: \
+                 {client_secret:?}"
+            )
+        });
+        for (which, segment) in [
+            ("the claims", claims_segment),
+            ("the authenticator", authenticator_segment),
+        ] {
+            assert!(
+                decoded_header(segment).is_none(),
+                "case {case:?}: {which} segment decodes to a protected header too: {segment:?}"
+            );
+        }
+        let header_text = assert_header_members(&case, header_segment, &header);
 
         // The header is the published one member by member: the same text, with the epoch
         // second this key was created in place of the published one. That is what pins the

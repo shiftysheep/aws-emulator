@@ -207,13 +207,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page.
         let mut view: Vec<&crate::state::ChannelRecord> =
             store.channels_with_flow(&input.channel_flow_arn).collect();
-        view.sort_by(|left, right| left.arn.cmp(&right.arn));
+        crate::state::ordered_by_cursor(&mut view, |channel| channel.arn.as_str());
 
-        // A `NextToken` names the last channel of the previous page, so this page resumes
-        // at the one after it in THIS ordered view — the one paging rule every listing of
-        // this service cuts its page by ([`crate::state::page_of`]).
+        // A `NextToken` names the last channel of the previous page AND the view it was
+        // issued for — the channels carrying THIS channel flow — so this page resumes at the
+        // one after it in THAT ordered view, and a token presented to another flow's
+        // associations is refused instead ([`crate::state::page_of`]).
+        let identity = crate::state::view_identity(&[Some(input.channel_flow_arn.as_str())]);
         let page = crate::state::page_of(
             &view,
+            &identity,
             page_size,
             token_key,
             input.next_token.as_deref(),

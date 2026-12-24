@@ -1,30 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH `workspaceDescription` values `CreateWorkspace` will hold on a workspace, end to
+//! WHICH `workspaceDescription` values this service will hold on a workspace, end to
 //! end over HTTP.
 //!
-//! RULE: a form this model states only in a member's DOCUMENTATION is enforced by the
-//! handler that reads it, because the request boundary has no trait to check — so the
-//! description `CreateWorkspace` stores must satisfy the form
-//! `CreateWorkspaceRequest$workspaceDescription` documents (letters, separators, numbers and
-//! punctuation, up to the member's modelled length), and a create carrying a value inside
-//! that length but outside the form is refused with the modelled `ValidationException`
-//! (HTTP 400, `reason` `FIELD_VALIDATION_FAILED`, a `fieldList` naming the member the value
-//! arrived in) with NO workspace minted, while every value of the form is stored and
-//! reported back by `DescribeWorkspace` and `ListWorkspaces`.
+//! RULE: a form this model states only in a member's DOCUMENTATION is enforced by EVERY
+//! handler that writes the member, because the request boundary has no trait to check — so
+//! the description either writer of a workspace record stores must satisfy the form
+//! `workspaceDescription` documents (letters, separators, numbers and punctuation, up to the
+//! member's modelled length), and a request carrying a value inside that length but outside
+//! the form is refused with the modelled `ValidationException` (HTTP 400, `reason`
+//! `FIELD_VALIDATION_FAILED`, a `fieldList` naming the member the value arrived in) with
+//! nothing written, while every value of the form is stored and reported back by
+//! `DescribeWorkspace` and `ListWorkspaces`.
 //!
-//! The rows differ along what the rule generalises over: WHICH of the four admitted Unicode
-//! categories a character comes from and which script it is written in; which category a
-//! refused character comes from (currency, maths, modifier and other symbols, and controls);
-//! WHERE in the value the refused character sits; and the size of the value — the empty
-//! description, both published `Description` length bounds and one character past the
-//! maximum, which is the request validator's to refuse rather than this form's.
+//! The rows differ along what the rule generalises over: WHICH writer the value arrives
+//! through (`CreateWorkspace` and `UpdateWorkspace`, the member's only two writers); WHICH
+//! of the four admitted Unicode categories a character comes from and which script it is
+//! written in; which category a refused character comes from (currency, maths, modifier and
+//! other symbols, and controls); WHERE in the value the refused character sits; and the size
+//! of the value — the empty description, both published `Description` length bounds and one
+//! character past the maximum, which is the request validator's to refuse rather than this
+//! form's.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
 //! client takes.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -52,6 +55,17 @@ const DOCUMENTED_FORM: &str = r"^[\p{L}\p{Z}\p{N}\p{P}]{0,2048}$";
 /// 2048}`.
 const DESCRIPTION_MIN_LEN: usize = 0;
 const DESCRIPTION_MAX_LEN: usize = 2048;
+
+/// `WorkspaceStatus$ACTIVE`: the settled status a change to a workspace is accepted in.
+/// Source: `smithy_query(query="shape", shape="WorkspaceStatus")`.
+const ACTIVE: &str = "ACTIVE";
+
+/// How long a case waits for the clock to settle a workspace before giving up. Generous:
+/// what it waits for is a CONDITION a later read reports, never a span of time.
+const CLOCK_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How often such a case looks again.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The modelled code and `reason` this service refuses a member value with, and the code its
 /// request validator refuses a BODY outside the model's own constraints with.
@@ -161,6 +175,18 @@ async fn create(emulator: &Emulator, description: &str) -> Answer {
     .await
 }
 
+/// An `UpdateWorkspace` carrying `description` and nothing else: every other member is
+/// optional, and one the request omits keeps what the create stored.
+async fn update(emulator: &Emulator, workspace_id: &str, description: &str) -> Answer {
+    call(
+        emulator,
+        "PUT",
+        &format!("/workspaces/{workspace_id}"),
+        Some(json!({ MEMBER: description })),
+    )
+    .await
+}
+
 async fn describe(emulator: &Emulator, workspace_id: &str) -> Answer {
     call(
         emulator,
@@ -169,6 +195,47 @@ async fn describe(emulator: &Emulator, workspace_id: &str) -> Answer {
         None,
     )
     .await
+}
+
+/// The id of the workspace an accepted create reported.
+fn created_id(case: &str, created: &Answer) -> String {
+    assert_eq!(
+        created.status, 202,
+        "case {case:?}: the fixture create must be accepted, got {} with {:?}",
+        created.status, created.body
+    );
+    created.body["workspace"]["id"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: CreateWorkspace answers an id, got {:?}",
+                created.body
+            )
+        })
+        .to_string()
+}
+
+/// Look again until the workspace `workspace_id` reports `ACTIVE`.
+///
+/// A create is ACCEPTED, not finished, and a change to a workspace whose own create is still
+/// in flight is a conflict — so a case that updates a workspace lets the record settle
+/// first. The loop waits for the CONDITION a read reports, never for a span of time.
+async fn settle(emulator: &Emulator, workspace_id: &str, case: &str) {
+    let deadline = Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = describe(emulator, workspace_id).await;
+        if described.body["workspace"]["status"].as_str() == Some(ACTIVE) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: workspace {workspace_id} never reached {ACTIVE}, last read {} with \
+             {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// The descriptions the shared store holds, keyed by workspace id, as persisted.
@@ -424,6 +491,145 @@ async fn a_description_past_the_published_length_is_refused_by_the_request_valid
             stored(&emulator)
         );
     }
+}
+
+/// RULE on the OTHER writer, from the accepting side: every description of the documented
+/// form `UpdateWorkspace` is given is stored and reported back by the reads of the record.
+///
+/// One workspace per row, all created before any is updated, so the transitions the clock
+/// owes them run together rather than one case after another.
+#[tokio::test]
+async fn an_updated_description_of_the_documented_form_is_stored_and_reported() {
+    let emulator = emulator();
+    let rows = descriptions_of_the_documented_form();
+
+    let mut ids = Vec::with_capacity(rows.len());
+    for (case, _) in &rows {
+        let created = create(&emulator, "bootstrap description").await;
+        ids.push(created_id(case, &created));
+    }
+    for ((case, _), id) in rows.iter().zip(&ids) {
+        settle(&emulator, id, case).await;
+    }
+
+    for ((case, description), id) in rows.iter().zip(&ids) {
+        let updated = update(&emulator, id, description).await;
+        assert_eq!(
+            updated.status, 202,
+            "case {case:?}: expected HTTP 202, got {} with {:?}",
+            updated.status, updated.body
+        );
+        assert_eq!(
+            updated.body["workspace"]["description"],
+            json!(description),
+            "case {case:?}: the update reports the description it was given, got {:?}",
+            updated.body["workspace"]["description"]
+        );
+
+        let described = describe(&emulator, id).await;
+        assert_eq!(
+            described.body["workspace"]["description"],
+            json!(description),
+            "case {case:?}: DescribeWorkspace reports the updated description, got {:?}",
+            described.body["workspace"]["description"]
+        );
+    }
+
+    let listed = call(&emulator, "GET", "/workspaces", None).await;
+    for ((case, description), id) in rows.iter().zip(&ids) {
+        assert!(
+            listed.body["workspaces"]
+                .as_array()
+                .map(|summaries| summaries.iter().any(|summary| {
+                    summary["id"] == json!(id) && summary["description"] == json!(description)
+                }))
+                .unwrap_or_default(),
+            "case {case:?}: ListWorkspaces reports the updated description, got {:?}",
+            listed.body
+        );
+    }
+}
+
+/// RULE on the OTHER writer, from the refusing side: a description inside the published
+/// length and outside the documented form is refused by `UpdateWorkspace` with the same
+/// modelled `ValidationException` the create answers — naming the member it arrived in and
+/// quoting the form — and the stored record keeps the description it already held, so no
+/// order of calls leaves the store holding a description a caller could not have been given.
+#[tokio::test]
+async fn an_updated_description_outside_the_documented_form_is_refused_and_writes_nothing() {
+    let emulator = emulator();
+
+    // One settled workspace the refusals are aimed at, holding a description of the form.
+    let kept_description = "production dashboards";
+    let created = create(&emulator, kept_description).await;
+    let id = created_id("the workspace the refusals are aimed at", &created);
+    settle(&emulator, &id, "the workspace the refusals are aimed at").await;
+    let held = stored(&emulator);
+
+    let expected_message = format!("The {MEMBER} should satisfy the pattern {DOCUMENTED_FORM}.");
+    for (case, description) in descriptions_outside_the_documented_form() {
+        assert!(
+            (DESCRIPTION_MIN_LEN..=DESCRIPTION_MAX_LEN).contains(&description.chars().count()),
+            "case {case:?}: the row must sit inside the published length, got {} characters",
+            description.chars().count()
+        );
+
+        let refused = update(&emulator, &id, &description).await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (400, VALIDATION),
+            "case {case:?}: expected HTTP 400 {VALIDATION} for description {description:?}, got \
+             {} with {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.reason(),
+            FIELD_VALIDATION_FAILED,
+            "case {case:?}: expected reason {FIELD_VALIDATION_FAILED}, got {:?}",
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            expected_message,
+            "case {case:?}: expected the service's pattern sentence, got {:?}",
+            refused.body
+        );
+        assert_eq!(
+            refused.field_list(),
+            vec![(
+                MEMBER.to_string(),
+                format!("must satisfy the pattern {DOCUMENTED_FORM}"),
+            )],
+            "case {case:?}: the field list must name {MEMBER}, got {:?}",
+            refused.body
+        );
+        assert_eq!(
+            stored(&emulator),
+            held,
+            "case {case:?}: a refused update writes nothing"
+        );
+        assert_eq!(
+            describe(&emulator, &id).await.body["workspace"]["description"],
+            json!(kept_description),
+            "case {case:?}: the workspace keeps the description it held"
+        );
+    }
+
+    // The refusal is a judgement about the description, not about the operation: the same
+    // call with a description of the form is served and takes effect.
+    let served_description = "cost centre: finance";
+    let served = update(&emulator, &id, served_description).await;
+    assert_eq!(
+        served.status, 202,
+        "a description of the documented form is still served, got {} with {:?}",
+        served.status, served.body
+    );
+    assert_eq!(
+        describe(&emulator, &id).await.body["workspace"]["description"],
+        json!(served_description),
+        "the served update must be the description the workspace now holds"
+    );
 }
 
 /// RULE: the form the crate enforces is the form the model DOCUMENTS — one statement, which

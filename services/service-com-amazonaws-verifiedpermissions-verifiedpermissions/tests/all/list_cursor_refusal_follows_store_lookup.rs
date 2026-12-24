@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    call, error_code, field_list, ok, router, store_with_validation_off, user_pool, user_pool_arn,
+    call, error_code, field_list, ok, store_with_validation_off, user_pool, user_pool_arn,
     SIGNING_REGION,
 };
 
@@ -100,15 +100,26 @@ enum Expect {
 /// `label` distinguishes the one resource whose name is unique account-wide — the
 /// user pool an identity source references — so two stores can be seeded on one
 /// router.
-async fn seed_store(router: &MultiServiceRouter, label: &str) -> String {
+async fn seed_store(
+    router: &MultiServiceRouter,
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
+    label: &str,
+) -> String {
     let store_id = store_with_validation_off(router).await;
 
     // One pool, referenced by every seeded identity source: an identity source
-    // can only name a user pool the user-pool service really holds.
-    let pool = user_pool_arn(
+    // can only name a user pool the user-pool service really holds. A policy
+    // store holds ONE identity source through `CreateIdentitySource` (the
+    // published quota), so the several a cursor needs to exist at all are seeded
+    // straight into the state the read walks.
+    let _pool = user_pool_arn(
         SIGNING_REGION,
         &user_pool(router, &format!("{label}-cursor-precedence-pool")).await,
     );
+    let entity_types: Vec<String> = (0..SEEDED_PER_STORE)
+        .map(|i| format!("MyCorp::User{i:03}"))
+        .collect();
+    crate::list_identity_sources::seed_sources(engine, &store_id, &entity_types);
 
     for i in 0..SEEDED_PER_STORE {
         ok(
@@ -131,16 +142,6 @@ async fn seed_store(router: &MultiServiceRouter, label: &str) -> String {
                 "name": format!("{label}-template-{i:03}"),
                 "statement": "permit(principal == ?principal, action == Action::\"view\", \
                               resource == Photo::\"p\");",
-            }),
-        )
-        .await;
-        ok(
-            router,
-            "CreateIdentitySource",
-            &json!({
-                "policyStoreId": store_id,
-                "principalEntityType": format!("MyCorp::User{i:03}"),
-                "configuration": { "cognitoUserPoolConfiguration": { "userPoolArn": pool } },
             }),
         )
         .await;
@@ -252,9 +253,9 @@ fn assert_answer(case: &str, listing: &Listing, expected: &Expect, status: u16, 
 /// against the store that DOES exist still earns its 400 naming `/nextToken`.
 #[tokio::test]
 async fn an_unresolvable_policy_store_outranks_a_cursor_refusal() {
-    let router = router();
-    let live_store = seed_store(&router, "live").await;
-    let other_store = seed_store(&router, "other").await;
+    let (router, engine) = super::harness::router_with_engine();
+    let live_store = seed_store(&router, &engine, "live").await;
+    let other_store = seed_store(&router, &engine, "other").await;
 
     for listing in LISTINGS {
         // A cursor of the SAME operation for another store: a token this service
@@ -336,11 +337,16 @@ async fn an_unresolvable_policy_store_outranks_a_cursor_refusal() {
 /// 400 about a cursor that was perfectly good when it was issued.
 #[tokio::test]
 async fn a_store_deleted_mid_walk_reports_the_missing_store_not_its_cursor() {
-    let router = router();
+    let (router, engine) = super::harness::router_with_engine();
 
     for listing in LISTINGS {
         // A store per listing, so each walk is interrupted on its own store.
-        let store_id = seed_store(&router, &format!("mid-walk-{}", listing.operation)).await;
+        let store_id = seed_store(
+            &router,
+            &engine,
+            &format!("mid-walk-{}", listing.operation),
+        )
+        .await;
         let cursor = minted_cursor(&router, listing, &store_id).await;
 
         // The cursor resumes the walk while the store is there, so what changes

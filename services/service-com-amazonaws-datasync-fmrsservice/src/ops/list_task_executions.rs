@@ -154,13 +154,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let after_seq = crate::state::listing::resume_after(input.next_token.as_deref())
-            .map_err(|refusal| -> ListTaskExecutionsError {
-                ListTaskExecutionsErrorModeled::InvalidRequestException(
-                    refusal.into_invalid_request(),
-                )
-                .into()
-            })?;
+        // A `NextToken` this service's page-token decoder cannot read is the DECODER's
+        // failure rather than this operation's, so it is refused with that layer's own
+        // exception naming this operation ([`crate::state::pagination_token`]) and not with
+        // the client error this operation models.
+        let after_seq = crate::state::listing::resume_after(Self::NAME, input.next_token.as_deref())
+            .map_err(crate::state::pagination_token::UnreadablePageToken::into_refusal)?;
         let page_size = crate::state::listing::page_size(input.max_results);
 
         // Each entry reports its execution's status, and an execution's phases are work

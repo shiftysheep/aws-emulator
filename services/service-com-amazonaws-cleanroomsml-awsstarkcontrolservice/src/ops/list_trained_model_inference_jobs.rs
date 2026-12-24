@@ -4,10 +4,11 @@
 //! Pages over the persisted trained model inference jobs of one membership in
 //! [`crate::state`], one `TrainedModelInferenceJobSummary` per record, in the one
 //! stable order the store's ARN keys give, narrowed to the trained model and the
-//! model version the request filters on. A membership holding none — every
-//! membership, until a job is started under it — is reported as an empty list, not
-//! as a refusal: the operation models no not-found error for a membership.
-//! `nextToken` is the ARN the next page resumes at, so following it to the end
+//! model version the request filters on. A membership this endpoint HOLDS that holds
+//! no job — every membership, until a job is started under it — is reported as an
+//! empty list, while a `membershipIdentifier` this endpoint holds no membership for
+//! names no scope to report on at all and is refused as that membership not being
+//! there. `nextToken` is the ARN the next page resumes at, so following it to the end
 //! enumerates every reported job of that membership exactly once.
 //!
 //! The only write is the status change the clock already owed a job it reports: an
@@ -86,6 +87,9 @@
 //! * `ThrottlingException` (HTTP 429) — The request was denied due to request throttling.
 //! * `ValidationException` (HTTP 400) — The request parameters for this request are
 //!   incorrect.
+//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see
+//!   below): the answer recorded for a `membershipIdentifier` this endpoint holds no
+//!   membership for, which this operation's own error list does not name.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -101,12 +105,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cleanroomsml-awsstarkco
 // here — hence the `ListTrainedModelInferenceJobsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cleanroomsml#ListTrainedModelInferenceJobs")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: a membership-scoped list addresses its collection through a
+// membership, and a `membershipIdentifier` this endpoint holds no membership for is
+// answered with that shape's 404 — the collection does not exist to be empty — so the
+// refusal is the service's own `ResourceNotFoundException` rather than an empty page.
+#[smithy_macros::operation_error(
+    "com.amazonaws.cleanroomsml#ListTrainedModelInferenceJobs",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum ListTrainedModelInferenceJobsErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
+    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -192,6 +205,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.max_results,
             crate::state::TRAINED_MODEL_INFERENCE_JOB_PAGE_LIMIT,
         );
+
+        // The collection is addressed THROUGH a membership, which is a Clean Rooms
+        // resource, so the membership is read from the service that owns it: a membership
+        // this endpoint does not hold has no collection here to report on, so the call is
+        // refused as that membership not being there rather than answered with the empty
+        // page a membership that holds no job gets. The request itself is checked first —
+        // a malformed one is refused as invalid whatever it addresses — and the read is
+        // taken before this service's store is locked, so only one store is ever held at a
+        // time.
+        if crate::state::membership_collaboration(
+            &*self.engine,
+            &input.membership_identifier,
+            &region,
+        )
+        .is_none()
+        {
+            return Err(
+                ListTrainedModelInferenceJobsErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::KIND_MEMBERSHIP,
+                        &input.membership_identifier,
+                    ),
+                )
+                .into(),
+            );
+        }
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();

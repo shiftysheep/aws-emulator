@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The AWS Account settings slice — account name and alternate contacts — end to
-//! end over HTTP.
+//! The AWS Account settings slice — account name, alternate contacts and the
+//! multi-party approval configuration — end to end over HTTP.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted store and serialization: the same
@@ -11,8 +11,22 @@
 //! what was stored, a contact type is keyed so a second put of that type
 //! overwrites it, a delete removes it, and a type with nothing stored is a
 //! `ResourceNotFoundException` rather than an empty success.
+//!
+//! The multi-party approval configuration is a setting of the CALLING account
+//! with a rule of its own, which the last tests here cover:
+//! `PutMpaConfiguration` and `DeleteMpaConfiguration` do not change it
+//! themselves — each answers HTTP 202 with the approval sessions it started, and
+//! the change takes effect only once those sessions are approved, which
+//! `GetMpaConfiguration` reports: the request first as `PENDING` beside the
+//! configuration still in effect, then as `APPROVED` with its `CompletedAt`
+//! beside the configuration it asked for. "The account can have only one pending
+//! configuration request at a time", a retried `ClientToken` replays the request
+//! it made while the same token with different parameters is refused, a team
+//! that is already associated is refused, and so is a removal with no team to
+//! remove.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -923,3 +937,476 @@ async fn inputs_outside_the_modelled_constraints_are_refused() {
         &get_alternate_contact(&router, json!({"AlternateContactType": "BILLING"})).await,
     );
 }
+
+// --- the multi-party approval configuration ----------------------------------
+
+/// How long a test waits for a decision the clock owes before giving up. Far
+/// above the emulator's own transition span, so a slow machine is not a failure.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Approval team ARNs spanning what `MpaApprovalTeamArn`'s `@pattern`
+/// (`^arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+$`,
+/// from `smithy_query(query="operation", operation="PutMpaConfiguration")`)
+/// admits: Regions of different length, different 12-digit accounts and team
+/// names using each admitted punctuation class, down to one character.
+const APPROVAL_TEAMS: [&str; 4] = [
+    "arn:aws:mpa:us-east-1:000000000000:approval-team/root-access",
+    "arn:aws:mpa:eu-west-2:123456789012:approval-team/Team.One_2",
+    "arn:aws:mpa:ap-southeast-4:999999999999:approval-team/a",
+    "arn:aws:mpa:us-gov-west-1:000000000001:approval-team/gov.team-01",
+];
+
+/// The only `ProtectedActionsVersion` the model admits, from
+/// `smithy_query(query="shape", shape="ProtectedActionsVersion")`.
+const PROTECTED_ACTIONS_VERSION: &str = "V1";
+
+/// A `PutMpaConfiguration` body asking for `team_arn`.
+fn configuration_request(team_arn: &str) -> Value {
+    json!({
+        "MpaApprovalTeamArn": team_arn,
+        "ProtectedActionsVersion": PROTECTED_ACTIONS_VERSION,
+    })
+}
+
+async fn put_mpa_configuration(router: &MultiServiceRouter, request: Value) -> Answer {
+    call(router, "/putMpaConfiguration", request).await
+}
+
+async fn get_mpa_configuration(router: &MultiServiceRouter) -> Answer {
+    call(router, "/getMpaConfiguration", json!({})).await
+}
+
+async fn delete_mpa_configuration(router: &MultiServiceRouter, request: Value) -> Answer {
+    call(router, "/deleteMpaConfiguration", request).await
+}
+
+/// Wait until the configuration reports `team_arn` (or no team at all), the
+/// decision the clock owes the pending request.
+async fn await_team(router: &MultiServiceRouter, case: &str, team_arn: Option<&str>) {
+    let deadline = Instant::now() + SETTLE_TIMEOUT;
+    loop {
+        let reported = get_mpa_configuration(router).await;
+        assert_eq!(
+            reported.status, 200,
+            "case {case:?}: GetMpaConfiguration must answer 200, got {} with {:?}",
+            reported.status, reported.body
+        );
+        let in_effect = reported.body["MpaApprovalTeamArn"].as_str();
+        if in_effect == team_arn {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the configuration must reach {team_arn:?} on its own within \
+             {SETTLE_TIMEOUT:?}, and it still reports {in_effect:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Associate `team_arn` and wait for the approval the clock owes it.
+async fn with_approval_team(router: &MultiServiceRouter, case: &str, team_arn: &str) {
+    let started = put_mpa_configuration(router, configuration_request(team_arn)).await;
+    assert_eq!(
+        started.status, 202,
+        "case {case:?}: PutMpaConfiguration must answer 202, got {} with {:?}",
+        started.status, started.body
+    );
+    await_team(router, case, Some(team_arn)).await;
+}
+
+/// Assert `arn` is an approval session ARN of the team `team_arn` names, as
+/// `MpaSessionArn`'s `@pattern`
+/// (`^arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:session/[a-zA-Z0-9._-]+/[a-zA-Z0-9_-]+$`)
+/// lays it out: the team's own Region and name, and a session id of its own.
+fn assert_session_arn(case: &str, arn: &str, team_arn: &str) {
+    let segments: Vec<&str> = arn.splitn(6, ':').collect();
+    let team_segments: Vec<&str> = team_arn.splitn(6, ':').collect();
+    assert_eq!(
+        segments.len(),
+        6,
+        "case {case:?}: expected a six-segment ARN, got {arn:?}"
+    );
+    assert_eq!(
+        (segments[0], segments[2], segments[3]),
+        ("arn", "mpa", team_segments[3]),
+        "case {case:?}: expected an mpa resource of the team's Region, got {arn:?}"
+    );
+    assert!(
+        is_account_id(segments[4]),
+        "case {case:?}: expected a 12-digit account segment, got {arn:?}"
+    );
+    let team_name = team_segments[5]
+        .strip_prefix("approval-team/")
+        .unwrap_or_else(|| panic!("case {case:?}: the team ARN names no team: {team_arn:?}"));
+    let session = segments[5]
+        .strip_prefix("session/")
+        .unwrap_or_else(|| panic!("case {case:?}: expected a session resource, got {arn:?}"));
+    let (named_team, session_id) = session
+        .split_once('/')
+        .unwrap_or_else(|| panic!("case {case:?}: expected session/<team>/<id>, got {arn:?}"));
+    assert_eq!(
+        named_team, team_name,
+        "case {case:?}: expected the session of team {team_name:?}, got {arn:?}"
+    );
+    assert!(
+        !session_id.is_empty()
+            && session_id.chars().all(|character| {
+                character.is_ascii_alphanumeric() || character == '_' || character == '-'
+            }),
+        "case {case:?}: expected a session id the pattern admits, got {arn:?}"
+    );
+}
+
+/// Enabling multi-party approval starts one approval session, changes nothing
+/// until that session is approved, and then puts the team in effect — for every
+/// shape of team ARN the modelled pattern admits.
+#[tokio::test]
+async fn enabling_multi_party_approval_takes_effect_only_once_approved() {
+    for team_arn in APPROVAL_TEAMS {
+        let case = format!("enabling {team_arn}");
+        // One emulator per row, so no row can see what another recorded.
+        let router = emulator();
+
+        let before = get_mpa_configuration(&router).await;
+        assert_eq!(
+            before.status, 200,
+            "case {case:?}: GetMpaConfiguration must answer 200, got {} with {:?}",
+            before.status, before.body
+        );
+        assert!(
+            before.body["MpaApprovalTeamArn"].is_null()
+                && before.body["ProtectedActionsVersion"].is_null()
+                && before.body["ConfigurationRequest"].is_null(),
+            "case {case:?}: an account that never made a request reports neither a team nor a \
+             request, got {:?}",
+            before.body
+        );
+
+        let started = put_mpa_configuration(
+            &router,
+            json!({
+                "MpaApprovalTeamArn": team_arn,
+                "ProtectedActionsVersion": PROTECTED_ACTIONS_VERSION,
+                "RequesterComment": "enabling multi-party approval",
+            }),
+        )
+        .await;
+        assert_eq!(
+            started.status, 202,
+            "case {case:?}: PutMpaConfiguration must answer 202, got {} with {:?}",
+            started.status, started.body
+        );
+        let new_team_session = started.member("NewTeamSessionArn").to_string();
+        assert_session_arn(&case, &new_team_session, team_arn);
+        assert!(
+            started.body["CurrentTeamSessionArn"].is_null(),
+            "case {case:?}: enabling multi-party approval has no current team to ask, got {:?}",
+            started.body
+        );
+
+        // Pending: the team is not in effect yet, and the request reports what it
+        // asked for.
+        let pending = get_mpa_configuration(&router).await;
+        assert!(
+            pending.body["MpaApprovalTeamArn"].is_null()
+                && pending.body["ProtectedActionsVersion"].is_null(),
+            "case {case:?}: the change must not take effect before its session is approved, \
+             got {:?}",
+            pending.body
+        );
+        let request = &pending.body["ConfigurationRequest"];
+        assert_eq!(
+            (
+                request["Operation"].as_str(),
+                request["Status"].as_str(),
+                request["RequestedTeamArn"].as_str(),
+                request["RequestedProtectedActionsVersion"].as_str(),
+                request["NewTeamSessionArn"].as_str(),
+            ),
+            (
+                Some("PutMpaConfiguration"),
+                Some("PENDING"),
+                Some(team_arn),
+                Some(PROTECTED_ACTIONS_VERSION),
+                Some(new_team_session.as_str()),
+            ),
+            "case {case:?}: the pending request must report what it asked for, got {request:?}"
+        );
+        assert!(
+            request["StartedAt"].as_f64().is_some_and(|at| at > 0.0)
+                && request["CompletedAt"].is_null(),
+            "case {case:?}: a pending request is started and not completed, got {request:?}"
+        );
+
+        // The decision is owed by the CLOCK: nothing but reading is asked of the
+        // emulator.
+        await_team(&router, &case, Some(team_arn)).await;
+
+        let approved = get_mpa_configuration(&router).await;
+        assert_eq!(
+            (
+                approved.member("MpaApprovalTeamArn"),
+                approved.member("ProtectedActionsVersion"),
+            ),
+            (team_arn, PROTECTED_ACTIONS_VERSION),
+            "case {case:?}: the approved team must be the one in effect, got {:?}",
+            approved.body
+        );
+        let settled = &approved.body["ConfigurationRequest"];
+        assert_eq!(
+            settled["Status"].as_str(),
+            Some("APPROVED"),
+            "case {case:?}: the request must report its approval, got {settled:?}"
+        );
+        assert!(
+            settled["CompletedAt"].as_f64().is_some_and(|at| at > 0.0),
+            "case {case:?}: an approved request carries a CompletedAt, got {settled:?}"
+        );
+
+        // A read never changes what the next caller sees.
+        let again = get_mpa_configuration(&router).await;
+        assert_eq!(
+            (again.status, &again.body),
+            (approved.status, &approved.body),
+            "case {case:?}: a second read must report the same configuration, got {:?}",
+            again.body
+        );
+    }
+}
+
+/// Changing the team asks BOTH teams — the one associated and the one requested
+/// — and the requested team takes effect only once those sessions are approved.
+#[tokio::test]
+async fn changing_the_approval_team_asks_both_teams() {
+    let router = emulator();
+    let first = APPROVAL_TEAMS[0];
+    let second = APPROVAL_TEAMS[1];
+    with_approval_team(&router, "the first team", first).await;
+
+    let changed = put_mpa_configuration(&router, configuration_request(second)).await;
+    assert_eq!(
+        changed.status, 202,
+        "case \"changing the team\": PutMpaConfiguration must answer 202, got {} with {:?}",
+        changed.status, changed.body
+    );
+    assert_session_arn(
+        "changing the team, the requested team's session",
+        changed.member("NewTeamSessionArn"),
+        second,
+    );
+    assert_session_arn(
+        "changing the team, the current team's session",
+        changed.member("CurrentTeamSessionArn"),
+        first,
+    );
+
+    let pending = get_mpa_configuration(&router).await;
+    assert_eq!(
+        pending.member("MpaApprovalTeamArn"),
+        first,
+        "case \"changing the team\": the team in effect must not change before approval, got {:?}",
+        pending.body
+    );
+
+    await_team(&router, "changing the team", Some(second)).await;
+}
+
+/// Removing multi-party approval asks the associated team, keeps it in effect
+/// until that session is approved, and then leaves the account with no team.
+#[tokio::test]
+async fn removing_multi_party_approval_takes_effect_only_once_approved() {
+    let router = emulator();
+    let team_arn = APPROVAL_TEAMS[2];
+    with_approval_team(&router, "the team to remove", team_arn).await;
+
+    let removed = delete_mpa_configuration(
+        &router,
+        json!({"RequesterComment": "removing multi-party approval"}),
+    )
+    .await;
+    assert_eq!(
+        removed.status, 202,
+        "case \"removing the configuration\": DeleteMpaConfiguration must answer 202, got {} \
+         with {:?}",
+        removed.status, removed.body
+    );
+    let session = removed.member("MpaSessionArn").to_string();
+    assert_session_arn("removing the configuration", &session, team_arn);
+
+    let pending = get_mpa_configuration(&router).await;
+    assert_eq!(
+        pending.member("MpaApprovalTeamArn"),
+        team_arn,
+        "case \"removing the configuration\": multi-party approval stays in effect until the \
+         team approves, got {:?}",
+        pending.body
+    );
+    let request = &pending.body["ConfigurationRequest"];
+    assert_eq!(
+        (
+            request["Operation"].as_str(),
+            request["Status"].as_str(),
+            request["CurrentTeamSessionArn"].as_str(),
+        ),
+        (
+            Some("DeleteMpaConfiguration"),
+            Some("PENDING"),
+            Some(session.as_str()),
+        ),
+        "case \"removing the configuration\": the request must report the session it started, \
+         got {request:?}"
+    );
+    assert!(
+        request["RequestedTeamArn"].is_null() && request["NewTeamSessionArn"].is_null(),
+        "case \"removing the configuration\": a removal asks for no team, got {request:?}"
+    );
+
+    await_team(&router, "removing the configuration", None).await;
+    let gone = get_mpa_configuration(&router).await;
+    assert!(
+        gone.body["ProtectedActionsVersion"].is_null(),
+        "case \"removing the configuration\": no team means no protected actions version, \
+         got {:?}",
+        gone.body
+    );
+}
+
+/// Every configuration change the account's own state refuses: a second request
+/// while one is pending, a removal with nothing to remove, and the team that is
+/// already associated.
+#[tokio::test]
+async fn a_configuration_change_the_accounts_state_refuses() {
+    // (case, the emulator the row acts on, the request, its URI, the expected
+    // status and error code) — built per row, because the state each row needs is
+    // what it is about.
+    let pending = emulator();
+    let started = put_mpa_configuration(&pending, configuration_request(APPROVAL_TEAMS[0])).await;
+    assert_eq!(
+        started.status, 202,
+        "case \"the first request\": expected 202, got {} with {:?}",
+        started.status, started.body
+    );
+    let blocked_put =
+        put_mpa_configuration(&pending, configuration_request(APPROVAL_TEAMS[1])).await;
+    let blocked_removal = delete_mpa_configuration(&pending, json!({})).await;
+
+    let empty = emulator();
+    let nothing_to_remove = delete_mpa_configuration(&empty, json!({})).await;
+
+    let associated = emulator();
+    with_approval_team(&associated, "the team in effect", APPROVAL_TEAMS[3]).await;
+    let already_associated =
+        put_mpa_configuration(&associated, configuration_request(APPROVAL_TEAMS[3])).await;
+
+    for (case, answer, status, code) in [
+        (
+            "a second put while a request is pending",
+            &blocked_put,
+            409,
+            "ConflictException",
+        ),
+        (
+            "a removal while a request is pending",
+            &blocked_removal,
+            409,
+            "ConflictException",
+        ),
+        (
+            "a removal with no team associated",
+            &nothing_to_remove,
+            409,
+            "ConflictException",
+        ),
+        (
+            "the team already associated",
+            &already_associated,
+            400,
+            "ValidationException",
+        ),
+    ] {
+        assert_eq!(
+            (answer.status, answer.error_code()),
+            (status, code),
+            "case {case:?}: expected HTTP {status} {code}, got {} with {:?}",
+            answer.status,
+            answer.body
+        );
+        assert!(
+            !answer.message().contains("not implemented"),
+            "case {case:?}: the refusal must be the modelled one, got {:?}",
+            answer.message()
+        );
+    }
+    assert_eq!(
+        already_associated.body["fieldList"][0]["name"].as_str(),
+        Some("MpaApprovalTeamArn"),
+        "case \"the team already associated\": the refusal must name the member, got {:?}",
+        already_associated.body
+    );
+
+    // The refused calls left the pending account's one request exactly as it was.
+    let unchanged = get_mpa_configuration(&pending).await;
+    assert_eq!(
+        unchanged.body["ConfigurationRequest"]["NewTeamSessionArn"].as_str(),
+        Some(started.member("NewTeamSessionArn")),
+        "a refused change must not replace the pending request, got {:?}",
+        unchanged.body
+    );
+}
+
+/// A retried `ClientToken` replays the request it made and starts no further
+/// sessions; the same token carrying different parameters is refused.
+#[tokio::test]
+async fn a_client_token_replays_its_own_configuration_request() {
+    let router = emulator();
+    let token = "11111111-2222-3333-4444-555555555555";
+    let request = json!({
+        "MpaApprovalTeamArn": APPROVAL_TEAMS[0],
+        "ProtectedActionsVersion": PROTECTED_ACTIONS_VERSION,
+        "ClientToken": token,
+    });
+
+    let first = put_mpa_configuration(&router, request.clone()).await;
+    assert_eq!(
+        first.status, 202,
+        "case \"the first request\": expected 202, got {} with {:?}",
+        first.status, first.body
+    );
+    let retried = put_mpa_configuration(&router, request).await;
+    assert_eq!(
+        (retried.status, &retried.body),
+        (first.status, &first.body),
+        "case \"the retried request\": a retry must replay the original answer, got {:?}",
+        retried.body
+    );
+
+    let reused = put_mpa_configuration(
+        &router,
+        json!({
+            "MpaApprovalTeamArn": APPROVAL_TEAMS[1],
+            "ProtectedActionsVersion": PROTECTED_ACTIONS_VERSION,
+            "ClientToken": token,
+        }),
+    )
+    .await;
+    assert_eq!(
+        (reused.status, reused.error_code()),
+        (409, "ConflictException"),
+        "case \"the same token with different parameters\": expected HTTP 409 \
+         ConflictException, got {} with {:?}",
+        reused.status,
+        reused.body
+    );
+
+    // The retry started no second session: the account still carries the one
+    // request, with the session the first call answered.
+    let reported = get_mpa_configuration(&router).await;
+    assert_eq!(
+        reported.body["ConfigurationRequest"]["NewTeamSessionArn"].as_str(),
+        Some(first.member("NewTeamSessionArn")),
+        "case \"the retried request\": the account must still carry the first session, got {:?}",
+        reported.body
+    );
+}
+

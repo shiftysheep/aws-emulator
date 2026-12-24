@@ -220,6 +220,9 @@ pub(crate) fn stored_task(region: &str, spec: &SeedSpec) -> ExportTaskRecord {
         s3_prefix: spec.prefix.map(str::to_string),
         iam_role_arn: EXPORT_ROLE_ARN.to_string(),
         kms_key_id: EXPORT_KMS_KEY.to_string(),
+        // A record built by hand stands for an export that already reached the destination,
+        // so the clock owes its status nothing the write still has to make due.
+        objects_written: true,
         status: spec.status.to_string(),
         pending_status: None,
         percent_progress: spec.percent_progress,

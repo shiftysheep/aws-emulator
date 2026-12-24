@@ -126,7 +126,11 @@ pub const PUBLISHED_WINDOWS_UPDATES: &[PublishedWindowsUpdate] = &[
         product: "Windows7",
         title: "Security Update for Windows 7 for x64-based Systems (KB2032276)",
         description: SECURITY_ISSUE_DESCRIPTION,
-        released: (2010, 7, 13),
+        // The day the catalogue publishes this article under, which is the day the vendor
+        // last re-published it rather than the day the bulletin first went out (RECORDED
+        // BEHAVIOUR: the recorded catalogue dates this record `2014-09-02`, read at the hour
+        // and in the zone every release of this catalogue is published at).
+        released: (2014, 9, 2),
     },
     PublishedWindowsUpdate {
         id: None,
@@ -137,7 +141,7 @@ pub const PUBLISHED_WINDOWS_UPDATES: &[PublishedWindowsUpdate] = &[
         product: "WindowsServer2008R2",
         title: "Security Update for Windows Server 2008 R2 x64 Edition (KB2032276)",
         description: SECURITY_ISSUE_DESCRIPTION,
-        released: (2010, 7, 13),
+        released: (2014, 9, 2),
     },
     // The Windows Server Update Services service pack, published for the two products it
     // applies to; the Windows 7 record carries the catalogue id the recorded read of a new

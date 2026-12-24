@@ -35,6 +35,13 @@
 //! from that moment, so it reports `in-use` — which is what `DescribeVolumes` then reports
 //! too, because both answers are the same projection of the one record.
 //!
+//! An attach of a volume encrypted under a CUSTOMER MANAGED key also takes the authorization
+//! the instance needs to read that volume: the instance's infrastructure decrypts the volume's
+//! data key, which is a use of a key the account administers, so KMS holds a grant permitting
+//! it for as long as the attachment lasts
+//! ([`crate::state::settle_attached_volume_key_grants`], which states that rule for every path
+//! that changes which attachments exist).
+//!
 //! The refusals in order: a malformed volume or instance id
 //! (`InvalidVolumeID.Malformed` / `InvalidInstanceID.Malformed`), then the device name and
 //! the EBS card index the request carries, then `DryRun` (`DryRunOperation`), then an id the
@@ -209,8 +216,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             instance_id_is_well_formed, invalid_ebs_device_name,
             invalid_volume_id_malformed, invalid_volume_zone_mismatch, require_held_volume,
             require_instance_record, require_service_state, require_volume_mut,
-            system_time_to_date_time, volume_already_attached,
-            volume_id_is_well_formed, volume_serves_zone, zone_id_for_zone_name,
+            settle_attached_volume_key_grants, system_time_to_date_time,
+            volume_already_attached, volume_id_is_well_formed, volume_serves_zone,
+            zone_id_for_zone_name,
         };
 
         // Both resources carry their own Availability Zone, and both are resources of the
@@ -445,7 +453,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Read the answer back OUT of the store, so the caller is told what a later
         // `DescribeVolumes` will report rather than the request object.
-        record
+        let answered = record
             .attachments_at(now)
             .into_iter()
             .find(|held| VolumeRecord::attachment_key(held) == key)
@@ -454,6 +462,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "the attachment of volume '{}' could not be read back",
                     input.volume_id
                 ))
-            })
+            })?;
+
+        // The instance this volume is now exposed to reads the volume's data, and a volume
+        // encrypted under a customer managed key cannot be read without the key: the
+        // authorization that use needs is a grant KMS holds, so the attach leaves the key's
+        // grants saying what is attached ([`crate::state::settle_attached_volume_key_grants`]).
+        // Made with this store's guard given back: a lock of this store is never held while
+        // another service's store is reached.
+        drop(store);
+        settle_attached_volume_key_grants(&*self.engine, ctx.parts(), &region);
+
+        Ok(answered)
     }
 }

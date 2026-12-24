@@ -161,14 +161,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // This operation does not report an absent application the way the application
         // readers do: the application named is not a valid argument to describe a snapshot
-        // of, and the sentence states the account the name was resolved in.
+        // of, and the sentence states the account the name was resolved in. Nor does it word
+        // it the way the operations that CREATE a snapshot do — this reader quotes both
+        // values and closes the sentence
+        // (`crate::state::missing_application_in_quoted_account_message`).
         let Some(application) = store.applications.get(&input.application_name) else {
             return Err(
                 DescribeApplicationSnapshotErrorModeled::InvalidArgumentException(
                     InvalidArgumentException {
-                        message: Some(crate::state::missing_application_in_account_message(
-                            &input.application_name,
-                        )),
+                        message: Some(
+                            crate::state::missing_application_in_quoted_account_message(
+                                &input.application_name,
+                            ),
+                        ),
                     },
                 )
                 .into(),

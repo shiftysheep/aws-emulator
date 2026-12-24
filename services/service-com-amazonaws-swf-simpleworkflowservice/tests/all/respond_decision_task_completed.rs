@@ -67,6 +67,12 @@ mod an_id_taken_earlier_in_the_same_list;
 #[path = "respond_decision_task_completed/a_child_run_the_parent_is_told_about.rs"]
 mod a_child_run_the_parent_is_told_about;
 
+/// The `workflowId` a decision carries for the run it starts or addresses, which this
+/// operation does not refuse a decision over — a module of THIS suite for the same reason
+/// the four above are.
+#[path = "respond_decision_task_completed/a_child_workflow_id_the_prose_restricts.rs"]
+mod a_child_workflow_id_the_prose_restricts;
+
 /// The workflow type every run in this suite is started with.
 const WORKFLOW_TYPE: (&str, &str) = ("decider-wf", "1.0");
 

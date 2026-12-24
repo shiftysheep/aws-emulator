@@ -13,11 +13,10 @@
 //!
 //! Every branch a case needs is created through the API: a repository's FIRST branch
 //! can only come from a commit (`PutFile`), and the rest are made at that same commit
-//! with `CreateBranch`. Only the multi-PAGE rows write the branch set into the store
-//! directly, because `CreateBranch` refuses past the store's own
-//! `MAX_BRANCHES_PER_REPOSITORY`, which is far below one page; the call under test is
-//! made over HTTP either way, and the store is otherwise only READ, to prove a listing
-//! wrote nothing.
+//! with `CreateBranch`. Only the rows larger than the store's own
+//! `MAX_BRANCHES_PER_REPOSITORY` write the branch set into the store directly, because
+//! `CreateBranch` refuses past that bound; the call under test is made over HTTP either
+//! way, and the store is otherwise only READ, to prove a listing wrote nothing.
 
 use std::sync::Arc;
 
@@ -73,7 +72,16 @@ async fn list_page(
 
 /// Every branch name of `repository`, walked page by page the way a paginator does,
 /// plus the page sizes seen.
-async fn list_all(router: &MultiServiceRouter, repository: &str, case: &str) -> (Vec<String>, Vec<usize>) {
+///
+/// `pub(crate)` so the sibling suites that read a branch set larger than one page —
+/// the one a sequence of writes leaves ([`crate::branch_listing_writes`]) and the one
+/// one push creates ([`crate::large_reference_set`]) — follow the token through this
+/// one walk rather than a copy of it.
+pub(crate) async fn list_all(
+    router: &MultiServiceRouter,
+    repository: &str,
+    case: &str,
+) -> (Vec<String>, Vec<usize>) {
     let mut names: Vec<String> = Vec::new();
     let mut sizes: Vec<usize> = Vec::new();
     let mut token: Option<String> = None;
@@ -268,8 +276,9 @@ async fn an_empty_repository_lists_an_empty_set_and_a_commit_adds_its_branch() {
 /// Every branch here is created through the API, so the counts stay within the store's
 /// own [`MAX_BRANCHES_PER_REPOSITORY`] — none, one, a handful created out of name
 /// order, and the ceiling itself — which is what the "reports the set it holds" half of
-/// the rule generalises over. One page holds all of them, so no token is handed out;
-/// the multi-page half is the test below.
+/// the rule generalises over. The ceiling is above [`PAGE_SIZE`], so that row is handed
+/// back over several pages and the rest in one; either way the pages followed to the end
+/// are the whole set. How the pages themselves are cut is the test below.
 #[tokio::test]
 async fn every_created_branch_is_listed_in_name_order() {
     let generated = |count: usize| -> Vec<String> {
@@ -324,10 +333,13 @@ async fn every_created_branch_is_listed_in_name_order() {
             listed, expected,
             "case {case:?}: every stored branch, in name order, got {listed:?}"
         );
+        // A set of `n` names is handed out in as many pages of `PAGE_SIZE` as it needs,
+        // and an empty set still answers one page.
+        let pages = expected.len().div_ceil(PAGE_SIZE).max(1);
         assert_eq!(
             sizes.len(),
-            1,
-            "case {case:?}: {} names fit one page of {PAGE_SIZE}, got sizes {sizes:?}",
+            pages,
+            "case {case:?}: {} names fill {pages} page(s) of {PAGE_SIZE}, got sizes {sizes:?}",
             expected.len()
         );
 
@@ -344,11 +356,10 @@ async fn every_created_branch_is_listed_in_name_order() {
 /// is full, the token of a page resumes exactly where it ended, and the concatenation
 /// of the pages is the whole set in name order.
 ///
-/// `CreateBranch` refuses past the store's [`MAX_BRANCHES_PER_REPOSITORY`], which is far
-/// below [`PAGE_SIZE`] (a page small enough for the API to fill would truncate the
-/// branch list of an ordinary repository, which the real service never does), so the
-/// only way to hold more than one page is to write the branch set into the store. The
-/// call under test is still made over HTTP.
+/// The counts here are chosen around the page boundary rather than around the store's
+/// [`MAX_BRANCHES_PER_REPOSITORY`], and the largest is past that bound, so the branch
+/// set is written into the store rather than created through `CreateBranch`. The call
+/// under test is still made over HTTP.
 #[tokio::test]
 async fn a_branch_set_larger_than_one_page_is_handed_out_page_by_page() {
     let generated = |count: usize| -> Vec<String> {

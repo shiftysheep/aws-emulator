@@ -493,6 +493,16 @@ impl IdentityCertificateRecord {
 pub struct EmailIdentityRecord {
     /// The `EmailIdentity` this record is keyed by.
     pub name: String,
+    /// The opaque id of the identity RESOURCE this record is, minted once when the
+    /// record is created ([`minted_identity_resource_id`]).
+    ///
+    /// Not the address or domain the identity was created for, and not derived from it:
+    /// SES names the identity RESOURCE by an id of its own, which is what another
+    /// service's report of a resource of this one carries
+    /// ([`Self::resource_arn`]) — so nothing of the mailbox leaves this service in such
+    /// a report, and the value is stable across every read of it for as long as the
+    /// account holds the identity.
+    pub resource_id: String,
     /// The Region the account holds this identity in — the Region the request that
     /// recorded it was signed for.
     ///
@@ -614,6 +624,9 @@ impl EmailIdentityRecord {
     pub fn new(name: &str, kind: IdentityKind, dkim: DkimState, now: SystemTime) -> Self {
         Self {
             name: name.to_string(),
+            // Minted here, with the record, so every later report of this identity
+            // resource names the same value.
+            resource_id: minted_identity_resource_id(name, now),
             region: None,
             identity_kind: kind,
             // "Starts the process of verifying an email identity": the identity is
@@ -804,6 +817,18 @@ impl EmailIdentityRecord {
     /// due ([`Self::settle`]), and the identity is deletable from then on.
     pub fn holds_certificate_association(&self) -> bool {
         !self.certificates.is_empty()
+    }
+
+    /// The ARN of this identity RESOURCE, as the Region `region` holds it: the identity's
+    /// own opaque id behind the `identity/` resource type
+    /// ([`identity_resource_arn`]).
+    ///
+    /// This is how a resource of this service is named to ANOTHER service — the one
+    /// report that names the identity rather than being read by this API — so it names
+    /// the resource SES created and carries nothing of the address or domain the request
+    /// spelled.
+    pub fn resource_arn(&self, region: &str) -> String {
+        identity_resource_arn(region, &self.resource_id)
     }
 
     /// Whether a request signed for `region` is answered from this identity.

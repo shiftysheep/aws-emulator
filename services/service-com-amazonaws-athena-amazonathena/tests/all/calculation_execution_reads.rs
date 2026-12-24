@@ -94,6 +94,13 @@ const OUTPUT_LOCATION: &str = "s3://athena-results/calculations/";
 /// used the other way, nowhere near due — for as long as any test run takes.
 const WELL_PAST_ANY_RUN: Duration = Duration::from_secs(3_600);
 
+/// How long ago a calculation whose run has reported NOTHING is seeded as submitted: past the
+/// span a calculation is CREATED for ([`state::CALCULATION_CREATED`]) and far inside the span a
+/// run of it could still report ([`state::CALCULATION_RUN_REPORT_CEILING`]), so the record is
+/// work in flight for as long as any test run takes.
+const SUBMITTED_WHILE_IN_FLIGHT: Duration =
+    state::CALCULATION_CREATED.saturating_add(Duration::from_millis(500));
+
 /// The longest description a submission may carry: the modelled `DescriptionString` length
 /// (1..1024), from `smithy_query(query="operation",operation="StartCalculationExecution")`.
 const MAX_DESCRIPTION_LENGTH: usize = 1_024;
@@ -181,9 +188,10 @@ fn given_session(engine: &engine::InMemoryEngine, notebook_id: Option<&str>) -> 
 /// `finished` names, and hand back its `CalculationExecutionId`.
 ///
 /// Seeding is what puts a calculation at an exact point of its own lifecycle without waiting
-/// for the spans this emulator owes: `finished` false leaves its completion far from due, so
-/// it is RUNNING for as long as any test run takes, and `finished` true puts it past a
-/// completion that has already fallen due.
+/// for the spans this emulator owes: `finished` false leaves its completion far from due and
+/// seeds it as submitted recently enough that a run of it could still report, so it is RUNNING
+/// for as long as any test run takes, and `finished` true puts it past a completion that has
+/// already fallen due.
 fn given_seeded_calculation(
     engine: &engine::InMemoryEngine,
     session_id: &str,
@@ -214,8 +222,11 @@ fn given_seeded_calculation(
         record.completion_due_at = now
             .checked_add(WELL_PAST_ANY_RUN)
             .expect("an instant this far ahead exists");
+        // Past the span a calculation is CREATED for and far inside the span a run of it could
+        // still report ([`state::CALCULATION_RUN_REPORT_CEILING`]), which is what makes the
+        // record work in flight rather than one nothing reported for.
         record.submitted_at = now
-            .checked_sub(WELL_PAST_ANY_RUN)
+            .checked_sub(SUBMITTED_WHILE_IN_FLIGHT)
             .expect("an instant this far back exists");
     }
     let expected = if finished {

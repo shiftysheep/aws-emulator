@@ -4,15 +4,18 @@
 //! answered with, driven end to end over the same `MultiServiceRouter` the emulator boots.
 //!
 //! RULE under test: **a create asking for a name the account already holds in the region is
-//! refused with HTTP 400 `ConflictException`
-//! (`smithy_query(query="operation",operation="CreatePromptRouter")` declares the shape with
-//! `@httpError 400`), and the sentence names the name the request asked for and the id of the
-//! router that holds it** — the router the create collided with. `promptRouterName` "must be
+//! refused with HTTP 400, in the class the REST of the request settles**
+//! (`smithy_query(query="operation",operation="CreatePromptRouter")` declares both
+//! `ConflictException` and `ValidationException` with `@httpError 400`): a create whose other
+//! members are the holder's re-submits a router that exists and is answered
+//! `ConflictException`, naming the name asked for and the id of the router that holds it,
+//! while a create asking for a router of its own under that name is answered
+//! `ValidationException`, naming the name alone. `promptRouterName` "must be
 //! unique within your
 //! Amazon Web Services account in the current region"
 //! (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-//! which is the rule the refusal reports; the class and the wording are the recorded
-//! answer's, which
+//! which is the rule the refusal reports; the classes and the wordings are the recorded
+//! answers', which
 //! [`crate::prompt_router_name_collision_is_a_conflict`] holds over the whole shape of
 //! the member.
 //!
@@ -30,16 +33,23 @@ use crate::support::{emulator, error_code, label, Emulator, REGION};
 const MODEL_ARN: &str = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-pro-v1:0";
 const FALLBACK_MODEL_ARN: &str = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-lite-v1:0";
 
-/// The class a create whose `promptRouterName` the account already holds is refused under.
+/// The class a create RE-SUBMITTING the router that holds the `promptRouterName` is refused
+/// under.
 const REFUSAL: &str = "ConflictException";
 
 /// A create body carrying only the required members.
 fn create_body(name: &str) -> Value {
+    create_body_at(name, 5.0)
+}
+
+/// The same body at a chosen `responseQualityDifference`, so a second create can ask for a
+/// DIFFERENT router under one name.
+fn create_body_at(name: &str, quality_difference: f64) -> Value {
     json!({
         "promptRouterName": name,
         "models": [{ "modelArn": MODEL_ARN }],
         "fallbackModel": { "modelArn": FALLBACK_MODEL_ARN },
-        "routingCriteria": { "responseQualityDifference": 5.0 },
+        "routingCriteria": { "responseQualityDifference": quality_difference },
     })
 }
 
@@ -48,8 +58,9 @@ fn router_id(arn: &str) -> String {
     arn.rsplit('/').next().unwrap_or_default().to_string()
 }
 
-/// RULE: the second create of one name is refused as the collision it is, and the sentence
-/// names the name the request asked for and the router holding it.
+/// RULE: the second create of one name is refused as the request it is — the re-submission of
+/// the router holding the name names that router, and a create asking for another router under
+/// the name names the name alone.
 #[tokio::test]
 async fn a_duplicate_name_is_refused_and_names_the_name_already_taken() {
     let emu = emulator();
@@ -89,6 +100,34 @@ async fn a_duplicate_name_is_refused_and_names_the_name_already_taken() {
         assert_eq!(
             stated, expected,
             "case {name:?}: expected {expected:?}, got {stated:?}"
+        );
+
+        // A create asking for a DIFFERENT router under the same name is the other refusal:
+        // reported against the name it submitted, and nothing of the router holding it.
+        let other = emu
+            .call("POST", "/prompt-routers", Some(create_body_at(name, 20.0)))
+            .await;
+        assert_eq!(
+            (
+                other.status,
+                error_code(other.error.as_deref().unwrap_or_default())
+            ),
+            (400, "ValidationException"),
+            "case {name:?}: a create asking for another router under the held name submits a \
+             name it cannot have, got {} {:?}",
+            other.status,
+            other.body
+        );
+        let expected =
+            crate::prompt_router_name_collision_is_a_conflict::name_already_taken(name);
+        let stated = other.text("message");
+        assert_eq!(
+            stated, expected,
+            "case {name:?}: expected {expected:?}, got {stated:?}"
+        );
+        assert!(
+            !stated.contains(&held_by),
+            "case {name:?}: that sentence names the submitted name alone, got {stated:?}"
         );
 
         // The refused create changed nothing: the router holding the name still reads back.

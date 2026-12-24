@@ -92,7 +92,7 @@ use super::types::*;
 
 use crate::state::{
     decode_page_token, described_keys, normalised_filters, page_size, policies_page_scope,
-    snapshot_policy_not_found_message, unsupported_policy_filter_name_message,
+    snapshot_policy_not_found_message, unsupported_policy_filter_name_message, OntapLookup,
     SnapshotPolicyRecord, MAX_POLICIES_PER_PAGE, POLICY_FILTER_NAMES,
 };
 
@@ -228,12 +228,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let keys = match described_keys(&store.snapshot_policies, &selected, &filters) {
             Ok(keys) => keys,
             Err(missing) => {
+                // The id that could not be reported is not part of how AWS words this error
+                // class: the sentence names what was asked and the resource only, so the
+                // missing id decides only THAT this is a refusal.
+                let _unreported: String = missing;
                 return Err(
                     DescribeSnapshotPoliciesErrorModeled::SnapshotPolicyNotFound(
                         SnapshotPolicyNotFound {
-                            // Built from the id the caller asked about, so the response says
-                            // WHICH of the requested ids is missing.
-                            message: Some(snapshot_policy_not_found_message(&missing)),
+                            message: Some(snapshot_policy_not_found_message(
+                                OntapLookup::Describe,
+                            )),
                         },
                     )
                     .into(),

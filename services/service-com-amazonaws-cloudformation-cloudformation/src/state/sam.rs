@@ -519,6 +519,21 @@ const EVENT_SOURCE_PASSTHROUGH: &[&str] = &[
 const RULE_ENABLED: &str = "ENABLED";
 const RULE_DISABLED: &str = "DISABLED";
 
+/// The members an EventBridge-rule event source declares about the TARGET the generated rule
+/// invokes, spelled the same way on the event and on `Target`
+/// (`smithy_query(query="shape", shape="Target")`): the payload the invocation carries
+/// instead of the matched event (`Input`), the part of that event it carries
+/// (`InputPath`) and the retry budget a failed delivery is given (`RetryPolicy`).
+///
+/// None of them is a `PutRule` member — they describe what the rule DELIVERS rather than when
+/// it fires — so each belongs on the rule's one target ([`rule_target`]) rather than on the
+/// rule itself.
+const RULE_TARGET_PASSTHROUGH: &[&str] = &["Input", "InputPath", "RetryPolicy"];
+
+/// What the transform appends to the generated rule's logical id to make the id of the one
+/// target it installs, for an event whose declaration names no target id of its own.
+const TARGET_ID_SUFFIX: &str = "LambdaTarget";
+
 /// Expand the template document in place, where it declares [`TRANSFORM`].
 ///
 /// Answers whether the expansion CHANGED anything — a document declaring any other
@@ -1670,12 +1685,72 @@ fn event_rule(
     }
     rule.insert(
         "Targets".to_string(),
-        json!([{
-            "Arn": { "Fn::GetAtt": [function, "Arn"] },
-            "Id": format!("{logical_id}LambdaTarget"),
-        }]),
+        json!([rule_target(function, logical_id, event_properties)]),
     );
     Some(rule)
+}
+
+/// The single `Target` the generated rule invokes the function through.
+///
+/// "Arn: the Amazon Resource Name (ARN) of the target", which for this expansion is the
+/// function the event belongs to, read off the resource the declaration became — the same
+/// `Fn::GetAtt` form every other generated reference to it carries, which CloudFormation
+/// resolves to the function's real ARN as the rule is deployed.
+///
+/// The members an event source states ABOUT THE TARGET are the target's, not the rule's:
+/// EventBridge takes none of them at `PutRule` and all of them at `PutTargets`, so an event
+/// that declares what payload the invocation carries, how a failed delivery is retried and
+/// where an undeliverable one is parked states those on the one target the rule has
+/// ([`RULE_TARGET_PASSTHROUGH`]). An event that states none of them expands into a bare
+/// target, which is what a declaration asking for nothing but a trigger means.
+///
+/// `Id` is "the ID of the target within the specified rule", which the transform generates
+/// from the rule's own logical id ([`TARGET_ID_SUFFIX`]) — and which a declaration naming a
+/// target of its own states instead: "Target: the EventBridge rule target … use this
+/// property to specify the target's `Id`".
+fn rule_target(
+    function: &str,
+    logical_id: &str,
+    event_properties: &Map<String, Value>,
+) -> Value {
+    let mut target = Map::new();
+    target.insert(
+        "Arn".to_string(),
+        json!({ "Fn::GetAtt": [function, "Arn"] }),
+    );
+    target.insert(
+        "Id".to_string(),
+        match declared_target_id(event_properties) {
+            Some(id) => id,
+            None => json!(format!("{logical_id}{TARGET_ID_SUFFIX}")),
+        },
+    );
+    copy_through(
+        &mut target,
+        &Value::Object(event_properties.clone()),
+        RULE_TARGET_PASSTHROUGH,
+    );
+    // An event's own `DeadLetterConfig` carries the queue as an `Arn` or as a `Type` asking
+    // for one to be generated, while `Target$DeadLetterConfig` models the ARN alone
+    // (`smithy_query(query="shape", shape="DeadLetterConfig")`), so the ARN the declaration
+    // names is what the target carries — and the members that name no queue of this
+    // template's are left out rather than sent as members EventBridge does not model.
+    if let Some(arn) = event_properties
+        .get("DeadLetterConfig")
+        .and_then(|config| config.get("Arn"))
+    {
+        target.insert("DeadLetterConfig".to_string(), json!({ "Arn": arn }));
+    }
+    Value::Object(target)
+}
+
+/// The `Id` a declaration states for the target itself, where it names one.
+fn declared_target_id(event_properties: &Map<String, Value>) -> Option<Value> {
+    event_properties
+        .get("Target")
+        .and_then(|target| target.get("Id"))
+        .cloned()
+        .filter(|id| !id.is_null())
 }
 
 /// Expand one `AWS::Serverless::Api` (or the implicit REST API) into the API, its

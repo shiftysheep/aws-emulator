@@ -7,8 +7,8 @@
 //! and leaves the replication group in the transient status the node
 //! replacement runs in until the clock settles it — whatever the group's shape
 //! is. It is refused with the modelled fault for the thing that is wrong: the
-//! group, the shard, the group's state, or there being no automatic failover to
-//! test.
+//! group, the shard, the group's state, the shard holding no replica to move the
+//! primary role to, or there being no automatic failover to test.
 //!
 //! Every assertion goes over the wire through the same router the production
 //! emulator mounts, using the harness in [`crate::harness`]; nothing reaches
@@ -518,10 +518,13 @@ async fn a_call_this_service_cannot_satisfy_is_refused_with_its_modelled_error()
     )
     .await;
 
-    // A shard with no replica has nothing for the primary role to move to. A
-    // partitioned group may be scaled down to none ("Valkey or Redis OSS
-    // (cluster mode enabled): 0"), which is how this row reaches a shard with
-    // automatic failover on and no replica.
+    // A shard with no replica has nothing for the primary role to move to, which
+    // is the bad combination of the two identifiers the request pairs rather than
+    // failover testing being unavailable: see
+    // `a_shard_with_no_replica_is_a_bad_parameter_combination` for the rule over a
+    // set of inputs. A partitioned group may be scaled down to none ("Valkey or
+    // Redis OSS (cluster mode enabled): 0"), which is how this row reaches a shard
+    // with automatic failover on and no replica.
     create_group(
         &emulator,
         "no replica to promote",
@@ -552,9 +555,113 @@ async fn a_call_this_service_cannot_satisfy_is_refused_with_its_modelled_error()
         "no-replica",
         "0001",
         400,
-        "TestFailoverNotAvailableFault",
+        "InvalidParameterCombination",
     )
     .await;
+}
+
+/// One row of [`a_shard_with_no_replica_is_a_bad_parameter_combination`]: the case name,
+/// the create's own members, the shard asked for, and whether the group is scaled down to
+/// no replica first.
+type ReplicaLessCase = (&'static str, &'static [(&'static str, &'static str)], &'static str, bool);
+
+/// A shard that holds no replica is refused as a bad combination of the two
+/// identifiers the request pairs, in AWS's words, whatever the group around it is
+/// configured for.
+///
+/// The axis the rule generalises over: how the group is partitioned, WHICH shard of
+/// it is named (so the sentence's variable part is the node group from the request
+/// and not one id), how the shard came to hold no replica (created that way, or
+/// scaled down to none), and whether the group's automatic failover is on — a
+/// group-level setting that does not decide this answer. Each row also checks the
+/// refused call changed nothing.
+#[tokio::test]
+async fn a_shard_with_no_replica_is_a_bad_parameter_combination() {
+    let cases: &[ReplicaLessCase] = &[
+        (
+            "a single-member group, automatic failover off",
+            &[("NumCacheClusters", "1")],
+            "0001",
+            false,
+        ),
+        (
+            "a cluster-mode group scaled down to no replica, failover on",
+            &[("NumNodeGroups", "2"), ("ReplicasPerNodeGroup", "1")],
+            "0001",
+            true,
+        ),
+        (
+            "the second shard of a group scaled down to no replica",
+            &[("NumNodeGroups", "2"), ("ReplicasPerNodeGroup", "1")],
+            "0002",
+            true,
+        ),
+        (
+            "a three-shard group scaled down to no replica, the third asked for",
+            &[("NumNodeGroups", "3"), ("ReplicasPerNodeGroup", "1")],
+            "0003",
+            true,
+        ),
+    ];
+
+    for (index, (case, extra, node_group_id, scale_down)) in cases.iter().enumerate() {
+        let emulator = Emulator::new();
+        let id = format!("replica-less-{index}");
+        create_group(&emulator, case, &id, extra).await;
+        settle_pending_changes(&emulator);
+        if *scale_down {
+            let decreased = emulator
+                .call(
+                    "DecreaseReplicaCount",
+                    &params(&[
+                        ("ReplicationGroupId", id.as_str()),
+                        ("ApplyImmediately", "true"),
+                        ("NewReplicaCount", "0"),
+                    ]),
+                )
+                .await;
+            assert_eq!(
+                decreased.status, 200,
+                "case {case}: DecreaseReplicaCount must answer 200, got {} {}",
+                decreased.status, decreased.body
+            );
+            settle_pending_changes(&emulator);
+        }
+
+        let refused = test_failover(&emulator, &id, node_group_id).await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (400, "InvalidParameterCombination"),
+            "case {case}: expected 400 InvalidParameterCombination, got {} {} {}",
+            refused.status,
+            refused.error_code(),
+            refused.body
+        );
+        // The sentence as AWS words it: fixed text around the node group the
+        // request named, and nothing else of the request in it.
+        let expected = format!("Node group {node_group_id} needs a replica in order to test failover");
+        assert_eq!(
+            refused.error_message(),
+            expected,
+            "case {case}: expected the message {expected:?}, got {:?}",
+            refused.error_message()
+        );
+        assert!(
+            !refused.error_message().contains(id.as_str()),
+            "case {case}: the refusal names the shard, not the group, got {:?}",
+            refused.error_message()
+        );
+
+        // Nothing was failed over: the group is still available, with the primary
+        // it had.
+        let described = describe_group(&emulator, case, &id).await;
+        assert_eq!(
+            described.text("ReplicationGroup/Status"),
+            Some("available"),
+            "case {case}: a refused call must leave the group as it was, got {:?}",
+            described.text("ReplicationGroup/Status")
+        );
+    }
 }
 
 #[tokio::test]

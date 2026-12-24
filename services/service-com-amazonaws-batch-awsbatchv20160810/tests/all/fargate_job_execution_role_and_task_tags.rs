@@ -171,8 +171,16 @@ fn decoded(payload: &[u8]) -> Value {
         .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(payload).into_owned()))
 }
 
-/// One AWS Batch call, as a client makes it: `POST /v1/<operation>` with a JSON body.
-pub(crate) async fn batch(router: &MultiServiceRouter, uri: &str, body: Value) -> Value {
+/// One AWS Batch call whose answer the caller judges: the HTTP status and the parsed body, for a
+/// suite that drives a refusal or that states what a mutation answered.
+///
+/// `pub(crate)` for the same reason [`batch`] is: the request shape — the path, the host, the
+/// signed `authorization` header and the JSON body — is this test binary's, written once here.
+pub(crate) async fn batch_answered(
+    router: &MultiServiceRouter,
+    uri: &str,
+    body: Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("https://batch.{REGION}.amazonaws.com{uri}"))
@@ -183,7 +191,12 @@ pub(crate) async fn batch(router: &MultiServiceRouter, uri: &str, body: Value) -
         .expect("a well-formed request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
-    let answered = decoded(response.into_body().as_ref());
+    (status, decoded(response.into_body().as_ref()))
+}
+
+/// One AWS Batch call, as a client makes it: `POST /v1/<operation>` with a JSON body.
+pub(crate) async fn batch(router: &MultiServiceRouter, uri: &str, body: Value) -> Value {
+    let (status, answered) = batch_answered(router, uri, body).await;
     assert_eq!(
         status, 200,
         "case {uri}: expected HTTP 200, got {status} with {answered}"

@@ -4755,10 +4755,10 @@ pub(crate) struct Clients {
     /// policy that decides the invocation ([`function_policy`]).
     function_policies: ::std::collections::BTreeMap<String, Option<Option<String>>>,
     /// The same, for each TASK DEFINITION this request has run an ECS target's
-    /// task of: the roles a run of that revision HANDS Amazon ECS, which decide
-    /// whether the target's role may make the run at all
-    /// ([`ecs_task::task_definition_roles`]).
-    task_definition_roles: ::std::collections::BTreeMap<String, TaskDefinitionRoles>,
+    /// task of: the revision Amazon ECS resolved the reference to and the roles a
+    /// run of it HANDS Amazon ECS, which together decide whether the target's role
+    /// may make the run at all ([`ecs_task::registered_revision`]).
+    registered_revisions: ::std::collections::BTreeMap<String, RegisteredRevision>,
 }
 
 /// Build the clients the same way: over the in-process callback into this
@@ -4897,19 +4897,19 @@ impl Clients {
         read
     }
 
-    /// The roles a run of the task-definition revision `task_definition` names
-    /// hands Amazon ECS, read once per revision per request for the reason
-    /// [`Self::queue_attributes`] gives.
-    async fn task_definition_roles(
+    /// The revision the reference `task_definition` resolves to, with the roles a
+    /// run of it hands Amazon ECS, read once per reference per request for the
+    /// reason [`Self::queue_attributes`] gives.
+    async fn registered_revision(
         &mut self,
         client: &::aws_sdk_ecs::Client,
         task_definition: &str,
-    ) -> TaskDefinitionRoles {
-        if let Some(held) = self.task_definition_roles.get(task_definition) {
+    ) -> RegisteredRevision {
+        if let Some(held) = self.registered_revisions.get(task_definition) {
             return held.clone();
         }
-        let read = task_definition_roles(client, task_definition).await;
-        self.task_definition_roles
+        let read = registered_revision(client, task_definition).await;
+        self.registered_revisions
             .insert(task_definition.to_string(), read.clone());
         read
     }

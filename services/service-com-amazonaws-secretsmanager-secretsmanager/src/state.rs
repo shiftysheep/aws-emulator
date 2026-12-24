@@ -2262,11 +2262,10 @@ pub fn resource_policy_check_failures(policy: &Value) -> Vec<(&'static str, &'st
 /// like the syntax refusal, one constant sentence that names no part of the document.
 ///
 /// Reserved for an identifier the policy language READS as a principal and this
-/// service cannot serve ([`names_unsupported_policy_principal`]). An identifier that
-/// is no principal at all leaves the document outside the grammar, which is the syntax
-/// failure ([`MALFORMED_POLICY_MESSAGE`]) and not this one: a caller told its principal
-/// is unsupported is told to name a different one, which is no answer to a document
-/// that does not parse.
+/// service cannot serve ([`names_unsupported_policy_principal`]), and for one that reads
+/// as no principal of any account at all ([`names_an_unusable_policy_principal`]): a caller
+/// is told to name a different principal either way, which is what the recorded refusal of
+/// each carries.
 pub const VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE: &str =
     "This resource policy contains an unsupported principal.";
 
@@ -2297,16 +2296,16 @@ pub fn names_unsupported_policy_principal(policy: &Value) -> bool {
 /// identifier that is no principal of ANY account — neither the wildcard, an
 /// account id nor an ARN ([`names_an_account_principal`]).
 ///
-/// Such an identifier is not a principal the policy language can read, so the
-/// document is not a policy document: it is refused for its SYNTAX
-/// ([`MALFORMED_POLICY_MESSAGE`]), on the attaching channel and on the validating
-/// one alike, rather than for naming a principal the service does not support.
+/// Such an identifier is a principal this service cannot grant to or deny, so a document
+/// carrying one is refused as naming an UNSUPPORTED principal
+/// ([`VALIDATE_UNSUPPORTED_PRINCIPAL_MESSAGE`]), on the attaching channel and on the
+/// validating one alike — recorded behaviour of each: a caller is told to name a different
+/// principal rather than told its document does not parse.
 ///
 /// A weaker reading than [`names_unsupported_policy_principal`]: a resource policy
 /// is how a secret is shared with another account ("Permissions policy examples",
 /// `PutResourcePolicyRequest$ResourcePolicy`), so an identity in an account this
-/// emulator does not serve still READS as a principal — an attach stores it, and
-/// the validating channel judges it for support rather than for syntax. What reads
+/// emulator does not serve still READS as a principal — an attach stores it. What reads
 /// as no principal anywhere is a bare role name, a half-written ARN or a number
 /// that is no account id.
 pub fn names_an_unusable_policy_principal(policy: &Value) -> bool {

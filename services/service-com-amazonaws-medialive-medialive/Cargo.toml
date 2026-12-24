@@ -48,6 +48,11 @@ tokio = { workspace = true, features = ["time"] }
 # SDK client over the router's in-process callback.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 aws-sdk-iam = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The managed-key suite mounts KMS beside MediaLive on one engine: the Amazon Web
+# Services managed key an account that configured none of its own is left using is
+# a KMS key, so KMS is what names it and what a read of the account configuration
+# is asserted against.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # The same calendar arithmetic the reservation slice uses, so a test computes a
 # lease's window and its end with the library rather than its own month table.
 chrono = { version = "0.4", default-features = false, features = ["std"] }

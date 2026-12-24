@@ -11,6 +11,12 @@
 //! reported as the missing manager, and a connector id that manager holds nothing under
 //! as the missing connector.
 //!
+//! What the read may REPORT is decided by the manager's own customer managed key: the
+//! connector's name is held under that key, so a key policy denying the manager's
+//! execution role `kms:Decrypt` for this manager leaves the service unable to read it,
+//! and the connector is reported with that member masked
+//! ([`crate::state::payment_manager_key_access`]) rather than withheld or refused.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -185,43 +191,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetPaymentConnectorErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the payment manager store is unavailable".to_string()),
             })
         })?;
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // The removal of a manager whose deletion the clock has already made due was
-        // owed at this instant whether or not anybody called, so this read materialises
-        // it before it looks: a connector of a manager that is gone is gone with it, and
-        // so is one whose own removal is already due.
-        store.expire_deleted_payment_managers(now);
-        store.expire_deleted_payment_connectors(now);
 
-        // A READ: the record is reported as it stands, and the status it reports is the
-        // one the clock already made due, which no read performs.
-        //
-        // This route addresses ONE connector, so the connector is the resource this
-        // operation is asked to read and the one reported missing: a manager this
-        // account holds none under holds no connector under the id the path carries
-        // either, so the two gaps are one answer naming the paymentConnectorId the
-        // caller asked for rather than its parent.
-        let connector = store
-            .payment_managers
-            .get(&input.payment_manager_id)
-            .and_then(|manager| {
-                manager
-                    .payment_connectors
-                    .get(&input.payment_connector_id)
-            })
-            .ok_or_else(|| {
+        // The record is read under the store's guard, which is DROPPED before the
+        // question the key's own policy answers below: a lock is not held across an
+        // await.
+        let (mut output, fence) = {
+            let mut store = state.lock();
+            // The removal of a manager whose deletion the clock has already made due was
+            // owed at this instant whether or not anybody called, so this read
+            // materialises it before it looks: a connector of a manager that is gone is
+            // gone with it, and so is one whose own removal is already due.
+            store.expire_deleted_payment_managers(now);
+            store.expire_deleted_payment_connectors(now);
+
+            // A READ: the record is reported as it stands, and the status it reports is
+            // the one the clock already made due, which no read performs.
+            //
+            // This route addresses ONE connector, so the connector is the resource this
+            // operation is asked to read and the one reported missing: a manager this
+            // account holds none under holds no connector under the id the path carries
+            // either, so the two gaps are one answer naming the paymentConnectorId the
+            // caller asked for rather than its parent.
+            let not_found = || {
                 GetPaymentConnectorErrorModeled::ResourceNotFoundException(
                     crate::state::payment_connector_not_found(&input.payment_connector_id),
                 )
-            })?;
+            };
+            let manager = store
+                .payment_managers
+                .get(&input.payment_manager_id)
+                .ok_or_else(not_found)?;
+            let connector = manager
+                .payment_connectors
+                .get(&input.payment_connector_id)
+                .ok_or_else(not_found)?;
+            (
+                connector.get_output(now),
+                crate::state::PaymentManagerKeyFence::of(manager),
+            )
+        };
 
-        Ok(connector.get_output(now))
+        // Reporting the connector's name is an UNWRAP of material the manager's key
+        // holds, so a key policy that denies this manager's execution role that
+        // decryption leaves the service with ciphertext it cannot read: the connector is
+        // still reported, with the status and the metadata no decryption is needed for,
+        // and the member it could not decrypt is the mask every read of a connector puts
+        // there (`crate::state::payment_manager_key_access`). A manager carrying no
+        // customer managed key, and every answer that is not KMS stating this key's
+        // policy, withhold nothing.
+        if fence.withholds_members(ctx, &region).await {
+            crate::state::withhold_read_members(&mut output);
+        }
+
+        Ok(output)
     }
 }

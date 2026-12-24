@@ -4,14 +4,14 @@
 //! deployed it, read back through Amazon RDS's own `DescribeDBClusters`.
 //!
 //! The rule under test: a DB cluster whose data plane this emulator SERVES publishes, in each of
-//! its two endpoint members, the ADDRESS that plane is answered at — the address the core bound
-//! the cluster's listeners on — with the port reported only in the Integer member `Port` and the
-//! zone only in `HostedZoneId` (`smithy_query(query="shape", shape="DBCluster")`). An endpoint
-//! member is a value a consumer resolves and then DIALS — a DSN or JDBC URL builder, a driver, a
-//! production-readiness audit all read it there — so what is published has to be an address this
-//! process is reached at: a name in a zone AWS serves resolves nowhere near it, and nothing tells
-//! a client of this emulator to resolve a name this process mints. Because the port is reported
-//! on its own, a target composed from a member and that port does not carry it twice.
+//! its two endpoint members, the ADDRESS that plane is answered at — the authority of the socket
+//! that path is answered on, bound on the interface the core binds its listeners on — with the
+//! zone reported only in `HostedZoneId` and the Integer member `Port` reporting the port the
+//! cluster's engine is CONFIGURED on (`smithy_query(query="shape", shape="DBCluster")`). An
+//! endpoint member is a value a consumer resolves and then DIALS — a DSN or JDBC URL builder, a
+//! driver, a production-readiness audit all read it there — so what is published has to be an
+//! address this process is reached at: a name in a zone AWS serves resolves nowhere near it, and
+//! nothing tells a client of this emulator to resolve a name this process mints.
 //!
 //! A cluster this emulator serves no plane for has no such address and keeps the DNS name of the
 //! control plane that owns its engine — the name AWS publishes for it — which the RDS crate's
@@ -374,15 +374,16 @@ async fn cluster_identifier(router: &MultiServiceRouter, case: &str, stack: &str
 /// RULE: each endpoint member of a DB cluster whose plane this emulator answers is the ADDRESS
 /// that plane is answered at — a spelling of the interface the core bound its listeners on — so
 /// the value leads back to this process and is neither a name in a zone AWS serves nor a name
-/// announced beneath one, neither of which a client of this emulator can be told to dial. The
-/// write path's member is the host alone, the cluster's one `Port` naming its socket; the READ
-/// path is answered on a SECOND socket that `Port` does not name, so its member carries that
-/// socket's own port beside the same host.
+/// announced beneath one, neither of which a client of this emulator can be told to dial. Each
+/// member carries the port of the socket its own path is answered on: the cluster's one `Port`
+/// reports the port its engine is CONFIGURED on, which names neither of the two sockets the core
+/// opened for it, and the two members therefore name two different sockets.
 async fn assert_published_pair(case: &str, port: u16, writer: &str, reader: &str) {
+    let mut sockets: Vec<(String, u16)> = Vec::new();
     for (member, value) in [("Endpoint", writer), ("ReaderEndpoint", reader)] {
         // The host half of the value, and the port it carries of its own where it carries one —
-        // which the read path's member does, its socket not being the one `Port` names. An IPv6
-        // literal keeps the brackets its own colons live in.
+        // which each member of a cluster served on listeners of its own does, neither socket
+        // being the one `Port` names. An IPv6 literal keeps the brackets its own colons live in.
         let (host, own_port) = match value.starts_with('[') {
             true => match value.rsplit_once("]:") {
                 Some((inside, port)) => (format!("{inside}]"), port.parse::<u16>().ok()),
@@ -395,15 +396,11 @@ async fn assert_published_pair(case: &str, port: u16, writer: &str, reader: &str
         };
         let host = host.as_str();
         assert!(
-            member == "ReaderEndpoint" || own_port.is_none(),
-            "case {case:?}: <{member}> carries no port of its own, got {value:?}"
+            own_port.is_none_or(|own| own != port),
+            "case {case:?}: <{member}> must never carry the configured port <Port> reports, got \
+             {value:?}"
         );
-        if member == "ReaderEndpoint" {
-            assert!(
-                own_port.is_none_or(|own| own != port),
-                "case {case:?}: <{member}> must never name the writer's socket, got {value:?}"
-            );
-        }
+        sockets.push((host.to_string(), own_port.unwrap_or(port)));
         // And in no zone AWS serves: such a name would send the client out of the emulated
         // environment.
         for aws_zone in [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"] {
@@ -442,12 +439,12 @@ async fn assert_published_pair(case: &str, port: u16, writer: &str, reader: &str
         );
     }
     // One interface, two sockets: the core binds every listener of a resource on ONE interface,
-    // so the reader's host is the writer's address — and the two members differ, because a client
-    // that cannot tell the read path from the write path cannot split its reads at all.
+    // so the reader's host is the writer's — and the two members differ, because a client that
+    // cannot tell the read path from the write path cannot split its reads at all.
+    let hosts: Vec<&str> = sockets.iter().map(|(host, _)| host.as_str()).collect();
     assert!(
-        reader == writer || reader.starts_with(&format!("{writer}:")),
-        "case {case:?}: the reader's host is the address the cluster's plane is answered at, got \
-         {writer:?} and {reader:?}"
+        hosts.windows(2).all(|pair| pair[0] == pair[1]),
+        "case {case:?}: both paths are answered on one interface, got {writer:?} and {reader:?}"
     );
     assert_ne!(
         writer, reader,

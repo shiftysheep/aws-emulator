@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteFilter
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteFilter`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteFilter::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes the filter from this service's store and withdraws it from the
+//! inference registry, so a later `DescribeFilter` is refused as absent and no
+//! recommendation can be filtered by it any more.
 //!
 //! ## Shape of an operation
 //!
@@ -64,6 +58,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state as runtime;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -152,20 +148,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteFilter` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteFilterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteFilter"))
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel. It is also the only
+        // engine on which the inference registry below is unreachable, so the withdrawal
+        // can count on reaching it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "DeleteFilter",
+            ));
+        };
+
+        // LOCK ORDER: this service's store first, the inference registry second (the
+        // withdrawal below) — the order `CreateFilter` takes them in, so the two cannot
+        // invert.
+        let mut state = state.lock();
+
+        // "Deletes a filter": the record goes, so `DescribeFilter` answers
+        // `ResourceNotFoundException`, `ListFilters` no longer reports it and the name the
+        // ARN is minted from is free again. Nothing STORES a reference to a filter — a
+        // recommendation request and a batch job each name a `filterArn` of their own — so
+        // there is no resource to hold this delete back, and the dataset group the filter
+        // belonged to is left exactly as it was.
+        if state.filters.remove(&input.filter_arn).is_none() {
+            // The not-found class carries the wording Personalize uses for the KIND of
+            // resource that was looked up, with the ARN the caller asked about as its one
+            // variable part ([`crate::state::resource_not_found_message`]). An ARN naming
+            // another kind of resource, and a filter this store no longer holds, resolve
+            // to nothing here and read the same.
+            return Err(not_found(&input.filter_arn));
+        }
+        // The entry `CreateFilter` seeded in the Amazon Personalize Runtime inference
+        // registry is withdrawn too, so a `GetRecommendations` naming the deleted filter is
+        // refused exactly as one naming a filter that was never created, rather than being
+        // served by an expression the control plane no longer holds.
+        runtime::deregister_filter(&*self.engine, &input.filter_arn);
+
+        Ok(DeleteFilterOutput)
     }
+}
+
+/// This operation's modelled `ResourceNotFoundException`, worded the way every lookup of a
+/// filter words the class.
+fn not_found(arn: &str) -> DeleteFilterError {
+    DeleteFilterErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::resource_not_found_message(
+            crate::state::MissingResource::Filter,
+            arn,
+        )),
+    })
+    .into()
 }

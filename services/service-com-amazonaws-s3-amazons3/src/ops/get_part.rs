@@ -316,18 +316,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // And the MODE this read asks for the recorded checksum in has to be a mode the member
         // publishes: "to retrieve the checksum, this mode must be enabled"
         // (`GetPartRequest$ChecksumMode`), so a value naming no mode at all asks for nothing S3
-        // can carry out — answered with S3's published sentence for a checksum header whose
-        // value it cannot use, exactly as `super::get_object` answers it
-        // (`crate::service::wire::HEADERS_JUDGED_BY_THE_HANDLER` says why the operation is what
-        // judges the value).
-        if crate::service::wire::rejected_checksum_mode(
+        // can carry out. The part-scoped read answers it as the bad ARGUMENT it is — the code
+        // S3 answers a value that is not valid for the field carrying it, the sentence it
+        // publishes for a header whose value it cannot use with no noun after the header
+        // ([`crate::state::invalid_header_argument_message`]), and the
+        // `<ArgumentName>` / `<ArgumentValue>` pair naming the header and the value as sent —
+        // where the OBJECT reads answer the same header the other way round
+        // (`super::get_object`); both are recorded behaviour, and
+        // `crate::service::wire::HEADERS_JUDGED_BY_THE_HANDLER` says why the operation is what
+        // judges the value at all.
+        if let Some(value) = crate::service::wire::rejected_checksum_mode(
             ctx.parts(),
             super::types::GET_PART_INPUT_SCHEMA,
-        )
-        .is_some()
-        {
-            return Err(crate::scaffolded::Scaffolded::invalid_header_value(
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
                 crate::service::wire::CHECKSUM_MODE_HEADER,
+                Some(value),
+                crate::state::invalid_header_argument_message(
+                    crate::service::wire::CHECKSUM_MODE_HEADER,
+                ),
             ));
         }
 

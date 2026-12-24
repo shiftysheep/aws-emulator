@@ -96,16 +96,39 @@ pub const PLAN_CATALOG: &[Plan] = &[
     },
 ];
 
+/// Whether the `planFamily` a request carries NAMES the plan family `family`.
+///
+/// This is the crate's one reading of that question, asked wherever a family decides
+/// anything: which catalogue row a request resolves to ([`plan`]), whether the documented
+/// resource prerequisite and the tier coverage apply to it
+/// ([`super::resource_eligibility`]), and which resource kinds the family requires exactly
+/// one of ([`super::subscription_resources`]). `planFamily` is a plain string in the model,
+/// so the family is identified by its NAME rather than by an enum the boundary validator
+/// would have narrowed, and the name is matched ignoring ASCII case — the published
+/// spelling and a caller's own casing of it are the one family, and nothing else is: a
+/// value the catalogue resolves is a value every family rule of this service places in the
+/// same family, so no spelling can resolve to a plan and then escape that plan's rules.
+pub fn names_plan_family(plan_family: &str, family: &str) -> bool {
+    plan_family.eq_ignore_ascii_case(family)
+}
+
+/// Whether the `planFamily` a request carries names the CloudFront family — the one family
+/// whose resource prerequisite and composition this service documents.
+///
+/// Asked through [`names_plan_family`], so the family rules that key on it and the
+/// catalogue lookup place a `planFamily` alike.
+pub fn is_cloudfront_plan_family(plan_family: &str) -> bool {
+    names_plan_family(plan_family, CLOUDFRONT_PLAN_FAMILY)
+}
+
 /// The plan `plan_family` names, or `None` when no plan of that family is on offer.
 ///
-/// The family is matched ignoring ASCII case, the same way the resource-eligibility gate
-/// places a request's family ([`super::resource_eligibility`]): the member is a plain
-/// string, so the family is identified by its name rather than by an enum the boundary
-/// validator would have narrowed.
+/// The family is placed by [`names_plan_family`], the one reading of that question every
+/// family rule of this service asks.
 pub fn plan(plan_family: &str) -> Option<&'static Plan> {
     PLAN_CATALOG
         .iter()
-        .find(|plan| plan.family.eq_ignore_ascii_case(plan_family))
+        .find(|plan| names_plan_family(plan_family, plan.family))
 }
 
 impl Plan {
@@ -255,6 +278,38 @@ mod tests {
             assert_eq!(
                 resolved.code, expected_plan,
                 "case {family:?}: unexpected plan"
+            );
+        }
+    }
+
+    /// Placing a request's family and resolving its plan are ONE reading: a value names the
+    /// documented family exactly when the catalogue resolves it to that family's plan.
+    #[test]
+    fn placing_a_family_agrees_with_the_catalogue() {
+        for candidate in [
+            CLOUDFRONT_PLAN_FAMILY,
+            "cloudfront",
+            "CLOUDFRONT",
+            "ClOuDfRoNt",
+            ROUTE_53_PLAN_FAMILY,
+            "route53",
+            " CloudFront",
+            "CloudFront ",
+            "Cloud Front",
+            "CloudFronts",
+            "",
+        ] {
+            let resolved = super::plan(candidate).map(|found| found.family);
+            assert_eq!(
+                is_cloudfront_plan_family(candidate),
+                resolved == Some(CLOUDFRONT_PLAN_FAMILY),
+                "case {candidate:?}: placing the family and resolving it must agree, \
+                 the catalogue resolved {resolved:?}"
+            );
+            assert_eq!(
+                names_plan_family(candidate, CLOUDFRONT_PLAN_FAMILY),
+                is_cloudfront_plan_family(candidate),
+                "case {candidate:?}: the documented family is placed by the one predicate"
             );
         }
     }

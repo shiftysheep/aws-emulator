@@ -64,38 +64,34 @@ fn document_members(body: &Value) -> Vec<String> {
     members
 }
 
-/// Addresses no run of this account was minted under: one row per way a value departs from the
-/// spelling a mint uses, all of them inside `HashString`'s own `@pattern` and `length`, so each
-/// row exercises the ABSENCE and not the member's constraint clause.
-fn ids_nothing_minted() -> Vec<(&'static str, String)> {
+/// Addresses no run of this account was minted under, each CARRYING the spelling every minted
+/// id carries, so each row exercises the ABSENCE rather than the grammar the single-run
+/// operations hold a `RunId` to (`tests/all/data_quality_run_id_grammar.rs` covers that).
+///
+/// The rows differ along the token behind the prefix: one nothing drew, one of capitals, one
+/// of a single character, and one that fills the member's published `length` ceiling.
+fn unminted_ids_of_the_minted_spelling() -> Vec<(&'static str, String)> {
     let token = "0123456789abcdef0123456789abcdef";
     assert_eq!(token.len(), MINTED_TOKEN_WIDTH, "a token of the minted width");
     vec![
         (
-            "the spelling of another id family",
-            format!("jr_{token}"),
+            "a token nothing drew",
+            format!("{DATA_QUALITY_RUN_ID_PREFIX}{token}"),
         ),
         (
-            "the prefix uppercased",
-            format!("{}{token}", DATA_QUALITY_RUN_ID_PREFIX.to_uppercase()),
+            "a token of capitals",
+            format!("{DATA_QUALITY_RUN_ID_PREFIX}{}", token.to_uppercase()),
         ),
         (
-            "the prefix without its separator",
-            format!("dqrun{token}"),
+            "a single character of token",
+            format!("{DATA_QUALITY_RUN_ID_PREFIX}x"),
         ),
         (
-            "the prefix behind a leading space",
-            format!(" {DATA_QUALITY_RUN_ID_PREFIX}{token}"),
-        ),
-        ("a bare token with no prefix", token.to_string()),
-        ("a single character", "x".to_string()),
-        (
-            "a value at the published length ceiling",
-            "9".repeat(MAX_RUN_ID_LENGTH),
-        ),
-        (
-            "the minted spelling with a token nothing drew",
-            format!("{DATA_QUALITY_RUN_ID_PREFIX}{}", "a".repeat(MINTED_TOKEN_WIDTH)),
+            "a token filling the published length ceiling",
+            format!(
+                "{DATA_QUALITY_RUN_ID_PREFIX}{}",
+                "9".repeat(MAX_RUN_ID_LENGTH - DATA_QUALITY_RUN_ID_PREFIX.len())
+            ),
         ),
     ]
 }
@@ -168,14 +164,14 @@ async fn the_batch_refusal_carries_the_error_class_alone() {
 // ---------------------------------------------------------------------------
 
 /// Each operation that addresses ONE run answers an id nothing was minted under with the class
-/// AND a `Message` naming the account and the requested id, and nothing else — whatever that id
-/// spells, since the operation publishes no grammar beyond the member's own constraints.
+/// AND a `Message` naming the account and the requested id, and nothing else — for every id
+/// carrying the spelling a mint uses, whatever its token.
 #[tokio::test]
 async fn every_single_run_miss_names_the_account_and_the_id() {
     let router = emulator();
 
     for operation in SINGLE_RUN_OPERATIONS {
-        for (case, run_id) in ids_nothing_minted() {
+        for (case, run_id) in unminted_ids_of_the_minted_spelling() {
             let (status, parsed) = call(&router, operation, &json!({ "RunId": &run_id })).await;
             assert_eq!(
                 status, 400,

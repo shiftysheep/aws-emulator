@@ -14,7 +14,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-account-account.json");
 #[smithy_macros::smithy(shape = "com.amazonaws.account#GetPrimaryEmailRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct GetPrimaryEmailInput {
-    pub account_id: String,
+    pub account_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.account#GetPrimaryEmailResponse")]

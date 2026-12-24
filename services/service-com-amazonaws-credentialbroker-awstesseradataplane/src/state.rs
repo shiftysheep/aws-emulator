@@ -3,20 +3,15 @@
 //! Engine state for the com-amazonaws-credentialbroker-awstesseradataplane service.
 //!
 //! The broker's data plane models no operation that CREATES a credential provider — a
-//! provider is made on the control plane — so the provider registry lives here and
-//! arrives through
-//! [`ComAmazonawsCredentialbrokerAwstesseradataplaneState::put_provider`]: whatever stands
-//! an emulator up, or a test, seeds it through [`service_state`], and no handler ever
-//! invents a provider. A freshly built store already holds one OAuth provider and one API
-//! key provider of the account this emulator serves, so a booted emulator has something to
-//! resolve, and every other ARN is unknown until it is seeded, which is the modelled
-//! `ResourceNotFoundException`.
+//! provider is made on the control plane — so this store holds NO provider of its own: every
+//! `credentialProviderArn` is resolved against the component that owns the provider, the
+//! control plane's store in this same engine ([`provider_registry::resolved_provider`]), and
+//! an ARN it holds no `READY` provider under is the modelled `ResourceNotFoundException`.
+//! [`CredentialProvider`] is what one of those records looks like to an operation of this
+//! plane.
 //!
-//! Three things are held, and every handler of this crate reads and writes only these:
+//! Two things are held here, and every handler of this crate reads and writes only these:
 //!
-//! * the provider registry ([`CredentialProvider`]) — what a `credentialProviderArn`
-//!   resolves to, which grants it allows, which session-binding URLs it allows, and the API
-//!   key it holds;
 //! * the consent sessions ([`OAuthSession`]) — written by `StartOAuthSession`, transitioned
 //!   by `CompleteOAuthSessionBinding`, read by `GetOAuthToken`, and keyed by exactly the
 //!   `sessionUri` the start call handed back;
@@ -26,8 +21,10 @@
 //!   `StartOAuthSession` shortcut ("When a valid token is already available, this returns it
 //!   directly and no consent is needed").
 //!
-//! The wording of every refusal the three share lives here too, so two handlers cannot word
-//! one failure differently.
+//! The wording of every refusal the operations share lives here too, so two handlers cannot
+//! word one failure differently.
+
+pub mod provider_registry;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -95,6 +92,17 @@ pub fn session_uri(handle: &str) -> String {
     format!("{SESSION_URI_PREFIX}{handle}")
 }
 
+/// The signing Region of the request being served, which is the Region the resources it
+/// addresses belong to and the one another service is reached in for it.
+///
+/// The Region travels in the SigV4 credential scope; a request carrying no usable
+/// `Authorization` header is served in [`DEFAULT_REGION`].
+pub fn request_region(parts: &::http::request::Parts) -> String {
+    ::emulator_server::sigv4_credential_scope(&parts.headers)
+        .map(|scope| scope.region)
+        .unwrap_or_else(|| DEFAULT_REGION.to_string())
+}
+
 /// What a credential provider holds, which decides which operations resolve it: an OAuth
 /// provider vends tokens, an API key provider holds a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,25 +114,57 @@ pub enum ProviderKind {
     ApiKey,
 }
 
-/// One credential provider of the registry: what an operation's `credentialProviderArn`
-/// resolves to.
+/// Where the API key a provider holds lives, as the provider's own configuration records
+/// it: "the broker reads the key from the AWS Secrets Manager secret the provider was
+/// configured with and returns it", so what this plane holds is the ADDRESS of that key and
+/// never the key itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiKeySecret {
+    /// The ARN of the Secrets Manager secret holding the key.
+    pub secret_arn: String,
+    /// The JSON key the value sits under, for a secret the CALLER owns — a reference names
+    /// one. A secret the service manages has a layout the caller never named, so it reports
+    /// none and the key is read under that layout's own member.
+    pub json_key: Option<String>,
+}
+
+impl ApiKeySecret {
+    /// The JSON key this secret's document carries the API key under: the one the provider
+    /// reports, else the member a secret the control plane manages is written with.
+    #[must_use]
+    pub fn effective_json_key(&self) -> &str {
+        self.json_key.as_deref().unwrap_or(
+            ::service_com_amazonaws_credentialbrokercontrol_awstesseracontrolplane::state::managed_secrets::MANAGED_API_KEY_JSON_KEY,
+        )
+    }
+}
+
+/// One credential provider as an operation of this plane reads it: what the control plane's
+/// record for a `credentialProviderArn` means to a call that obtains a key or a token from
+/// it ([`provider_registry::resolved_provider`]).
 #[derive(Clone)]
 pub struct CredentialProvider {
-    /// The ARN this provider is registered under, and the one a request names it by.
+    /// The ARN this provider is held under, and the one a request names it by.
     pub arn: String,
     pub kind: ProviderKind,
     /// The grants this provider allows, from `GrantType`'s own value list. `GetOAuthToken`
     /// documents that "the grant type you name must be one the provider allows" and that
     /// "requesting a grant the provider does not allow is rejected".
     pub allowed_grant_types: BTreeSet<String>,
-    /// The API key this provider holds, for a provider of kind [`ProviderKind::ApiKey`].
-    pub api_key: Option<String>,
+    /// Where the API key this provider holds lives, for a provider of kind
+    /// [`ProviderKind::ApiKey`].
+    pub api_key: Option<ApiKeySecret>,
+    /// The OAuth client this provider authenticates to its authorization server as, as its
+    /// vendor configuration records it: the client a token obtained from it was issued TO.
+    pub client_id: Option<String>,
+    /// The issuer identifier of the authorization server this provider obtains tokens from,
+    /// when its configuration names one: what a token that server issued names as its issuer.
+    pub issuer: Option<String>,
     /// How long a token this provider vends lasts.
     pub token_lifetime: Duration,
     /// The session-binding URLs allowed on this provider: `sessionBindingUrl` "must match one
-    /// of the session-binding URLs allowed on the provider". A provider seeded with none
-    /// constrains nothing, so a seeded registry does not have to enumerate every callback a
-    /// test uses.
+    /// of the session-binding URLs allowed on the provider". A provider stored with none
+    /// constrains nothing.
     pub allowed_session_binding_urls: Vec<String>,
 }
 
@@ -137,6 +177,8 @@ impl std::fmt::Debug for CredentialProvider {
             .field("kind", &self.kind)
             .field("allowed_grant_types", &self.allowed_grant_types)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("client_id", &self.client_id)
+            .field("issuer", &self.issuer)
             .field("token_lifetime", &self.token_lifetime)
             .field(
                 "allowed_session_binding_urls",
@@ -147,53 +189,6 @@ impl std::fmt::Debug for CredentialProvider {
 }
 
 impl CredentialProvider {
-    /// An OAuth provider at `arn` allowing `grant_types`, each a `GrantType` value.
-    pub fn oauth2<I, S>(arn: impl Into<String>, grant_types: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        Self {
-            arn: arn.into(),
-            kind: ProviderKind::OAuth2,
-            allowed_grant_types: grant_types.into_iter().map(Into::into).collect(),
-            api_key: None,
-            token_lifetime: DEFAULT_TOKEN_LIFETIME,
-            allowed_session_binding_urls: Vec::new(),
-        }
-    }
-
-    /// An API key provider at `arn` holding `api_key`. It allows no OAuth grant: a key is not
-    /// a token, and `GetOAuthToken` on it is the refusal its own grant list states.
-    pub fn api_key(arn: impl Into<String>, api_key: impl Into<String>) -> Self {
-        Self {
-            arn: arn.into(),
-            kind: ProviderKind::ApiKey,
-            allowed_grant_types: BTreeSet::new(),
-            api_key: Some(api_key.into()),
-            token_lifetime: DEFAULT_TOKEN_LIFETIME,
-            allowed_session_binding_urls: Vec::new(),
-        }
-    }
-
-    /// The same provider, with tokens lasting `token_lifetime`.
-    #[must_use]
-    pub fn with_token_lifetime(mut self, token_lifetime: Duration) -> Self {
-        self.token_lifetime = token_lifetime;
-        self
-    }
-
-    /// The same provider, allowing only the session-binding URLs named.
-    #[must_use]
-    pub fn with_session_binding_urls<I, S>(mut self, urls: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.allowed_session_binding_urls = urls.into_iter().map(Into::into).collect();
-        self
-    }
-
     /// Whether this provider allows `grant_type`.
     pub fn allows_grant(&self, grant_type: &str) -> bool {
         self.allowed_grant_types.contains(grant_type)
@@ -426,10 +421,12 @@ impl CachedToken {
 }
 
 /// Per-service state for com-amazonaws-credentialbroker-awstesseradataplane. A handler reaches it through [`service_state`].
-#[derive(Debug)]
+///
+/// No credential provider is held here: a provider belongs to the control plane, and an ARN
+/// is resolved against that plane's store ([`provider_registry::resolved_provider`]), so a
+/// booted emulator resolves exactly the providers the control plane holds and nothing else.
+#[derive(Debug, Default)]
 pub struct ComAmazonawsCredentialbrokerAwstesseradataplaneState {
-    /// The provider registry, by `credentialProviderArn`.
-    providers: BTreeMap<String, CredentialProvider>,
     /// The consent sessions, by the `sessionUri` each was minted under.
     sessions: BTreeMap<String, OAuthSession>,
     /// The tokens the broker holds, by what they were obtained for.
@@ -439,57 +436,7 @@ pub struct ComAmazonawsCredentialbrokerAwstesseradataplaneState {
     next_id: u64,
 }
 
-/// A store already holding the two providers of the account this emulator serves, so a booted
-/// emulator can resolve a provider before anything seeds it: one OAuth provider allowing the
-/// workload grant and the consent grant, and one API key provider. Both ARNs are composed
-/// from the account and Region this emulator presents, never written out, and the API key is
-/// derived from the provider's own ARN so it is a value this store holds rather than a
-/// literal in a handler.
-impl Default for ComAmazonawsCredentialbrokerAwstesseradataplaneState {
-    fn default() -> Self {
-        let mut state = Self {
-            providers: BTreeMap::new(),
-            sessions: BTreeMap::new(),
-            token_cache: BTreeMap::new(),
-            next_id: 0,
-        };
-        let oauth_arn = credential_provider_arn(DEFAULT_REGION, "default", "oauth");
-        state.put_provider(CredentialProvider::oauth2(
-            &oauth_arn,
-            ["AUTHORIZATION_CODE", "CLIENT_CREDENTIALS"],
-        ));
-        let api_key_arn = credential_provider_arn(DEFAULT_REGION, "default", "apikey");
-        let api_key = derived_api_key(&api_key_arn);
-        state.put_provider(CredentialProvider::api_key(&api_key_arn, api_key));
-        state
-    }
-}
-
 impl ComAmazonawsCredentialbrokerAwstesseradataplaneState {
-    /// Seed (or replace) one credential provider. The data plane models no provider-creating
-    /// operation, so this is how a provider gets into the emulator; every handler only reads
-    /// what this stored.
-    pub fn put_provider(&mut self, provider: CredentialProvider) {
-        self.providers.insert(provider.arn.clone(), provider);
-    }
-
-    /// Forget the provider `arn`, as deleting it on the control plane would. Answers whether
-    /// one was held.
-    pub fn remove_provider(&mut self, arn: &str) -> bool {
-        self.providers.remove(arn).is_some()
-    }
-
-    /// The provider `arn` names. `None` is the modelled `ResourceNotFoundException`: no such
-    /// provider was ever registered here.
-    pub fn provider(&self, arn: &str) -> Option<&CredentialProvider> {
-        self.providers.get(arn)
-    }
-
-    /// Every provider registered, ascending by ARN.
-    pub fn providers(&self) -> impl Iterator<Item = &CredentialProvider> {
-        self.providers.values()
-    }
-
     /// The next value of this store's own sequence. Every handle and token identifier is
     /// drawn from it, so two sessions are never confusable and two tokens are never equal.
     pub fn next_sequence(&mut self) -> u64 {
@@ -588,19 +535,6 @@ impl ComAmazonawsCredentialbrokerAwstesseradataplaneState {
     }
 }
 
-/// The API key a seeded API key provider holds, derived from its own ARN so the registry
-/// holds a value of its own rather than a literal written into a handler.
-///
-/// `stable_hex_id` is the workspace's one deterministic mixing function, so the key is the
-/// same in every build and in every read; truncated like that it is an OPAQUE value, not an
-/// unguessable one, and nothing authenticates on it.
-pub fn derived_api_key(provider_arn: &str) -> String {
-    format!(
-        "ak-{}",
-        ::service_common::stable_hex_id(&[provider_arn, "api-key"])
-    )
-}
-
 /// How many hexadecimal characters a minted session handle carries: 32 bytes of entropy.
 ///
 /// The `sessionUri` is the handle to a pending consent session, and the OAuth profile the
@@ -668,7 +602,18 @@ pub fn mint_access_token(
     sequence: u64,
 ) -> String {
     let mut claims = ::serde_json::Map::new();
-    claims.insert("iss".to_string(), provider.arn.clone().into());
+    // "iss" is the authorization server that issued the token (RFC 9068 §2.2): the issuer the
+    // provider's own configuration names, and the provider itself where that configuration
+    // names no issuer at all — there is then no server to name but the one the broker obtained
+    // it from.
+    claims.insert(
+        "iss".to_string(),
+        provider
+            .issuer
+            .clone()
+            .unwrap_or_else(|| provider.arn.clone())
+            .into(),
+    );
     claims.insert("sub".to_string(), grant.subject.to_string().into());
     claims.insert(
         "aud".to_string(),
@@ -679,6 +624,17 @@ pub fn mint_access_token(
         },
     );
     claims.insert("grant_type".to_string(), grant.grant_type.to_string().into());
+    // What the token IS, as an AWS-issued token states it: an ACCESS token, presented to the
+    // third-party API as a bearer credential, rather than a token about the end user's
+    // identity. One value, because `GetOAuthToken` vends nothing else.
+    claims.insert("token_use".to_string(), ACCESS_TOKEN_USE.to_string().into());
+    // "client_id: REQUIRED — as defined in Section 4.3 of RFC 8693" (RFC 9068 §2.2): a token
+    // the broker obtained was issued TO the OAuth client the provider authenticates as, which
+    // is the client its own configuration names. A provider whose configuration names none
+    // has no client for the token to be issued to, so the claim is absent rather than empty.
+    if let Some(client_id) = provider.client_id.as_deref() {
+        claims.insert("client_id".to_string(), client_id.to_string().into());
+    }
     if !grant.scopes.is_empty() {
         claims.insert("scope".to_string(), grant.scopes.join(" ").into());
     }
@@ -707,6 +663,11 @@ pub fn mint_access_token(
 
 /// The `alg` of an unsecured JWS, which carries no signature (RFC 7515 §6).
 const UNSECURED_TOKEN_ALGORITHM: &str = "none";
+
+/// What a token the broker vends is for: an access token, which is the only kind
+/// `GetOAuthToken` hands back ("the access token. Present it to the third-party API as a
+/// bearer credential").
+const ACCESS_TOKEN_USE: &str = "access";
 
 /// `at` as whole seconds since the epoch, which is how a token claim carries an instant
 /// (RFC 7519 §2's NumericDate).
@@ -737,8 +698,12 @@ pub fn instant_after(at: SystemTime, duration: Duration) -> SystemTime {
 
 /// How a provider no request can resolve is reported: the `ResourceNotFoundException` the
 /// three operations that take a `credentialProviderArn` declare.
+///
+/// Fixed text followed by the `credentialProviderArn` the request carried, verbatim — so the
+/// sentence ends with the provider's own id, which is how a client that matches AWS's refusal
+/// recognises it.
 pub fn provider_not_found_message(credential_provider_arn: &str) -> String {
-    format!("Credential provider {credential_provider_arn} does not exist.")
+    format!("Credential provider not found: {credential_provider_arn}")
 }
 
 /// How a provider that exists but holds no API key is reported to `GetApiKey`, which
@@ -780,11 +745,13 @@ pub const MISSING_REQUIRED_FIELD: &str = "MISSING_REQUIRED_FIELD";
 /// How a grant the provider does not allow is refused: `GetOAuthToken` documents that "the
 /// grant type you name must be one the provider allows" and that requesting another "is
 /// rejected".
-pub fn grant_type_not_allowed_message(credential_provider_arn: &str, grant_type: &str) -> String {
-    format!(
-        "The credential provider {credential_provider_arn} does not allow the grant type \
-         {grant_type}."
-    )
+///
+/// Fixed text followed by the `grantType` the request named, in the one form this plane's
+/// refusals are known to take (`Credential provider not found: <arn>`): the condition, then
+/// the value from the request that has to change. The `reason` beside it
+/// ([`GRANT_TYPE_NOT_ALLOWED`]) is what a client branches on.
+pub fn grant_type_not_allowed_message(grant_type: &str) -> String {
+    format!("Grant type not allowed: {grant_type}")
 }
 
 /// How a session-binding URL the provider does not allow is refused: `sessionBindingUrl`

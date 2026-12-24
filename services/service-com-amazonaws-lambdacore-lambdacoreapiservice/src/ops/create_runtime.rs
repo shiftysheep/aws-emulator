@@ -210,11 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 || held.tags != tags
             {
                 return Err(CreateRuntimeErrorModeled::ResourceConflictException(
-                    runtimes::duplicate_name(
-                        runtimes::RuntimeResource::Runtime,
-                        &input.name,
-                        None,
-                    ),
+                    runtimes::duplicate_name(runtimes::RuntimeResource::Runtime),
                 )
                 .into());
             }

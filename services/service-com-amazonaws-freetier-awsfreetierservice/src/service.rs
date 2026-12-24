@@ -290,7 +290,7 @@ fn stated_refusal<O: Operation>(
             req,
             validation::LARGEST_QUOTED_VALUE_BYTES,
         );
-    let stated = validation::refusal(&violations, || lists)?;
+    let stated = validation::refusal(&violations, &|| lists.clone())?;
     Some((violations, stated))
 }
 
@@ -401,7 +401,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // keeps the framework's wording.
         match refusal {
             Refusal::Invalid(violations) => {
-                validation::refusal(violations, std::collections::HashMap::new)
+                validation::refusal(violations, &std::collections::HashMap::new)
             }
             _ => None,
         }

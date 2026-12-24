@@ -43,10 +43,17 @@ use crate::external_evaluation::put_process_check_rule;
 /// own reduced spelling never stated.
 const RULE_NAME_EXPRESSION: &str = r".*\S.*";
 
-/// The expression the ELEMENT set of a collection of those names nests: the same one, since
-/// the expression belongs to the SHAPE's own pattern rather than to the position it travels
-/// in.
-const RULE_NAME_ELEMENT_EXPRESSION: &str = RULE_NAME_EXPRESSION;
+/// The expression Config advertises at the same member for every operation OUTSIDE the
+/// remediation surface: the CHARACTER SET Config writes rule names with, which those
+/// operations enforce as well as quote. Which of the two a clause states is a property of the
+/// OPERATION — the remediation surface quotes [`RULE_NAME_EXPRESSION`] and lets a name outside
+/// this set reach its lookup — so the rows below span both groups.
+const RULE_NAME_CHARACTER_SET: &str = "[A-Za-z0-9_-]+";
+
+/// The expression the ELEMENT set of a collection of those names nests, for an operation
+/// outside the remediation surface: the character set, since which expression a clause states
+/// belongs to the OPERATION rather than to the position the member travels in.
+const RULE_NAME_ELEMENT_EXPRESSION: &str = RULE_NAME_CHARACTER_SET;
 
 /// The spelling that same shape declares, which no clause advertises.
 const RULE_NAME_PLACEHOLDER: &str = "\\S";
@@ -96,7 +103,7 @@ async fn a_rule_name_clause_advertises_configs_rendering_of_the_shapes_pattern()
                 "ConfigurationAggregatorName": "org-wide",
                 "Filters": { "ConfigRuleName": "" },
             }),
-            RULE_NAME_EXPRESSION,
+            RULE_NAME_CHARACTER_SET,
         ),
         (
             "a filter naming a rule, whitespace only",
@@ -105,13 +112,13 @@ async fn a_rule_name_clause_advertises_configs_rendering_of_the_shapes_pattern()
                 "ConfigurationAggregatorName": "org-wide",
                 "Filters": { "ConfigRuleName": " " },
             }),
-            RULE_NAME_EXPRESSION,
+            RULE_NAME_CHARACTER_SET,
         ),
         (
             "a delete naming the rule directly",
             "DeleteConfigRule",
             json!({ "ConfigRuleName": " " }),
-            RULE_NAME_EXPRESSION,
+            RULE_NAME_CHARACTER_SET,
         ),
         (
             "a delivery naming the rule directly",
@@ -125,7 +132,7 @@ async fn a_rule_name_clause_advertises_configs_rendering_of_the_shapes_pattern()
                     "OrderingTimestamp": 1_767_225_600,
                 },
             }),
-            RULE_NAME_EXPRESSION,
+            RULE_NAME_CHARACTER_SET,
         ),
         (
             "a remediation read naming the rule directly",

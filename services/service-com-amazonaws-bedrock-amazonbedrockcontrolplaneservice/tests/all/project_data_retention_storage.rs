@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A project's retention storage record end to end: `PutProjectDataRetentionStorage` then
-//! `GetProjectDataRetentionStorage` over HTTP, through the same `MultiServiceRouter` the
-//! emulator boots.
+//! A project's retention storage record end to end: `PutProjectDataRetentionStorage`,
+//! `GetProjectDataRetentionStorage` and `DeleteProjectDataRetentionStorage` over HTTP, through
+//! the same `MultiServiceRouter` the emulator boots.
 //!
 //! # The rule
 //!
@@ -28,13 +28,23 @@
 //! * an ARN of another account, Region or partition names a project no request to this
 //!   endpoint can address, and an identifier naming no project of this endpoint is reported
 //!   absent — `ResourceNotFoundException`, since "a missing or unowned project returns
-//!   ResourceNotFoundException";
+//!   ResourceNotFoundException"; a READ of a project that DOES resolve and holds no record
+//!   for the provider asked about reports that configuration absent instead, under the same
+//!   error class and status;
 //! * an ARCHIVED project is refused `ValidationException`, and its stored record stays
 //!   READABLE ("You can read the archived project's stored configuration until Amazon Bedrock
 //!   purges the project").
 //!
 //! Every refusal stores nothing, so the record a project held before one is the record it
 //! holds after.
+//!
+//! A DELETE takes the record of one (project, provider) pair out of the store — so the read of
+//! that pair reports it absent afterwards and every other pair is untouched — and answers a
+//! body with no members. It is held to the same questions about the project the identifier
+//! names as the write is, in the same order, and "deleting an absent configuration on an
+//! active project succeeds" (`smithy_query(query="doc",
+//! shape="DeleteProjectDataRetentionStorage")`), so a pair holding no record is answered the
+//! same success as one whose record it removed.
 //!
 //! # What the tables below generalise over
 //!
@@ -93,13 +103,20 @@ const CONFIGURATION_NOT_SUPPORTED: &str =
 const DEFAULT_PROJECT_SENTENCE: &str = "The default project is not supported. Use the \
                                         account-level retention storage operations instead.";
 
-/// The sentence a write addressing an archived project is refused with.
-const ARCHIVED_PROJECT_SENTENCE: &str =
-    "You cannot modify the retention storage configuration of an archived project.";
+/// The sentence a write addressing an archived project is refused with — a put that would
+/// store a record and a delete that would remove one alike.
+const ARCHIVED_PROJECT_SENTENCE: &str = "cannot update an archived project";
 
 /// The sentence an identifier naming no project of this account is refused with — the project
 /// family's own, carrying no identifier, account or region.
 const PROJECT_NOT_FOUND_SENTENCE: &str = "The requested project was not found.";
+
+/// The sentence a read of a project that RESOLVES and holds no record for the provider asked
+/// about is refused with — the configuration reported absent rather than the project. Spelled
+/// out here rather than read off the handler, so a re-wording of it fails this suite instead
+/// of following it; it carries no part of the request.
+const CONFIGURATION_NOT_FOUND_SENTENCE: &str =
+    "No retention storage configuration exists for this scope and provider.";
 
 /// The sentence an ARN this endpoint does not serve is refused with.
 const ARN_INVALID_SENTENCE: &str = "The provided ARN is invalid.";
@@ -171,6 +188,31 @@ async fn put_storage(
 async fn get_storage(emu: &Emulator, identifier: &str, model_provider: &str) -> Reply {
     emu.call("GET", &storage_uri(identifier, model_provider), None)
         .await
+}
+
+/// `DELETE` of one retention storage record.
+async fn delete_storage(emu: &Emulator, identifier: &str, model_provider: &str) -> Reply {
+    emu.call("DELETE", &storage_uri(identifier, model_provider), None)
+        .await
+}
+
+/// Assert that `reply` is the success a delete answers: 200 carrying a body with no members,
+/// which the model declares as a response with no members at all.
+fn assert_deleted(case: &str, reply: &Reply) {
+    assert_eq!(
+        reply.status, 200,
+        "case {case}: expected 200, got {} {:?}",
+        reply.status, reply.body
+    );
+    let members = reply
+        .body
+        .as_object()
+        .map_or(0, serde_json::Map::len);
+    assert_eq!(
+        members, 0,
+        "case {case}: expected a body with no members, got {:?}",
+        reply.body
+    );
 }
 
 /// The `storageConfiguration` a `customer_managed` write carries: the bucket retained data is
@@ -621,10 +663,16 @@ async fn an_archived_project_stops_being_written_and_stays_readable() {
 }
 
 /// RULE: a read reports a record only where there is one — the project the identifier names
-/// holding a record for the provider asked about — and reports the project family's own
-/// absence sentence otherwise.
+/// holding a record for the provider asked about — and the resource it reports absent
+/// otherwise is the one the request could not be served from: the PROJECT, for an identifier
+/// naming none of this account's, and the CONFIGURATION, for a project that resolves and
+/// holds no record for the provider asked about.
+///
+/// The rows span both halves: a project that holds a record for the OTHER provider, one that
+/// holds none at all (by each spelling of its identifier), an archived one — which still
+/// resolves — and the two spellings an identifier naming no project of this account comes in.
 #[tokio::test]
-async fn a_read_of_a_pair_that_holds_no_record_reports_it_absent() {
+async fn a_read_of_a_pair_that_holds_no_record_reports_what_is_absent() {
     let emu = emulator();
     let (project_id, _) = given_project(&emu, "retention-storage-absent").await;
 
@@ -641,22 +689,53 @@ async fn a_read_of_a_pair_that_holds_no_record_reports_it_absent() {
         written.status, written.body
     );
 
-    // (case, the identifier, the provider) — a provider this project stored nothing for, a
-    // project that stored nothing at all, and an identifier naming no project.
+    let (unconfigured_id, unconfigured_arn) =
+        given_project(&emu, "retention-storage-unconfigured").await;
+    let (archived_id, archived_arn) = given_project(&emu, "retention-storage-archived").await;
+    given_archived(&emu, &archived_arn);
+
+    // (case, the identifier, the provider, the sentence the read is refused with) — a project
+    // that resolves reports the configuration absent, and an identifier naming no project of
+    // this account reports the project absent.
     let rows = [
-        ("a provider with no record", project_id.clone(), MODEL_PROVIDERS[1]),
         (
-            "a project with no record",
-            given_project(&emu, "retention-storage-unconfigured").await.0,
-            MODEL_PROVIDERS[0],
+            "a provider this project holds no record for",
+            project_id.clone(),
+            MODEL_PROVIDERS[1],
+            CONFIGURATION_NOT_FOUND_SENTENCE,
         ),
         (
-            "a project this account does not hold",
+            "a project that holds no record, by its id",
+            unconfigured_id,
+            MODEL_PROVIDERS[0],
+            CONFIGURATION_NOT_FOUND_SENTENCE,
+        ),
+        (
+            "a project that holds no record, by its ARN",
+            unconfigured_arn,
+            MODEL_PROVIDERS[1],
+            CONFIGURATION_NOT_FOUND_SENTENCE,
+        ),
+        (
+            "an archived project that holds no record",
+            archived_id,
+            MODEL_PROVIDERS[0],
+            CONFIGURATION_NOT_FOUND_SENTENCE,
+        ),
+        (
+            "an id this account never minted",
             "proj_abcdefghijklmnopqrst".to_string(),
             MODEL_PROVIDERS[0],
+            PROJECT_NOT_FOUND_SENTENCE,
+        ),
+        (
+            "an ARN of this account naming no project",
+            format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:project/proj_abcdefghijklmnopqrst"),
+            MODEL_PROVIDERS[1],
+            PROJECT_NOT_FOUND_SENTENCE,
         ),
     ];
-    for (case, identifier, model_provider) in rows {
+    for (case, identifier, model_provider, sentence) in rows {
         let reply = get_storage(&emu, &identifier, model_provider).await;
         assert_eq!(
             (reply.status, reply.error.as_deref()),
@@ -669,8 +748,8 @@ async fn a_read_of_a_pair_that_holds_no_record_reports_it_absent() {
         let message = reply.get("message");
         assert_eq!(
             message.as_str(),
-            Some(PROJECT_NOT_FOUND_SENTENCE),
-            "case {case}: expected {PROJECT_NOT_FOUND_SENTENCE:?}, got {message:?}"
+            Some(sentence),
+            "case {case}: expected {sentence:?}, got {message:?}"
         );
     }
 }
@@ -775,4 +854,302 @@ async fn the_state_of_a_configured_destination_is_the_one_its_own_service_answer
             "case {case} read back: expected {expected_record:?}, got {read_record:?}"
         );
     }
+}
+
+/// RULE: a delete takes the record of the ONE (project, provider) pair it addresses out of the
+/// store — so the read of that pair reports it absent afterwards while every other pair the
+/// project holds is reported exactly as its own last write left it — whichever spelling of a
+/// `ProjectIdentifier` named the project.
+///
+/// The rows span both spellings of the identifier and both destinations a record can be stored
+/// with, since a record carrying a configuration is removed the same way as one carrying none.
+#[tokio::test]
+async fn a_delete_removes_only_the_pair_it_addresses_and_a_later_read_reports_it_absent() {
+    // (case, whether the delete names the project by its ARN, the destination the two records
+    // are written with, the configuration that destination asks for)
+    let rows = [
+        (
+            "the project's id, amazon_managed records",
+            false,
+            AMAZON_MANAGED,
+            None,
+        ),
+        (
+            "the project's ARN, customer_managed records",
+            true,
+            CUSTOMER_MANAGED,
+            Some(configuration(BUCKET, &key_arn(KEY_ID))),
+        ),
+    ];
+
+    for (case, by_arn, destination, storage_configuration) in rows {
+        let emu = emulator();
+        let (project_id, project_arn) = given_project(&emu, "retention-storage-delete").await;
+
+        // Both providers of this project hold a record, so the row can tell a delete that
+        // removed ONE pair from one that cleared the project.
+        let mut body = json!({ "storageDestination": destination });
+        if let Some(storage_configuration) = storage_configuration.clone() {
+            body["storageConfiguration"] = storage_configuration;
+        }
+        for model_provider in MODEL_PROVIDERS {
+            let written = put_storage(&emu, &project_id, model_provider, body.clone()).await;
+            assert_eq!(
+                written.status, 200,
+                "case {case} write of {model_provider}: expected 200, got {} {:?}",
+                written.status, written.body
+            );
+        }
+        let kept = get_storage(&emu, &project_id, MODEL_PROVIDERS[1]).await;
+        assert_eq!(
+            kept.status, 200,
+            "case {case}: the record the delete does not address must read back, got {} {:?}",
+            kept.status, kept.body
+        );
+
+        let identifier = if by_arn {
+            project_arn.clone()
+        } else {
+            project_id.clone()
+        };
+        let deleted = delete_storage(&emu, &identifier, MODEL_PROVIDERS[0]).await;
+        assert_deleted(case, &deleted);
+
+        let read = get_storage(&emu, &identifier, MODEL_PROVIDERS[0]).await;
+        assert_eq!(
+            (read.status, read.error.as_deref()),
+            (404, Some("ResourceNotFoundException")),
+            "case {case}: the deleted pair must read as absent, got {} {:?} {:?}",
+            read.status,
+            read.error,
+            read.body
+        );
+
+        let still_there = get_storage(&emu, &identifier, MODEL_PROVIDERS[1]).await;
+        assert_eq!(
+            still_there.body, kept.body,
+            "case {case}: the other provider's record stays as its own write left it, expected \
+             {:?}, got {:?}",
+            kept.body, still_there.body
+        );
+
+        let stored = stored_record_count(&emu);
+        assert_eq!(
+            stored, 1,
+            "case {case}: a delete removes one record of the store, expected 1 left, got {stored}"
+        );
+    }
+}
+
+/// RULE: "deleting an absent configuration on an active project succeeds" — a pair holding no
+/// record is answered the same success as one whose record the call removed, so the operation
+/// is idempotent as the model declares it, and a success on an absent record removes nothing
+/// else.
+#[tokio::test]
+async fn deleting_a_pair_that_holds_no_record_succeeds() {
+    let emu = emulator();
+    let (project_id, _) = given_project(&emu, "retention-storage-delete-absent").await;
+    let (unconfigured_id, _) =
+        given_project(&emu, "retention-storage-delete-never-written").await;
+
+    let written = put_storage(
+        &emu,
+        &project_id,
+        MODEL_PROVIDERS[0],
+        json!({ "storageDestination": AMAZON_MANAGED }),
+    )
+    .await;
+    assert_eq!(
+        written.status, 200,
+        "case the write: expected 200, got {} {:?}",
+        written.status, written.body
+    );
+
+    // (case, the project addressed, the provider addressed) — a provider of a project that
+    // holds a record for the OTHER provider, a project that never wrote one at all, the one
+    // record this suite wrote, and the SECOND delete of that same pair, which now holds none.
+    let rows = [
+        (
+            "a provider this project holds no record for",
+            project_id.clone(),
+            MODEL_PROVIDERS[1],
+        ),
+        (
+            "a project that never wrote a record",
+            unconfigured_id.clone(),
+            MODEL_PROVIDERS[0],
+        ),
+        (
+            "the one record this project holds",
+            project_id.clone(),
+            MODEL_PROVIDERS[0],
+        ),
+        (
+            "that same pair, now holding none",
+            project_id.clone(),
+            MODEL_PROVIDERS[0],
+        ),
+    ];
+    for (case, identifier, model_provider) in rows {
+        let reply = delete_storage(&emu, &identifier, model_provider).await;
+        assert_deleted(case, &reply);
+    }
+
+    let stored = stored_record_count(&emu);
+    assert_eq!(
+        stored, 0,
+        "case the store: every record this suite wrote has been deleted, got {stored} record(s)"
+    );
+}
+
+/// RULE: the account's DEFAULT project is a scope these project-scoped operations do not serve
+/// — in either spelling a `ProjectIdentifier` names it by — and an identifier naming no project
+/// of this endpoint is reported absent, while an ARN of another account, Region or partition
+/// is a request to fix. A delete answers those questions in the order the write of the same
+/// family does, and a refused delete removes nothing.
+#[tokio::test]
+async fn the_project_the_identifier_names_decides_which_refusal_a_delete_gets() {
+    let emu = emulator();
+    let (project_id, _) = given_project(&emu, "retention-storage-delete-identifiers").await;
+    let written = put_storage(
+        &emu,
+        &project_id,
+        MODEL_PROVIDERS[0],
+        json!({ "storageDestination": AMAZON_MANAGED }),
+    )
+    .await;
+    assert_eq!(
+        written.status, 200,
+        "case the write: expected 200, got {} {:?}",
+        written.status, written.body
+    );
+
+    // (case, the identifier, the wire error code, the sentence)
+    let rows = [
+        (
+            "the default project's id",
+            DEFAULT_PROJECT_ID.to_string(),
+            "ValidationException",
+            DEFAULT_PROJECT_SENTENCE,
+        ),
+        (
+            "the default project's ARN",
+            format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:project/{DEFAULT_PROJECT_ID}"),
+            "ValidationException",
+            DEFAULT_PROJECT_SENTENCE,
+        ),
+        (
+            "an ARN of another account",
+            format!("arn:aws:bedrock:{REGION}:210987654321:project/proj_abcdefghijklmnopqrst"),
+            "ValidationException",
+            ARN_INVALID_SENTENCE,
+        ),
+        (
+            "an ARN of another Region",
+            format!("arn:aws:bedrock:eu-central-1:{ACCOUNT}:project/proj_abcdefghijklmnopqrst"),
+            "ValidationException",
+            ARN_INVALID_SENTENCE,
+        ),
+        (
+            "an id this account never minted",
+            "proj_abcdefghijklmnopqrst".to_string(),
+            "ResourceNotFoundException",
+            PROJECT_NOT_FOUND_SENTENCE,
+        ),
+        (
+            "a bare word",
+            "no-such-project".to_string(),
+            "ResourceNotFoundException",
+            PROJECT_NOT_FOUND_SENTENCE,
+        ),
+    ];
+
+    for (case, identifier, code, sentence) in rows {
+        let reply = delete_storage(&emu, &identifier, MODEL_PROVIDERS[0]).await;
+        let expected_status = if code == "ResourceNotFoundException" {
+            404
+        } else {
+            400
+        };
+        assert_eq!(
+            (reply.status, reply.error.as_deref()),
+            (expected_status, Some(code)),
+            "case {case}: expected {expected_status} {code}, got {} {:?} {:?}",
+            reply.status,
+            reply.error,
+            reply.body
+        );
+        let message = reply.get("message");
+        assert_eq!(
+            message.as_str(),
+            Some(sentence),
+            "case {case}: expected {sentence:?}, got {message:?}"
+        );
+    }
+
+    let stored = stored_record_count(&emu);
+    assert_eq!(
+        stored, 1,
+        "case the store: a refused delete removes nothing, expected the one written record, got \
+         {stored}"
+    );
+}
+
+/// RULE: an archived project's record stops being WRITABLE — a delete of it included — and
+/// stays READABLE, so the delete is refused `ValidationException` and leaves the stored record
+/// exactly as the last admitted write left it.
+#[tokio::test]
+async fn an_archived_project_stops_being_deleted_and_stays_readable() {
+    let emu = emulator();
+    let (project_id, project_arn) = given_project(&emu, "retention-storage-delete-archival").await;
+    let storage_configuration = configuration(BUCKET, &key_arn(KEY_ID));
+
+    let written = put_storage(
+        &emu,
+        &project_id,
+        MODEL_PROVIDERS[0],
+        json!({
+            "storageDestination": CUSTOMER_MANAGED,
+            "storageConfiguration": storage_configuration,
+        }),
+    )
+    .await;
+    assert_eq!(
+        written.status, 200,
+        "case the write on the active project: expected 200, got {} {:?}",
+        written.status, written.body
+    );
+
+    given_archived(&emu, &project_arn);
+
+    let refused = delete_storage(&emu, &project_id, MODEL_PROVIDERS[0]).await;
+    assert_eq!(
+        (refused.status, refused.error.as_deref()),
+        (400, Some("ValidationException")),
+        "case the delete on the archived project: expected 400 ValidationException, got {} {:?} \
+         {:?}",
+        refused.status,
+        refused.error,
+        refused.body
+    );
+    let message = refused.get("message");
+    assert_eq!(
+        message.as_str(),
+        Some(ARCHIVED_PROJECT_SENTENCE),
+        "case the delete on the archived project: expected {ARCHIVED_PROJECT_SENTENCE:?}, got \
+         {message:?}"
+    );
+
+    let read = get_storage(&emu, &project_id, MODEL_PROVIDERS[0]).await;
+    assert_eq!(
+        read.body, written.body,
+        "case the read after the refused delete: the record stays exactly as the last admitted \
+         write left it, expected {:?}, got {:?}",
+        written.body, read.body
+    );
+    let stored = stored_record_count(&emu);
+    assert_eq!(
+        stored, 1,
+        "case the store: the refused delete removed nothing, expected 1 record, got {stored}"
+    );
 }

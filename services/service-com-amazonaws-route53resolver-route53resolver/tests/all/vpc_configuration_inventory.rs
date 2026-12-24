@@ -20,7 +20,9 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 
-use super::harness::{emulator_with_ec2, ok, string_member, Emulator, REGION};
+use super::harness::{
+    ec2_ok, ec2_ok_in, element, elements, emulator_with_ec2, ok, string_member, Emulator, REGION,
+};
 
 /// The `FirewallFailOpen` a VPC reports until an update names another value:
 /// `FirewallConfig$FirewallFailOpen`'s doc, "By default, fail open is disabled".
@@ -36,9 +38,6 @@ const AUTODEFINED_REVERSE_DEFAULT: &str = "ENABLED";
 /// (`smithy_query(query="operation",operation="ListFirewallConfigs")`), so 5 is
 /// a page size every one of them accepts.
 const SMALLEST_PAGE: i64 = 5;
-
-/// The Amazon EC2 API version its ec2Query wire carries.
-const EC2_API_VERSION: &str = "2016-11-15";
 
 /// One per-VPC configuration slice: the read, the listing, and the member each
 /// of them carries.
@@ -74,91 +73,6 @@ const SLICES: [Slice; 2] = [
         setting: ("AutodefinedReverse", AUTODEFINED_REVERSE_DEFAULT),
     },
 ];
-
-/// Percent-encode one awsQuery form value, leaving only RFC 3986's unreserved
-/// characters literal — a CIDR block carries a `/`, so it has to travel
-/// escaped.
-fn form_encode(value: &str) -> String {
-    let mut encoded = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(char::from(byte));
-            }
-            other => encoded.push_str(&format!("%{other:02X}")),
-        }
-    }
-    encoded
-}
-
-/// The text of every `<name>…</name>` element of an XML body, in document
-/// order.
-fn elements(xml: &str, name: &str) -> Vec<String> {
-    let open = format!("<{name}>");
-    let close = format!("</{name}>");
-    let mut found: Vec<String> = Vec::new();
-    let mut rest = xml;
-    while let Some(start) = rest.find(&open) {
-        let from = start + open.len();
-        let Some(end) = rest[from..].find(&close) else {
-            break;
-        };
-        found.push(rest[from..from + end].to_string());
-        rest = &rest[from + end + close.len()..];
-    }
-    found
-}
-
-/// The text of the first `<name>…</name>` element of an XML body.
-fn element(xml: &str, name: &str) -> Option<String> {
-    elements(xml, name).into_iter().next()
-}
-
-/// Call one Amazon EC2 action over its ec2Query wire, signed for `region`, and
-/// require HTTP 200.
-async fn ec2_ok_in(
-    router: &Emulator,
-    region: &str,
-    action: &str,
-    params: &[(&str, &str)],
-) -> String {
-    let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
-    for (name, value) in params {
-        body.push('&');
-        body.push_str(name);
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("ec2.{region}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        // The SigV4 credential scope is what routes the request to Amazon EC2.
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDTESTONLY/20261021/{region}/ec2/aws4_request, \
-                 SignedHeaders=host;x-amz-date, Signature=not-verified-in-this-test"
-            ),
-        )
-        .body(bytes::Bytes::from(body))
-        .expect("a well-formed request");
-
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let text = String::from_utf8_lossy(response.body()).to_string();
-    assert_eq!(
-        status, 200,
-        "Amazon EC2 {action} in {region} must succeed, got {status}: {text}"
-    );
-    text
-}
-
-/// Call one Amazon EC2 action over its ec2Query wire and require HTTP 200.
-async fn ec2_ok(router: &Emulator, action: &str, params: &[(&str, &str)]) -> String {
-    ec2_ok_in(router, REGION, action, params).await
-}
 
 /// Create one VPC in the account's own Amazon EC2 inventory and answer the
 /// `vpcId` that service minted for it.

@@ -1190,15 +1190,6 @@ pub const MAX_TOPIC_NAMES_PER_REQUEST: usize = 100;
 /// directories a Region can hold at once, and past it `CreateAlias` is refused.
 pub const MAX_RESERVED_ALIASES: usize = 100;
 
-/// The most deleted `DirectoryId`s this emulator remembers (see
-/// [`ComAmazonawsDirectoryserviceDirectoryservice20150416State::deleted_directories`]).
-///
-/// NOT an AWS quota: a resource guard, the twin of [`MAX_RESERVED_ALIASES`] over the other
-/// store a create/delete cycle grows. Well above the [`MAX_DIRECTORIES`] directories a
-/// Region can hold at once, so every id a client could still be polling for after its own
-/// deletions is remembered; past it the earliest-created id is dropped.
-pub const MAX_REMEMBERED_DELETIONS: usize = 1_000;
-
 /// The most `DirectoryIds` entries a single `DescribeDirectories` will resolve.
 ///
 /// NOT an AWS quota: a resource guard, deliberately well above any list a caller has
@@ -3602,21 +3593,6 @@ pub struct ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// is why this index carries its own cap, [`MAX_RESERVED_ALIASES`], enforced at
     /// the single insert site in `create_alias.rs`.
     pub aliases: BTreeMap<String, String>,
-    /// The `DirectoryId` of every directory this account HAD and has since deleted, with
-    /// the creation rank it carried ([`Self::next_seq`]).
-    ///
-    /// Why a deletion is remembered: a reporting call that FILTERS by directory id answers
-    /// a deleted id with an empty result rather than refusing it, while an id this account
-    /// never had is refused — so a client polling `DescribeDirectories` to confirm a
-    /// deletion finished gets a clean empty page instead of an exception, and one that
-    /// passes an id nobody ever minted is still told the value is wrong. Only the id is
-    /// kept: the record itself is gone, so nothing of the deleted directory can be
-    /// reported.
-    ///
-    /// Bounded by [`MAX_REMEMBERED_DELETIONS`] at its single insert site
-    /// ([`Self::remember_deleted_directory`]), which drops the earliest-created id once the
-    /// bound is reached — so a create/delete cycle cannot grow this store without end.
-    pub deleted_directories: BTreeMap<String, u64>,
     /// Drives [`Self::mint_directory_id`]; see there for how an id is derived from it.
     id_seed: u64,
     /// Drives [`Self::mint_assessment_id`], the way [`Self::id_seed`] drives the
@@ -3727,50 +3703,34 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
         mint_id(&mut self.domain_controller_id_seed, "dc")
     }
 
-    /// Record that the directory `directory_id`, created at rank `seq`, has been deleted.
+    /// The directory `directory_id` names while the account still HOLDS it, and `None` once
+    /// a delete has taken it out of service.
     ///
-    /// THE single insert site of [`Self::deleted_directories`], so the bound on that store
-    /// is enforced in one place: once [`MAX_REMEMBERED_DELETIONS`] ids are remembered the
-    /// earliest-created one is dropped, which keeps the store finite however many
-    /// create/delete cycles a caller runs. A dropped id is then one this account cannot be
-    /// shown to have had, and a filter naming it is refused the way an id nobody minted is.
-    pub fn remember_deleted_directory(&mut self, directory_id: &str, seq: u64) {
-        self.deleted_directories
-            .insert(directory_id.to_string(), seq);
-        while self.deleted_directories.len() > MAX_REMEMBERED_DELETIONS {
-            let Some(earliest) = self
-                .deleted_directories
-                .iter()
-                .min_by_key(|(_, seq)| **seq)
-                .map(|(id, _)| id.clone())
-            else {
-                break;
-            };
-            self.deleted_directories.remove(&earliest);
-        }
+    /// THE lookup every operation that resolves ONE directory by id performs. A delete takes
+    /// the directory out of service inside the call that orders it — it counts towards no
+    /// limit and serves no DNS from that instant
+    /// ([`Self::directories_in_category`], [`Self::domains_served`]) — and the record it
+    /// leaves behind is there for ONE purpose: so that `DescribeDirectories`, the listing a
+    /// delete-and-wait client reads its own teardown off, can report the stage that teardown
+    /// has reached ([`directory_deletion`]). Every other operation addresses the DIRECTORY,
+    /// which the account no longer holds, so the id resolves to nothing here and each caller
+    /// answers it with the not-found refusal its own operation models.
+    ///
+    /// One predicate, stated once: the reads and writes that resolve a directory cannot
+    /// disagree with the limits, the DNS peers or each other about which ids the account
+    /// still holds a directory under.
+    pub fn directory_in_service(&self, directory_id: &str) -> Option<&Directory> {
+        self.directories
+            .get(directory_id)
+            .filter(|directory| !DIRECTORY_TEARDOWN_STAGES.contains(&directory.stage.as_str()))
     }
 
-    /// Whether `directory_id` names a directory this account HAD and has since deleted.
-    ///
-    /// What it is for: a reporting call that filters by directory id answers such an id
-    /// with an empty result, while an id this account never had is refused — see
-    /// [`Self::deleted_directories`].
-    pub fn was_deleted(&self, directory_id: &str) -> bool {
-        self.deleted_directories.contains_key(directory_id)
-    }
-
-    /// Whether `directory_id` names a directory this account has NEVER held: neither one
-    /// stored now nor one it had and has since deleted.
-    ///
-    /// The companion of [`Self::was_deleted`] for a reporting call whose answer is the
-    /// RECORDS a directory held rather than the directory itself: such a read resolves to
-    /// nothing twice over — for an id whose directory holds no such record, and for an id
-    /// whose directory is gone, because the records went away with it
-    /// ([`directory_deletion`]) — and only an id this account never held names nothing to
-    /// read at all, which is what the not-found refusal is reserved for. One predicate, so
-    /// the reads that take that view cannot disagree about which ids they refuse.
-    pub fn never_held_directory(&self, directory_id: &str) -> bool {
-        !self.directories.contains_key(directory_id) && !self.was_deleted(directory_id)
+    /// The same lookup [`Self::directory_in_service`] performs, for a caller that MUTATES the
+    /// directory it resolves.
+    pub fn directory_in_service_mut(&mut self, directory_id: &str) -> Option<&mut Directory> {
+        self.directories
+            .get_mut(directory_id)
+            .filter(|directory| !DIRECTORY_TEARDOWN_STAGES.contains(&directory.stage.as_str()))
     }
 
     /// Place `count` domain controllers in the directory `directory_id`, as of `now`.

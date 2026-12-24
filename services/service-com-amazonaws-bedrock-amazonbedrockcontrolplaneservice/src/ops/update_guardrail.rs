@@ -13,7 +13,12 @@
 //! The `kmsKeyId` a request names is resolved against the service that OWNS keys before
 //! anything is written, and one AWS KMS holds no key for is refused with the modelled
 //! `ValidationException` (HTTP 400), so the stored key and `updatedAt` stand unchanged
-//! ([`crate::state::unresolvable_kms_key_id`]).
+//! ([`crate::state::unresolvable_kms_key_id`]). An update that points the guardrail at ANOTHER
+//! key takes the authorization that key needs on the caller's behalf before anything is written
+//! and retires the one the old key carried afterwards ([`crate::state::kms_grant`]), so the
+//! grant MOVES with the guardrail; a key AWS KMS will not let this service take that grant on
+//! earns the modelled `AccessDeniedException` (HTTP 403) for a caller whose permissions do not
+//! reach it, and that same `ValidationException` for everything else KMS says about the key.
 //!
 //! A `contentPolicyConfig` whose filters do not go together is refused the same way and at
 //! the same point: a harmful category Guardrails evaluates on PROMPTS only carries no
@@ -264,76 +269,138 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let kms_key_arn =
             crate::state::kms_key_arn(&*self.engine, input.kms_key_id.as_deref(), &region);
 
-        let mut store = state.lock();
+        // Which guardrail this update addresses, and the key it is encrypted under TODAY,
+        // settled under a guard that is then given up: the grant below is taken with no store of
+        // this service held, and an update any step refuses leaves the stored record and its
+        // `updatedAt` exactly as they stood.
+        let (id, held_key_arn, held_grants) = {
+            let store = state.lock();
 
-        // The identifier is READ before it is looked up, exactly as every operation
-        // addressing a guardrail reads it: a value carrying no guardrail id names no
-        // guardrail this service could hold
-        // ([`crate::state::unreadable_guardrail_identifier`]).
-        if let Some(refusal) =
-            crate::state::unreadable_guardrail_identifier(&input.guardrail_identifier)
-        {
-            return Err(crate::scaffolded::Scaffolded::validation(refusal));
-        }
+            // The identifier is READ before it is looked up, exactly as every operation
+            // addressing a guardrail reads it: a value carrying no guardrail id names no
+            // guardrail this service could hold
+            // ([`crate::state::unreadable_guardrail_identifier`]).
+            if let Some(refusal) =
+                crate::state::unreadable_guardrail_identifier(&input.guardrail_identifier)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
 
-        let Some(id) = store
-            .guardrail(&input.guardrail_identifier)
-            .map(|guardrail| guardrail.id.clone())
-        else {
-            return Err(UpdateGuardrailErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::GUARDRAIL_NOT_FOUND.to_string()),
-                },
+            let Some(guardrail) = store.guardrail(&input.guardrail_identifier) else {
+                return Err(UpdateGuardrailErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::GUARDRAIL_NOT_FOUND.to_string()),
+                    },
+                )
+                .into());
+            };
+            let id = guardrail.id.clone();
+            let held_key_arn = guardrail.kms_key_arn.clone();
+            let held_grants = guardrail.kms_grants.clone();
+
+            // A name identifies a guardrail within the account, so it may move to this
+            // guardrail only while no other one holds it.
+            if store
+                .guardrail_names
+                .get(&input.name)
+                .is_some_and(|owner| *owner != id)
+            {
+                return Err(UpdateGuardrailErrorModeled::ConflictException(ConflictException {
+                    message: Some(format!(
+                        "a guardrail named {} already exists in this account",
+                        input.name
+                    )),
+                })
+                .into());
+            }
+            (id, held_key_arn, held_grants)
+        };
+
+        // The authorization the guardrail needs on the key this update points it at, taken on
+        // the caller's behalf before anything is written ([`crate::state::kms_grant`]): a key
+        // AWS KMS will not let this service take that grant on is a key the guardrail could not
+        // be encrypted under, so the update is refused and the stored key stands. An update that
+        // leaves the key as it is keeps the grants already held — the authorization is the same
+        // one, on the same key, for the same guardrail — so nothing is taken again.
+        let rekeyed = kms_key_arn != held_key_arn;
+        let kms_grants = if rekeyed {
+            match crate::state::kms_grant::take(
+                &*self.engine,
+                ctx,
+                &region,
+                input.kms_key_id.as_deref(),
+                &crate::state::guardrail_arn(&region, &id),
+                Some((crate::state::kms_grant::GUARDRAIL_ENCRYPTION_CONTEXT_KEY, &id)),
             )
-            .into());
+            .await
+            {
+                Ok(grants) => grants,
+                Err(refusal) => {
+                    return Err(if refusal.unauthorized() {
+                        UpdateGuardrailErrorModeled::AccessDeniedException(AccessDeniedException {
+                            message: Some(
+                                crate::state::kms_grant::INSUFFICIENT_KMS_PERMISSIONS.to_string(),
+                            ),
+                        })
+                    } else {
+                        UpdateGuardrailErrorModeled::ValidationException(ValidationException {
+                            message: Some(refusal.stated),
+                        })
+                    }
+                    .into());
+                }
+            }
+        } else {
+            held_grants.clone()
         };
 
-        // A name identifies a guardrail within the account, so it may move to this
-        // guardrail only while no other one holds it.
-        if store
-            .guardrail_names
-            .get(&input.name)
-            .is_some_and(|owner| *owner != id)
-        {
-            return Err(UpdateGuardrailErrorModeled::ConflictException(ConflictException {
-                message: Some(format!(
-                    "a guardrail named {} already exists in this account",
-                    input.name
-                )),
-            })
-            .into());
-        }
+        // Everything this update WRITES, under one guard that is given up with the block: the
+        // publication and the retirement below are reached with no store of this service held.
+        let (output, published) = {
+            let mut store = state.lock();
 
-        let guardrail = store
-            .guardrails
-            .get_mut(&id)
-            .expect("the guardrail this id was just read from");
-        let previous_name = std::mem::replace(&mut guardrail.name, input.name.clone());
-        guardrail.kms_key_arn = kms_key_arn;
-        let draft = &mut guardrail.draft;
-        draft.description = input.description;
-        draft.blocked_input_messaging = input.blocked_input_messaging;
-        draft.blocked_outputs_messaging = input.blocked_outputs_messaging;
-        draft.set_policies(policies, &region);
-        draft.updated_at = now;
+            let Some(guardrail) = store.guardrails.get_mut(&id) else {
+                return Err(UpdateGuardrailErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::GUARDRAIL_NOT_FOUND.to_string()),
+                    },
+                )
+                .into());
+            };
+            let previous_name = std::mem::replace(&mut guardrail.name, input.name.clone());
+            guardrail.kms_key_arn = kms_key_arn;
+            guardrail.kms_grants = kms_grants;
+            let draft = &mut guardrail.draft;
+            draft.description = input.description;
+            draft.blocked_input_messaging = input.blocked_input_messaging;
+            draft.blocked_outputs_messaging = input.blocked_outputs_messaging;
+            draft.set_policies(policies, &region);
+            draft.updated_at = now;
 
-        let output = UpdateGuardrailOutput {
-            guardrail_id: guardrail.id.clone(),
-            guardrail_arn: guardrail.arn.clone(),
-            version: guardrail.draft.version.clone(),
-            updated_at: crate::state::date_time(guardrail.draft.updated_at),
+            let output = UpdateGuardrailOutput {
+                guardrail_id: guardrail.id.clone(),
+                guardrail_arn: guardrail.arn.clone(),
+                version: guardrail.draft.version.clone(),
+                updated_at: crate::state::date_time(guardrail.draft.updated_at),
+            };
+            // The DRAFT this update replaced is a revision inference can APPLY, so the
+            // guardrail is published again with the policies it now holds.
+            let published = guardrail.clone();
+
+            if previous_name != input.name {
+                store.guardrail_names.remove(&previous_name);
+                store.guardrail_names.insert(input.name, id);
+            }
+            (output, published)
         };
-        // The DRAFT this update replaced is a revision inference can APPLY, so the
-        // guardrail is published again with the policies it now holds.
-        let published = guardrail.clone();
 
-        if previous_name != input.name {
-            store.guardrail_names.remove(&previous_name);
-            store.guardrail_names.insert(input.name, id);
-        }
-
-        drop(store);
         crate::state::publish_guardrail_to_inference(&*self.engine, &published);
+        // The authorization on the key the guardrail NO LONGER uses is given back: an
+        // authorization outlives nothing it was taken for, so the old key loses the grant the
+        // new one has just gained.
+        if rekeyed {
+            crate::state::kms_grant::retire(ctx, &region, &held_grants).await;
+        }
 
         Ok(output)
     }

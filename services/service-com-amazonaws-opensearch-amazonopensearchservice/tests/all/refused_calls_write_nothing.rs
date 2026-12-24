@@ -125,10 +125,13 @@ impl Resting {
                 Call::Rollback,
                 Call::StartMaintenance,
             ],
-            // A quiet domain takes every change asked of it; what it still refuses is a
-            // call with nothing to act on — no change to cancel, no release to deploy,
-            // no such node to maintain — and those refusals must write nothing either.
-            Self::Quiet => vec![Call::Cancel, Call::StartUpdate, Call::StartMaintenance],
+            // A quiet domain takes every change asked of it — including a service software
+            // start, since the release the catalog publishes for the one it runs is there to
+            // deploy ([`super::service_software_eligibility`]), and a served call is expected
+            // to write. What it still refuses is a call with nothing to act on — no change
+            // to cancel, no such node to maintain — and those refusals must write nothing
+            // either.
+            Self::Quiet => vec![Call::Cancel, Call::StartMaintenance],
         }
     }
 }

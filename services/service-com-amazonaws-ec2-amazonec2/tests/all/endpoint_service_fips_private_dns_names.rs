@@ -20,7 +20,7 @@
 //! its service, a private hosted zone carrying "a record set for the default public DNS name
 //! for the service" (`CreateVpcEndpointRequest$PrivateDnsEnabled`) — so the second test drives
 //! the create and counts the entries the endpoint carries for the service rather than writing
-//! the names down twice. The HOST each entry announces is
+//! the names down twice. The NAME each entry carries is
 //! `vpc_endpoint_announced_dns_entries.rs`'s rule.
 //!
 //! The rows span what the rule generalises over: a one-component label, a DOTTED label whose
@@ -224,10 +224,9 @@ async fn an_interface_endpoint_intercepts_the_services_default_name_on_each_doma
         let endpoint_id = element(&body, "vpcEndpointId").expect("the endpoint carries an id");
         let answered = elements(&body, "dnsName");
         // One regional entry, one for the endpoint's one subnet, and one per name its private
-        // hosted zones answer. Every entry announces the host this emulator is reached at
-        // (`vpc_endpoint_announced_dns_entries.rs`), so the count is what says which names the
-        // endpoint intercepts — and none of the names the SERVICE publishes is ever announced
-        // as that address.
+        // hosted zones answer — each of those carried exactly as the catalogue publishes it, a
+        // private hosted zone answering the service's own name
+        // (`vpc_endpoint_announced_dns_entries.rs` owns the name each entry carries).
         let expected_entries = 2 + row.intercepted;
         assert_eq!(
             answered.len(),
@@ -236,13 +235,12 @@ async fn an_interface_endpoint_intercepts_the_services_default_name_on_each_doma
              endpoint intercepts of {published:?}, got {answered:?}",
             row.intercepted
         );
-        for name in &published {
-            assert!(
-                !answered.contains(name),
-                "case {case:?}: the published name {name:?} is the service's own host and must \
-                 not be announced as an address, got {answered:?}"
-            );
-        }
+        assert_eq!(
+            answered[2..],
+            published[..],
+            "case {case:?}: expected the endpoint to answer on every name the catalogue publishes \
+             for the service, got {answered:?}"
+        );
         assert!(
             !endpoint_id.is_empty(),
             "case {case:?}: expected the created endpoint to carry an id, got {body}"

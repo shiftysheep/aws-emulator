@@ -1821,7 +1821,7 @@ async fn a_start_under_a_membership_this_endpoint_does_not_hold_is_not_found() {
             "case {case:?}: expected ResourceNotFoundException, got {:?}",
             answer.body
         );
-        let expected = format!("Membership {membership} does not exist.");
+        let expected = format!("Membership: {membership} not found.");
         let message = message_of(&answer);
         assert_eq!(
             message, expected,

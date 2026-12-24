@@ -3,7 +3,10 @@
 //! @op StopPipe
 //! IMPLEMENTED: moves the stored pipe's `DesiredState` to `STOPPED` and its
 //! `CurrentState` through `STOPPING`. A stop that lands while a move is already in
-//! flight is `ConflictException` (409); an unknown name is `NotFoundException` (404).
+//! flight is `ConflictException` (409); an unknown name is `NotFoundException` (404),
+//! including a name outside `PipeName`'s own form, which no stored pipe can carry and which
+//! is therefore reported absent rather than graded (see "A name this service resolves rather
+//! than grades" in [`crate::service`]).
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -175,7 +178,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle_due_transitions();
 
         let pipe = state.pipes.get_mut(&input.name).ok_or_else(|| {
-            StopPipeErrorModeled::NotFoundException(crate::state::pipe_not_found(&input.name))
+            StopPipeErrorModeled::NotFoundException(crate::state::pipe_not_found(
+                &crate::state::addressed_pipe_name(ctx.parts(), &input.name),
+            ))
         })?;
 
         // The same gate a start passes: the move already in flight has to land before

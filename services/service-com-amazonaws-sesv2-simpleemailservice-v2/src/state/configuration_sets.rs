@@ -161,9 +161,9 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
     /// VDM, archiving and message-security options, its dedicated IP pool, its tags and its
     /// event destinations — is untouched.
     ///
-    /// A set the account holds no fresh start for reports the one SES documents for a set
-    /// whose sending has never been disabled and re-enabled: the instant the set was
-    /// created.
+    /// A set the account holds no fresh start for keeps none: a fresh start is an event, so
+    /// a set whose sending has never been disabled and re-enabled has had none and reports
+    /// none.
     fn take_shared(
         &mut self,
         published: &::service_common::ses_configuration_sets::SesConfigurationSetRecord,
@@ -219,7 +219,7 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             // structure are not the shared one, so they stay — and a structure left with no
             // member at all carries nothing of the set's own, exactly as a write that
             // stated none leaves it ([`configuration_set_delivery_options`]); a read of the
-            // set still reports the structure, empty
+            // set still reports the structure, with nothing stated inside it
             // ([`ConfigurationSetRecord::reported_delivery_options`]).
             (None, Some(held)) => {
                 let cleared = crate::ops::types::DeliveryOptions {
@@ -235,13 +235,12 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
         };
         self.reputation_metrics_enabled = published.reputation_metrics_enabled;
         self.sending_enabled = published.sending_enabled;
-        self.last_fresh_start = published.last_fresh_start.unwrap_or(self.created_at);
+        self.last_fresh_start = published.last_fresh_start;
     }
 
     /// How the registry carries this record: the set's name and the whole configuration both
-    /// surfaces publish. The fresh start is stated only where one has HAPPENED — a set whose
-    /// sending has never been disabled and re-enabled reports the creation instant, which is
-    /// each surface's own rule rather than a fresh start to carry across.
+    /// surfaces publish. The fresh start is stated only where one has HAPPENED, so a set
+    /// whose sending has never been disabled and re-enabled carries none across either.
     fn published(
         &self,
     ) -> ::service_common::ses_configuration_sets::SesConfigurationSetRecord {
@@ -258,8 +257,7 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
                 .and_then(::service_common::ses_configuration_sets::SesTlsPolicy::of),
             reputation_metrics_enabled: self.reputation_metrics_enabled,
             sending_enabled: self.sending_enabled,
-            last_fresh_start: (self.last_fresh_start != self.created_at)
-                .then_some(self.last_fresh_start),
+            last_fresh_start: self.last_fresh_start,
         }
     }
 
@@ -277,29 +275,51 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
     }
 }
 
-/// Whether `name` is a `ConfigurationSetName` SES accepts.
+/// How this service refuses a `ConfigurationSetName` outside the documented rule, and
+/// `None` for one SES accepts: stated once for every operation that takes such a name.
 ///
-/// From the member's documentation: "The name can contain up to 64 alphanumeric
-/// characters, including letters, numbers, hyphens (-) and underscores (_) only" —
-/// so a name is a non-empty run of at most [`MAX_CONFIGURATION_SET_NAME_LEN`] ASCII
-/// letters, digits, hyphens and underscores.
-pub fn configuration_set_name_is_valid(name: &str) -> bool {
-    !name.is_empty()
-        && name.chars().count() <= MAX_CONFIGURATION_SET_NAME_LEN
-        && name
+/// The member documents TWO independent requirements — "The name can contain up to 64
+/// alphanumeric characters, including letters, numbers, hyphens (-) and underscores (_)
+/// only" — and SES reports the one the name actually breaks, since a client reading the
+/// refusal has to learn which part of the name to change:
+///
+/// * a name carrying a character outside the admitted set (the empty name included, which
+///   is no run of them at all) breaks the CHARACTER rule and is refused in the sentence
+///   this service refuses every resource name it does not accept in
+///   ([`configuration_set_name_invalid`]);
+/// * a name built only of admitted characters that runs past the documented ceiling breaks
+///   the LENGTH rule alone and is refused with the sentence that names that ceiling
+///   ([`configuration_set_name_too_long`]).
+pub fn configuration_set_name_refusal(configuration_set_name: &str) -> Option<String> {
+    let admitted = !configuration_set_name.is_empty()
+        && configuration_set_name
             .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
+    if !admitted {
+        return Some(configuration_set_name_invalid(configuration_set_name));
+    }
+    (configuration_set_name.chars().count() > MAX_CONFIGURATION_SET_NAME_LEN)
+        .then(configuration_set_name_too_long)
 }
 
-/// How this service words the refusal of a `ConfigurationSetName` outside the
-/// documented character and length rule, stated once for every operation that takes
-/// one.
+/// How this service words the refusal of a `ConfigurationSetName` outside the documented
+/// CHARACTER rule, stated once for every operation that takes one.
 ///
 /// SES refuses such a name in the form it refuses every resource NAME it does not accept
 /// in ([`super::invalid_resource_name`]): the rejected name between angle brackets, then
 /// the characters a name may carry.
 pub fn configuration_set_name_invalid(configuration_set_name: &str) -> String {
     super::invalid_resource_name(CONFIGURATION_SET_RESOURCE_KIND, configuration_set_name)
+}
+
+/// How this service words the refusal of a `ConfigurationSetName` past the documented
+/// LENGTH ceiling, stated once for every operation that takes one.
+///
+/// The sentence is entirely fixed text: it states the ceiling
+/// ([`MAX_CONFIGURATION_SET_NAME_LEN`]) and names no value from the request, since what a
+/// caller has to change is the length of the name it already sent.
+pub fn configuration_set_name_too_long() -> String {
+    format!("Configuration set name cannot exceed {MAX_CONFIGURATION_SET_NAME_LEN} characters.")
 }
 
 /// The resource kind a configuration set's name is refused as, as SES names it in that
@@ -396,14 +416,16 @@ pub struct ConfigurationSetRecord {
     pub event_destinations: BTreeMap<String, EventDestinationRecord>,
     /// When the set was created.
     pub created_at: SystemTime,
-    /// When the set's reputation metrics were last given a fresh start.
+    /// When the set's reputation metrics were last given a fresh start, and `None` while
+    /// they have never been given one.
     ///
-    /// `ReputationOptions$LastFreshStart` is "the date and time when the reputation
-    /// metrics were last given a fresh start", and SES documents that where sending
-    /// has never been disabled and re-enabled this is the time the configuration set
-    /// was created \u2014 so it starts at the create instant and moves only when a fresh
-    /// start happens.
-    pub last_fresh_start: SystemTime,
+    /// `ReputationOptions$LastFreshStart` is "the date and time when the reputation metrics
+    /// were last given a fresh start", which is an EVENT: SES documents that disabling
+    /// sending for a set and later re-enabling it resets that set's reputation metrics, so
+    /// a set whose sending has never been disabled and re-enabled has had no fresh start
+    /// and reports none. Written only by [`Self::set_sending_enabled`], where that rule
+    /// lives.
+    pub last_fresh_start: Option<SystemTime>,
     /// Whether the ACCOUNT's configuration-set registry
     /// ([`::service_common::ses_configuration_sets`]) already carries this set.
     ///
@@ -448,7 +470,9 @@ impl ConfigurationSetRecord {
             // it, so a newly created set has none.
             event_destinations: BTreeMap::new(),
             created_at: now,
-            last_fresh_start: now,
+            // A fresh start is something that HAPPENS to a set's reputation metrics, and
+            // nothing has happened to a set being created: it has had none.
+            last_fresh_start: None,
             // And the account's configuration-set registry does not carry it yet: the
             // operation that recorded it publishes it
             // ([`crate::state::publish_configuration_set`]), and a record written straight
@@ -458,11 +482,30 @@ impl ConfigurationSetRecord {
     }
 
     /// The modelled `ReputationOptions` view of this record.
+    ///
+    /// `LastFreshStart` is reported only where the set's reputation metrics have actually
+    /// been given a fresh start ([`Self::last_fresh_start`]): the member states WHEN one
+    /// happened, so a set that has had none states no instant at all.
     pub fn reputation_options(&self) -> crate::ops::types::ReputationOptions {
         crate::ops::types::ReputationOptions {
             reputation_metrics_enabled: self.reputation_metrics_enabled,
-            last_fresh_start: Some(::aws_smithy_types::DateTime::from(self.last_fresh_start)),
+            last_fresh_start: self.last_fresh_start.map(::aws_smithy_types::DateTime::from),
         }
+    }
+
+    /// Enable or disable email sending through this set, as of `at`.
+    ///
+    /// Re-enabling a set whose sending was disabled gives the set's reputation metrics a
+    /// fresh start — `ReputationOptions$LastFreshStart` documents that "when you disable
+    /// email sending for a configuration set [...] and later re-enable it, the reputation
+    /// metrics for the configuration set (but not for the entire account) are reset" — so
+    /// the fresh start is stamped on the disabled-to-enabled transition ALONE: a call
+    /// writing the state the set already holds resets nothing, and disabling stamps none.
+    pub fn set_sending_enabled(&mut self, enabled: bool, at: SystemTime) {
+        if enabled && !self.sending_enabled {
+            self.last_fresh_start = Some(at);
+        }
+        self.sending_enabled = enabled;
     }
 
     /// The modelled `SendingOptions` view of this record.
@@ -475,23 +518,36 @@ impl ConfigurationSetRecord {
     /// The modelled `DeliveryOptions` view of this record: the delivery configuration email
     /// sent through this set is delivered under.
     ///
-    /// EVERY set has one, so every read of a set reports the structure — a set that
-    /// configured nothing reports an EMPTY one rather than no member at all. What is INSIDE
-    /// it is exactly what a write configured: a member the set does not carry is not
-    /// reported as the policy a send would fall back to, since what a caller configured and
-    /// what the service does in the absence of configuration are two different answers.
+    /// EVERY existing configuration set is read back with the structure — a set is always
+    /// delivered under some delivery configuration, so the structure stands for the set's own
+    /// and is there from the moment the set exists, whether or not a write ever configured a
+    /// member of it (recorded response, which carries the structure for a set created with no
+    /// delivery options at all). What is INSIDE it is exactly what a write configured and
+    /// nothing else: a member no write stated — the TLS policy included — is absent rather
+    /// than reported as the behaviour a send falls back to, so a set nothing configured
+    /// delivery for reads back as an empty structure, and a write that states only one member
+    /// leaves the rest absent rather than retaining what an earlier write stored.
+    ///
+    /// Distinct from the option objects a set either HAS or does not
+    /// ([`Self::archiving_options`], the tracking, suppression and VDM preferences): those
+    /// name a resource or a preference the set may be bound to, and a set bound to none
+    /// carries no such object at all.
     ///
     /// One projection shared by every operation that reports a set's delivery options, so a
     /// write and the read after it cannot disagree.
+    ///
+    /// NOTE for whoever revisits this member: the recorded responses of this API disagree with
+    /// each other about it. Some recorded reads of a set created without delivery options carry
+    /// no `DeliveryOptions` member at all — the reading every other option object of the same
+    /// read takes — while another carries the structure, there with `SharedPoolDeliveryMode`
+    /// stated as the value that member's own documentation gives for a set specifying none, and
+    /// beside members this service's model does not declare. This serves the read that CARRIES
+    /// the structure, since a client that reads a set's delivery configuration cannot
+    /// special-case a missing member, and states inside it only what a write configured rather
+    /// than the behaviour an unconfigured member falls back to. Anyone changing it back should
+    /// know they are trading the read that carries the structure for the ones that do not.
     pub fn reported_delivery_options(&self) -> crate::ops::types::DeliveryOptions {
-        self.delivery_options
-            .clone()
-            .unwrap_or(crate::ops::types::DeliveryOptions {
-                tls_policy: None,
-                sending_pool_name: None,
-                max_delivery_seconds: None,
-                shared_pool_delivery_mode: None,
-            })
+        self.delivery_options.clone().unwrap_or_default()
     }
 
     /// The modelled `ArchivingOptions` view of this record, reported only where the set names
@@ -789,7 +845,7 @@ pub fn event_destination_does_not_exist(
 /// delivered under where a set configured none is the service's own, and no value of the
 /// set's. A request that states NO member at all leaves the set carrying nothing of its
 /// own — `Ok(None)` — which is what RESETS the members an earlier write stored, and a read
-/// of such a set reports an EMPTY structure
+/// of such a set reports the structure with nothing stated inside it
 /// ([`ConfigurationSetRecord::reported_delivery_options`]). Each enum-valued member —
 /// `TlsPolicy` and `SharedPoolDeliveryMode` — carries its value as a plain string, so its
 /// value set is enforced here with the service's shared wording

@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The rule both of this service's ADDRESS seams implement: a resource's address is
+//! The rule every one of this service's ADDRESS seams implements: a resource's address is
 //! RESOLVED before the request's own shape is enforced on the parts of that address.
 //!
 //! Several operations of this API address a resource by a composite key carried in
 //! the request's `@http` URI — a key-signing key by `(HostedZoneId, Name)`, a
-//! traffic policy version by `(Id, Version)` — and Route 53 answers such a request
-//! from the LOOKUP: it resolves the address and reports what it could not find
-//! (`NoSuchKeySigningKey`, `NoSuchTrafficPolicy`, each HTTP 404). The parts of the
+//! traffic policy version by `(Id, Version)`, a change batch by `(HostedZoneId, ChangeId)`
+//! — and Route 53 answers such a request from the LOOKUP: it resolves the address and
+//! reports what it could not find
+//! (`NoSuchKeySigningKey`, `NoSuchTrafficPolicy`, `NoSuchHostedZone`, each HTTP 404). The
+//! parts of the
 //! address are the values the lookup matches against, so a part no stored resource
 //! could carry is answered by that lookup rather than refused as a fault of the
 //! request's shape — even where the model bounds it (`SigningKeyName` is
-//! `@length 3..128`, `TrafficPolicyVersion` is `@range 1..1000`).
+//! `@length 3..128`, `TrafficPolicyVersion` is `@range 1..1000`, `ResourceId` is
+//! `@length 0..32`).
 //!
 //! The framework's constraint walk runs BEFORE the handler, so such a request would
 //! otherwise never reach the lookup at all and the caller would be told its request
@@ -20,16 +23,17 @@
 //! deleted, stop retrying, create on missing — never runs on the 400, so idempotent
 //! delete and create-on-missing logic breaks on it.
 //!
-//! This module holds the three readings both seams need, so the rule is implemented
+//! This module holds the readings every seam needs, so the rule is implemented
 //! once: which values the request carries at the labels of a modelled route
 //! ([`label_value`]), whether the walk's verdict is ABOUT the address and nothing
-//! else ([`only_these_paths_are_refused`]), and how a modelled error of one
+//! else ([`only_these_paths_are_refused`]), whether the HOSTED ZONE half of an address
+//! resolves ([`zone_is_absent`]), and how a modelled error of one
 //! operation is rendered in this service's envelope ([`rendered`]). What each seam
 //! supplies is its own: the operations it covers, the paths of the address's parts,
 //! the store read that resolves them, and the modelled error channel the answer
 //! travels in.
 //!
-//! Nothing here writes: a request answered through either seam changes nothing a
+//! Nothing here writes: a request answered through any of those seams changes nothing a
 //! later caller sees.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -74,6 +78,24 @@ pub fn only_these_paths_are_refused<Op: Operation>(
         && violations
             .iter()
             .all(|violation| paths.contains(&violation.path.as_str()))
+}
+
+/// Whether NO zone of this service's store carries `zone_label` — the ZONE half of every
+/// composite address of this API that names one, so the read is here beside the other
+/// readings the seams share and each seam supplies only its own modelled refusal.
+///
+/// `false` when this engine carries no store of this service at all, which leaves the request
+/// to the walk rather than answering it from a store that was never there.
+///
+/// A pure read: nothing here writes to the store.
+pub fn zone_is_absent<Eng: Send + Sync + 'static>(engine: &Eng, zone_label: &str) -> bool {
+    let Some(state) = crate::state::service_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    !store
+        .zones
+        .contains_key(crate::state::normalize_zone_id(zone_label))
 }
 
 /// `error` rendered in this service's envelope, under the status and wire error code

@@ -198,11 +198,10 @@ async fn an_interface_endpoint_of_every_family_takes_private_dns() {
             "case {case:?}: expected the endpoint to report the private hosted zone, got {body}"
         );
         let endpoint_id = member(case, &body, "vpcEndpointId");
-        // Every entry announces the host this emulator is reached at — a `DnsEntry$DnsName` is
-        // an address a client resolves and dials (`vpc_endpoint_announced_dns_entries.rs` is
-        // the suite that rule belongs to) — so what this suite asserts about the entries is
-        // that the endpoint carries one for the name it intercepts beside its own, and that
-        // the service's own public hostname is never announced as that address.
+        // The endpoint carries one entry for each name it intercepts beside its own regional and
+        // zonal entries, and each of those carries the service's published name exactly as the
+        // catalogue publishes it, that being what its private hosted zone answers
+        // (`vpc_endpoint_announced_dns_entries.rs` is the suite that rule belongs to).
         let names = dns_names(case, &body);
         assert!(
             names.len() > 2,
@@ -210,9 +209,9 @@ async fn an_interface_endpoint_of_every_family_takes_private_dns() {
              regional and zonal entries, got {names:?}"
         );
         assert!(
-            !names.iter().any(|name| name == private_dns_name),
-            "case {case:?}: the service's own public name {private_dns_name:?} must not be \
-             announced as an address, got {names:?}"
+            names.iter().any(|name| name == private_dns_name),
+            "case {case:?}: expected the service's own public name {private_dns_name:?} among \
+             the entries, got {names:?}"
         );
 
         // The create ANSWERED the stored record, so the describe reports the same.

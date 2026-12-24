@@ -3,17 +3,22 @@
 //! `CreatePromptRouter` for a `promptRouterName` the account and region already holds.
 //!
 //! The rule, asserted over a SET of inputs rather than over one recorded request: a name
-//! another router of this account and region already holds is a name that router holds, so a
-//! second create under it collides with that router and is refused 400 `ConflictException` —
-//! the resource-state conflict the operation models — in the sentence that names the name
-//! asked for and the id of the router holding it, and,
-//! being a refusal, it writes nothing: the router holding the name keeps every member it was
+//! another router of this account and region already holds cannot be given to a SECOND router,
+//! so a create under it is refused 400 — and WHICH modelled refusal it is turns on what the
+//! rest of the request asks for. A create whose other members are the ones the router holding
+//! the name was created with re-submits a router that already exists, which is the
+//! resource-state conflict `ConflictException` in the sentence naming the name asked for and
+//! the id of the router holding it; a create asking for a DIFFERENT router under that name
+//! submits a `promptRouterName` this account cannot take, which is `ValidationException` in
+//! the sentence naming that name and nothing else. Either way, being a refusal, it writes
+//! nothing: the router holding the name keeps every member it was
 //! created with, exactly one router of the account carries the name, the refused request's
 //! `clientRequestToken` is not recorded, and the next create under a free name is admitted
 //! and readable.
 //!
-//! The class and the sentence are the ones this service answers with
-//! ([`crate::state::duplicate_prompt_router_message`]), which the crate's own refusal-wording
+//! The classes and the sentences are the ones this service answers with
+//! (`crate::state::prompt_router_already_exists_message` and
+//! `crate::state::duplicate_prompt_router_message`), which the crate's own refusal-wording
 //! suite reads at the same operation.
 //!
 //! `promptRouterName` is documented "The name must be unique within your Amazon Web
@@ -22,9 +27,10 @@
 //! (`smithy_query(query="operation",operation="CreatePromptRouter")`,
 //! `smithy_query(query="shape",shape="PromptRouterName")`), so the rows below span that
 //! shape: the shortest admitted name, names carrying each separator the pattern admits,
-//! and a name at the published maximum length. They also span the SHAPE OF THE SECOND
-//! REQUEST — a different routing criteria, extra optional members, a `clientRequestToken`,
-//! and a body identical to the first — because the name is what the refusal turns on.
+//! a name at the published maximum length and one of digits alone. They also span the SHAPE OF
+//! THE SECOND REQUEST — a different routing criteria, extra optional members, a
+//! `clientRequestToken`, and a body identical to the first — which is what picks the refusal
+//! the name earns.
 //!
 //! The refusal is BOUNDED by the same rule: it turns on the name the request asks for being
 //! the one another router holds, so a name that merely resembles a held one — differing in a
@@ -50,10 +56,23 @@ const MODEL_ARNS: &[&str] = &[
     "arn:aws:bedrock:us-west-2::foundation-model/meta.llama3-1-8b-instruct-v1:0",
 ];
 
-/// The sentence Amazon Bedrock answers for a name another prompt router already holds. The
-/// fixed text is `A router named `, ` already exists: ` and the closing `.`; the variable
-/// parts are the name THE REQUEST asked for and the id of the router that holds it, read off
-/// that router's ARN.
+/// The class a create RE-SUBMITTING the router that already holds the name is refused under:
+/// the create asks for a resource that exists, which is the resource-state conflict the
+/// operation models (`@httpError 400`).
+///
+/// `pub(crate)` for the sibling suite that reads WHICH of a create's faults the one sentence
+/// reports ([`crate::prompt_router_create_refusal_classes`]).
+pub(crate) const RESUBMITTED_ROUTER_CLASS: &str = "ConflictException";
+
+/// The class a create asking for a DIFFERENT router under a name another router of the account
+/// and region holds is refused under: the fault is the `promptRouterName` the request
+/// submitted, which is the validation class the operation models (`@httpError 400`).
+pub(crate) const TAKEN_NAME_CLASS: &str = "ValidationException";
+
+/// The sentence Amazon Bedrock answers a create that re-submits the router already holding the
+/// name. The fixed text is `A router named `, ` already exists: ` and the closing `.`; the
+/// variable parts are the name THE REQUEST asked for and the id of the router that holds it,
+/// read off that router's ARN.
 ///
 /// `pub(crate)` because the sibling suite that reads WHICH of a create's faults the one
 /// sentence reports ([`crate::prompt_router_create_refusal_classes`]) compares against this
@@ -63,6 +82,17 @@ pub(crate) fn already_exists(prompt_router_name: &str, held_by_arn: &str) -> Str
         .rsplit_once('/')
         .map_or(held_by_arn, |(_, id)| id);
     format!("A router named {prompt_router_name} already exists: {id}.")
+}
+
+/// The sentence Amazon Bedrock answers a create asking for a different router under a name
+/// already taken. The fixed text is `Failed to create the resource because the prompt router
+/// with name ` and ` already exists.`; the ONE variable part is the name THE REQUEST asked for,
+/// so nothing of the router holding it reaches the sentence.
+pub(crate) fn name_already_taken(prompt_router_name: &str) -> String {
+    format!(
+        "Failed to create the resource because the prompt router with name \
+         {prompt_router_name} already exists."
+    )
 }
 
 /// A create body with only the required members, at a routing criteria the service accepts.
@@ -109,16 +139,32 @@ async fn custom_summaries(emu: &Emulator) -> Vec<Value> {
 
 /// How a row's SECOND create differs from the first, beside carrying the same name.
 enum SecondRequest {
-    /// Another routing criteria the service accepts.
+    /// Another routing criteria the service accepts, so the create asks for a router of its
+    /// own under the taken name.
     OtherCriteria,
-    /// The optional members a create may carry beside the required ones.
+    /// The optional members a create may carry beside the required ones, which likewise make
+    /// it a create of another router.
     WithOptionalMembers,
-    /// An `@idempotencyToken` — which a REFUSED create must not record, so the same token
-    /// under a free name still mints a router of its own.
+    /// An `@idempotencyToken` beside the first create's own members — which a REFUSED create
+    /// must not record, so the same token under a free name still mints a router of its own.
+    /// The token names the request, not the router, so this re-submits the router that holds
+    /// the name.
     WithToken(&'static str),
-    /// Byte for byte what the first create carried: without a token there is nothing to
-    /// replay, so this is a duplicate name like any other.
+    /// Byte for byte what the first create carried: a re-submission of the router the name
+    /// already names.
     Identical,
+}
+
+impl SecondRequest {
+    /// Whether the second create asks for the router that already HOLDS the name — every
+    /// member beside the name and the idempotency token being the holder's — which is what
+    /// picks which of the two refusals the taken name earns.
+    fn asks_for_the_held_router(&self) -> bool {
+        match self {
+            SecondRequest::WithToken(_) | SecondRequest::Identical => true,
+            SecondRequest::OtherCriteria | SecondRequest::WithOptionalMembers => false,
+        }
+    }
 }
 
 struct Row {
@@ -131,7 +177,7 @@ struct Row {
 }
 
 #[tokio::test]
-async fn a_name_another_router_holds_is_refused_as_the_input_it_is() {
+async fn a_name_another_router_holds_is_refused_as_the_request_it_is() {
     let rows = [
         Row {
             // The shortest name `PromptRouterName` admits (length 1..64).
@@ -156,6 +202,12 @@ async fn a_name_another_router_holds_is_refused_as_the_input_it_is() {
             name: "p".repeat(64),
             first_quality: 100.0,
             second: SecondRequest::Identical,
+        },
+        Row {
+            // Digits alone, which the pattern's `[0-9a-zA-Z]` class admits.
+            name: "20261218".to_string(),
+            first_quality: 45.0,
+            second: SecondRequest::OtherCriteria,
         },
     ];
 
@@ -203,14 +255,20 @@ async fn a_name_another_router_holds_is_refused_as_the_input_it_is() {
              {:?}",
             refused.status, refused.body
         );
+        // A create re-submitting the router that holds the name asks for a resource that
+        // exists; one asking for another router under that name submits a name it cannot
+        // have. Each keeps its own class and its own sentence.
+        let (expected_class, expected) = if row.second.asks_for_the_held_router() {
+            (RESUBMITTED_ROUTER_CLASS, already_exists(&row.name, &arn))
+        } else {
+            (TAKEN_NAME_CLASS, name_already_taken(&row.name))
+        };
         assert_eq!(
             refused.error.as_deref(),
-            Some("ConflictException"),
-            "case {case}: a taken name collides with the router holding it, so it is \
-             reported as ConflictException, got {:?}",
+            Some(expected_class),
+            "case {case}: the refusal belongs to {expected_class}, got {:?}",
             refused.error
         );
-        let expected = already_exists(&row.name, &arn);
         let stated = refused
             .body
             .get("message")
@@ -220,6 +278,19 @@ async fn a_name_another_router_holds_is_refused_as_the_input_it_is() {
             stated, expected,
             "case {case}: expected the message {expected:?}, got {:?}",
             refused.body
+        );
+        // The name the request asked for is a variable part of both sentences; the id of the
+        // router holding it reaches only the one that reports that router.
+        let held_id = arn.rsplit_once('/').map_or(arn.as_str(), |(_, id)| id);
+        assert_eq!(
+            stated.contains(held_id),
+            row.second.asks_for_the_held_router(),
+            "case {case}: only the re-submission names the router holding the name, got \
+             {stated:?}"
+        );
+        assert!(
+            stated.contains(row.name.as_str()),
+            "case {case}: the sentence names the name the request asked for, got {stated:?}"
         );
 
         // The refusal wrote nothing: the router holding the name reports exactly what it
@@ -367,12 +438,12 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
     );
     assert_eq!(
         refused.error.as_deref(),
-        Some("ConflictException"),
-        "case promptRouterName={held:?}: the held name still collides with the router holding \
-         it, got {:?}",
+        Some(TAKEN_NAME_CLASS),
+        "case promptRouterName={held:?}: a create asking for another router under the held \
+         name submits a name it cannot have, got {:?}",
         refused.error
     );
-    let expected = already_exists(held, &held_arn);
+    let expected = name_already_taken(held);
     let stated = refused
         .body
         .get("message")
@@ -382,5 +453,28 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
         stated, expected,
         "case promptRouterName={held:?}: expected the message {expected:?}, got {:?}",
         refused.body
+    );
+
+    // And on that same name, a create RE-SUBMITTING the router holding it is answered as the
+    // conflict with that router instead, naming the router the caller already has.
+    let resubmitted = create(&emu, create_body(held, 0.0)).await;
+    assert_eq!(
+        (resubmitted.status, resubmitted.error.as_deref()),
+        (400, Some(RESUBMITTED_ROUTER_CLASS)),
+        "case promptRouterName={held:?}: re-submitting the router that holds the name is the \
+         conflict with it, got {} {:?}",
+        resubmitted.status,
+        resubmitted.body
+    );
+    let expected = already_exists(held, &held_arn);
+    let stated = resubmitted
+        .body
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert_eq!(
+        stated, expected,
+        "case promptRouterName={held:?}: expected the message {expected:?}, got {:?}",
+        resubmitted.body
     );
 }

@@ -237,8 +237,9 @@ pub fn announced_endpoint_zone(ctx: &::smithy_server_runtime::OperationContext<'
 /// (`service_common::data_plane_addressing`), so this service states no second rule for which
 /// address is the emulator's own.
 ///
-/// The value a response carries where it announces a host for a client to RESOLVE AND DIAL
-/// (`DnsEntry$DnsName` of a VPC endpoint, `crate::ops::create_vpc_endpoint::dns_entries`).
+/// The value a response carries where it announces a host for a client to RESOLVE AND DIAL (a
+/// resource's own public hostname, the base endpoint DNS name of an endpoint service a consumer
+/// selects through the catalogue).
 /// Nothing resolves a name of this emulator's own invention: a name built UNDER the address a
 /// client reaches this process at resolves nowhere, and a name in a zone Amazon Web Services
 /// serves resolves nowhere near this process or, worse, at genuine infrastructure — so the host

@@ -49,6 +49,7 @@ const LIST_OPERATIONS: &[&str] = &[
     "ListEntitiesDetectionJobs",
     "ListDominantLanguageDetectionJobs",
     "ListDocumentClassificationJobs",
+    "ListPiiEntitiesDetectionJobs",
 ];
 
 /// The criteria every family's `*JobFilter` declares, in the order its documentation

@@ -9,7 +9,6 @@
 //! * the ROUTING half — that with both members of the shared `iam` signing name mounted,
 //!   each one's path space reaches it and each answers in its own protocol envelope rather
 //!   than the router's `AmbiguousService`/`UnknownService` refusal — by
-//!   [`super::shared_signing_name_routing`] (both members of the pair on one engine) and by
 //!   [`super::iam_and_signer_signing_name_routing`], the superset: it assembles the WHOLE
 //!   router and drives both signing names, both wire protocols (the XML awsQuery service
 //!   beside the restJson1 ones), both routing signals (a SigV4 credential scope and a

@@ -171,7 +171,7 @@ pub(crate) fn seed_studio_owner(
             name: user_profile_name.to_string(),
             single_sign_on_user_identifier: None,
             single_sign_on_user_value: None,
-            user_settings: None,
+            user_settings: state::resolved_user_profile_settings(None),
             // Seeded in a domain with no home volume, so this profile holds no identity in
             // one either.
             home_efs_file_system_uid: None,
@@ -397,17 +397,23 @@ async fn describe_user_profile_replays_exactly_what_create_user_profile_stored()
                 "case {case}: {member} must be a stored timestamp, got {described}"
             );
         }
-        // This harness mounts no Amazon EFS beside SageMaker, so the domain holds no home
-        // volume and the profile holds no identity in one (`tests/all/studio_home_efs_volume`
-        // is where a mounted volume is driven); nothing failed the profile's provisioning
-        // either, so neither member is reported.
-        for member in ["HomeEfsFileSystemUid", "FailureReason"] {
-            assert!(
-                described.get(member).is_none(),
-                "case {case}: {member} must be omitted when nothing produced one, got \
-                 {described}"
-            );
-        }
+        // Every profile is allocated its own POSIX identity when it is created
+        // (`state::home_efs`), so the uid is reported whatever the domain's own volume is;
+        // nothing failed the profile's provisioning, so no reason is reported.
+        assert!(
+            described
+                .get("HomeEfsFileSystemUid")
+                .and_then(Value::as_str)
+                .is_some_and(|uid| !uid.is_empty()
+                    && uid.len() <= 10
+                    && uid.chars().all(|digit| digit.is_ascii_digit())),
+            "case {case}: HomeEfsFileSystemUid must be a uid `EfsUid` admits, got {described}"
+        );
+        assert!(
+            described.get("FailureReason").is_none(),
+            "case {case}: FailureReason must be omitted when nothing produced one, got \
+             {described}"
+        );
         // Every optional member the create carried is replayed as stored, and one it did
         // not carry is reported by nobody.
         for (member, value) in row
@@ -421,10 +427,10 @@ async fn describe_user_profile_replays_exactly_what_create_user_profile_stored()
                 continue;
             }
             if member == "UserSettings" {
-                // The settings are replayed exactly as the create carried them: a profile
-                // reports the configuration it was GIVEN and no member nobody sent
-                // (`state::UserProfile::user_settings`), which the suite that drives the
-                // settings updates pins.
+                // Every setting the create carried is replayed as stored; the suite that
+                // drives a profile's resolved settings
+                // (`tests/all/studio_user_profile_identity`) pins the one member the create
+                // resolves beside them.
                 let reported = described.get(member);
                 for (setting, carried) in value.as_object().expect("the settings are an object")
                 {

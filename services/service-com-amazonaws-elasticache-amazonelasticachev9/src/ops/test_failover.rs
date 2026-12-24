@@ -292,30 +292,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Whether the shard the request names can be failed over AT ALL is a
+        // property of the two identifiers the request pairs: a shard holding no
+        // replica has nothing for the primary role to move to, whatever the
+        // group is configured for, so it is answered as the bad combination of
+        // `ReplicationGroupId` and `NodeGroupId` it is
+        // (`InvalidParameterCombinationException`, "two or more incompatible
+        // parameters were specified") and the sentence names the shard and what
+        // it is missing.
+        if shard_replicas < 1 {
+            return Err(
+                TestFailoverErrorModeled::InvalidParameterCombinationException(
+                    InvalidParameterCombinationException {
+                        message: Some(crate::state::node_group_needs_a_replica_message(
+                            &node_group_id,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // This operation "tests automatic failover on a specified node group",
         // so there has to be an automatic failover to test: the group's
-        // `AutomaticFailover` has to be enabled, and the shard has to hold a
-        // replica for the primary role to move to. Neither is a bad parameter
-        // value — the request names a shard this group really has — which is
-        // what `TestFailoverNotAvailableFault` ("the TestFailover action is not
-        // available") says.
+        // `AutomaticFailover` has to be enabled. That is not a bad parameter
+        // value — the request names a shard this group really has, and one that
+        // holds a replica — which is what `TestFailoverNotAvailableFault` ("the
+        // TestFailover action is not available") says.
         if automatic_failover != crate::state::FAILOVER_ENABLED {
             return Err(TestFailoverErrorModeled::TestFailoverNotAvailableFault(
                 TestFailoverNotAvailableFault {
                     message: Some(format!(
                         "Replication group {key} has automatic failover {automatic_failover}, so \
                          there is no automatic failover to test."
-                    )),
-                },
-            )
-            .into());
-        }
-        if shard_replicas < 1 {
-            return Err(TestFailoverErrorModeled::TestFailoverNotAvailableFault(
-                TestFailoverNotAvailableFault {
-                    message: Some(format!(
-                        "Node group {node_group_id} of replication group {key} has no replica to \
-                         fail over to."
                     )),
                 },
             )

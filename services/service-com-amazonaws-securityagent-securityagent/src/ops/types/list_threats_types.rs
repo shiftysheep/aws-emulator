@@ -20,14 +20,43 @@ pub struct ListThreatsInput {
     pub max_results: Option<i32>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#ListThreatsOutput")]
+/// `ListThreatsOutput`, with its schema and serializer written out because its ELEMENT shape
+/// is: the derive's read path for the list member demands a `DeserializableStruct` on
+/// [`ThreatSummary`], which an output-only shape has no caller for (see `super::wire_shape`).
+/// The wire form of this shape is otherwise exactly the model's.
+///
+/// `threats` is a plain `Vec`, so a page ALWAYS carries the list, exactly as
+/// [`ListThreatModelJobsOutput`](super::ListThreatModelJobsOutput) does: a listing is a read
+/// of the store, and a job that holds no threat is reported by an EMPTY array rather than by
+/// a missing member, so a caller iterates the page unconditionally. The final page carries
+/// no `nextToken`, which is what tells a paging client the walk is over.
 #[derive(Debug, Clone, Default)]
 pub struct ListThreatsOutput {
-    pub threats: Option<Vec<ThreatSummary>>,
+    pub threats: Vec<ThreatSummary>,
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#ThreatSummary")]
+sa_schema_and_codec!(
+    ListThreatsOutput,
+    LIST_THREATS_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#ListThreatsOutput",
+    "com.amazonaws.securityagent",
+    "ListThreatsOutput",
+    modelled: [
+        (M_THREATS, threats, "threats", 0, req, list_of_struct(ThreatSummary)),
+        (M_NEXT_TOKEN, next_token, "nextToken", 1, opt, string),
+    ],
+    recorded: [],
+);
+
+/// `ThreatSummary`, with its schema and serializer written out instead of derived:
+/// `createdAt` and `updatedAt` carry `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape", shape="ThreatSummary",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`),
+/// which the derive drops, so each one would go onto the wire as an epoch-second number where
+/// the model requires an RFC 3339 string — the same way the batch read of that threat reports
+/// it. Same reason, same machinery as the other `date-time`-bearing shapes of this service —
+/// see `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct ThreatSummary {
     pub threat_id: Option<String>,
@@ -42,4 +71,26 @@ pub struct ThreatSummary {
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
+
+sa_schema_and_codec!(
+    ThreatSummary,
+    THREAT_SUMMARY_SCHEMA,
+    "com.amazonaws.securityagent#ThreatSummary",
+    "com.amazonaws.securityagent",
+    "ThreatSummary",
+    modelled: [
+        (M_THREAT_ID, threat_id, "threatId", 0, opt, string),
+        (M_THREAT_JOB_ID, threat_job_id, "threatJobId", 1, opt, string),
+        (M_TITLE, title, "title", 2, opt, string),
+        (M_STATEMENT, statement, "statement", 3, opt, string),
+        (M_SEVERITY, severity, "severity", 4, opt, string),
+        (M_STATUS, status, "status", 5, opt, string),
+        (M_STRIDE, stride, "stride", 6, opt, list_of_string),
+        (M_CREATED_BY, created_by, "createdBy", 7, opt, string),
+        (M_UPDATED_BY, updated_by, "updatedBy", 8, opt, string),
+        (M_CREATED_AT, created_at, "createdAt", 9, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 10, opt, date_time),
+    ],
+    recorded: [],
+);
 

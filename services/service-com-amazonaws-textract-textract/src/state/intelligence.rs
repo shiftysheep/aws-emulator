@@ -588,24 +588,6 @@ impl BlueprintRecord {
         }
     }
 
-    /// Whether `ListBlueprints` reports this blueprint.
-    ///
-    /// A blueprint is reported by the listing once there is an immutable version of it —
-    /// `CreateBlueprintVersion` cuts one "so that projects can pin to a specific version" —
-    /// so a blueprint that has never been versioned is not among the blueprints the listing
-    /// reports as available, while a read that names its ARN still resolves it. A blueprint
-    /// Amazon Textract PUBLISHES ([`PUBLIC_BLUEPRINTS`]) is published by definition, so it is
-    /// always reported.
-    ///
-    /// Nothing in the model states the membership, so this is recorded behaviour: a listing
-    /// taken right after a blueprint was created reports an EMPTY `Blueprints` list, while
-    /// one taken of a blueprint that has had a version cut reports that blueprint — the
-    /// difference between the two being the version.
-    #[must_use]
-    pub fn is_listed(&self) -> bool {
-        self.resource_owner() == RESOURCE_OWNER_SERVICE || !self.versions.is_empty()
-    }
-
     /// This blueprint as the modelled `BlueprintSummary`, which is how `ListBlueprints`
     /// reports it.
     ///
@@ -1335,9 +1317,11 @@ impl ComAmazonawsTextractTextractState {
     /// which orders the published catalogue by name, every entry of it having been published
     /// at one instant.
     ///
-    /// Membership on top of the filters is [`BlueprintRecord::is_listed`]: a blueprint of
-    /// this account enters the listing when an immutable version of it is cut, so a
-    /// never-versioned one is absent from every page whatever the filters say.
+    /// A blueprint is listed for as long as the store holds it: a record enters the listing
+    /// when the create stores it and leaves it when the delete removes it, whether or not any
+    /// immutable version has been cut from it. `BlueprintSummary$BlueprintVersion` is an
+    /// OPTIONAL member, so an unversioned blueprint is reported with that member absent
+    /// rather than suppressed, and the listing never contradicts a read of the same ARN.
     #[must_use]
     pub fn listed_blueprints(
         &self,
@@ -1348,8 +1332,7 @@ impl ComAmazonawsTextractTextractState {
     ) -> Vec<BlueprintSummary> {
         let associated = project_filter.and_then(|filter| self.project_by_arn(&filter.project_arn));
         let admitted = |blueprint: &BlueprintRecord| {
-            blueprint.is_listed()
-                && blueprint_arn.is_none_or(|wanted| wanted == blueprint.blueprint_arn)
+            blueprint_arn.is_none_or(|wanted| wanted == blueprint.blueprint_arn)
                 && associated.is_none_or(|project| project.associates(&blueprint.blueprint_arn))
         };
         let wants_account = resource_owner != Some(RESOURCE_OWNER_SERVICE);

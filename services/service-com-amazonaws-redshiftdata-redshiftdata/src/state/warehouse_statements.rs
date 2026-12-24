@@ -143,6 +143,11 @@ pub struct CopyStatement {
     /// `TRUNCATECOLUMNS`: a character value longer than the column's declared
     /// length is truncated to it rather than failing the row.
     pub truncate_columns: bool,
+    /// `ACCEPTINVCHARS [AS] ['replacement_char']`: the character every invalid
+    /// UTF-8 byte sequence of a field is replaced with, so the row LOADS instead
+    /// of being rejected for its encoding. `None` when the statement does not
+    /// name the option, which is a load that rejects such a row.
+    pub accept_inv_chars: Option<char>,
     /// `NOLOAD`: "checks the validity of the data file without actually loading
     /// the data".
     pub no_load: bool,
@@ -172,6 +177,7 @@ impl CopyStatement {
             remove_quotes: false,
             fill_record: false,
             truncate_columns: false,
+            accept_inv_chars: None,
             no_load: false,
             region: None,
         }
@@ -335,6 +341,11 @@ const DEFAULT_CSV_DELIMITER: char = ',';
 /// mark character is a double quotation mark ( \" )" (`COPY`'s `QUOTE AS`).
 const DEFAULT_CSV_QUOTE: char = '"';
 
+/// The character `ACCEPTINVCHARS` replaces an invalid UTF-8 sequence with when
+/// the option names none: "the default replacement character is a question mark
+/// ( ? )" (`COPY`'s `ACCEPTINVCHARS`).
+const DEFAULT_INVALID_CHARACTER_REPLACEMENT: char = '?';
+
 /// Read `tokens` as one statement of this vocabulary, or answer `None` for a
 /// statement that is not one of them — and for one whose options this engine
 /// does not serve, which is then the engine's to report on.
@@ -468,6 +479,25 @@ fn copy_option<'a>(statement: &mut CopyStatement, tokens: &'a [Token]) -> Option
     if is_keyword(head, "truncatecolumns") {
         statement.truncate_columns = true;
         return tokens.get(1..);
+    }
+    // "ACCEPTINVCHARS [AS] ['replacement_char']": the replacement character is
+    // optional, so the option is a keyword that MAY be followed by a one-character
+    // literal, and names the question mark when it is not.
+    if is_keyword(head, "acceptinvchars") {
+        let mut rest = tokens.get(1..)?;
+        if rest.first().is_some_and(|token| is_keyword(token, "as")) {
+            rest = rest.get(1..)?;
+        }
+        return match rest.first().and_then(literal) {
+            Some(value) => {
+                statement.accept_inv_chars = Some(one_character(&value)?);
+                rest.get(1..)
+            }
+            None => {
+                statement.accept_inv_chars = Some(DEFAULT_INVALID_CHARACTER_REPLACEMENT);
+                Some(rest)
+            }
+        };
     }
     if is_keyword(head, "noload") {
         statement.no_load = true;

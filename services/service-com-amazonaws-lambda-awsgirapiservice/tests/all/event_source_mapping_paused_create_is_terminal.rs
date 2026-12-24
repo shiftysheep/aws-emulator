@@ -3,13 +3,15 @@
 //! End-to-end tests for the TERMINAL state the mapping a `CreateEventSourceMapping` asked for
 //! with polling OFF settles in, and that it takes a change there.
 //!
-//! THE RULE: a create only ACCEPTS the mapping — it answers 202 — so what it stored is still
-//! being stood up when the answer is written, whatever polling it asked for; the mapping is
-//! answered in the transitional `Creating` and the CLOCK then settles it into the state its
+//! THE RULE: a create only ACCEPTS the mapping — it answers 202 — so it answers the
+//! transitional `Creating` while it left something to be stood up (the poller its `Enabled`
+//! setting asks for, or the place in the stream a positioned source is read from) and the CLOCK
+//! then settles it into the state its
 //! `Enabled` setting asks for: "when true, the event source mapping is active. When false,
 //! Lambda pauses polling and invocation. Default: True" (`smithy_query(query="doc",
 //! shape="CreateEventSourceMappingRequest", member="Enabled")`). So a mapping asked for with
-//! polling OFF settles in the terminal `Disabled` it asked for and one asked for with polling
+//! polling OFF settles in the terminal `Disabled` it asked for — at once where its source holds
+//! no position to stand up either — and one asked for with polling
 //! ON in `Enabled`, and a mapping the clock has settled takes a change — which leaves it in the
 //! state its own setting still asks for.
 //!
@@ -56,7 +58,7 @@ fn rows() -> Vec<Row> {
             function: "esm-paused-terminal-queue",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -68,7 +70,7 @@ fn rows() -> Vec<Row> {
                 "BatchSize": 6,
                 "ScalingConfig": { "MaximumConcurrency": 3 },
             }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -106,8 +108,9 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: every create answers the transitional state, the clock settles the mapping into the
-/// terminal state its polling setting asks for, and a mapping the clock has settled takes a
+/// RULE: a create answers the transitional state while it left something to stand up, the clock
+/// settles the mapping into the terminal state its polling setting asks for, and a mapping the
+/// clock has settled takes a
 /// change and stays in that state.
 #[tokio::test]
 async fn a_create_with_polling_off_settles_in_the_terminal_state_and_takes_a_change_there() {
@@ -127,7 +130,7 @@ async fn a_create_with_polling_off_settles_in_the_terminal_state_and_takes_a_cha
         // The expectation is read off the one statement of this rule these suites share
         // rather than off the answer being checked.
         assert_eq!(
-            created_state(&row.extras),
+            created_state(Some(row.event_source), &row.extras),
             row.created_as,
             "case {case:?}: the row's created state is the one the rule reads off the request"
         );

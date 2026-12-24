@@ -17,6 +17,12 @@
 //! alike, at the top level of an input, inside a list, and nested in a
 //! structure. The recorded `ListAutomationRulePreview` case is one row.
 //!
+//! That table is itself asserted against the MODEL the crate ships, in both
+//! directions ([`the_census_is_every_enum_type_the_model_s_inputs_target`]): the
+//! enum types a request of this service can carry a value for are the enum
+//! shapes some input member reaches, so neither a type the table is missing nor
+//! a row naming a type no input member targets can pass unnoticed.
+//!
 //! Two things the rule does NOT reach are pinned here as well, because the rule
 //! is about an enum TYPE and not about every refusal: a member constrained by
 //! the model's legacy `@enum` trait on a plain string (a filter `name`) names no
@@ -26,16 +32,21 @@
 //! Every case drives the service over the wire through the shared awsJson1_0
 //! harness in [`crate::automation_rule_lifecycle`].
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomationservice::ops::types::{
-    COMPARISON_OPERATOR_VALUES, ENROLLMENT_STATUS_VALUES, RECOMMENDED_ACTION_TYPE_VALUES,
-    RULE_APPLY_ORDER_VALUES, RULE_STATUS_VALUES, RULE_TYPE_VALUES,
+    COMPARISON_OPERATOR_VALUES, ENROLLMENT_STATUS_VALUES,
+    ORGANIZATION_ENROLLMENT_CONFIGURATION_TYPE_VALUES, ORGANIZATION_RULE_MODE_VALUES,
+    ORGANIZATION_TARGET_TYPE_VALUES, RECOMMENDED_ACTION_TYPE_VALUES, RULE_APPLY_ORDER_VALUES,
+    RULE_STATUS_VALUES, RULE_TYPE_VALUES,
 };
 
 use crate::automation_rule_lifecycle::{
-    call, call_ok, emulator, error_code, minimal_rule, string_member,
+    call, call_ok, emulator, error_code, member, minimal_rule, string_member,
 };
 use crate::error_payloads::error_message;
+use crate::gated_operation_census::{modelled_operations, MODEL};
 
 // ---------------------------------------------------------------------------
 // The modelled value sets
@@ -47,6 +58,9 @@ use crate::error_payloads::error_message;
 // `the_value_sets_under_test_are_the_model_s` below checks each one against the
 // crate's generated, model-derived constant, so a model change fails here
 // rather than silently.
+//
+// The three organization-configuration types come from
+// `smithy_query(query="shape",shape="OrganizationRuleMode,OrganizationTargetType,OrganizationEnrollmentConfigurationType")`.
 // ---------------------------------------------------------------------------
 
 const RULE_TYPE: &[&str] = &["OrganizationRule", "AccountRule"];
@@ -81,11 +95,24 @@ const COMPARISON_OPERATOR: &[&str] = &[
     "NumericGreaterThanIfExists",
     "NumericGreaterThanEqualsIfExists",
 ];
+const ORGANIZATION_RULE_MODE: &[&str] = &["AnyAllowed", "NoneAllowed"];
+const ORGANIZATION_TARGET_TYPE: &[&str] = &["Account", "OrganizationalUnit"];
+const ORGANIZATION_ENROLLMENT_CONFIGURATION_TYPE: &[&str] = &["OrganizationRuleMode"];
+
+/// Ids in the forms the `OrganizationTarget` union's two members declare
+/// (`AccountId`'s `^[0-9]{12}$` and `OrganizationalUnitId`'s
+/// `^(r-[0-9a-z]{4,32}|ou-[0-9a-z]{4,32}-[a-z0-9]{8,32})$`): the value a request
+/// is refused for is the enum one, so no target has to exist for these rows.
+const A_MEMBER_ACCOUNT: &str = "555555555555";
+const AN_ORGANIZATIONAL_UNIT: &str = "ou-abcd-55555555";
 
 /// Every enum parameter type of this service, each with the values the model
 /// declares for it and the generated constant that carries the same set. The
 /// table below has to cover all of them: the rule is about an enum type, not
-/// about the one type the recorded request named.
+/// about the one type the recorded request named — which is why
+/// [`the_census_is_every_enum_type_the_model_s_inputs_target`] asserts it
+/// against the enum shapes the model's own request shapes reach, in both
+/// directions.
 fn enum_parameter_types() -> Vec<(&'static str, &'static [&'static str], &'static [&'static str])> {
     vec![
         (
@@ -99,6 +126,21 @@ fn enum_parameter_types() -> Vec<(&'static str, &'static [&'static str], &'stati
             ENROLLMENT_STATUS_VALUES,
         ),
         (
+            "OrganizationEnrollmentConfigurationType",
+            ORGANIZATION_ENROLLMENT_CONFIGURATION_TYPE,
+            ORGANIZATION_ENROLLMENT_CONFIGURATION_TYPE_VALUES,
+        ),
+        (
+            "OrganizationRuleMode",
+            ORGANIZATION_RULE_MODE,
+            ORGANIZATION_RULE_MODE_VALUES,
+        ),
+        (
+            "OrganizationTargetType",
+            ORGANIZATION_TARGET_TYPE,
+            ORGANIZATION_TARGET_TYPE_VALUES,
+        ),
+        (
             "RecommendedActionType",
             RECOMMENDED_ACTION_TYPE,
             RECOMMENDED_ACTION_TYPE_VALUES,
@@ -107,6 +149,87 @@ fn enum_parameter_types() -> Vec<(&'static str, &'static [&'static str], &'stati
         ("RuleStatus", RULE_STATUS, RULE_STATUS_VALUES),
         ("RuleType", RULE_TYPE, RULE_TYPE_VALUES),
     ]
+}
+
+/// Every enum SHAPE an input member of this service reaches, as `(the name the
+/// model gives the shape, its values sorted)`, read from the model the crate
+/// ships rather than from another table of this crate.
+///
+/// The walk starts at each bound operation's input shape and follows every
+/// member target through structures, unions, lists and maps, so an enum reached
+/// at the top level of an input, inside a list or nested in a structure is found
+/// alike. A member the model constrains with the legacy `@enum` TRAIT targets a
+/// `string` shape and is not collected: it names no parameter type, which is the
+/// distinction [`a_refusal_with_no_enum_parameter_type_keeps_the_generic_report`]
+/// pins.
+fn modelled_request_enum_types() -> Vec<(String, Vec<String>)> {
+    let model: Value = serde_json::from_str(MODEL).expect("this service's model parses as JSON");
+    let shapes = model["shapes"]
+        .as_object()
+        .expect("a Smithy model declares shapes");
+
+    let mut pending: Vec<String> = modelled_operations()
+        .iter()
+        .map(|operation| {
+            shapes
+                .iter()
+                .find(|(id, _)| id.split('#').nth(1) == Some(operation.as_str()))
+                .and_then(|(_, shape)| shape["input"]["target"].as_str())
+                .unwrap_or_else(|| panic!("{operation:?} is bound, so it names an input shape"))
+                .to_string()
+        })
+        .collect();
+
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+        // A prelude shape (`smithy.api#String`) is declared by no entry here and
+        // reaches nothing.
+        let Some(shape) = shapes.get(&id) else {
+            continue;
+        };
+        let members = shape["members"].as_object();
+        match shape["type"].as_str() {
+            Some("enum") => {
+                let mut values: Vec<String> = members.map_or_else(Vec::new, |members| {
+                    members
+                        .iter()
+                        .map(|(name, member)| {
+                            member["traits"]["smithy.api#enumValue"]
+                                .as_str()
+                                .unwrap_or(name)
+                                .to_string()
+                        })
+                        .collect()
+                });
+                values.sort();
+                let name = id.split('#').nth(1).unwrap_or(id.as_str()).to_string();
+                found.insert(name, values);
+            }
+            Some("structure" | "union") => {
+                if let Some(members) = members {
+                    pending.extend(
+                        members
+                            .values()
+                            .filter_map(|member| member["target"].as_str().map(str::to_string)),
+                    );
+                }
+            }
+            Some("list" | "set") => {
+                pending.extend(shape["member"]["target"].as_str().map(str::to_string));
+            }
+            Some("map") => {
+                for part in ["key", "value"] {
+                    pending.extend(shape[part]["target"].as_str().map(str::to_string));
+                }
+            }
+            _ => {}
+        }
+    }
+    found.into_iter().collect()
 }
 
 /// One row of the rule's table: the case name, the operation, the request, the
@@ -200,6 +323,22 @@ fn preview_with_comparison(comparison: &str) -> Value {
         "recommendedActionTypes": ["UpgradeEbsVolumeType"],
         "criteria": {"region": [{"comparison": comparison, "values": ["us-east-1"]}]}
     })
+}
+
+/// The `accountId` member of the `OrganizationTarget` union.
+fn account_target(account_id: &str) -> Value {
+    json!({"accountId": account_id})
+}
+
+/// The `organizationalUnitId` member of the `OrganizationTarget` union.
+fn organizational_unit_target(id: &str) -> Value {
+    json!({"organizationalUnitId": id})
+}
+
+/// A `PutOrganizationEnrollmentConfiguration` request naming `target` and the
+/// `organizationRuleMode` to set on it.
+fn put_request(target: &Value, organization_rule_mode: &str) -> Value {
+    json!({"target": target, "organizationRuleMode": organization_rule_mode})
 }
 
 // ---------------------------------------------------------------------------
@@ -343,6 +482,56 @@ async fn a_value_outside_an_enum_parameter_type_names_the_type_the_value_and_the
             "StringIsh",
             COMPARISON_OPERATOR,
         ),
+        // The three enum parameter types the organization-configuration
+        // operations take, each on the member that targets it: a top-level
+        // member of a mutating put, an element of its delete's list, and the
+        // filter of a reporting listing.
+        (
+            "put-organization-rule-mode-unrecognized",
+            "PutOrganizationEnrollmentConfiguration",
+            put_request(&account_target(A_MEMBER_ACCOUNT), "SomeAllowed"),
+            "OrganizationRuleMode",
+            "SomeAllowed",
+            ORGANIZATION_RULE_MODE,
+        ),
+        (
+            "put-organization-rule-mode-wrong-case",
+            "PutOrganizationEnrollmentConfiguration",
+            put_request(
+                &organizational_unit_target(AN_ORGANIZATIONAL_UNIT),
+                "anyallowed",
+            ),
+            "OrganizationRuleMode",
+            "anyallowed",
+            ORGANIZATION_RULE_MODE,
+        ),
+        (
+            "delete-configuration-type-unrecognized",
+            "DeleteOrganizationEnrollmentConfiguration",
+            json!({
+                "target": account_target(A_MEMBER_ACCOUNT),
+                "configurationTypes": ["OrganizationAutoEnroll"]
+            }),
+            "OrganizationEnrollmentConfigurationType",
+            "OrganizationAutoEnroll",
+            ORGANIZATION_ENROLLMENT_CONFIGURATION_TYPE,
+        ),
+        (
+            "list-target-type-unrecognized",
+            "ListOrganizationEnrollmentConfigurations",
+            json!({"targetType": "Organization"}),
+            "OrganizationTargetType",
+            "Organization",
+            ORGANIZATION_TARGET_TYPE,
+        ),
+        (
+            "list-target-type-wrong-case",
+            "ListOrganizationEnrollmentConfigurations",
+            json!({"targetType": "organizationalunit", "maxResults": 10}),
+            "OrganizationTargetType",
+            "organizationalunit",
+            ORGANIZATION_TARGET_TYPE,
+        ),
         // A request that fails an enum parameter AND another constraint is
         // answered for the parameter type: the service judges parameters, so
         // the enum rejection is not demoted to one clause of a count.
@@ -383,6 +572,22 @@ async fn a_value_outside_an_enum_parameter_type_names_the_type_the_value_and_the
         listed.get("automationRules"),
         Some(&json!([])),
         "case \"nothing-stored\": no refused request may store a rule, got {listed}"
+    );
+
+    // Nor did a refused organization-configuration write leave a configuration
+    // behind.
+    let configured = call_ok(
+        &router,
+        "ListOrganizationEnrollmentConfigurations",
+        &json!({}),
+        "nothing-configured",
+    )
+    .await;
+    assert_eq!(
+        member(&configured, "organizationEnrollmentConfigurations"),
+        &json!([]),
+        "case \"nothing-configured\": no refused request may store an organization enrollment \
+         configuration, got {configured}"
     );
 }
 
@@ -634,4 +839,46 @@ fn the_value_sets_under_test_are_the_model_s() {
              against {generated:?}"
         );
     }
+}
+
+/// This suite's census is exactly the enum types an input member of the model
+/// reaches, with exactly their modelled values — in both directions, so neither
+/// an enum parameter type missing from the table nor a row naming a type no
+/// request can carry a value for can pass unnoticed, however the model or the
+/// implementation's own census of request enum types later moves.
+#[test]
+fn the_census_is_every_enum_type_the_model_s_inputs_target() {
+    let modelled = modelled_request_enum_types();
+    assert!(
+        modelled.len() > 1,
+        "case \"modelled\": the model must declare the enum parameter types this census is about, \
+         got {modelled:?}"
+    );
+
+    let mut census: Vec<(String, Vec<String>)> = enum_parameter_types()
+        .iter()
+        .map(|(enum_type, declared, _)| {
+            let mut values: Vec<String> =
+                declared.iter().map(|value| (*value).to_string()).collect();
+            values.sort();
+            ((*enum_type).to_string(), values)
+        })
+        .collect();
+    let mut names: Vec<String> = census.iter().map(|(name, _)| name.clone()).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        census.len(),
+        "case \"duplicate-rows\": each enum parameter type belongs in the census once, got \
+         {census:?}"
+    );
+
+    census.sort();
+    assert_eq!(
+        census, modelled,
+        "case \"census\": the census must be every enum type an input member of the model \
+         targets, with that type's modelled values; add a row to `enum_parameter_types` and a \
+         case per member for each one it is missing. Got {census:?} against {modelled:?}"
+    );
 }

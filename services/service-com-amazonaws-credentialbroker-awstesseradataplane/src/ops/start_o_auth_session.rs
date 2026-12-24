@@ -198,6 +198,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let audiences = input.audiences.clone().unwrap_or_default();
         let resources = input.resources.clone().unwrap_or_default();
         let now = ::std::time::SystemTime::now();
+        // The provider a request names belongs to the control plane, so it is resolved against
+        // the plane that owns it before this plane's own store is touched.
+        let Some(provider) = crate::state::provider_registry::resolved_provider(
+            &*self.engine,
+            &input.credential_provider_arn,
+            now,
+        ) else {
+            return Err(provider_not_found(&input.credential_provider_arn));
+        };
         // The cache key a consent flow's token is held under: this is the AUTHORIZATION_CODE
         // grant, which is what consent grants ("the end user grants consent in a browser and
         // the resulting authorization code is redeemed for a token"), scoped to what this
@@ -216,18 +225,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // below depends on it having run.
         store.settle(now);
 
-        let Some(provider) = store.provider(&input.credential_provider_arn) else {
-            return Err(provider_not_found(&input.credential_provider_arn));
-        };
         // Consent is the AUTHORIZATION_CODE grant, so a provider that does not allow that
         // grant has no consent flow to start: "the grant type you name must be one the
         // provider allows".
         if !provider.allows_grant(CONSENT_GRANT) {
             return Err(validation_exception(
-                crate::state::grant_type_not_allowed_message(
-                    &input.credential_provider_arn,
-                    CONSENT_GRANT,
-                ),
+                crate::state::grant_type_not_allowed_message(CONSENT_GRANT),
                 crate::state::GRANT_TYPE_NOT_ALLOWED,
             ));
         }

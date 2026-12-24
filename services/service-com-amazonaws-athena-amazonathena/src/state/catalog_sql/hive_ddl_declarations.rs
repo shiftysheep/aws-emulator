@@ -140,6 +140,7 @@ mod tests {
             if_not_exists: false,
             columns,
             partition_columns: partitioned,
+            partition_fields: Vec::new(),
             location: Some("s3://b/p/".to_string()),
             serde_library: None,
             serde_parameters: Vec::new(),

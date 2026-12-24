@@ -817,6 +817,36 @@ impl DeliveryStream {
         })
     }
 
+    /// Whether this stream has been marked for deletion, so no delivery of it is owed any
+    /// more.
+    ///
+    /// "Deletes a Firehose stream and its data" (`DeleteDeliveryStream`), and from the
+    /// instant that delete is accepted "the service might continue to accept records, but it
+    /// doesn't make any guarantees with respect to delivering the data" — so the records such
+    /// a stream still holds reach no destination at all: the delete discards its buffer
+    /// ([`Self::discard_buffered_records`]) and whatever is put back into it afterwards —
+    /// a delivery that was in flight when the delete landed — is owed to nobody
+    /// ([`delivery::due_at`]).
+    pub fn is_marked_for_deletion(&self) -> bool {
+        self.status == StreamStatus::Deleting
+    }
+
+    /// Drop every record this stream still holds and answer how many bytes they were,
+    /// releasing the per-stream share of the buffer budget they were charged against.
+    ///
+    /// What "and its data" costs a buffer whose window had not closed yet: those records were
+    /// accepted for a destination they are no longer going to reach, so nothing of them is
+    /// written and nothing of them stays charged. The bytes of a delivery that is in FLIGHT
+    /// are not released here — they are counted off the records being dropped, not off the
+    /// running total — so the delivery settling afterwards still releases its own charge
+    /// exactly once ([`delivery::take_due`] keeps it until then).
+    pub fn discard_buffered_records(&mut self) -> usize {
+        let discarded: usize = self.records.iter().map(|record| record.data.len()).sum();
+        self.records.clear();
+        self.buffered_bytes = self.buffered_bytes.saturating_sub(discarded);
+        discarded
+    }
+
     /// The `DeliveryStreamEncryptionStatus` this stream's SSE is in, if SSE was ever
     /// configured on it.
     pub fn encryption_status(&self) -> Option<&str> {
@@ -997,6 +1027,20 @@ impl ComAmazonawsFirehoseFirehose20150804State {
             keep
         });
         self.buffered_bytes = self.buffered_bytes.saturating_sub(freed);
+    }
+
+    /// Discard the records the stream `name` still holds, releasing the service-wide buffer
+    /// budget they were charged against as well as the stream's own.
+    ///
+    /// What the DELETE of a stream does with the data it had taken but not yet delivered —
+    /// "Deletes a Firehose stream and its data" (`DeleteDeliveryStream`). A name no stream
+    /// stands under holds nothing, so there is nothing to discard for it.
+    pub fn discard_stream_buffer(&mut self, name: &str) {
+        let Some(stream) = self.streams.get_mut(name) else {
+            return;
+        };
+        let discarded = stream.discard_buffered_records();
+        self.buffered_bytes = self.buffered_bytes.saturating_sub(discarded);
     }
 
     /// Append one record to `name`'s buffer: answers the `RecordId` it was stored under

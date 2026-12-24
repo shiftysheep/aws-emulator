@@ -190,6 +190,7 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
                 .map(str::to_string)
                 .or_else(|| service_judged_member_sentence(violation, &path, input))
                 .or_else(|| required_nested_member_sentence(&violation.kind, &path))
+                .or_else(|| name_length_sentence(&violation.kind, &path, input))
         }
         // An input list of resource identifiers longer than the model lets a request
         // carry, stated with the KIND of list the operation's own validator names
@@ -200,20 +201,28 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
         // More TAGS than the model lets a request carry: CodeBuild states its own sentence
         // for that one, naming neither the tags the request sent nor how many of them there
         // were ([`TOO_MANY_TAGS_MESSAGE`]). Keyed to the member the model carries a tag list
-        // on, so every operation that takes tags is refused alike; the length of one tag's
-        // KEY or VALUE is a different rule at a different member, and keeps the shared
+        // on, so every operation that takes tags is refused alike except the ones whose
+        // recorded refusal is the shared envelope ([`ENVELOPED_TAG_LISTS`]); the length of one
+        // tag's KEY or VALUE is a different rule at a different member, and keeps the shared
         // envelope.
         ViolationKind::MaxLength(_)
-            if path == TAG_LIST_PATH && collection_size(violation).is_some() =>
+            if path == TAG_LIST_PATH
+                && collection_size(violation).is_some()
+                && states_tag_count(input) =>
         {
             Some(TOO_MANY_TAGS_MESSAGE.to_string())
         }
+        // A resource NAME longer than the model's maximum for that kind of name: the other
+        // side of the one length window CodeBuild words itself, stated by the same sentence
+        // as the short name below ([`name_length_sentence`]).
+        ViolationKind::MaxLength(_) => name_length_sentence(&violation.kind, &path, input),
         // A wait CodeBuild times out — how long a build may RUN, or how long it may sit
         // QUEUED — outside the window the model pins on the member that states it; and, at
         // the one other numeric member this service words itself, a PAGE SIZE outside the
         // range the model pins on it.
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => timeout_windows()
             .get(&path)
+            .filter(|_| states_timeout(&path, input))
             .map(|(wait, window)| stated_window(wait, window))
             .or_else(|| page_size_sentence(&path, violation, input)),
         // A resource NAME carrying a character the model's `@pattern` for that kind of
@@ -292,6 +301,57 @@ const ARTIFACTS_STRUCTURE_MEMBERS: [&str; 2] = [ARTIFACTS_BLOCK, "artifactsOverr
 /// own name, capitalized as the first word of a sentence. The member keeps the spelling the
 /// MODEL gives it. Recorded behaviour — the model states no message for the error.
 const ARTIFACTS_STRUCTURE_NOUN: &str = "Artifacts";
+
+/// The sentence CodeBuild states for a resource name outside the length window the model pins
+/// on that kind of name.
+///
+/// Keyed by the input that CREATES the resource ([`STATED_NAME_LENGTHS`]) and read at the
+/// member that carries the resource's own name there, so the bound in the sentence is the one
+/// the walk took from the model and nothing of the request reaches it. Both sides of the
+/// window are stated, because both are one rule about one member: a name is refused for its
+/// LENGTH, and the clause says which way. The sentence itself is the service's one statement of
+/// it (`crate::state::name_length_message`), so a name reached through a resource's ARN is
+/// refused with the very same words.
+///
+/// `None` for every other violation, which keeps the shared constraint envelope: a violation
+/// of another kind, a member that is not the resource's own name, a name whose sentence is
+/// not recorded, and — outside a served request — any violation at all, since which input the
+/// path names is then unknown.
+fn name_length_sentence(
+    kind: &ViolationKind,
+    path: &str,
+    input: Option<&'static Schema>,
+) -> Option<String> {
+    let (bound, characters) = match kind {
+        ViolationKind::MinLength(shortest) => (crate::state::SHORTER_THAN_CLAUSE, *shortest),
+        ViolationKind::MaxLength(longest) => (crate::state::LONGER_THAN_CLAUSE, *longest),
+        _ => return None,
+    };
+    if path != NAME_MEMBER {
+        return None;
+    }
+    let shape = input?.shape_id().shape_name();
+    STATED_NAME_LENGTHS
+        .iter()
+        .find(|(creating, _)| creating.shape_id().shape_name() == shape)
+        .map(|(_, resource)| crate::state::name_length_message(resource, bound, characters))
+}
+
+/// The resources whose out-of-window NAME CodeBuild refuses in its own words, as the input
+/// that CREATES each one — the schema the member and its bounds are read from — and the noun
+/// that sentence names the resource by.
+///
+/// A report group is the one whose sentence is recorded, and the model bounds its name on both
+/// sides (`ReportGroupName`, `@length(min: 2, max: 128)`);
+/// `tests::every_stated_name_length_is_a_name_the_model_bounds` pins that against the model, so
+/// an entry cannot claim a sentence for a name the model lets a request send at any length.
+/// Every other resource name keeps the shared constraint envelope naming the member and the
+/// bound it failed: CodeBuild words those refusals somewhere, but not in words this emulator
+/// has seen, and a sentence guessed for one name is a sentence no client matches.
+const STATED_NAME_LENGTHS: [(&::aws_smithy_schema::Schema, &str); 1] = [(
+    crate::ops::types::CREATE_REPORT_GROUP_INPUT_SCHEMA,
+    crate::state::REPORT_GROUP_NOUN,
+)];
 
 
 ///
@@ -452,6 +512,40 @@ const ID_MEMBER: &str = "id";
 /// wherever this service declares the member.
 const RESOURCE_ARN_MEMBER: &str = "resourceArn";
 
+/// The name the model gives the member that carries the ARN of the ONE report an operation
+/// reads the contents of, on both operations that take one (`DescribeCodeCoverages` and
+/// `DescribeTestCases`, each targeting `NonEmptyString`) — and on no other input, so an entry
+/// keyed to it names no input shape: the value is a report's ARN wherever this service
+/// declares the member.
+const REPORT_ARN_MEMBER: &str = "reportArn";
+
+/// The name the model gives the member that carries the ARN of the IAM role CodeBuild reaches
+/// a PUBLIC project's logs and artifacts under (`UpdateProjectVisibility$resourceAccessRole`,
+/// "The ARN of the IAM role that enables CodeBuild to access the CloudWatch Logs and Amazon S3
+/// artifacts for the project's builds") — a service role of this service, under another name,
+/// so it is judged by the one rule this service states for one.
+const RESOURCE_ACCESS_ROLE_MEMBER: &str = "resourceAccessRole";
+
+/// The name the model gives the member that carries the ARN of the IAM role a run of this
+/// service is performed under — the role a project is stored with (`CreateProject$serviceRole`,
+/// `UpdateProject$serviceRole`) and the one a batch build's configuration states
+/// (`ProjectBuildBatchConfig$serviceRole`, "Specifies the service role ARN for the batch build
+/// project"). Every one of them is an ARN, so an entry keyed to it names no input shape; the
+/// `serviceRoleOverride` one start call carries is documented as "The name of a service role
+/// for this build", a bare NAME, and is not this member.
+const SERVICE_ROLE_MEMBER: &str = "serviceRole";
+
+/// The validation path the role of a batch build's STORED configuration arrives at — the
+/// member the two inputs that write a project carry the configuration on, and the role inside
+/// it.
+const BATCH_CONFIG_SERVICE_ROLE_PATH: &str = "buildBatchConfig.serviceRole";
+
+/// The validation path the same role arrives at when one start call OVERRIDES the stored
+/// configuration for one batch. The role is the same kind of value wherever the configuration
+/// arrives, so it is judged by the same rule — unlike the compute types a batch may be
+/// restricted to, whose recorded refusal differs between the two ([`SERVICE_JUDGED_MEMBERS`]).
+const BATCH_CONFIG_OVERRIDE_SERVICE_ROLE_PATH: &str = "buildBatchConfigOverride.serviceRole";
+
 /// The name the model gives the member that carries the continuation token a paginated
 /// request resumes at.
 ///
@@ -480,6 +574,16 @@ const PROJECT_IDENTIFIER_REQUIRED_MESSAGE: &str = "Project name or ARN is requir
 /// called `name` are NOT this path: `name` carries the project's own name on the operations
 /// that create or change one, and the same spelling carries a FLEET's and a report group's.
 const PROJECT_IDENTIFIER_PATH: &str = "projectName";
+
+/// The name the model gives the member that addresses ONE project by its ARN alone
+/// (`UpdateProjectVisibility$projectArn`, "The Amazon Resource Name (ARN) of the build
+/// project") — the one input member of this service that does, so an entry keyed to it names no
+/// input shape.
+///
+/// A project ARN names its project through the ARN's resource name, so the value is judged by
+/// the one rule this service states for that member (`crate::state::project_arn_violation`),
+/// which reads the ARN's fields and the project name behind them.
+const PROJECT_ARN_MEMBER: &str = "projectArn";
 
 /// What CodeBuild states as the reason a list request asked for a sort order it does
 /// not define, carried by the modelled `InvalidInputException`.
@@ -611,13 +715,14 @@ type ServiceJudgedMember = (Option<&'static str>, &'static str, fn(&str) -> Opti
 /// constraint report stated at the list ([`stated_clause_text`]) — recorded behaviour of
 /// each, which is why the entry is keyed to the member path that names the stored
 /// configuration rather than to the restrictions wherever they arrive.
-const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 22] = [
+const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 27] = [
     (
         None,
         "buildBatchConfig.restrictions.computeTypesAllowed.member",
         crate::state::batch_compute_type_violation,
     ),
     (None, "reportArns.member", crate::state::report_arn_violation),
+    (None, REPORT_ARN_MEMBER, crate::state::report_arn_violation),
     (
         Some("BatchGetBuildBatchesInput"),
         "ids.member",
@@ -683,7 +788,22 @@ const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 22] = [
         ARN_MEMBER,
         crate::state::report_group_arn_violation,
     ),
-    (None, "serviceRole", crate::state::service_role_violation),
+    (None, SERVICE_ROLE_MEMBER, crate::state::service_role_violation),
+    (
+        None,
+        BATCH_CONFIG_SERVICE_ROLE_PATH,
+        crate::state::service_role_violation,
+    ),
+    (
+        None,
+        BATCH_CONFIG_OVERRIDE_SERVICE_ROLE_PATH,
+        crate::state::service_role_violation,
+    ),
+    (
+        None,
+        RESOURCE_ACCESS_ROLE_MEMBER,
+        crate::state::service_role_violation,
+    ),
     (
         None,
         RESOURCE_ARN_MEMBER,
@@ -698,6 +818,11 @@ const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 22] = [
         None,
         PROJECT_IDENTIFIER_PATH,
         crate::state::project_name_violation,
+    ),
+    (
+        None,
+        PROJECT_ARN_MEMBER,
+        crate::state::project_arn_violation,
     ),
     (
         Some("BatchGetProjectsInput"),
@@ -994,6 +1119,32 @@ const TAG_LIST_PATH: &str = "tags";
 /// request and nothing of the request's own payload reaches the message. Recorded behaviour —
 /// the model states no message for the error.
 const TOO_MANY_TAGS_MESSAGE: &str = "Too many tags provided.";
+
+/// The inputs whose over-long TAG LIST is reported through the shared constraint envelope
+/// rather than with the sentence above, keyed as [`ENVELOPED_IDENTIFIER_LISTS`] is: the input
+/// shape and the member that carries the list.
+///
+/// One entry, and it is the same split every other enveloped member of this service makes.
+/// Recorded behaviour refuses the tags a REPORT GROUP is created with by naming the member and
+/// stating the model's own bound — with no value, since a list of tags has no rendering of its
+/// own and this service discloses none ([`withholds_the_rejected_value`]) — while the sibling
+/// operations carrying the same member get the sentence. The operation is the only thing that
+/// tells them apart, so this is keyed to the input.
+const ENVELOPED_TAG_LISTS: [(&str, &str); 1] = [("CreateReportGroupInput", TAG_LIST_PATH)];
+
+/// Whether an over-long tag list of the input being served is one CodeBuild states its own
+/// sentence for, which is every input that takes tags but the ones refused with the envelope
+/// instead ([`ENVELOPED_TAG_LISTS`]).
+///
+/// `false` outside a served request, for the reason [`states_sort_key`] is.
+fn states_tag_count(input: Option<&'static Schema>) -> bool {
+    let Some(shape) = input.map(|input| input.shape_id().shape_name()) else {
+        return false;
+    };
+    !ENVELOPED_TAG_LISTS
+        .iter()
+        .any(|(input_shape, member)| *input_shape == shape && *member == TAG_LIST_PATH)
+}
 
 /// The identifier lists CodeBuild refuses past their maximum with the shared constraint
 /// envelope rather than with the sentence above, keyed as [`EMPTY_IDENTIFIER_LIST_SENTENCES`]
@@ -1316,6 +1467,9 @@ fn timeout_windows() -> &'static BTreeMap<String, (&'static str, RangeTrait)> {
 /// reason: recorded behaviour refuses it with that envelope — the member named, the value
 /// the request sent quoted and the enforced bound stated — so the envelope is what it
 /// keeps, and the window it is held to is the one that operation's own handler applies.
+/// A member named here on one input and refused with the envelope on ANOTHER is keyed by
+/// [`ENVELOPED_TIMEOUTS`], which is the same split this service's other members of one type
+/// under one name make.
 const TIMEOUT_MEMBERS: [(&str, &str); 4] = [
     ("timeoutInMinutes", BUILD_WAIT),
     ("timeoutInMinutesOverride", BUILD_WAIT),
@@ -1330,6 +1484,37 @@ const BUILD_WAIT: &str = "timeout";
 /// How AWS names the wait a build spends QUEUED in that same sentence — a different wait,
 /// named by what it is a timeout OF.
 const QUEUED_WAIT: &str = "queued timeout";
+
+/// The requests whose refused WAIT is reported through the shared constraint envelope rather
+/// than with CodeBuild's own sentence, keyed as [`ENVELOPED_SORT_KEYS`] is: the input shape and
+/// the validation path of the member that carries it.
+///
+/// One entry, and it is the same split every other enveloped member of this service makes: a
+/// member of one type under one name is not always judged by the same layer. Recorded
+/// behaviour refuses the wait a BATCH build may sit queued for by naming the member, quoting
+/// the value the request sent and stating the model's own bound — the front door's envelope —
+/// while the same override on a single build's start, and both waits a project is stored with,
+/// are judged by CodeBuild's own validator and get its sentence. Nothing of the model tells the
+/// two members apart, both being the same type under the same name, so this is keyed to the
+/// input.
+const ENVELOPED_TIMEOUTS: [(&str, &str); 1] =
+    [("StartBuildBatchInput", "queuedTimeoutInMinutesOverride")];
+
+/// Whether the wait at `path` of the input being served is one CodeBuild states its own
+/// sentence for, which is every member [`TIMEOUT_MEMBERS`] names but the ones refused with the
+/// envelope instead ([`ENVELOPED_TIMEOUTS`]).
+///
+/// `false` outside a served request, for the reason [`states_sort_key`] is: the choice is keyed
+/// to the MEMBER OF AN OPERATION'S input, so with no input in hand there is no operation to key
+/// it to and the shared envelope stands.
+fn states_timeout(path: &str, input: Option<&'static Schema>) -> bool {
+    let Some(shape) = input.map(|input| input.shape_id().shape_name()) else {
+        return false;
+    };
+    !ENVELOPED_TIMEOUTS
+        .iter()
+        .any(|(input_shape, member)| *input_shape == shape && *member == path)
+}
 
 /// The `@range` trait codegen attached to `member`, if the model puts one on it.
 fn range_of(member: &Schema) -> Option<RangeTrait> {
@@ -2165,6 +2350,17 @@ mod tests {
         }
     }
 
+    /// One row of a table that drives [`codebuild_sentence`] at a MEMBER: the case, the
+    /// validation path the walk reported, the violation's class, the input being served, and the
+    /// sentence expected (`None` where the shared constraint envelope stands).
+    type StatedMemberRow = (
+        &'static str,
+        &'static str,
+        ViolationKind,
+        Option<&'static Schema>,
+        Option<&'static str>,
+    );
+
     /// One violation at `path` of the class `kind`, holding `value`, as the constraint walk
     /// reports one.
     fn length_violation(path: &str, kind: ViolationKind, value: Option<&str>) -> Violation {
@@ -2215,6 +2411,135 @@ mod tests {
         }
     }
 
+    /// RULE: every resource whose out-of-window NAME CodeBuild refuses in its own words is one
+    /// the input that creates it carries a `name` member for, and that member is a string the
+    /// MODEL bounds on both sides — so an entry cannot claim that sentence for a name a request
+    /// may send at any length, and each bound the sentence states is the model's own.
+    #[test]
+    fn every_stated_name_length_is_a_name_the_model_bounds() {
+        for (creating, resource) in STATED_NAME_LENGTHS {
+            let shape = creating.shape_id().shape_name();
+            let member = name_member(creating)
+                .unwrap_or_else(|| panic!("case {shape}: the input declares no {NAME_MEMBER:?}"));
+            assert_eq!(
+                member.shape_type(),
+                ShapeType::String,
+                "case {shape}${NAME_MEMBER}: expected a string, got {:?}",
+                member.shape_type()
+            );
+            let window = length_of(member);
+            let shortest = window.and_then(|length| length.min);
+            let longest = window.and_then(|length| length.max);
+            assert!(
+                shortest.is_some_and(|shortest| shortest > 1),
+                "case {shape}${NAME_MEMBER}: expected a name the model bounds below above the \
+                 empty value, got {shortest:?}"
+            );
+            assert!(
+                longest.is_some(),
+                "case {shape}${NAME_MEMBER}: expected a name the model bounds above, got \
+                 {window:?}"
+            );
+            // The sentence states the bound the WALK reports, which is the one the model put on
+            // the member: the two are the same value, which is what this pins — on each side.
+            let sides = [
+                (
+                    ViolationKind::MinLength(shortest.expect("the bound asserted above")),
+                    crate::state::SHORTER_THAN_CLAUSE,
+                    shortest.expect("the bound asserted above"),
+                ),
+                (
+                    ViolationKind::MaxLength(longest.expect("the bound asserted above")),
+                    crate::state::LONGER_THAN_CLAUSE,
+                    longest.expect("the bound asserted above"),
+                ),
+            ];
+            for (kind, bound, characters) in sides {
+                let violation = length_violation(NAME_MEMBER, kind, Some("s"));
+                let stated = codebuild_sentence(&violation, Some(creating));
+                assert_eq!(
+                    stated.as_deref(),
+                    Some(crate::state::name_length_message(resource, bound, characters).as_str()),
+                    "case {shape}${NAME_MEMBER} {bound} {characters}: expected the name-length \
+                     sentence, got {stated:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a resource name outside the length window the model pins on that kind of name is
+    /// refused with the sentence naming the resource, the side of the window and the bound,
+    /// while every other name keeps the shared constraint envelope.
+    ///
+    /// The rows span both sides of the window and what the sentence is NOT claimed for: a name
+    /// of a resource whose sentence is not recorded, a member that is not the resource's own
+    /// name, a violation of another class at the same member, and the same member outside any
+    /// served request.
+    #[test]
+    fn a_name_outside_its_window_is_refused_either_in_codebuilds_words_or_in_the_envelope() {
+        // (case, the path the walk reported, the violation, the input being served, stated)
+        let rows: [StatedMemberRow; 7] = [
+            (
+                "a report group name below the modelled minimum",
+                NAME_MEMBER,
+                ViolationKind::MinLength(2),
+                Some(crate::ops::types::CREATE_REPORT_GROUP_INPUT_SCHEMA),
+                Some("Report group name length cannot be less than 2 characters"),
+            ),
+            (
+                "a report group name above the modelled maximum",
+                NAME_MEMBER,
+                ViolationKind::MaxLength(128),
+                Some(crate::ops::types::CREATE_REPORT_GROUP_INPUT_SCHEMA),
+                Some("Report group name length cannot be greater than 128 characters"),
+            ),
+            (
+                "a project name, whose length sentence is not recorded",
+                NAME_MEMBER,
+                ViolationKind::MinLength(2),
+                Some(crate::ops::types::CREATE_PROJECT_INPUT_SCHEMA),
+                None,
+            ),
+            (
+                "a fleet name, whose length sentence is not recorded either",
+                NAME_MEMBER,
+                ViolationKind::MaxLength(128),
+                Some(crate::ops::types::CREATE_FLEET_INPUT_SCHEMA),
+                None,
+            ),
+            (
+                "another member of the same input",
+                "exportConfig.s3Destination.bucket",
+                ViolationKind::MinLength(1),
+                Some(crate::ops::types::CREATE_REPORT_GROUP_INPUT_SCHEMA),
+                None,
+            ),
+            (
+                "a violation of another class at the resource's own name",
+                NAME_MEMBER,
+                ViolationKind::UniqueItems,
+                Some(crate::ops::types::CREATE_REPORT_GROUP_INPUT_SCHEMA),
+                None,
+            ),
+            (
+                "the resource's own name outside any served request",
+                NAME_MEMBER,
+                ViolationKind::MinLength(2),
+                None,
+                None,
+            ),
+        ];
+        for (case, path, kind, input, expected) in rows {
+            let violation = length_violation(path, kind, Some("s"));
+            let stated = codebuild_sentence(&violation, input);
+            assert_eq!(
+                stated.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
     /// RULE applied to the whole model: every input member this service refuses too many tags
     /// on is the ONE tag list the model declares — a list of tags the model bounds ABOVE — so
     /// the sentence cannot be claimed for a member that carries something else, and an input
@@ -2256,13 +2581,14 @@ mod tests {
     }
 
     /// RULE: a request carrying more tags than the model's tag list admits is refused with
-    /// CodeBuild's own fixed sentence, whichever operation it was sent to — and a violation of
-    /// any OTHER rule at or around that member keeps the wording of the rule it broke.
+    /// CodeBuild's own fixed sentence, except on the input whose recorded refusal is the shared
+    /// envelope instead ([`ENVELOPED_TAG_LISTS`]) — and a violation of any OTHER rule at or
+    /// around that member keeps the wording of the rule it broke.
     ///
     /// The rows differ along what the rule generalises over: how far past the maximum the
-    /// request went, which operation's input the violation was found against (including none
-    /// at all), and the neighbouring rules — one tag's key and value past their own maxima, a
-    /// tag list a request left empty, and another member's over-long list.
+    /// request went, which operation's input the violation was found against (the enveloped one
+    /// and none at all included), and the neighbouring rules — one tag's key and value past
+    /// their own maxima, a tag list a request left empty, and another member's over-long list.
     #[test]
     fn more_tags_than_the_model_admits_is_refused_in_codebuilds_own_words() {
         // (case, the violation as the walk found it, the input it was found against, the
@@ -2291,16 +2617,16 @@ mod tests {
                 Some(TOO_MANY_TAGS_MESSAGE),
             ),
             (
-                "the same on a report group",
+                "the same on a report group, whose refusal is the envelope",
                 length_violation(TAG_LIST_PATH, ViolationKind::MaxLength(50), Some("51 items")),
                 Some(crate::ops::types::CREATE_REPORT_GROUP_INPUT_SCHEMA),
-                Some(TOO_MANY_TAGS_MESSAGE),
+                None,
             ),
             (
                 "the same outside any served operation",
                 length_violation(TAG_LIST_PATH, ViolationKind::MaxLength(50), Some("51 items")),
                 None,
-                Some(TOO_MANY_TAGS_MESSAGE),
+                None,
             ),
             (
                 "one tag's key past its own maximum",
@@ -2829,6 +3155,75 @@ mod tests {
                 "case {member_name}: expected the wait {wait:?} with the model's own window \
                  {window:?}, got {:?}",
                 timeout_windows().get(&path)
+            );
+        }
+    }
+
+    /// RULE: a wait outside its window is refused with CodeBuild's own sentence on every
+    /// member that states one, except where recorded behaviour reports it through the shared
+    /// constraint envelope instead ([`ENVELOPED_TIMEOUTS`]) — and which of the two a request
+    /// gets is decided by the member of the INPUT being served, never by the value.
+    ///
+    /// The rows span both waits, the project members and the start overrides, the enveloped
+    /// member on both sides of its window, the same member on the operation that is NOT
+    /// enveloped, and the member outside any served request.
+    #[test]
+    fn a_wait_is_refused_either_in_codebuilds_words_or_in_the_envelope() {
+        let queued = "queuedTimeoutInMinutesOverride";
+        let build_sentence = "Invalid timeout. Should be between 5 minutes and 36 hours";
+        let queued_sentence = "Invalid queued timeout. Should be between 5 minutes and 8 hours";
+        // (case, the member, the violation, the input being served, stated)
+        let rows: [StatedMemberRow; 6] = [
+            (
+                "a batch build's queued wait past its ceiling",
+                queued,
+                ViolationKind::MaxValue("480".to_string()),
+                Some(crate::ops::types::START_BUILD_BATCH_INPUT_SCHEMA),
+                None,
+            ),
+            (
+                "a batch build's queued wait below its floor",
+                queued,
+                ViolationKind::MinValue("5".to_string()),
+                Some(crate::ops::types::START_BUILD_BATCH_INPUT_SCHEMA),
+                None,
+            ),
+            (
+                "the same override on a single build's start",
+                queued,
+                ViolationKind::MaxValue("480".to_string()),
+                Some(crate::ops::types::START_BUILD_INPUT_SCHEMA),
+                Some(queued_sentence),
+            ),
+            (
+                "the queued wait a project is stored with",
+                "queuedTimeoutInMinutes",
+                ViolationKind::MinValue("5".to_string()),
+                Some(crate::ops::types::UPDATE_PROJECT_INPUT_SCHEMA),
+                Some(queued_sentence),
+            ),
+            (
+                "the running wait a build's start overrides",
+                "timeoutInMinutesOverride",
+                ViolationKind::MaxValue("2160".to_string()),
+                Some(crate::ops::types::START_BUILD_INPUT_SCHEMA),
+                Some(build_sentence),
+            ),
+            (
+                "a wait outside any served request",
+                queued,
+                ViolationKind::MaxValue("480".to_string()),
+                None,
+                None,
+            ),
+        ];
+        for (case, member, kind, input, expected) in rows {
+            let violation = length_violation(member, kind, Some("481"));
+            let stated = codebuild_sentence(&violation, input);
+            assert_eq!(
+                stated.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
     }

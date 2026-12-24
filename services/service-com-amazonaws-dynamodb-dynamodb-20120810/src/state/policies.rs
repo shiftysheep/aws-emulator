@@ -93,31 +93,57 @@ pub(super) fn unbounded_access() -> PolicyFault {
     )
 }
 
-/// How a document whose `Principal` names a SERVICE is refused: AWS's FIXED sentence for
-/// that defect, under the document clause. The whole sentence is fixed — it reports that the
-/// document names a principal type this resource's policies do not take and interpolates
-/// nothing of the request.
+/// How a document whose `Principal` names a SERVICE this resource's policies do not take is
+/// refused: AWS's FIXED sentence for that defect, under the document clause. The whole
+/// sentence is fixed — it reports that the document names a service principal the resource
+/// does not grant to and interpolates nothing of the request, so WHICH service it named is
+/// no part of it.
 pub(super) fn invalid_service_principal() -> PolicyFault {
     invalid_policy_document("Policy contains invalid service principal")
 }
 
-/// The principal TYPE a resource-based policy of this service does not take: a DynamoDB
-/// resource policy names the account, an IAM user or role, or a session of one, and an AWS
-/// SERVICE principal is not among them — a statement naming one describes a grant the
-/// service would never decide, so the document is refused rather than stored
-/// ([`invalid_service_principal`]). The type key is compared without regard to case, the way
-/// the rest of this grammar compares a policy element's name.
+/// The principal type an AWS SERVICE is named under in the policy language. The type key is
+/// compared without regard to case, the way the rest of this grammar compares a policy
+/// element's name.
 const SERVICE_PRINCIPAL_TYPE: &str = "Service";
 
-/// Whether a `Principal` element names a principal under
-/// [`SERVICE_PRINCIPAL_TYPE`]: the element is a map from principal type to one or more
-/// values, and only that form can name a service at all — a bare string names an account or
-/// an identity by ARN, or the wildcard.
-fn names_a_service_principal(value: &serde_json::Value) -> bool {
-    value.as_object().is_some_and(|map| {
-        map.keys()
-            .any(|kind| kind.eq_ignore_ascii_case(SERVICE_PRINCIPAL_TYPE))
-    })
+/// The AWS services a resource-based policy of THIS service may grant to, as each is spelled
+/// in a `Principal` element's `Service` value.
+///
+/// Beside an account, an IAM user or role, and a session of one, a table's policy grants to
+/// the services that read the table THROUGH such a grant, and to no other: Amazon Redshift
+/// is the one AWS asks a DynamoDB table to be granted to by service principal — the source
+/// authorization a zero-ETL integration with a DynamoDB table requires, which names
+/// `redshift.amazonaws.com` over the table's export and describe actions. A statement naming
+/// any OTHER service describes a grant this service would never decide, so the document is
+/// refused rather than stored ([`invalid_service_principal`]). A service principal is a DNS
+/// name, so it is compared without regard to case.
+const GRANTABLE_SERVICE_PRINCIPALS: [&str; 1] = ["redshift.amazonaws.com"];
+
+/// Whether `value`, one value written under [`SERVICE_PRINCIPAL_TYPE`], names a service this
+/// resource's policies may grant to ([`GRANTABLE_SERVICE_PRINCIPALS`]).
+fn service_is_grantable(value: &str) -> bool {
+    GRANTABLE_SERVICE_PRINCIPALS
+        .iter()
+        .any(|grantable| value.eq_ignore_ascii_case(grantable))
+}
+
+/// Whether a `Principal` element names a SERVICE this resource's policies do not grant to.
+///
+/// The element is a map from principal type to one or more values, and only that form can
+/// name a service at all — a bare string names an account or an identity by ARN, or the
+/// wildcard. Every value written under the service type is read, so one unsupported service
+/// decides the document however many supported ones stand beside it, and a value that is no
+/// string at all is left to the element reader to refuse ([`principal_values`]).
+fn names_an_ungrantable_service(value: &serde_json::Value) -> bool {
+    let Some(map) = value.as_object() else {
+        return false;
+    };
+    map.iter()
+        .filter(|(kind, _)| kind.eq_ignore_ascii_case(SERVICE_PRINCIPAL_TYPE))
+        .filter_map(|(_, named)| string_values(named))
+        .flatten()
+        .any(|named| !service_is_grantable(&named))
 }
 
 /// The elements of the policy language a resource-based policy of THIS service may not
@@ -932,12 +958,16 @@ impl PolicyStatement {
         // policy grammar), so a statement without one is not a resource policy.
         //
         // WHICH principals one may name is this service's own rule: a table's policy names
-        // the account, an IAM user or role, or a session of one, so a statement naming an
-        // AWS SERVICE principal is refused before the document is stored
-        // ([`names_a_service_principal`]). Only the positive spelling is read, because the
+        // the account, an IAM user or role, a session of one, or a service this resource is
+        // granted to through such a policy ([`GRANTABLE_SERVICE_PRINCIPALS`]), so a
+        // statement naming any OTHER service is refused before the document is stored
+        // ([`names_an_ungrantable_service`]). Only the positive spelling is read, because the
         // complement is no element of this resource's policy language at all and was turned
         // down above.
-        if object.get("Principal").is_some_and(names_a_service_principal) {
+        if object
+            .get("Principal")
+            .is_some_and(names_an_ungrantable_service)
+        {
             return Err(invalid_service_principal());
         }
         let principal = Selector::parse(object, "Principal", "NotPrincipal", principal_values)?
@@ -1093,10 +1123,11 @@ pub(super) fn string_values(value: &serde_json::Value) -> Option<Vec<String>> {
 
 /// A `Principal` element: `"*"`, or a map from principal kind to one or more values.
 ///
-/// A kind other than `AWS` — `Federated`, `CanonicalUser` — names no IAM
+/// A kind other than `AWS` — `Service`, `Federated`, `CanonicalUser` — names no IAM
 /// identity, so its values are kept WITH their kind and can match no caller rather
-/// than being silently dropped. A `Service` kind never reaches here: a document naming one is
-/// refused before it is read as statements ([`names_a_service_principal`]).
+/// than being silently dropped. A `Service` value that reaches here names a service this
+/// resource may be granted to; any other is refused before the document is read as
+/// statements ([`names_an_ungrantable_service`]).
 pub(super) fn principal_values(value: &serde_json::Value) -> Option<Vec<String>> {
     match value {
         serde_json::Value::String(_) | serde_json::Value::Array(_) => string_values(value),

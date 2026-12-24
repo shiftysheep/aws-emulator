@@ -111,7 +111,7 @@ fn authorization(signing_name: &str) -> String {
 }
 
 /// One `X-Amz-Target` RPC call, as its status and parsed body.
-async fn rpc(
+pub(crate) async fn rpc(
     router: &MultiServiceRouter,
     signing_name: &str,
     target_prefix: &str,
@@ -230,7 +230,11 @@ async fn queue_arn(router: &MultiServiceRouter, case: &str, url: &str) -> String
 /// otherwise see only the first of them. The next reading is made DUE through the engine seam
 /// and then one SQS call takes it, which is what every request of that service does on its way
 /// out — so no test waits for a minute to turn.
-async fn take_reading(router: &MultiServiceRouter, engine: &engine::InMemoryEngine, case: &str) {
+pub(crate) async fn take_reading(
+    router: &MultiServiceRouter,
+    engine: &engine::InMemoryEngine,
+    case: &str,
+) {
     reopen_sample_slot(engine);
     sqs(router, case, "ListQueues", &json!({})).await;
 }

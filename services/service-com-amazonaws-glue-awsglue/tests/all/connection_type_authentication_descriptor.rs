@@ -8,8 +8,10 @@
 //! the same for every connection type: the property named `AuthenticationType`, required,
 //! supplied by the caller, described as "Authentication type to connect to data source."
 //! What differs per type is only the set of values it admits, and each of those describes
-//! itself by naming the value and what it is: `<VALUE> Authentication`. A connection type
-//! that takes no credentials at all publishes no authentication configuration to describe.
+//! itself as the catalog words that type
+//! ([`crate::connection_type_connector_published_members::published_wording`]). A connection
+//! type that takes no credentials at all publishes no authentication configuration to
+//! describe.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -23,6 +25,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::CONNECTION_TYPE_CATALOG;
 
+use crate::connection_type_connector_published_members::published_wording;
 use crate::wire::{emulator, ok};
 
 /// The sentence the service publishes as the description of the `AuthenticationType`
@@ -139,7 +142,7 @@ async fn the_authentication_type_descriptor_is_the_published_one() {
         let expected: Vec<(String, String)> = row
             .authentication_types
             .iter()
-            .map(|kind| ((*kind).to_string(), format!("{kind} Authentication")))
+            .map(|kind| ((*kind).to_string(), published_wording(kind).to_string()))
             .collect();
         assert_eq!(
             allowed_values(property),
@@ -178,7 +181,7 @@ async fn every_catalog_entry_publishes_that_same_descriptor() {
         for (value, description) in allowed_values(property) {
             assert_eq!(
                 description,
-                format!("{value} Authentication"),
+                published_wording(&value),
                 "case {case}: the value {value:?} must describe itself, got {property}"
             );
         }

@@ -22,11 +22,14 @@
 //! the value and advertising the expression — in the same envelope, through the same
 //! renderer, as the boundary's own refusal of that member.
 //!
-//! The two layers advertise DIFFERENT expressions, because they apply different rules: the
-//! boundary states the shape's own `@pattern`, in the whole-value spelling AWS publishes for
-//! it (`crate::service`'s `CONFIG_RULE_NAME_EXPRESSION`), and a value that pattern ADMITS is
-//! then judged against the character set below. A value broken both ways never reaches the
-//! second layer, so one request is answered by one of them.
+//! Which expression the request BOUNDARY advertises for such a member is a property of the
+//! OPERATION (`crate::service`'s `NON_BLANK_RULE_NAME_INPUTS`): the REMEDIATION surface
+//! advertises the shape's own `@pattern`, in the whole-value spelling AWS publishes for it
+//! (`crate::service`'s `CONFIG_RULE_NAME_EXPRESSION`), and a value that pattern ADMITS is then
+//! judged against the character set below — two layers, two expressions, and a value broken
+//! both ways never reaches the second. Every OTHER operation carrying a rule name advertises
+//! the character set below at the boundary too, so for those one expression answers at both
+//! layers and a caller is told the same rule whichever layer refused the value.
 
 use ::aws_smithy_schema_server::constraints::path;
 use ::smithy_server_runtime::{Violation, ViolationKind};
@@ -39,7 +42,11 @@ const CONFIG_RULE_NAME_MEMBER: &str = "ConfigRuleName";
 
 /// The most characters a Config rule name carries: the member's own `@length` maximum
 /// (`smithy_query(query="shape", shape="ConfigRuleName")` gives `@length(1, 128)`).
-const CONFIG_RULE_NAME_MAX_CHARS: i64 = 128;
+///
+/// It is the bound of the NAME rather than of one member carrying it, so it is also the
+/// bound the wire applies at a member this model targets at a narrower alias
+/// (`crate::service`'s rule-name bound seam reads it from here).
+pub const CONFIG_RULE_NAME_MAX_CHARS: i64 = 128;
 
 /// The expression Config ADVERTISES wherever a value broke the `@pattern` of the shape a
 /// Config rule name is carried in: the characters Config writes rule names with.
@@ -49,10 +56,12 @@ const CONFIG_RULE_NAME_MAX_CHARS: i64 = 128;
 /// instead — wherever such a name travels, so one expression answers for the whole shape
 /// rather than one per position it travels in.
 ///
-/// It answers for THIS layer alone. A value the shape's own `@pattern` rejects — one with no
-/// non-whitespace character at all — is refused at the request boundary against that
-/// pattern, advertised in the whole-value spelling AWS publishes for it
-/// (`crate::service`'s `CONFIG_RULE_NAME_EXPRESSION`), and never reaches the set below.
+/// It answers for THIS layer, and for the request BOUNDARY of every operation outside the
+/// remediation surface (`crate::service`'s `NON_BLANK_RULE_NAME_INPUTS`). On that surface a
+/// value the shape's own `@pattern` rejects — one with no non-whitespace character at all —
+/// is refused at the boundary against that pattern, advertised in the whole-value spelling
+/// AWS publishes for it (`crate::service`'s `CONFIG_RULE_NAME_EXPRESSION`), and never reaches
+/// the set below.
 pub const CONFIG_RULE_NAME_EXPRESSION: &str = "[A-Za-z0-9_-]+";
 
 /// The requirement `name` breaks, or `None` when it breaks none of them: longer than the

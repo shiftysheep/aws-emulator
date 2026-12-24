@@ -201,6 +201,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The instance's STATE MACHINE, asked once the address has resolved: the tags of a
+        // resource are state of the instance that holds it, and an accepted deletion leaves
+        // that instance, with everything addressed by it, on its way out of the store — so a
+        // tag removal addressed to an instance whose deletion was accepted is refused
+        // (`ValidationException`, HTTP 400) rather than served against a store the clock is
+        // about to empty.
+        if let Some(message) = crate::service::instance_authorization::arn_instance_mutation_refusal(
+            &store,
+            input.resource_arn.as_str(),
+        ) {
+            return Err(UntagResourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // The sentence an unheld resource is refused with is asked of the STORE, so an ARN
         // addressing a resource inside a namespace is answered about the namespace this data
         // lake does not hold before the resource inside it is looked up — the same predicate,

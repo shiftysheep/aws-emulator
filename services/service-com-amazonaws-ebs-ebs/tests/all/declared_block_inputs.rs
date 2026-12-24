@@ -79,6 +79,18 @@ pub(crate) fn beyond_extent_message(block_index: i32) -> String {
     format!("Block index {block_index} is beyond the volume size extent")
 }
 
+/// A payload of exactly `declared_length` bytes, filled from `data`, so a request declaring
+/// that length carries a payload the service can read as declared.
+///
+/// `pub(crate)` so the sibling suites that judge a declared length against a readable payload
+/// build it the same way.
+pub(crate) fn payload_of_declared_length(declared_length: i32, data: &[u8]) -> Vec<u8> {
+    let wanted = usize::try_from(declared_length).expect("a length a payload can deliver");
+    let mut payload = data.to_vec();
+    payload.resize(wanted, 0);
+    payload
+}
+
 /// Start a snapshot of `volume_size` GiB and return the router it was started on with
 /// its id.
 async fn pending_snapshot(
@@ -131,20 +143,23 @@ pub(crate) fn assert_validation(case: &str, reply: &Reply, reason: &str, message
 
 /// RULE 1, `DataLength`: every declared length other than the one supported size is
 /// refused with the template naming the rejected length and that size — whatever the
-/// payload the request carries, which here is always a full, correctly checksummed block.
-/// The last rows pin the precedence: the snapshot the request names is resolved, and its
-/// ability to take a block judged, before the declared length is.
+/// payload the request carries, which here always delivers exactly the bytes the request
+/// declared and carries their checksum. The last rows pin the precedence: the snapshot the
+/// request names is resolved, and its ability to take a block judged, before the declared
+/// length is.
 #[tokio::test]
 async fn an_unsupported_declared_data_length_is_refused_by_the_length_it_declared() {
     let (router, snapshot_id) = pending_snapshot("declared lengths", 1).await;
     let data = block_bytes(71);
     let data_checksum = checksum(&data);
 
-    // Rows differ along what the rule generalises over — the declared length itself:
-    // negative, zero, one byte, a round value no block has, half a block, one short of a
-    // block, one over, and two blocks.
+    // Rows differ along what the rule generalises over — the declared length itself: zero,
+    // one byte, a round value no block has, half a block, one short of a block, one over,
+    // and two blocks. Each is a length a payload CAN deliver, so the request's own payload
+    // is readable and the declared value is what is left to judge; a declared length no
+    // payload can deliver is answered by the read instead
+    // (`sealed_status_and_fixed_refusal_text.rs` owns that rule).
     let declared_lengths: &[i32] = &[
-        -1,
         0,
         1,
         1000,
@@ -156,13 +171,17 @@ async fn an_unsupported_declared_data_length_is_refused_by_the_length_it_declare
 
     for declared in declared_lengths {
         let case = format!("a declared DataLength of {declared}");
+        // The payload delivers exactly the declared bytes, so the request's own payload can
+        // be read and the declared length is what is left to judge
+        // (`sealed_status_and_fixed_refusal_text.rs` owns the readability rule).
+        let payload = payload_of_declared_length(*declared, &data);
         let reply = put_block(
             &router,
             &snapshot_id,
             0,
-            data.clone(),
+            payload.clone(),
             *declared,
-            &data_checksum,
+            &checksum(&payload),
         )
         .await;
         assert_validation(
@@ -193,14 +212,17 @@ async fn an_unsupported_declared_data_length_is_refused_by_the_length_it_declare
     );
 
     // Precedence: the declared length is judged only once the request has resolved to a
-    // snapshot that can take a block, so the snapshot a request names answers first.
+    // snapshot that can take a block, so the snapshot a request names answers first — the
+    // request's own payload being readable, which is judged before either
+    // (`sealed_status_and_fixed_refusal_text.rs`).
+    let short_payload = payload_of_declared_length(1000, &data);
     let unknown = put_block(
         &router,
         "snap-deadbeef",
         0,
-        data.clone(),
+        short_payload.clone(),
         1000,
-        &data_checksum,
+        &checksum(&short_payload),
     )
     .await;
     assert_eq!(
@@ -229,9 +251,9 @@ async fn an_unsupported_declared_data_length_is_refused_by_the_length_it_declare
         &router,
         &snapshot_id,
         0,
-        data.clone(),
+        short_payload.clone(),
         1000,
-        &data_checksum,
+        &checksum(&short_payload),
     )
     .await;
     assert_eq!(

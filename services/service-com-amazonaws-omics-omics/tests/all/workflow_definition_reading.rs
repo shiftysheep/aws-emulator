@@ -12,16 +12,19 @@
 //! the definition the create carried established — the entry-point document as `main`, one
 //! `parameterTemplate` entry per input parameter the definition declares (for a create that
 //! supplied no template of its own), each with the description the definition documents and
-//! whether the input may be left out, and what the read found as `statusMessage` — beside the
-//! two members every such read carries whatever the create said: the storage selection, which
-//! is the service's default for a create that named none, and a `tags` map, EMPTY rather than
-//! absent.
+//! whether the input may be left out, and, as `statusMessage`, the SUMMARY of the definition
+//! the read went through: the entry-point document's own name on the first line and one
+//! four-space-indented `workflow <name>` line per workflow that document declares, closed by a
+//! newline — structure, never prose about what was parsed — beside the two members every such
+//! read carries whatever the create said: the storage selection, which is the service's
+//! default for a create that named none, and a `tags` map, EMPTY rather than absent.
 //!
 //! The rows differ along what the rule generalises over: how many inputs the definition
 //! declares and none at all, each form that makes an input optional, whether the definition
 //! documents its parameters, where the entry point sits and whether the create names it,
-//! whether the definition's tasks name container images, whether the document parses, and
-//! whether there is any definition content to read at all.
+//! whether the definition's tasks name container images, whether the archive carries a second
+//! document declaring a workflow of its own, whether the document parses, and whether there is
+//! any definition content to read at all.
 
 use std::io::Write;
 
@@ -43,6 +46,18 @@ const WORKFLOW_NAME: &str = "reported";
 const NO_INPUT_PARAMETERS: &str = "No input parameters found in the workflow definition. \
      Ensure your workflow definition contains valid parameter names or upload a parameters \
      template to define the workflow parameters.";
+
+/// The definition summary a read must carry for an archive entered at `entry` whose entry-point
+/// document declares the one workflow every definition below declares and the tasks named in
+/// `tasks`: the document's own name, then one four-space-indented line per declaration, then
+/// the closing newline.
+fn summary(entry: &str, tasks: &[&str]) -> String {
+    let mut summary = format!("{entry}\n    workflow {WORKFLOW_NAME}\n");
+    for task in tasks {
+        summary.push_str(&format!("    task {task}\n"));
+    }
+    summary
+}
 
 /// A definition archive: each entry a path and the document it carries, built with the
 /// maintained implementation of the format, entirely in memory, and base64-encoded as a JSON
@@ -118,9 +133,9 @@ struct Case {
     expected: Value,
     /// Members the read-back must NOT carry, because nothing established them.
     absent: Vec<&'static str>,
-    /// Text the `statusMessage` must start with, when the row pins it.
-    message_prefix: Option<&'static str>,
-    /// Text the `statusMessage` must contain, so the report says what the definition holds.
+    /// The whole `statusMessage` the read must carry, for a row that pins it.
+    exact_message: Option<String>,
+    /// Text the `statusMessage` must contain, for a row that pins only part of it.
     message_holds: Vec<&'static str>,
 }
 
@@ -138,8 +153,10 @@ fn cases() -> Vec<Case> {
             supplied_template: None,
             expected: json!({ "main": "main.wdl", "storageType": "DYNAMIC", "tags": {} }),
             absent: vec!["parameterTemplate"],
-            message_prefix: Some(NO_INPUT_PARAMETERS),
-            message_holds: vec![WORKFLOW_NAME, "main.wdl"],
+            // The fixed sentence opens the report, on its own line, and the summary of what
+            // the read went through still follows it.
+            exact_message: Some(format!("{NO_INPUT_PARAMETERS}\n{}", summary("main.wdl", &[]))),
+            message_holds: vec![],
         },
         // One input with no default and a non-optional type: a run must supply it.
         Case {
@@ -157,8 +174,8 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            message_prefix: None,
-            message_holds: vec!["label"],
+            exact_message: Some(summary("main.wdl", &[])),
+            message_holds: vec![],
         },
         // The two forms that make an input optional — a default value, and an optional type —
         // beside a required one, and one described by the definition's own parameter
@@ -186,8 +203,8 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            message_prefix: None,
-            message_holds: vec!["label", "threads", "reference"],
+            exact_message: Some(summary("main.wdl", &[])),
+            message_holds: vec![],
         },
         // An entry point the create names, sitting under a directory beside another document:
         // the read reports the document the create entered the archive at.
@@ -209,13 +226,14 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            message_prefix: None,
-            message_holds: vec!["workflow/entry.wdl", "sample"],
+            exact_message: Some(summary("workflow/entry.wdl", &[])),
+            message_holds: vec![],
         },
-        // A definition whose task names a container image: the read reports the task and the
-        // image the definition names for it.
+        // A definition whose tasks name container images: each task the document declares is one
+        // of the summary's lines, in the order the document declares them, and what those tasks
+        // call for — their container images — is no part of this member.
         Case {
-            case: "task-with-a-container-image",
+            case: "tasks-with-container-images",
             documents: vec![(
                 "main.wdl",
                 format!(
@@ -224,9 +242,14 @@ fn cases() -> Vec<Case> {
                        command <<<\n    echo spoken\n  >>>\n  \
                        runtime {{\n    container: \"public.ecr.aws/emulated/wdl:1\"\n  }}\n\
                      }}\n\n\
+                     task repeat {{\n  \
+                       command <<<\n    echo again\n  >>>\n  \
+                       runtime {{\n    docker: \"public.ecr.aws/emulated/wdl:2\"\n  }}\n\
+                     }}\n\n\
                      workflow {WORKFLOW_NAME} {{\n  \
                        input {{\n    String label\n  }}\n  \
-                       call speak\n\
+                       call speak\n  \
+                       call repeat\n\
                      }}\n"
                 ),
             )],
@@ -239,8 +262,36 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            message_prefix: None,
-            message_holds: vec!["speak", "public.ecr.aws/emulated/wdl:1"],
+            exact_message: Some(summary("main.wdl", &["speak", "repeat"])),
+            message_holds: vec![],
+        },
+        // A second document in the archive declaring a workflow of its own: the summary lists
+        // the declarations of the ENTRY-POINT document, so the other document's workflow is
+        // not one of its lines.
+        Case {
+            case: "a-second-document-declaring-its-own-workflow",
+            documents: vec![
+                (
+                    "main.wdl",
+                    workflow_document("  input {\n    String label\n  }"),
+                ),
+                (
+                    "library.wdl",
+                    "version 1.1\n\nworkflow aside {\n  input {\n    String other\n  }\n}\n"
+                        .to_string(),
+                ),
+            ],
+            main: Some("main.wdl"),
+            supplied_template: None,
+            expected: json!({
+                "main": "main.wdl",
+                "parameterTemplate": { "label": { "description": "", "optional": false } },
+                "storageType": "DYNAMIC",
+                "tags": {},
+            }),
+            absent: vec![],
+            exact_message: Some(summary("main.wdl", &[])),
+            message_holds: vec![],
         },
         // A template the create supplied: "To override these service generated default
         // values, provide a parameter template." — so the request's is what is reported, and
@@ -264,8 +315,8 @@ fn cases() -> Vec<Case> {
                 "tags": {},
             }),
             absent: vec![],
-            message_prefix: None,
-            message_holds: vec!["label"],
+            exact_message: Some(summary("main.wdl", &[])),
+            message_holds: vec![],
         },
         // A document of no language: nothing is derived from it, and the read says the
         // definition could not be read rather than reporting parameters it never found.
@@ -276,7 +327,7 @@ fn cases() -> Vec<Case> {
             supplied_template: None,
             expected: json!({ "main": "main.wdl", "storageType": "DYNAMIC", "tags": {} }),
             absent: vec!["parameterTemplate"],
-            message_prefix: None,
+            exact_message: None,
             message_holds: vec!["main.wdl"],
         },
         // No definition content at all: this emulator read nothing, so it establishes
@@ -288,7 +339,7 @@ fn cases() -> Vec<Case> {
             supplied_template: None,
             expected: json!({ "storageType": "DYNAMIC", "tags": {} }),
             absent: vec!["main", "parameterTemplate", "statusMessage", "digest"],
-            message_prefix: None,
+            exact_message: None,
             message_holds: vec![],
         },
     ]
@@ -319,10 +370,10 @@ fn request_for(case: &Case) -> Map<String, Value> {
     body
 }
 
-/// Assert the `statusMessage` a row pins: its fixed opening, and the names the definition's
-/// own text puts in the report.
+/// Assert the `statusMessage` a row pins: the whole value where the row states it, and the
+/// text the value must carry where it states only that.
 fn assert_status_message(case: &Case, via: &str, body: &Value) {
-    if case.message_prefix.is_none() && case.message_holds.is_empty() {
+    if case.exact_message.is_none() && case.message_holds.is_empty() {
         return;
     }
     let message = body
@@ -334,11 +385,10 @@ fn assert_status_message(case: &Case, via: &str, body: &Value) {
                 case.case
             )
         });
-    if let Some(prefix) = case.message_prefix {
-        assert!(
-            message.starts_with(prefix),
-            "case {:?} read via {via}: expected a statusMessage opening with {prefix:?}, \
-             got {message:?}",
+    if let Some(expected) = &case.exact_message {
+        assert_eq!(
+            message, expected,
+            "case {:?} read via {via}: expected statusMessage {expected:?}, got {message:?}",
             case.case
         );
     }
@@ -536,7 +586,7 @@ async fn a_run_may_name_a_derived_parameter_in_either_spelling() {
         supplied_template: None,
         expected: Value::Null,
         absent: vec![],
-        message_prefix: None,
+        exact_message: None,
         message_holds: vec![],
     });
     body.insert("requestId".to_string(), json!("runnable"));

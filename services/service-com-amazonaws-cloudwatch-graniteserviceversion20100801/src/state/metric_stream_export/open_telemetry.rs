@@ -35,11 +35,12 @@
 //! The messages are declared here, as the subset of the OpenTelemetry protocol one exported
 //! record needs, and the maintained protobuf codec encodes them. The two format values are two
 //! RELEASES of that protocol, and they differ inside the data point: the release the
-//! `opentelemetry0.7` value names carries a data point's identifying pairs as string labels and
-//! the count of its population as a variable-width integer, while the one `opentelemetry1.0`
-//! names carries the pairs as attributes, whose value may itself be a list of pairs, and the
-//! count as a fixed-width one ([`SummaryDataPoint`], [`DoubleSummaryDataPoint`]). Every message
-//! that ENCLOSES the data point is identical in both, so those are declared once.
+//! `opentelemetry0.7` value names carries a data point's identifying pairs as string labels,
+//! while the one `opentelemetry1.0` names carries them as attributes, whose value may itself be a
+//! list of pairs ([`SummaryDataPoint`], [`DoubleSummaryDataPoint`]). Both releases state the
+//! instants of a summary data point and the count of its population as fixed-width 64-bit values,
+//! so a consumer reads each of them as eight bytes. Every message that ENCLOSES the data point is
+//! identical in both, so those are declared once.
 
 use ::prost::Message;
 
@@ -477,8 +478,8 @@ struct Summary {
 }
 
 /// `opentelemetry.proto.metrics.v1.SummaryDataPoint` as the 1.0 release declares it: the
-/// identifying pairs are attributes, whose value may itself be a list of pairs, and the count of
-/// the population is a fixed-width integer.
+/// identifying pairs are attributes, whose value may itself be a list of pairs, and the instants
+/// and the count of the population are fixed-width integers.
 #[derive(Clone, PartialEq, Message)]
 struct SummaryDataPoint {
     #[prost(fixed64, tag = "2")]
@@ -497,7 +498,8 @@ struct SummaryDataPoint {
 
 /// `opentelemetry.proto.metrics.v1.DoubleSummaryDataPoint` as the 0.7 release declares it: the
 /// identifying pairs are string labels at the field number the 1.0 release has since retired,
-/// and the count of the population is a variable-width integer.
+/// while the instants and the count of the population are the same fixed-width integers the 1.0
+/// release states them as.
 #[derive(Clone, PartialEq, Message)]
 struct DoubleSummaryDataPoint {
     #[prost(message, repeated, tag = "1")]
@@ -506,7 +508,7 @@ struct DoubleSummaryDataPoint {
     start_time_unix_nano: u64,
     #[prost(fixed64, tag = "3")]
     time_unix_nano: u64,
-    #[prost(uint64, tag = "4")]
+    #[prost(fixed64, tag = "4")]
     count: u64,
     #[prost(double, tag = "5")]
     sum: f64,
@@ -707,6 +709,121 @@ mod tests {
                 "case {version:?}: expected the ends of the distribution and the asked \
                  percentile, got {quantiles:?}"
             );
+        }
+    }
+
+    /// Every field of an encoded message as a GENERIC consumer walks it: the field number, the
+    /// wire type, and how many bytes of payload the field carries.
+    ///
+    /// A consumer that does not share these declarations reads a message exactly this way, so a
+    /// member written at the wrong wire type is caught here rather than read back by the same
+    /// declaration that wrote it.
+    fn walked_fields(bytes: &[u8]) -> Vec<(u64, u64, usize)> {
+        let mut fields = Vec::new();
+        let mut cursor = bytes;
+        while !cursor.is_empty() {
+            let (key, rest) = next_varint(cursor);
+            cursor = rest;
+            let wire_type = key & 0b111;
+            let payload = match wire_type {
+                0 => {
+                    let (_, rest) = next_varint(cursor);
+                    let read = cursor.len() - rest.len();
+                    cursor = rest;
+                    read
+                }
+                1 => {
+                    cursor = &cursor[8..];
+                    8
+                }
+                2 => {
+                    let (length, rest) = next_varint(cursor);
+                    let length = usize::try_from(length).expect("a length that fits this host");
+                    cursor = &rest[length..];
+                    length
+                }
+                5 => {
+                    cursor = &cursor[4..];
+                    4
+                }
+                other => panic!("a record carries no wire type the protocol leaves undefined, got {other}"),
+            };
+            fields.push((key >> 3, wire_type, payload));
+        }
+        fields
+    }
+
+    /// One variable-width integer off the front of `bytes`, and whatever follows it.
+    fn next_varint(bytes: &[u8]) -> (u64, &[u8]) {
+        let mut value: u64 = 0;
+        for (index, byte) in bytes.iter().enumerate() {
+            value |= u64::from(byte & 0x7f) << (7 * index);
+            if byte & 0x80 == 0 {
+                return (value, &bytes[index + 1..]);
+            }
+        }
+        panic!("a record must not end inside a variable-width integer");
+    }
+
+    /// RULE: a summary data point states the instants it spans and the count of its population as
+    /// 64-bit fixed-width values in BOTH releases, so a consumer reads each of those three fields
+    /// as eight bytes whichever release the record is framed in.
+    #[test]
+    fn a_summary_data_point_states_its_span_and_count_as_fixed_width_values() {
+        // The field numbers a summary data point carries its span and its population count at:
+        // `start_time_unix_nano` (2), `time_unix_nano` (3) and `count` (4), each a fixed-width
+        // 64-bit value of `opentelemetry.proto.metrics.v1.SummaryDataPoint` and of
+        // `opentelemetry.proto.metrics.v1.DoubleSummaryDataPoint`.
+        let fixed_width_fields: [u64; 3] = [2, 3, 4];
+        let fixed64_wire_type: u64 = 1;
+        let fixed64_bytes: usize = 8;
+        // The rows differ along the magnitude of the count, which is the only thing that varies a
+        // variable-width field's length: one observation, a count the largest single varint byte
+        // would still hold, the first that would need a second byte, and one past the integers a
+        // double holds exactly. A period of no observation owes no record at all, so zero — the
+        // one count proto3 omits the field for — is no row.
+        let counts: [(f64, u64); 5] = [
+            (1.0, 1),
+            (4.0, 4),
+            (127.0, 127),
+            (128.0, 128),
+            (10_000_000_000_000_000_000.0, 10_000_000_000_000_000_000),
+        ];
+        let key = key();
+        for version in [OpenTelemetryVersion::V1_0, OpenTelemetryVersion::V0_7] {
+            for (sample_count, expected) in counts {
+                let mut period = period(version, &key, &[]);
+                period.statistics.sample_count = sample_count;
+                let bytes = record(&period);
+                let fields = walked_fields(&only_data_point(&decoded(&bytes)));
+                for number in fixed_width_fields {
+                    let carried: Vec<(u64, u64, usize)> = fields
+                        .iter()
+                        .copied()
+                        .filter(|(field, _, _)| *field == number)
+                        .collect();
+                    assert_eq!(
+                        carried.len(),
+                        1,
+                        "case {version:?} count {sample_count}: expected field {number} once, \
+                         got {carried:?} of {fields:?}"
+                    );
+                    assert_eq!(
+                        (carried[0].1, carried[0].2),
+                        (fixed64_wire_type, fixed64_bytes),
+                        "case {version:?} count {sample_count}: expected field {number} as a \
+                         fixed64, got wire type {} of {} bytes",
+                        carried[0].1,
+                        carried[0].2
+                    );
+                }
+                let (_, _, reported, _, _) = measurements(version, &bytes);
+                assert_eq!(
+                    reported, expected,
+                    "case {version:?} count {sample_count}: expected the count {expected}, got \
+                     {reported}"
+                );
+            }
         }
     }
 

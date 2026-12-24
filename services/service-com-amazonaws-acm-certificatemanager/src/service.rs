@@ -106,6 +106,7 @@ pub mod management_events;
 mod acme_refusals;
 mod clause_values;
 mod declared_patterns;
+mod enforced_expressions;
 mod enum_value_sets;
 mod inventory_refusals;
 mod stated_refusals;

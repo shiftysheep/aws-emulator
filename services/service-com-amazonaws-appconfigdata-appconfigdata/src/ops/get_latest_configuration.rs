@@ -607,8 +607,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the targets it has reached, so a session it has not reached keeps being served
         // the previous version until the rollout grows past it.
         //
-        // WHERE the version's bytes live is the configuration profile's own `LocationUri`:
-        // the control plane's hosted configuration store for a `hosted` profile, and the
+        // WHERE the version's bytes come from is the configuration profile's own
+        // `LocationUri`: the content the in-force deployment DELIVERED out of AppConfig's own
+        // hosted store for a `hosted` profile, and the
         // named source's own store — a Systems Manager parameter, say — for a profile
         // pointing at one, which is read for the SOURCE version the deployment recorded
         // (`crate::state::served_configuration`). Either way the bytes come out of

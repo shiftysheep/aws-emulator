@@ -222,22 +222,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             })?;
 
-        let mut remaining = environment.connectors.range::<str, _>((
+        let remaining = environment.connectors.range::<str, _>((
             match start_at.as_deref() {
                 Some(cursor) => std::ops::Bound::Included(cursor),
                 None => std::ops::Bound::Unbounded,
             },
             std::ops::Bound::Unbounded,
         ));
-        let connectors: Vec<Connector> = remaining
-            .by_ref()
-            .take(page_size)
-            .map(|(_, connector)| connector.to_wire(&input.environment_id))
-            .collect();
-        // The next page starts at the first connector this one did not report.
-        let next_token = remaining
-            .next()
-            .map(|(key, _)| crate::state::encode_page_token(&page_token_key, &scope, key));
+        // The page, and the token for the next one, by the one closing step every
+        // paginated operation of this service shares ([`crate::state::page_of`]): all
+        // this listing brings is the key its connectors are ordered by.
+        let (connectors, next_token): (Vec<Connector>, _) = crate::state::page_of(
+            remaining,
+            page_size,
+            &page_token_key,
+            &scope,
+            |(_, connector)| connector.to_wire(&input.environment_id),
+            |(cursor, _)| cursor,
+        );
 
         Ok(ListEnvironmentConnectorsOutput {
             next_token,

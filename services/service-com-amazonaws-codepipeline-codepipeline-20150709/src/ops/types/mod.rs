@@ -24,6 +24,10 @@ pub mod delete_webhook_types;
 pub mod deregister_webhook_with_third_party_types;
 pub mod disable_stage_transition_types;
 pub mod enable_stage_transition_types;
+/// `FailureDetails`, declared from this crate's overlay model rather than from the
+/// snapshot: the service admits five failure types the snapshot does not declare (see
+/// `smithy-model/LOCAL-ADDITIONS.md`).
+pub mod failure_details_types;
 pub mod get_action_type_types;
 pub mod get_job_details_types;
 pub mod get_pipeline_execution_types;
@@ -80,6 +84,8 @@ pub use deregister_webhook_with_third_party_types::*;
 pub use disable_stage_transition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use enable_stage_transition_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use failure_details_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_action_type_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -85,6 +85,9 @@ emulator-core-build-support = { workspace = true }
 smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` from `tests/all/main.rs`, so a new suite is
+# a new file and nothing else.
+automod = { workspace = true }
 # The SNS service, mounted beside this one in the event-topic suites: a topic is that
 # service's resource, so that a binding is reported `Registered` only while SNS holds its
 # topic can only be driven end to end with the owner of topics on the same engine. Already

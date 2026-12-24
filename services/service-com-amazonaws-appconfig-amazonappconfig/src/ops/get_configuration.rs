@@ -327,10 +327,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         environment.materialize(now);
-        let in_force = environment
-            .in_force_deployment(&profile_id, target)
-            .map(|deployment| deployment.configuration_version.clone());
-        let Some(deployed_version) = in_force else {
+        // The deployment in force for this target carries both WHICH version it put in
+        // service and, for a profile on AppConfig's own hosted store, the content it
+        // DELIVERED ([`crate::state::DeliveredConfiguration`]) — so what is served here is
+        // what that deployment delivered rather than whatever the hosted store still holds
+        // under the version's name, which a later prune of that store legitimately removes.
+        let in_force = environment.in_force_deployment(&profile_id, target).map(|deployment| {
+            (
+                deployment.configuration_version.clone(),
+                deployment.delivered_configuration().cloned(),
+            )
+        });
+        let Some((deployed_version, delivered)) = in_force else {
             return Err(no_deployed_version(
                 &input.application,
                 &input.environment,
@@ -358,29 +366,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => Some((profile.location_uri.clone(), profile.content_projection())),
         };
         // The deployment records the version it deployed as the caller spelled it — a
-        // hosted version number or that version's label — so it is resolved through the
-        // profile's own lookup, the one every reader of a deployed configuration uses.
+        // hosted version number or that version's label — resolved to that version's NUMBER,
+        // which is the spelling every reader of the deployment reports.
         //
         // `ConfigurationVersion` identifies the version this answer carries, and
         // `ClientConfigurationVersion` is "the configuration version returned in the most
         // recent GetConfiguration response", so the two are the same spelling: the stored
         // version number.
         //
-        // What the stored bytes MEAN is the profile's `Type`, so the content served is the
-        // profile's own projection of them rather than the bytes themselves — the same
+        // What the delivered bytes MEAN is the profile's `Type`, so the content served is
+        // the profile's own projection of them rather than the bytes themselves — the same
         // projection the `appconfigdata` poll serves for the same deployment.
-        let hosted = profile.resolve_hosted_version(&deployed_version).map(|version| {
+        let hosted = delivered.map(|delivered| {
             (
-                version.version_number.to_string(),
-                version.content_type.clone(),
-                profile.served_content(&version.content),
+                deployed_version.clone(),
+                delivered.content_type,
+                profile.served_content(&delivered.content),
             )
         });
         // This store's guard is released before any other is read, so the two are taken one
         // at a time, never nested.
         drop(store);
         let (configuration_version, content_type, content) = match external {
-            // A `hosted` profile whose deployed version this store does not hold serves no
+            // A `hosted` profile whose in-force deployment delivered no content serves no
             // version here, so it is the same deployment-level refusal rather than a claim
             // about the profile, which resolved.
             None => {

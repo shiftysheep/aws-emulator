@@ -12,14 +12,14 @@
 //!
 //! > The OIDC issuer one service reports for ANOTHER service's resource is the issuer that
 //! > resource publishes, read from the service that owns it — so the `issuer` a Cognito
-//! > user-pool identity source reports, and the discovery URL reported under it, are the
+//! > user-pool identity source reports, and the deprecated member replaced by it, are the
 //! > issuer the named pool stamps into the `iss` claim of every token it mints, and the
-//! > discovery document is served there. One pool has ONE issuer, whichever side of the
+//! > discovery document is served under it. One pool has ONE issuer, whichever side of the
 //! > emulator is asked.
 //!
 //! `CognitoUserPoolConfigurationDetail$issuer` is "the OpenID Connect (OIDC) `issuer` ID of
-//! the Amazon Cognito user pool" and `IdentitySourceDetails$discoveryUrl` "the well-known URL
-//! that points to this user pool's OIDC discovery endpoint"
+//! the Amazon Cognito user pool", and `IdentitySourceDetails$discoveryUrl` "has been replaced
+//! by configuration.cognitoUserPoolConfiguration.issuer" and carries that same value
 //! (`smithy_query(query="shape",shape="CognitoUserPoolConfigurationDetail,IdentitySourceDetails")`,
 //! verifiedpermissions model) — both are statements about the POOL. What a pool puts in `iss`
 //! is token content no Cognito model describes; it is the pool's provider name, the issuer
@@ -65,7 +65,7 @@ const USERNAME: &str = "issuer-user";
 const PRINCIPAL_TYPE: &str = "Ledger::Member";
 
 /// The path under an issuer its OpenID Connect discovery document is published at (RFC 8414
-/// §3), which is the locator `discoveryUrl` is that path of.
+/// §3), where this emulator serves it for the issuer a source reports.
 const OPENID_CONFIGURATION: &str = "/.well-known/openid-configuration";
 
 /// An OIDC provider OUTSIDE this emulator, as a write names one: `issuer` is "the issuer URL
@@ -357,10 +357,10 @@ const DEPLOYMENTS: &[Deployment] = &[
 ];
 
 /// RULE: the `issuer` a Cognito user-pool identity source reports — and the deprecated
-/// `discoveryUrl` under it — is the issuer the pool it names PUBLISHES: the same string that
-/// pool stamps into the `iss` claim of every token it mints, serving its discovery document
-/// there. Asserted on each deployment, for each of the store's two pools, through both reads
-/// and against every token of a sign-in.
+/// `discoveryUrl` that member replaced, which carries the same value — is the issuer the pool
+/// it names PUBLISHES: the same string that pool stamps into the `iss` claim of every token it
+/// mints, serving its discovery document under it. Asserted on each deployment, for each of
+/// the store's two pools, through both reads and against every token of a sign-in.
 #[tokio::test]
 async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
     for deployment in DEPLOYMENTS {
@@ -393,11 +393,24 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
 
         let mut reported = Vec::new();
         for pool in &pools {
+            // A policy store holds ONE identity source (the published quota), so each
+            // pool's source is created in a store of its own — a reported issuer is the
+            // POOL's and names no store.
+            let pool_store = at(
+                case,
+                &avp(
+                    &router,
+                    "CreatePolicyStore",
+                    &json!({ "validationSettings": { "mode": "OFF" } }),
+                )
+                .await,
+                "/policyStoreId",
+            );
             let created = avp(
                 &router,
                 "CreateIdentitySource",
                 &json!({
-                    "policyStoreId": &store,
+                    "policyStoreId": &pool_store,
                     "principalEntityType": PRINCIPAL_TYPE,
                     "configuration": { "cognitoUserPoolConfiguration": {
                         "userPoolArn": &pool.arn,
@@ -413,7 +426,7 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
             let read = avp(
                 &router,
                 "GetIdentitySource",
-                &json!({ "policyStoreId": &store, "identitySourceId": &source }),
+                &json!({ "policyStoreId": &pool_store, "identitySourceId": &source }),
             )
             .await;
             let issuer = at(
@@ -426,17 +439,17 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
                 "case {case:?}: GetIdentitySource must report the issuer the pool publishes, \
                  expected {expected:?}, got {issuer:?}"
             );
+            // The deprecated member was replaced BY the issuer above and carries it unchanged.
             let discovery_url = at(case, &read, "/details/discoveryUrl");
-            let expected_discovery = format!("{expected}{OPENID_CONFIGURATION}");
             assert_eq!(
-                discovery_url, expected_discovery,
-                "case {case:?}: the discovery URL must be the one under that issuer, expected \
-                 {expected_discovery:?}, got {discovery_url:?}"
+                discovery_url, expected,
+                "case {case:?}: the deprecated discoveryUrl must carry the reported issuer, \
+                 expected {expected:?}, got {discovery_url:?}"
             );
             let listed = avp(
                 &router,
                 "ListIdentitySources",
-                &json!({ "policyStoreId": &store }),
+                &json!({ "policyStoreId": &pool_store }),
             )
             .await;
             let items = listed["identitySources"]
@@ -459,9 +472,9 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
             );
             let item_discovery = at(case, item, "/details/discoveryUrl");
             assert_eq!(
-                item_discovery, expected_discovery,
-                "case {case:?}: ListIdentitySources must report the same discovery URL, \
-                 expected {expected_discovery:?}, got {item_discovery:?}"
+                item_discovery, expected,
+                "case {case:?}: ListIdentitySources must report the same deprecated member, \
+                 expected {expected:?}, got {item_discovery:?}"
             );
 
             // ---- what the pool's own tokens say ----
@@ -473,12 +486,13 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
                 );
             }
 
-            // ---- and the document that issuer locates ----
-            let discovered = fetch(&router, case, &discovery_url).await;
+            // ---- and the document served under that issuer ----
+            let discovery_document = format!("{issuer}{OPENID_CONFIGURATION}");
+            let discovered = fetch(&router, case, &discovery_document).await;
             assert_eq!(
                 discovered.status, 200,
-                "case {case:?}: the discovery document at {discovery_url:?} must be served, got \
-                 {} with {:?}",
+                "case {case:?}: the discovery document at {discovery_document:?} must be served, \
+                 got {} with {:?}",
                 discovered.status, discovered.text
             );
             assert_eq!(
@@ -487,15 +501,15 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
                 "case {case:?}: the document under the reported issuer must name it, got {:?}",
                 discovered.text
             );
-            reported.push((source, pool.id.clone(), issuer));
+            reported.push((source, pool_store, pool.id.clone(), issuer));
         }
 
-        // One issuer per POOL, not one per emulator: the two sources of the one store report
-        // issuers that differ, each naming its own pool.
+        // One issuer per POOL, not one per emulator: the two sources report issuers that
+        // differ, each naming its own pool.
         assert_ne!(
-            reported[0].2, reported[1].2,
+            reported[0].3, reported[1].3,
             "case {case:?}: two pools must report two issuers, got {:?} twice",
-            reported[0].2
+            reported[0].3
         );
 
         // A source pointing at a provider OUTSIDE the emulator keeps the issuer the write
@@ -540,7 +554,7 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
         // A pool that is GONE publishes nothing, and the source still reports the member the
         // model requires: the issuer derived from the ARN it stored, which is the form the
         // model documents for it.
-        let (source, pool_id, _) = &reported[1];
+        let (source, pool_store, pool_id, _) = &reported[1];
         cognito(
             &router,
             &host,
@@ -553,7 +567,7 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
             &avp(
                 &router,
                 "GetIdentitySource",
-                &json!({ "policyStoreId": &store, "identitySourceId": source }),
+                &json!({ "policyStoreId": pool_store, "identitySourceId": source }),
             )
             .await,
             "/configuration/cognitoUserPoolConfiguration/issuer",

@@ -35,6 +35,14 @@ use super::workflow_execution_lifecycle::{
     error_code, full_defaults, merge, seeded, string_at, whole_history, Emulator,
 };
 
+/// WHICH members the EMPTY answer of a task poll puts on the wire — a module of THIS suite
+/// rather than a second suite beside it, so it drives the service through the same router
+/// and the same seeding helpers. The `#[path]` is what keeps it one: this crate's
+/// `tests/all.rs` declares the suites directly under `tests/all/`, and a module of a
+/// `#[path]`-declared file resolves next to that file unless it says otherwise.
+#[path = "poll_for_decision_task/an_idle_answer_carries_no_task.rs"]
+mod an_idle_answer_carries_no_task;
+
 /// The workflow type every run in this suite is started with.
 const WORKFLOW_TYPE: (&str, &str) = ("demo-wf", "1.0");
 
@@ -982,28 +990,22 @@ async fn a_page_token_of_a_task_that_is_over_no_longer_pages() {
         .await;
 }
 
-/// Assert one answer is the documented EMPTY result of this long poll: 200, `taskToken`
-/// an empty string, and NO member that would identify a task.
+/// Assert one answer is the documented EMPTY result of this long poll: 200 and NO member
+/// that would identify a task, `taskToken` and `events` included.
 ///
-/// The empty `taskToken` is the one zero value the operation's doc states ("the value of
-/// taskToken is an empty string"); the two event ids take their modelled default of `0`
-/// and the history the answer pages is empty, which a `HistoryEventList` carries no
-/// minimum length against. `workflowExecution` and `workflowType` identify the run, and
-/// this answer identifies none, so each is ABSENT rather than present at a zero value:
-/// both are built from members that are `@length(min: 1)`
-/// (`smithy_query(query="shape",shape="DecisionTask")`), so a zero-length value is outside
-/// what they may carry and a decider testing for them would read an idle poll as a task.
+/// The answer hands no task over, so the two event ids at their modelled default of `0` are
+/// all it carries: every member that says WHICH task this is is ABSENT rather than present
+/// at a zero value. `taskToken` is `@length(min: 1)` and `workflowExecution` / `workflowType`
+/// are built from members that are (`smithy_query(query="shape",shape="DecisionTask")`), so a
+/// zero-length value is outside what the member may carry, and a decider that tells an idle
+/// poll from a handed-out task by the PRESENCE of `taskToken` would read every idle poll as a
+/// real task. There is no history of a task that was not handed over, so `events` is absent
+/// too rather than an empty page of one.
 fn assert_empty_decision_task(case: &str, status: u16, body: &Value) {
     assert_eq!(
         status, 200,
         "case {case:?}: a poll with nothing assignable completes the long poll rather \
          than refusing it, got {status} with {body:?}"
-    );
-    let token = body.get("taskToken").and_then(Value::as_str).unwrap_or("");
-    assert!(
-        token.is_empty(),
-        "case {case:?}: the empty result's taskToken is an empty string, got {token:?} \
-         in {body:?}"
     );
     assert_eq!(
         (
@@ -1013,19 +1015,17 @@ fn assert_empty_decision_task(case: &str, status: u16, body: &Value) {
         (0, 0),
         "case {case:?}: the empty result reports no event ids, got {body:?}"
     );
-    let events = body
-        .pointer("/events")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    assert_eq!(
-        events, 0,
-        "case {case:?}: the empty result carries no history events, got {body:?}"
-    );
-    for member in ["nextPageToken", "workflowExecution", "workflowType"] {
+    for member in [
+        "taskToken",
+        "events",
+        "nextPageToken",
+        "workflowExecution",
+        "workflowType",
+    ] {
         assert!(
             body.get(member).is_none(),
-            "case {case:?}: the empty result names no run, so it carries no {member}, got \
-             {:?} in {body:?}",
+            "case {case:?}: the empty result hands over no task, so it carries no {member}, \
+             got {:?} in {body:?}",
             body.get(member)
         );
     }

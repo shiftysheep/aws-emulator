@@ -56,7 +56,7 @@ pub(crate) const REGION: &str = "eu-west-2";
 /// The source and detail type the rules below match on.
 pub(crate) const SOURCE: &str = "com.demo.orders";
 pub(crate) const DETAIL_TYPE: &str = "Order Created";
-const DETAIL: &str = r#"{"orderId":"A-1","amount":7}"#;
+pub(crate) const DETAIL: &str = r#"{"orderId":"A-1","amount":7}"#;
 
 /// A state machine definition that terminates on its own, so an execution
 /// started by a delivery is a real execution rather than one waiting on a task.

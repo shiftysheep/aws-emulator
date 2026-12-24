@@ -69,10 +69,11 @@ struct Route {
     /// What the route appends to `/applications/{applicationId}/jobruns/{jobRunId}`.
     suffix: &'static str,
     /// Whether the route MINTS an access grant for the run rather than reporting it or
-    /// acting on it, which is what decides how it refuses a MALFORMED id: a grant path states
-    /// the identifier class's own sentence and echoes nothing, while a report echoes the id.
-    /// An id of this service's FORM that names no run is the run's own not-found class on
-    /// every route alike.
+    /// acting on it, which is what decides how it refuses an unresolvable reference: a grant
+    /// path states the identifier class's own sentence and echoes nothing, whether the value
+    /// is of no form this service's ids take or of that form and names no run, while a report
+    /// echoes a malformed id and states the run's own not-found class for a well-formed one
+    /// naming nothing.
     mints_a_grant: bool,
 }
 
@@ -287,15 +288,30 @@ async fn a_job_run_route_refuses_an_identifier_of_no_id_form_as_client_input() {
 }
 
 /// Rule 2: an id of this service's form that the route's pair does not name is the job run's
-/// own not-found refusal on EVERY job-run route — the one that mints a grant for the run
-/// included — whichever half of the pair failed to resolve.
+/// own not-found refusal on every job-run route that REPORTS the run or acts on it, and input
+/// validation on the route that mints a GRANT for it — whichever half of the pair failed to
+/// resolve.
 #[tokio::test]
 async fn a_job_run_route_states_the_job_run_class_for_a_pair_that_names_no_run() {
     let router = emulator();
     let (owner, other, job_run_id) = fixture(&router).await;
 
-    /// Assert the answer for a pair naming no stored run: the run's own not-found class.
-    fn assert_unresolved(case: &str, _route: &Route, answer: &Answer, submitted: &[&str]) {
+    /// Assert the answer for a pair naming no stored run: the run's own not-found class on a
+    /// route that reports the run, and the grant path's own input-validation sentence on the
+    /// route that mints a grant for it.
+    fn assert_unresolved(case: &str, route: &Route, answer: &Answer, submitted: &[&str]) {
+        if route.mints_a_grant {
+            assert_validation(case, answer, GRANT_INVALID_ID);
+            for id in submitted {
+                assert!(
+                    !answer.body.to_string().contains(id),
+                    "case {case:?}: this path's refusal echoes no identifier, got {id:?} in \
+                     {:?}",
+                    answer.body
+                );
+            }
+            return;
+        }
         assert_job_run_not_found(case, answer, submitted);
     }
 
@@ -358,9 +374,10 @@ async fn a_refused_job_run_route_leaves_the_stored_run_alone() {
             );
         }
         let cross = call_route(&router, route, &other, &job_run_id).await;
+        let expected_status = if route.mints_a_grant { 400 } else { 404 };
         assert_eq!(
-            cross.status, 404,
-            "case {}(another application's run): expected 404, got {} with {:?}",
+            cross.status, expected_status,
+            "case {}(another application's run): expected {expected_status}, got {} with {:?}",
             route.operation, cross.status, cross.body
         );
     }

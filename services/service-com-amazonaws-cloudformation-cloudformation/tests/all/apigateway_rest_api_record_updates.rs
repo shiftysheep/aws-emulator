@@ -14,8 +14,9 @@
 //! record is the other half of the same rule: such a declaration asks for a different record,
 //! so CloudFormation creates a new physical resource for the logical one and takes the old one
 //! down under its `UpdateReplacePolicy` — unless the replacement's physical resource id IS the
-//! old one's, which is the id CloudFormation's clean-up delete would be made against, and then
-//! the record the replacement superseded is left exactly as it stands.**
+//! old one's, and then there is no record left for CloudFormation's clean-up delete to be
+//! addressed to: the record the replacement superseded is left exactly as it stands, its
+//! disposal reported as the one the stack asked for.**
 //!
 //! Which properties those are is read off the calls that service publishes: `restApiId` is an
 //! `@httpLabel` of every call on a resource, a method, a deployment and a stage — the create
@@ -647,9 +648,8 @@ async fn a_restated_create_only_property_replaces_the_rest_api_record() {
         // The stage was created inside the OTHER api, under the name it always had, and the
         // stage it replaced is still there: the name the declaration states IS a stage's
         // physical resource id, so the replacement carries the id the stage it replaces was
-        // created under — CloudFormation's clean-up delete is made against that id, so there
-        // is no delete to make for the old half at all and the api it was created in goes on
-        // serving it.
+        // created under — once that create has run there is no second record a clean-up delete
+        // could be addressed to, so the api the stage was created in goes on serving it.
         let served_before = id_of(&before, API_A);
         let retained = held(
             &router,
@@ -663,9 +663,10 @@ async fn a_restated_create_only_property_replaces_the_rest_api_record() {
             "case {case:?}: expected the retained stage to go on serving the snapshot it was \
              created with, got {retained}"
         );
-        // Nothing of either is taken down, and the DEPLOYMENT — whose replacement carries an
-        // identifier of API Gateway's own — is the one the stack reports a skipped deletion
-        // for, under its `UpdateReplacePolicy: Retain`.
+        // Nothing of either is taken down, and each reports the deletion the stack SKIPPED for
+        // it under its `UpdateReplacePolicy: Retain` — the deployment, whose replacement carries
+        // an identifier of API Gateway's own, and the stage, whose replacement carries the
+        // identifier the stage it superseded was created under.
         for logical_id in [DEPLOYMENT, STAGE] {
             let statuses = resource_event_statuses(&router, case, stack, logical_id).await;
             assert!(
@@ -679,10 +680,9 @@ async fn a_restated_create_only_property_replaces_the_rest_api_record() {
                 .iter()
                 .filter(|reported| *reported == resource_status::DELETE_SKIPPED)
                 .count();
-            let expected = usize::from(logical_id == DEPLOYMENT);
             assert_eq!(
-                reported_skipped, expected,
-                "case {case:?}: expected {expected} skipped deletion(s) for {logical_id}, got \
+                reported_skipped, 1,
+                "case {case:?}: expected one skipped deletion for {logical_id}, got \
                  {statuses:?}"
             );
         }

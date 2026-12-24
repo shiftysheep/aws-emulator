@@ -82,18 +82,23 @@
 //! # The filesystem the child runs over
 //!
 //! The environment's own: the read-only mounts the handler reads ([`super::guest_mount`]) and
-//! the writable ephemeral storage beside them ([`super::guest_ephemeral`]), both held in the
-//! guest and handed over per call. The mount roots are sealed as the read-only filesystems they
-//! are ([`::service_common::posix_shell_volume::ShellVolume::seal_directory`]), so a child's
+//! the writable ephemeral storage beside them ([`super::guest_ephemeral`]). The mount roots are
+//! sealed as the read-only filesystems they are
+//! ([`::service_common::posix_shell_volume::ShellVolume::seal_directory`]), so a child's
 //! write under one fails exactly as the handler's own does, and what the child wrote anywhere
 //! else is answered back for the guest to apply to its own storage — so a file a child left in
 //! `/tmp` is a file the handler reads afterwards.
 //!
-//! What that tree holds is bounded, and bounded in the guest ([`super::guest_process`]): the
-//! files it hands over are the entries of its mounts and of its storage, each as the BYTES that
-//! file holds, up to its own count and byte ceilings. A child therefore reads the files of the
-//! environment as they are — an object a command before it fetched is the object's own bytes —
-//! and what it left comes back the same way.
+//! The two halves of that tree come from the two places that HOLD them. The entries of the
+//! read-only mounts are the host's — it read the function's archives and holds every one of
+//! them ([`super::python::MountedFiles`]) — so they are seeded from there
+//! ([`EnvironmentTree`]); the writable storage is the guest's, and it hands those files over per
+//! call ([`super::guest_process`]), each as the BYTES that file holds, up to its own count and
+//! byte ceilings. A child therefore reads the files of the environment as they are — the program
+//! its layer ships, however many entries sit beside it in that archive, and an object a command
+//! before it fetched as the object's own bytes — and what it left comes back the same way.
+//! Reading the mounts back out of the guest instead would make starting a program a walk of
+//! every entry the function's layers ship, once per child.
 //!
 //! # Bounds
 //!
@@ -396,7 +401,37 @@ struct Child {
 /// performed.
 #[must_use]
 pub fn answered(document: &str) -> String {
-    answered_in(document, None, &[])
+    answered_in(document, None, &[], &EnvironmentTree::default())
+}
+
+/// The entries of the environment's own read-only MOUNTS as the child's tree is seeded with
+/// them: the files each at its own absolute path in the environment with the bytes it holds, and
+/// the symbolic links each at its own path with the path inside the same mount it points to.
+///
+/// They are what the HOST read out of the function's archives and already holds
+/// ([`super::python::MountedFiles`]), so the child's tree is seeded from there rather than read
+/// back out of the environment one file at a time: a guest handing them over itself walks and
+/// reads the whole mount once per child, which is a cost in proportion to what the layers ship
+/// rather than to what the child does.
+#[derive(Debug, Default)]
+pub struct EnvironmentTree<'a> {
+    /// Each file of those mounts: its absolute path, and the bytes it holds.
+    pub files: Vec<(&'a str, &'a [u8])>,
+    /// Each symbolic link they carry: its absolute path, and the absolute path inside the same
+    /// mount it points to. A link is not a file of its own — reading it reads what it names — so
+    /// the tree holds the target's file under the link's name as well.
+    pub links: Vec<(&'a str, &'a str)>,
+}
+
+impl EnvironmentTree<'_> {
+    /// How many bytes the files of these mounts come to, which is the room seeding them takes in
+    /// the child's own tree ([`child_volume_limits`]).
+    fn bytes(&self) -> usize {
+        self.files
+            .iter()
+            .map(|(_, contents)| contents.len())
+            .fold(0_usize, usize::saturating_add)
+    }
 }
 
 /// [`answered`] for an environment that PROVIDES PROGRAMS of its own beyond the sandbox's
@@ -417,14 +452,19 @@ pub fn answered(document: &str) -> String {
 /// environment, so those filesystems are mounted into the tree it runs over — the shared trees
 /// themselves, so a path under one of them reads and writes the file system rather than a copy
 /// of it, and a program asking what is mounted there is answered what the environment reports.
+///
+/// `environment` are the entries of the environment's own read-only mounts
+/// ([`EnvironmentTree`]) — the deployment package and the layers of a function — which the
+/// caller holding them seeds the child's tree with.
 #[must_use]
 pub fn answered_in(
     document: &str,
     programs: Option<&Arc<dyn EnvironmentPrograms>>,
     mounts: &[(String, ::service_common::posix_shell_volume::MountedTree)],
+    environment: &EnvironmentTree<'_>,
 ) -> String {
     let request = read_request(document);
-    let volume = child_volume(&request, mounts);
+    let volume = child_volume(&request, mounts, environment);
     match resolve(&request, &volume, programs) {
         Resolved::Refused(failure) => refusal_document(&failure),
         Resolved::Line(line) => {
@@ -602,11 +642,17 @@ fn child_session_config() -> SessionConfig {
 }
 
 /// How much the tree one child runs over may hold.
-fn child_volume_limits() -> VolumeLimits {
+/// `seeded` is the entries of the environment's own mounts the tree is seeded with
+/// ([`EnvironmentTree`]): they are the FUNCTION's files, already bounded where the archives were
+/// read ([`super::package::ReadBudget`]), so the room they take is theirs and what is left for
+/// the child itself is the same ceiling as before — a child of a function whose layers ship many
+/// files may still write exactly as much as one whose layers ship none.
+fn child_volume_limits(seeded: &EnvironmentTree<'_>) -> VolumeLimits {
+    let entries = seeded.files.len().saturating_add(seeded.links.len());
     VolumeLimits {
-        files: MAX_CHILD_FILES,
-        bytes: MAX_CHILD_TREE_BYTES,
-        directories: MAX_CHILD_FILES,
+        files: MAX_CHILD_FILES.saturating_add(entries),
+        bytes: MAX_CHILD_TREE_BYTES.saturating_add(seeded.bytes()),
+        directories: MAX_CHILD_FILES.saturating_add(entries),
         ..VolumeLimits::default()
     }
 }
@@ -626,18 +672,39 @@ const NULL_DEVICE: &str = "/dev/null";
 fn child_volume(
     request: &Request,
     mounts: &[(String, ::service_common::posix_shell_volume::MountedTree)],
+    environment: &EnvironmentTree<'_>,
 ) -> ShellVolume {
-    let mut volume = ShellVolume::new(child_volume_limits());
+    let mut volume = ShellVolume::new(child_volume_limits(environment));
+    // The files of the environment's own READ-ONLY MOUNTS, put in the tree before its roots are
+    // sealed below: they are the host's already ([`EnvironmentTree`]), so a child reads the
+    // file a package or a layer ships whatever else that archive carries, and the directories
+    // they sit in are directories of the child's tree exactly as they are of the handler's.
+    for (path, contents) in &environment.files {
+        if let Some(directory) = path.rsplit_once('/').map(|(above, _)| above) {
+            volume.make_directories(directory);
+        }
+        volume.write_bytes(path, contents, false);
+    }
+    // ... and the SYMBOLIC LINKS they carry, held after the files they point at: a link is not a
+    // file of its own — reading one reads what it names — so the file the link names stands
+    // under the link's name as well, which is what a program reading through one reads. A link
+    // whose target the mounts hold nothing at is left out, exactly as a filesystem answers the
+    // absence when something reads through a dangling one.
+    for (path, target) in &environment.links {
+        if let Some(directory) = path.rsplit_once('/').map(|(above, _)| above) {
+            volume.make_directories(directory);
+        }
+        volume.link(target, path);
+    }
     // The discarding device of the environment the child runs in, which it has whether or not
     // the guest handed any file over ([`NULL_DEVICE`]).
     volume.add_discarding_device(NULL_DEVICE);
     for directory in &request.directories {
         volume.make_directories(directory);
     }
-    // Every file as the BYTES it holds, seeded before the read-only roots are sealed below —
-    // so a file of a mount is as readable and as unwritable as it is on the real runtime, and
-    // one whose bytes are no text at all is the file itself rather than the text it would
-    // decode to.
+    // Every file the GUEST handed over as the BYTES it holds — the writable storage of the
+    // environment — seeded before the read-only roots are sealed below, so one whose bytes are
+    // no text at all is the file itself rather than the text it would decode to.
     for (path, contents) in &request.files {
         volume.write_bytes(path, contents, false);
     }

@@ -2144,7 +2144,7 @@ async fn one_push_cannot_multiply_the_projection_by_carrying_many_ref_updates() 
     );
 
     // And more ref updates than one push may carry is refused outright.
-    let many: Vec<Vec<u8>> = (0..257u32)
+    let many: Vec<Vec<u8>> = (0..=service_com_amazonaws_codecommit_codecommit_20150413::service::git_http::MAX_REF_COMMANDS_PER_REQUEST)
         .map(|index| {
             command(
                 NULL_ID,

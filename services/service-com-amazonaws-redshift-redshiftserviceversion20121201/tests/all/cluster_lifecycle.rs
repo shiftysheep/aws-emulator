@@ -1068,6 +1068,19 @@ pub(crate) fn assert_refusal(case: &str, answer: &Answer, status: u16, code: &st
     );
 }
 
+/// The whole sentence a `Marker` no page of this service handed out is refused
+/// with, for the cursor the request carried.
+///
+/// Written out HERE rather than taken from the crate under test, so wording that
+/// drifts fails every suite that asserts a pager refusal, and written once rather
+/// than copied into each of them.
+pub(crate) fn invalid_marker_message(cursor: &str) -> String {
+    format!(
+        "Invalid marker: {cursor}. Please use the marker returned from the prior request or omit \
+         the marker parameter."
+    )
+}
+
 /// The five XML entities the framework's serializer emits.
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
@@ -1989,10 +2002,9 @@ async fn pagination_walks_the_whole_collection_through_the_marker() {
         "case walk every page: expected creation order with no gap or repeat, got {walked:?}"
     );
 
-    // A marker nobody handed out names a position past the end of the sequence:
-    // the read is SERVED with that empty last page rather than refused — a
-    // decimal offset the caller invented included, since the cursor is not just
-    // a number.
+    // A marker nobody handed out names no position in the sequence at all: the
+    // read is REFUSED rather than served as an empty last page — a decimal offset
+    // the caller invented included, since the cursor is not just a number.
     for (case, cursor) in [
         ("not a number", "not-a-cursor"),
         ("an invented offset", "7"),
@@ -2000,17 +2012,19 @@ async fn pagination_walks_the_whole_collection_through_the_marker() {
     ] {
         let bogus = emulator.call("DescribeClusters", &[("Marker", cursor)]).await;
         assert_eq!(
-            (bogus.status, bogus.text("Marker")),
-            (200, None),
-            "case marker {case} ({cursor:?}): expected an empty last page, got {} / {:?} with body {}",
+            (bogus.status, bogus.error_code().as_deref()),
+            (400, Some("InvalidParameterValue")),
+            "case marker {case} ({cursor:?}): expected 400 / InvalidParameterValue, got {} / {:?} \
+             with body {}",
             bogus.status,
             bogus.error_code(),
             bogus.body
         );
-        assert!(
-            listed_clusters(&bogus.body).is_empty(),
-            "case marker {case} ({cursor:?}): expected no cluster in the page, got {:?}",
-            listed_clusters(&bogus.body)
+        assert_eq!(
+            bogus.text("Message").as_deref(),
+            Some(invalid_marker_message(cursor).as_str()),
+            "case marker {case} ({cursor:?}): expected the invalid-marker sentence, got {:?}",
+            bogus.text("Message")
         );
     }
 

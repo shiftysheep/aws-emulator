@@ -11,20 +11,21 @@
 //! and the ABSENT (or empty) member asks for the beginning. A cursor is one the service ISSUED,
 //! which a token carries an authentication tag for (`crate::page_token_integrity`), so for **the
 //! listings of this service that SERVE such a token rather than refusing it, a value no issued
-//! cursor can be read out of is a continuation of a walk this process holds no enumeration for:
-//! it names THE END, and the request is answered the EMPTY final page — every item list present
-//! and empty, no token — which is the answer that terminates a walk.** A cursor the listing really
-//! issued is answered at the position it names instead, and an absent or empty member asks for the
+//! cursor can be read out of names NO position of the enumeration at all and is IGNORED: the
+//! member is read exactly as an absent one, and the request is answered the FIRST page of the
+//! selection its other members describe, token and all.** A cursor the listing really issued is
+//! answered at the position it names instead, and an absent or empty member asks for the
 //! beginning.
 //!
-//! Why the end rather than the beginning: a listing may never hand a walk an item an earlier page
-//! of it already delivered, and a value this process cannot place may be the cursor of a walk
-//! already half made — so the first page is not an answer available to it, while the empty page
-//! both terminates such a walk and tells a caller holding a stale or foreign token that there is
-//! nothing more to read through it.
+//! Why the beginning rather than the end: the empty final page is the answer a walk this listing
+//! really carried to its end is served, so answering it to a value the listing cannot place tells
+//! a caller holding a stale, foreign or rewritten token that its selectors match nothing — a claim
+//! about the STORE rather than about the token — while reading the member as absent answers the
+//! question the rest of the request asked.
 //!
 //! The rows span what the rule generalises over: both listings of this service that serve such a
-//! token, the FORM an unusable value takes (a word, a hexadecimal cursor whose bytes are no
+//! token (the alarm listing and the alarm mute rule listing), the FORM an unusable value takes (a
+//! word, a hexadecimal cursor whose bytes are no
 //! text, a base64 blob of the form another service's cursor travels in, two values written out by
 //! hand in this service's own encoding — one naming a key before every item and one past every
 //! item — a minted cursor with a character cut off, and one with text appended), the page size the
@@ -54,8 +55,8 @@ const RULE_PREFIX: &str = "cursor-page-rule-";
 /// position for — which is still no cursor of its own; `cursor` is a token the listing really
 /// issued, so the last two are that cursor broken rather than a value written out by hand (they are
 /// offered only where the listing owed a cursor at all, since a listing that fits in one page mints
-/// none to break). None of them carries a cursor this listing issued, so each names the end of the
-/// enumeration.
+/// none to break). None of them carries a cursor this listing issued, so each names no position of
+/// the enumeration and each is ignored.
 fn unreadable_tokens(item_prefix: &str, cursor: &str) -> Vec<(String, String)> {
     let mut rows = vec![
         ("a word".to_string(), "not-a-cursor".to_string()),
@@ -158,7 +159,7 @@ async fn given_rules(router: &MultiServiceRouter, count: usize) {
 }
 
 #[tokio::test]
-async fn a_token_the_alarm_listing_cannot_place_asks_for_the_end_of_the_selection() {
+async fn a_token_the_alarm_listing_cannot_place_is_ignored_and_the_first_page_served() {
     // (case, how many alarms the prefix holds, the page size the rows ask for)
     let rows: [(&str, usize, Option<i64>); 4] = [
         ("one alarm, no page size asked for", 1, None),
@@ -172,7 +173,7 @@ async fn a_token_the_alarm_listing_cannot_place_asks_for_the_end_of_the_selectio
         let names = given_alarms(&router, total).await;
 
         // The page this request is served when it carries NO token: the FIRST one, which is what
-        // the absent member asks for and what the rows below must NOT be answered.
+        // the absent member asks for and what every row below must be answered too.
         let mut baseline_request = json!({"AlarmNamePrefix": PREFIX});
         if let Some(page_size) = page_size {
             baseline_request["MaxRecords"] = json!(page_size);
@@ -202,28 +203,33 @@ async fn a_token_the_alarm_listing_cannot_place_asks_for_the_end_of_the_selectio
             }
             let listed = ok(&router, "DescribeAlarms", &request).await;
             let case = format!("{case} with {token_case} ({token:?})");
-            // No position of this enumeration can be placed for that value, so it names the END:
-            // the empty final page, with every one of the three lists this read reports present
-            // and empty and no token to carry the walk further.
-            for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {
-                let items = listed.get(member).and_then(Value::as_array);
-                assert_eq!(
-                    items.map(Vec::len),
-                    Some(0),
-                    "case {case:?}: expected {member} present and empty, got {listed}"
-                );
-            }
+            // No position of this enumeration can be placed for that value, so the member is read
+            // as absent: the FIRST page of the selection, the same alarms and the same owed token
+            // the identical request without the member is answered.
+            assert_eq!(
+                listed_alarms(&listed),
+                baseline_alarms,
+                "case {case:?}: expected the first page {baseline_alarms:?}, got {listed}"
+            );
             assert_eq!(
                 next_token(&listed),
-                None,
-                "case {case:?}: the end of a walk owes no token, got {listed}"
+                baseline_token,
+                "case {case:?}: expected the first page's own token {baseline_token:?}, got \
+                 {listed}"
             );
+            // Every list this read reports is still present, whatever the page holds.
+            for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {
+                assert!(
+                    listed.get(member).and_then(Value::as_array).is_some(),
+                    "case {case:?}: expected {member} present, got {listed}"
+                );
+            }
             // Asking for it again answers the same page: a read of a position consumes nothing.
             let again = ok(&router, "DescribeAlarms", &request).await;
             assert_eq!(
                 listed_alarms(&again),
-                Vec::<String>::new(),
-                "case {case:?}: expected the same empty page twice, got {again}"
+                baseline_alarms,
+                "case {case:?}: expected the same first page twice, got {again}"
             );
         }
 
@@ -293,7 +299,7 @@ async fn a_token_the_alarm_listing_cannot_place_asks_for_the_end_of_the_selectio
 }
 
 #[tokio::test]
-async fn a_token_the_mute_rule_listing_cannot_place_asks_for_the_end() {
+async fn a_token_the_mute_rule_listing_cannot_place_is_ignored_and_the_first_page_served() {
     // The same rule through the other listing of this service that serves such a token.
     for (case, total) in [("one rule", 1_usize), ("three rules", 3)] {
         let router = build_router();
@@ -319,24 +325,23 @@ async fn a_token_the_mute_rule_listing_cannot_place_asks_for_the_end() {
             let request = json!({"NextToken": token});
             let listed = ok(&router, "ListAlarmMuteRules", &request).await;
             let case = format!("{case} with {token_case} ({token:?})");
+            // The value names no position of this enumeration, so it is ignored and the first
+            // page is served — the whole listing here, which fits in the default page.
             assert_eq!(
-                listed
-                    .get("AlarmMuteRuleSummaries")
-                    .and_then(Value::as_array)
-                    .map(Vec::len),
-                Some(0),
-                "case {case:?}: expected AlarmMuteRuleSummaries present and empty, got {listed}"
+                listed_arns(&listed),
+                whole,
+                "case {case:?}: expected the first page {whole:?}, got {listed}"
             );
             assert_eq!(
                 next_token(&listed),
                 None,
-                "case {case:?}: the end of a walk owes no token, got {listed}"
+                "case {case:?}: a page holding the whole listing owes no token, got {listed}"
             );
             let again = ok(&router, "ListAlarmMuteRules", &request).await;
             assert_eq!(
                 listed_arns(&again),
-                Vec::<String>::new(),
-                "case {case:?}: expected the same empty page twice, got {again}"
+                whole,
+                "case {case:?}: expected the same first page twice, got {again}"
             );
         }
 

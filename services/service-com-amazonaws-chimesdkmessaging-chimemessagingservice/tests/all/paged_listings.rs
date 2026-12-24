@@ -467,6 +467,337 @@ async fn every_paginated_listing_walks_its_whole_view_once_under_its_own_tokens(
     }
 }
 
+/// One row of the replayed-token table: a token a listing issues for ONE of its views,
+/// presented to ANOTHER view of the same listing.
+struct ReplayCase {
+    label: &'static str,
+    /// The listing the token is issued by, and the view-selecting parameters it is issued
+    /// under.
+    issuing: &'static str,
+    issuing_view: Vec<(&'static str, String)>,
+    /// The listing the token is presented to, and the view-selecting parameters that request
+    /// asks for.
+    presented: &'static str,
+    presented_view: Vec<(&'static str, String)>,
+    /// The noun the listing reports its rows as.
+    noun: &'static str,
+}
+
+/// The listing of `listings` the case names.
+fn listing_of<'a>(listings: &'a [Listing], label: &str) -> &'a Listing {
+    listings
+        .iter()
+        .find(|listing| listing.label == label)
+        .unwrap_or_else(|| panic!("case {label}: the seed must carry this listing"))
+}
+
+#[tokio::test]
+async fn a_next_token_replayed_against_another_view_of_the_same_listing_is_refused() {
+    let emulator = Emulator::new();
+    let mut listings = seed(&emulator).await;
+
+    // A SECOND channel banning the hub's banned members and one more, so the same member ARN
+    // sits at a different position in each channel's ordered bans: the case where the two
+    // views are two collections of the same KIND of row rather than two shapes of one
+    // collection.
+    let twin = channel(
+        &emulator,
+        "paged-twin",
+        "paged-twin-token",
+        "RESTRICTED",
+        "PUBLIC",
+        None,
+    )
+    .await;
+    for index in (2 * SEEDED_ROWS - 1)..3 * SEEDED_ROWS {
+        let banned = emulator
+            .call(
+                CREATOR,
+                "POST",
+                &format!("/channels/{}/bans", encode(&twin)),
+                Some(&json!({ "MemberArn": member(index) })),
+            )
+            .await;
+        assert_eq!(
+            banned.status, 201,
+            "seeding the twin channel's ban {index}: CreateChannelBan must answer 201, got {} {:?}",
+            banned.status, banned.body
+        );
+    }
+    listings.push(Listing {
+        label: "ListChannelBans (twin channel)",
+        method: "GET",
+        path: format!("/channels/{}/bans", encode(&twin)),
+        fixed: Vec::new(),
+        body: None,
+        rows: "ChannelBans",
+        identity: &["Member", "Arn"],
+    });
+
+    // The ways two views of ONE listing differ: the same rows in the other order (both
+    // directions), the same order under a filter the other request does not ask for, and the
+    // same kind of rows in another resource's collection. In every case the row the token
+    // names IS in the view it is presented to — at another position — which is exactly what
+    // makes resuming on it repeat and skip rows.
+    let cases = [
+        ReplayCase {
+            label: "an ascending message token presented to the descending view",
+            issuing: "ListChannelMessages",
+            issuing_view: vec![("sort-order", "ASCENDING".to_string())],
+            presented: "ListChannelMessages",
+            presented_view: vec![("sort-order", "DESCENDING".to_string())],
+            noun: "message",
+        },
+        ReplayCase {
+            label: "a descending message token presented to the ascending view",
+            issuing: "ListChannelMessages",
+            issuing_view: vec![("sort-order", "DESCENDING".to_string())],
+            presented: "ListChannelMessages",
+            presented_view: vec![("sort-order", "ASCENDING".to_string())],
+            noun: "message",
+        },
+        ReplayCase {
+            label: "a message token presented to the same order under a timestamp bound",
+            issuing: "ListChannelMessages",
+            issuing_view: vec![("sort-order", "ASCENDING".to_string())],
+            presented: "ListChannelMessages",
+            presented_view: vec![
+                ("sort-order", "ASCENDING".to_string()),
+                ("not-before", "1970-01-01T00:00:00Z".to_string()),
+            ],
+            noun: "message",
+        },
+        ReplayCase {
+            label: "a ban token presented to another channel's bans",
+            issuing: "ListChannelBans (twin channel)",
+            issuing_view: Vec::new(),
+            presented: "ListChannelBans",
+            presented_view: Vec::new(),
+            noun: "ban",
+        },
+    ];
+
+    for case in &cases {
+        let issuing = listing_of(&listings, case.issuing);
+        let presented = listing_of(&listings, case.presented);
+
+        // The first page of two rows of the view the token is issued for, whose token names
+        // the SECOND of them.
+        let mut asked = case.issuing_view.clone();
+        asked.push(("max-results", "2".to_string()));
+        let first = ask(&emulator, issuing, &asked).await;
+        let page = rows_of(issuing, &first, case.label);
+        let cursor = page
+            .last()
+            .unwrap_or_else(|| panic!("case {}: the first page must carry rows", case.label))
+            .clone();
+        let token = first.body["NextToken"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {}: a partial view must hand out a NextToken, got {:?}",
+                    case.label, first.body
+                )
+            })
+            .to_string();
+
+        // The row the token names is in the OTHER view too, so nothing but the view the
+        // token was issued for can be what refuses it below.
+        let other = rows_of(
+            presented,
+            &ask(&emulator, presented, &case.presented_view).await,
+            case.label,
+        );
+        assert!(
+            other.contains(&cursor),
+            "case {}: the row {cursor} the token names must be in the other view too, got \
+             {other:?}",
+            case.label
+        );
+
+        let mut replayed = case.presented_view.clone();
+        replayed.push(("max-results", "2".to_string()));
+        replayed.push(("next-token", token));
+        let resumed = ask(&emulator, presented, &replayed).await;
+        let expected = format!(
+            "NextToken does not resume this view: it was issued for a different {} view",
+            case.noun
+        );
+        assert_eq!(
+            (
+                resumed.status,
+                resumed.error_code(),
+                resumed.error_message()
+            ),
+            (400, "BadRequestException", expected.as_str()),
+            "case {}: expected HTTP 400 BadRequestException {expected:?}, got {} {:?}",
+            case.label,
+            resumed.status,
+            resumed.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_search_token_resumes_only_the_field_set_it_was_issued_for() {
+    let emulator = Emulator::new();
+    // Three channels the creator belongs to, so a search of its own memberships holds more
+    // rows than one page.
+    for index in 0..3_usize {
+        channel(
+            &emulator,
+            &format!("searched-{index}"),
+            &format!("searched-token-{index}"),
+            "RESTRICTED",
+            "PUBLIC",
+            None,
+        )
+        .await;
+    }
+
+    // The listing, asked for with one set of `Fields` — the only member of this request that
+    // shapes the view beside the caller's own scope. The model admits one field per
+    // `SearchFieldKey` (`MEMBERS`) and both `SearchFieldOperator` values, so what one request
+    // can ask for and another cannot is the OPERATOR and the values it compares.
+    let searching = |operator: &str| Listing {
+        label: "SearchChannels",
+        method: "POST",
+        path: "/channels".to_string(),
+        fixed: vec![("operation", "search".to_string())],
+        body: Some(json!({ "Fields": [
+            { "Key": "MEMBERS", "Values": [CREATOR], "Operator": operator },
+        ] })),
+        rows: "Channels",
+        identity: &["ChannelArn"],
+    };
+    let including = searching("INCLUDES");
+    let equalling = searching("EQUALS");
+
+    // The whole view those fields select, as the search itself reports it unpaged.
+    let whole = rows_of(
+        &including,
+        &ask(&emulator, &including, &[]).await,
+        "the searched memberships, unpaged",
+    );
+    assert!(
+        whole.len() >= 2,
+        "the seed must leave at least two channels to page, got {whole:?}"
+    );
+
+    let asked = vec![("max-results", "1".to_string())];
+    let first = ask(&emulator, &including, &asked).await;
+    assert_eq!(
+        rows_of(&including, &first, "the first page"),
+        whole[..1].to_vec(),
+        "the first page must be the view's first row"
+    );
+    let token = first.body["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "a partial view must hand out a NextToken, got {:?}",
+                first.body
+            )
+        })
+        .to_string();
+
+    // The same fields resume it, at the row after the one the token names.
+    let mut resuming = asked.clone();
+    resuming.push(("next-token", token));
+    let resumed = ask(&emulator, &including, &resuming).await;
+    assert_eq!(
+        rows_of(&including, &resumed, "the same fields"),
+        whole[1..2].to_vec(),
+        "case the same fields: the token must resume the view at its next row, got {:?}",
+        resumed.body
+    );
+
+    // A field set that searches on another OPERATOR is another view, and the token names no
+    // position in it.
+    let refused = ask(&emulator, &equalling, &resuming).await;
+    let expected =
+        "NextToken does not resume this view: it was issued for a different channel view";
+    assert_eq!(
+        (refused.status, refused.error_code(), refused.error_message()),
+        (400, "BadRequestException", expected),
+        "case another search operator: expected HTTP 400 BadRequestException {expected:?}, got \
+         {} {:?}",
+        refused.status,
+        refused.body
+    );
+}
+
+#[tokio::test]
+async fn each_sort_order_of_the_message_listing_pages_its_own_view_once() {
+    let emulator = Emulator::new();
+    let listings = seed(&emulator).await;
+    let listing = listing_of(&listings, "ListChannelMessages");
+
+    // The two orders the model declares for this listing, each view read unpaged first, so no
+    // expected row is written down here.
+    let mut whole: Vec<(&str, Vec<String>)> = Vec::new();
+    for sort_order in ["ASCENDING", "DESCENDING"] {
+        let view = rows_of(
+            listing,
+            &ask(
+                &emulator,
+                listing,
+                &[("sort-order", sort_order.to_string())],
+            )
+            .await,
+            &format!("{sort_order}, unpaged"),
+        );
+        assert_eq!(
+            view.len(),
+            SEEDED_ROWS,
+            "case {sort_order}: the seed must leave {SEEDED_ROWS} messages to page, got {view:?}"
+        );
+        whole.push((sort_order, view));
+    }
+    assert_eq!(
+        whole[1].1,
+        whole[0]
+            .1
+            .iter()
+            .rev()
+            .cloned()
+            .collect::<Vec<String>>(),
+        "the descending view must be the ascending one reversed, got {:?} and {:?}",
+        whole[0].1,
+        whole[1].1
+    );
+
+    for (sort_order, view) in &whole {
+        for page_size in [1_usize, 2, 3] {
+            let case = format!("{sort_order} at max-results={page_size}");
+            let mut walked: Vec<String> = Vec::new();
+            let mut token: Option<String> = None;
+            // A page carries at least one row, so a walk of this view can never need more
+            // pages than the view has rows.
+            for _ in 0..=view.len() {
+                let mut asked = vec![
+                    ("sort-order", sort_order.to_string()),
+                    ("max-results", page_size.to_string()),
+                ];
+                if let Some(token) = &token {
+                    asked.push(("next-token", token.clone()));
+                }
+                let reply = ask(&emulator, listing, &asked).await;
+                walked.extend(rows_of(listing, &reply, &case));
+                match reply.body["NextToken"].as_str() {
+                    Some(next) => token = Some(next.to_string()),
+                    None => break,
+                }
+            }
+            assert_eq!(
+                &walked, view,
+                "case {case}: walking the pages must report this order's whole view exactly \
+                 once, in its own order"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_next_token_whose_row_left_the_view_is_refused_on_the_view() {
     let emulator = Emulator::new();

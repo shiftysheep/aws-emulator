@@ -68,16 +68,16 @@ pub const MAX_HYBRID_UPDATES_PER_DIRECTORY: usize = 100;
 /// The `InvalidParameterException` message an `UpdateHybridAD` that asks for NO update at
 /// all is refused with.
 ///
-/// The rule stated as the operation's own documentation states it — "you must provide at
-/// least one update to `HybridAdministratorAccountUpdate` or `SelfManagedInstancesSettings`"
-/// — naming the two members a request has to carry one of, so a caller can fix the request
-/// from the sentence alone. Nothing of it is read from the request, because what is wrong
-/// with the request is that it carried neither member. [`refusal`] appends the request id,
-/// once.
+/// The WHOLE sentence is fixed text, exactly as the service emits it for this refusal: the
+/// directory placeholder is left unsubstituted in it, so the `%s` is part of the text and
+/// not a value read from the request — which is consistent with what is wrong with such a
+/// request, namely that it carried neither update member, whatever directory it named.
+/// [`refusal`] appends the request id, once, and that id is the only part of the response
+/// that varies between calls.
 #[must_use]
 pub fn no_update_requested() -> String {
-    "You must provide at least one update to HybridAdministratorAccountUpdate or \
-     SelfManagedInstancesSettings."
+    "Unable to update directory %s. Please provide the required Secret ARN or instance \
+     updates."
         .to_string()
 }
 

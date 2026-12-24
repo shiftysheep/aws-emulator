@@ -15,9 +15,12 @@
 //! payload besides the status and the code by which a client tells this refusal
 //! apart, and it has no request- or state-derived variable part to fill in.
 //!
-//! It is asserted over a SET of calls rather than one: reads and writes, every
-//! HTTP method the gated surface uses, and the three places a request carries
-//! values (a path label, a query parameter, a JSON body). The companion
+//! It is asserted over a SET of calls rather than one: reads and writes across
+//! every resource family the gate covers (the session itself, members, allow
+//! lists, custom data identifiers, findings, findings filters, classification
+//! jobs, resource profiles and the service's configurations), every HTTP method
+//! the gated surface uses, and the three places a request carries values (a
+//! path label, a query parameter, a JSON body). The companion
 //! assertions pin that the text tracks STATE rather than being served
 //! unconditionally: the same calls are not refused once Macie is enabled in the
 //! region they address, they are still refused in a region it was not enabled
@@ -54,9 +57,45 @@ const ALLOW_LIST_ID: &str = "abcdefghij0123456789zz";
 /// reason.
 const ACCOUNT_ID: &str = "000000000000";
 
+/// A custom data identifier's id, the form `GetCustomDataIdentifierResponse$id`
+/// takes (the text of a UUID), for the same reason as the id above.
+const CUSTOM_DATA_IDENTIFIER_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+/// A classification job's id, spelled the way this service mints the ids of the
+/// resources `DescribeClassificationJobResponse$jobId` reports.
+const JOB_ID: &str = "jobabcdefghij012345678";
+
+/// A findings filter's id, as `GetFindingsFilterResponse$id` reports one.
+const FINDINGS_FILTER_ID: &str = "zyxwvutsrq9876543210aa";
+
+/// The ARN of an Amazon S3 bucket, the value `GetResourceProfile$resourceArn`
+/// takes, so the call is refused by the gate rather than for an unreadable ARN.
+const PROFILED_BUCKET_ARN: &str = "arn:aws:s3:::example-bucket";
+
+/// An account id other than the caller's, the form `AccountDetail$accountId`
+/// takes.
+const OTHER_ACCOUNT_ID: &str = "111122223333";
+
 /// The body `UpdateAllowList` requires, so the request is refused for the
 /// session rather than for its body.
 const ALLOW_LIST_EDIT: &str = r#"{"name":"edited","criteria":{"regex":"[0-9]+"}}"#;
+
+/// The body `CreateMember` requires: `AccountDetail` declares `accountId` and
+/// `email` required.
+const MEMBER_TO_ASSOCIATE: &str =
+    r#"{"account":{"accountId":"111122223333","email":"member@example.com"}}"#;
+
+/// The body `GetFindings` requires (`findingIds` is a required list).
+const FINDINGS_TO_DESCRIBE: &str = r#"{"findingIds":["0123456789abcdef0123456789abcdef"]}"#;
+
+/// The body `GetFindingStatistics` requires: `groupBy` is required and takes one
+/// of the `GroupBy` enum's values.
+const FINDING_STATISTICS_QUERY: &str = r#"{"groupBy":"severity.description"}"#;
+
+/// The body `BatchUpdateAutomatedDiscoveryAccounts` carries, spelled with a
+/// value of the `AutomatedDiscoveryAccountStatus` enum.
+const AUTOMATED_DISCOVERY_ACCOUNT_UPDATE: &str =
+    r#"{"accounts":[{"accountId":"111122223333","status":"ENABLED"}]}"#;
 
 /// The body `PutFindingsPublicationConfiguration` carries.
 const PUBLICATION_CONFIGURATION: &str =
@@ -159,6 +198,72 @@ fn gated_calls() -> Vec<Call> {
             case: "ListAutomatedDiscoveryAccounts (GET, query parameter)",
             method: "GET",
             uri: "/automated-discovery/accounts?maxResults=5".to_string(),
+            body: "",
+        },
+        Call {
+            case: "BatchUpdateAutomatedDiscoveryAccounts (PATCH, body)",
+            method: "PATCH",
+            uri: "/automated-discovery/accounts".to_string(),
+            body: AUTOMATED_DISCOVERY_ACCOUNT_UPDATE,
+        },
+        Call {
+            case: "CreateMember (POST, body)",
+            method: "POST",
+            uri: "/members".to_string(),
+            body: MEMBER_TO_ASSOCIATE,
+        },
+        Call {
+            case: "DeleteMember (DELETE, path label)",
+            method: "DELETE",
+            uri: format!("/members/{OTHER_ACCOUNT_ID}"),
+            body: "",
+        },
+        Call {
+            case: "ListFindings (POST, body)",
+            method: "POST",
+            uri: "/findings".to_string(),
+            body: r#"{"maxResults":5}"#,
+        },
+        Call {
+            case: "GetFindings (POST, body)",
+            method: "POST",
+            uri: "/findings/describe".to_string(),
+            body: FINDINGS_TO_DESCRIBE,
+        },
+        Call {
+            case: "GetFindingStatistics (POST, body)",
+            method: "POST",
+            uri: "/findings/statistics".to_string(),
+            body: FINDING_STATISTICS_QUERY,
+        },
+        Call {
+            case: "DescribeClassificationJob (GET, path label)",
+            method: "GET",
+            uri: format!("/jobs/{JOB_ID}"),
+            body: "",
+        },
+        Call {
+            case: "GetCustomDataIdentifier (GET, path label)",
+            method: "GET",
+            uri: format!("/custom-data-identifiers/{CUSTOM_DATA_IDENTIFIER_ID}"),
+            body: "",
+        },
+        Call {
+            case: "GetFindingsFilter (GET, path label)",
+            method: "GET",
+            uri: format!("/findingsfilters/{FINDINGS_FILTER_ID}"),
+            body: "",
+        },
+        Call {
+            case: "GetClassificationExportConfiguration (GET, nothing bound)",
+            method: "GET",
+            uri: "/classification-export-configuration".to_string(),
+            body: "",
+        },
+        Call {
+            case: "GetResourceProfile (GET, query parameter)",
+            method: "GET",
+            uri: format!("/resource-profiles?resourceArn={PROFILED_BUCKET_ARN}"),
             body: "",
         },
     ]

@@ -385,7 +385,11 @@ async fn one_envelope(router: &MultiServiceRouter, case: &str, url: &str) -> Val
 /// (`Version`, `Statements` of `Type` `Approvers` with `NumberOfApprovalsNeeded`,
 /// `DestinationReferences`) is the one the CodeCommit User Guide documents for approval
 /// rule template content.
-fn document(approvals: u32, references: &[&str]) -> String {
+///
+/// `pub(crate)` for the reason [`assert_date`] below is: the sibling suite drove the same create
+/// before it was retired
+/// ([`crate::codecommit_approval_rule_template_change_on_a_started_emulator`]).
+pub(crate) fn document(approvals: u32, references: &[&str]) -> String {
     let mut body = json!({
         "Version": "2018-11-08",
         "Statements": [{
@@ -402,8 +406,10 @@ fn document(approvals: u32, references: &[&str]) -> String {
 /// The whole seconds of an epoch timestamp the wire carried as a number: a timestamp is an
 /// epoch second count with at most sub-second precision, and the layout a template event
 /// spells a date in names the instant to the SECOND.
+///
+/// `pub(crate)` with [`assert_date`] below, for the reason that one is.
 #[allow(clippy::cast_possible_truncation)]
-fn whole_seconds(timestamp: f64) -> i64 {
+pub(crate) fn whole_seconds(timestamp: f64) -> i64 {
     timestamp.trunc() as i64
 }
 
@@ -429,7 +435,13 @@ fn weekday_and_time(epoch_seconds: i64) -> (&'static str, String) {
 /// The date member `member` of this envelope's `detail`, in the layout a template event
 /// spells a date in and naming the instant `epoch_seconds` — the one the SAME call's own
 /// answer reported for it.
-fn assert_date(case: &str, envelope: &Value, member: &str, epoch_seconds: i64) {
+///
+/// `pub(crate)` because the sibling suite
+/// [`crate::codecommit_approval_rule_template_change_on_a_started_emulator`] read the same two
+/// members off the same envelopes on the binary a client starts, until that second driving was
+/// retired to keep this target inside its link budget: a second copy of this layout could drift
+/// from this one.
+pub(crate) fn assert_date(case: &str, envelope: &Value, member: &str, epoch_seconds: i64) {
     let text = envelope["detail"][member]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: detail.{member} is not a string in {envelope}"))

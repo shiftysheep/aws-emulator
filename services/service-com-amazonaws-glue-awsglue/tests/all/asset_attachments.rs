@@ -29,7 +29,7 @@ use service_com_amazonaws_glue_awsglue::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{assert_catalog_form, call, emulator, error_code, error_message, ok};
+use crate::wire::{assert_catalog_form, call, emulator, error_code, ok};
 
 /// The `Id` member of a response, which must be a string.
 fn id_of(case: &str, body: &Value) -> String {
@@ -542,11 +542,9 @@ async fn a_delete_removes_the_one_attachment_its_name_keys() {
             error_code(&body).contains("EntityNotFoundException"),
             "case {case}: expected EntityNotFoundException, got {body}"
         );
-        assert_eq!(
-            error_message(&body),
-            crate::wire::EMPTY_REFUSAL_DOCUMENT,
-            "case {case}: the repeated delete must carry this surface's empty refusal \
-             document, got {body}"
+        assert!(
+            crate::wire::states_no_message(&body),
+            "case {case}: the repeated delete must state nothing about the request, got {body}"
         );
     }
 

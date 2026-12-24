@@ -88,7 +88,28 @@ impl StoredInstanceSnapshot {
             from_bundle_id: Some(self.from_bundle_id.clone()),
             is_from_auto_snapshot: Some(self.is_from_auto_snapshot),
             size_in_gb: Some(self.size_in_gb),
+            // "The full size of the instance snapshot, in bytes", documented as
+            // "the sum of the full snapshot sizes of the instance's system disk and
+            // any attached disks included in the snapshot": the size of the data
+            // the snapshot HOLDS, which is known once it has been taken — a
+            // snapshot still being taken has captured none of it yet, so it reports
+            // no size rather than the size of a copy that does not exist.
+            full_snapshot_size_in_bytes: (self.state == INSTANCE_SNAPSHOT_STATE_AVAILABLE)
+                .then(|| self.captured_size_in_gb())
+                .and_then(super::disks::full_snapshot_size_in_bytes),
         }
+    }
+
+    /// The capacity, in GB, this snapshot captured: the instance's system disk and
+    /// every block storage disk attached to it at the instant the snapshot was
+    /// taken — the disks `InstanceSnapshot$fullSnapshotSizeInBytes` is documented
+    /// to sum the full snapshot sizes of.
+    fn captured_size_in_gb(&self) -> i32 {
+        self.from_attached_disks
+            .iter()
+            .fold(self.size_in_gb, |total, disk| {
+                total.saturating_add(disk.size_in_gb)
+            })
     }
 }
 

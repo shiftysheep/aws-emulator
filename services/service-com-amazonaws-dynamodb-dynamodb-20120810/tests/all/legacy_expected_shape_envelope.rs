@@ -10,10 +10,12 @@
 //! read as an expectation is refused 400 `ValidationException` with the clause for the rule it
 //! broke, opening with the fixed `One or more parameter values were invalid: ` and naming the
 //! attribute whose entry carried it — the one part taken from the request. The CLAUSE is the
-//! same on every write that carries the map, and so is the FORM it is stated in: `Expected` is
-//! the member a conditional write states its condition through, so the clause is counted in the
-//! `<N> validation error(s) detected: ` envelope — every clause of the family, on every write
-//! that carries the map. The same clauses, raised by the same checks about the legacy filter of
+//! same on every write that carries the map; the FORM it is stated in follows the family and
+//! the operation: a refusal about the COMPARISON an entry names is counted in the
+//! `<N> validation error(s) detected: ` envelope on every write that carries the map, while a
+//! refusal about the EXPECTATION it states (`Value` beside `Exists`) is a refusal of the
+//! parameter's SEMANTICS, which the writes that hand over a payload count and the keyed DELETE
+//! states bare. The same clauses, raised by the same checks about the legacy filter of
 //! a READ, are stated bare: a read narrows a result rather than stating an intent.
 //!
 //! The rows span what the rule generalises over:
@@ -28,7 +30,7 @@
 //! * the ATTRIBUTE the entry is keyed by, which is the clause's only variable part — one row
 //!   per clause keys the entry by a different name, so a clause that hard-codes one fails;
 //! * the COUNT the envelope states, which is the number of defects folded into the one message:
-//!   one entry stating one defect is counted once, on every write that carries the map, under
+//!   one entry stating one defect is counted once by every write that counts that family, under
 //!   attribute names of every shape the member admits;
 //! * and the control: an entry this service CAN read states a condition that is evaluated, so
 //!   the refusals above are about the entry's shape rather than about the legacy map itself.
@@ -100,10 +102,15 @@ impl Write {
         }
     }
 
-    /// The whole message this write states `clause` in: counted in the envelope by every write
-    /// that carries the map.
-    fn states(self, clause: &str) -> String {
-        format!("{ENVELOPE}{clause}")
+    /// The whole message this write states `clause` of `family` in: a clause about the
+    /// comparison an entry names is counted by every write that carries the map, and one about
+    /// the expectation it states is counted by the writes that hand over a payload and stated
+    /// bare by the keyed delete.
+    fn states(self, clause: &str, family: Family) -> String {
+        match (self, family) {
+            (Self::Delete, Family::Expectation) => clause.to_string(),
+            _ => format!("{ENVELOPE}{clause}"),
+        }
     }
 
     /// The whole request this write sends with `expected` as its condition: the item it
@@ -138,7 +145,7 @@ enum Family {
 /// RULE: every clause of the `Expected`-entry shape family is the same sentence on all three
 /// writes — the comparison family and the expectation family alike, with the attribute the
 /// entry was keyed by as the one variable part — and each is stated in the form the write that
-/// carried the map states such a clause in.
+/// carried the map states that family in.
 #[tokio::test]
 async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() {
     let router = seeded().await;
@@ -215,7 +222,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
     for (case, attribute, entry, clause, family) in rows {
         for write in WRITES {
             let case = format!("{case} ({family:?}) on {}", write.operation());
-            let expected = write.states(&clause);
+            let expected = write.states(&clause, family);
             let stated = crate::probe::refusal(
                 &router,
                 &case,
@@ -287,8 +294,9 @@ async fn an_expected_entry_the_service_can_read_states_a_condition_that_is_evalu
 }
 
 /// RULE: the envelope states the COUNT of defects folded into the one message, so an `Expected`
-/// map whose single entry states one defect is counted ONCE — the same count on every write that
-/// carries the map, whatever the entry is keyed by.
+/// map whose single entry states one defect is counted ONCE by the writes that count this
+/// family — whatever the entry is keyed by — and is stated bare, with no count at all, by the
+/// keyed delete.
 ///
 /// The rows vary the one variable part of the clause, the attribute name, over the shapes
 /// `AttributeName` admits (`AttributeName` is a plain string, so a name of any length and any
@@ -318,21 +326,21 @@ async fn one_defective_expected_entry_is_counted_once_on_every_write() {
                 write.request(json!({attribute: {"Exists": true}})),
             )
             .await;
-            let expected = format!(
-                "{ENVELOPE}{INVALID}: Value must be provided when Exists is true for Attribute: \
-                 {attribute}"
+            let clause = format!(
+                "{INVALID}: Value must be provided when Exists is true for Attribute: {attribute}"
             );
+            let expected = write.states(&clause, Family::Expectation);
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the message {expected:?}, got {stated:?}"
             );
-            // The count is stated once and is the one defect this entry states: a message
-            // carrying the envelope twice, or a count of anything but one, is a different
-            // sentence from AWS's.
+            // The count is stated once by a write that counts this family and not at all by
+            // the one that states it bare: a message carrying the envelope twice, or a count of
+            // anything but one where there is one, is a different sentence from AWS's.
             assert_eq!(
                 stated.matches(ENVELOPE).count(),
-                1,
-                "case {case:?}: expected the count stated exactly once, got {stated:?}"
+                usize::from(write != Write::Delete),
+                "case {case:?}: expected the count stated as this write words it, got {stated:?}"
             );
         }
     }

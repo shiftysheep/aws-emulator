@@ -17,10 +17,10 @@
 //! chain is refused with the modelled `ResourceNotFoundException` (404) naming the resource
 //! that is gone. A session bound to no configuration at all has nothing to serve either way
 //! and is refused at once, and `StartConfigurationSession` keeps resolving the triple live,
-//! so a session started over a removed record is still refused — as is one over a triple
-//! whose levels all resolve but whose deployed configuration can no longer be read, which
-//! is refused naming the `Configuration` instead of being handed a token no poll of it
-//! could ever be served under.
+//! so a session started over a removed record is still refused. Pruning a hosted
+//! configuration version is not such a removal: what a deployment DELIVERED is served from
+//! the deployment, so that delete withdraws nothing — see
+//! [`super::session_requires_a_deployment`].
 //!
 //! A poll served from a withdrawn binding carries the deadline it found rather than
 //! recording a later one, which is what makes the refusal arrive however often the client
@@ -111,13 +111,6 @@ enum AfterRemoval {
     /// `ResourceNotFoundException` naming this `ResourceType`, and the `Message` is that
     /// level's fixed "<ResourceType> not found" sentence.
     SessionRefused { resource_type: &'static str },
-    /// The three levels of the triple all still resolve and a deployment of the profile
-    /// still stands there, but the configuration that deployment put in force can no longer
-    /// be READ: `StartConfigurationSession` is refused with the modelled
-    /// `ResourceNotFoundException` naming the `Configuration`, carrying the same sentence a
-    /// poll of that triple is refused with, and mints no token — a session over a
-    /// configuration no store holds has nothing any poll of it could ever be served.
-    ConfigurationRefused,
 }
 
 /// One removal, and the configuration the victim session was being served when it
@@ -141,34 +134,6 @@ struct Case {
 }
 
 const CASES: &[Case] = &[
-    Case {
-        name: "the hosted configuration version is deleted before the session's first poll",
-        removed: &[Removal::HostedVersions],
-        polled_before: false,
-        by_id: false,
-        content: br#"{"feature":"on"}"#,
-        content_type: "application/json",
-        version_label: Some("v-one"),
-        withdrawn: Withdrawn {
-            resource_type: "Configuration",
-            referenced_by: None,
-        },
-        after: AfterRemoval::ConfigurationRefused,
-    },
-    Case {
-        name: "the hosted configuration version is deleted after a poll",
-        removed: &[Removal::HostedVersions],
-        polled_before: true,
-        by_id: false,
-        content: b"feature: on\n",
-        content_type: "application/x-yaml",
-        version_label: None,
-        withdrawn: Withdrawn {
-            resource_type: "Configuration",
-            referenced_by: None,
-        },
-        after: AfterRemoval::ConfigurationRefused,
-    },
     Case {
         name: "the configuration profile is deleted after a poll",
         removed: &[Removal::HostedVersions, Removal::ConfigurationProfile],
@@ -358,17 +323,6 @@ async fn a_removal_leaves_a_bound_session_polling_until_the_refusal_falls_due() 
             token
         };
 
-        // WHICH hosted configuration version the standing deployment names, read off the
-        // control plane while it still holds it: the sentence a reader of a version the
-        // hosted store no longer holds is refused with names that version.
-        let deployed_version = hosted_version_numbers(&emulator, &victim)
-            .await
-            .into_iter()
-            .max()
-            .unwrap_or_else(|| {
-                panic!("case {name}: the victim's profile must hold the version it deployed")
-            });
-
         remove(&emulator, &victim, case.removed).await;
 
         // The row's session has been idle for twice the interval the service tells a client
@@ -477,7 +431,7 @@ async fn a_removal_leaves_a_bound_session_polling_until_the_refusal_falls_due() 
 
         // And a session started AFTER the removal is judged against the control plane as
         // it stands, which is where resolving the triple belongs.
-        assert_after_removal(&emulator, &victim, case, deployed_version).await;
+        assert_after_removal(&emulator, &victim, case).await;
     }
 }
 
@@ -752,14 +706,8 @@ async fn hosted_version_numbers(emulator: &Emulator, victim: &Hierarchy) -> Vec<
 
 /// Start a fresh session over the victim's triple after the removal and assert the row's
 /// [`AfterRemoval`]: an unresolvable level is refused by `StartConfigurationSession` naming
-/// that level, and a triple whose levels all resolve but whose deployed configuration can
-/// no longer be read is refused naming the `Configuration` — either way no token is minted.
-async fn assert_after_removal(
-    emulator: &Emulator,
-    victim: &Hierarchy,
-    case: &Case,
-    deployed_version: i64,
-) {
+/// that level, and no token is minted.
+async fn assert_after_removal(emulator: &Emulator, victim: &Hierarchy, case: &Case) {
     let name = case.name;
     let sessions_before = emulator.state().lock().sessions.len();
     let (application, environment, profile) = spelled(victim, case.by_id);
@@ -777,18 +725,6 @@ async fn assert_after_removal(
         AfterRemoval::SessionRefused { resource_type } => {
             (resource_type, format!("{resource_type} not found"))
         }
-        // The sentence AppConfig words for a configuration version its hosted store does
-        // not hold, derived from the request's own spelling of the profile and from the
-        // version the standing deployment still names
-        // (`…appconfig…::state::configuration_version_not_hosted`, which a poll of such a
-        // triple is refused with too).
-        AfterRemoval::ConfigurationRefused => (
-            "Configuration",
-            format!(
-                "Configuration version '{deployed_version}' of configuration profile \
-                 '{profile}' is not held in the AppConfig hosted configuration store."
-            ),
-        ),
     };
     assert_eq!(
         started.status,
@@ -910,18 +846,6 @@ const CHAIN_CASES: &[ChainCase] = &[
             // Resolved outermost first, so the application is the level reported.
             resource_type: "Application",
             referenced_by: Some("ApplicationIdentifier"),
-        },
-    },
-    ChainCase {
-        name: "the hosted configuration versions are deleted after two polls of the chain",
-        removed: &[Removal::HostedVersions],
-        polls_before: 2,
-        by_id: false,
-        content: br#"{"feature":"off"}"#,
-        content_type: "application/json",
-        withdrawn: Withdrawn {
-            resource_type: "Configuration",
-            referenced_by: None,
         },
     },
 ];

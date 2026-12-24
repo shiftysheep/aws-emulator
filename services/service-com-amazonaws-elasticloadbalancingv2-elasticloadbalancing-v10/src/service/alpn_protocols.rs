@@ -29,7 +29,14 @@
 //! Nothing here is written: the protocols are read off the records a create or a modify
 //! persisted, per handshake.
 
-use crate::state::{ListenerRecord, LoadBalancerFamily, LoadBalancerRecord};
+// The `AlpnPolicy` names are read from the ONE catalogue of them
+// ([`crate::state::alpn_policy_names`]) — the same names a write is held to, so a policy a
+// create or a modify accepts is one a handshake can be negotiated under.
+use crate::state::{
+    ListenerRecord, LoadBalancerFamily, LoadBalancerRecord,
+    ALPN_POLICY_HTTP1_ONLY as HTTP1_ONLY, ALPN_POLICY_HTTP2_ONLY as HTTP2_ONLY,
+    ALPN_POLICY_HTTP2_OPTIONAL as HTTP2_OPTIONAL, ALPN_POLICY_HTTP2_PREFERRED as HTTP2_PREFERRED,
+};
 
 /// The two protocol identifiers an ALPN policy names, as the wire spells them (RFC 7540 §11.1
 /// registers `h2`, RFC 7230 `http/1.1`).
@@ -39,12 +46,6 @@ pub(super) const HTTP_1_1: &str = "http/1.1";
 /// The attribute that decides whether an Application Load Balancer serves HTTP/2:
 /// `LoadBalancerAttribute$Key`'s `routing.http2.enabled`.
 const HTTP2_ENABLED_ATTRIBUTE: &str = "routing.http2.enabled";
-
-/// The `AlpnPolicy` names, from that member's own list.
-const HTTP1_ONLY: &str = "HTTP1Only";
-const HTTP2_ONLY: &str = "HTTP2Only";
-const HTTP2_OPTIONAL: &str = "HTTP2Optional";
-const HTTP2_PREFERRED: &str = "HTTP2Preferred";
 
 /// The protocols one ALPN policy offers, in the order the server prefers them: the first
 /// entry is what a client offering both is selected.

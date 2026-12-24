@@ -42,12 +42,12 @@ use crate::instance_lifecycle::Emulator;
 /// columns' `nano_ipv6_3_0` at $3.50 and `16xlarge_win_ipv6_3_0` at $2,500), and
 /// the memory-optimized family's own `m_large_1_0` at $74, `m_2xlarge_1_0` at
 /// $294, `m_8xlarge_1_0` at $1,174, `m_12xlarge_1_0` at $1,764 and
-/// `m_16xlarge_1_0` at $2,344. Of that family's Windows column only
-/// `m_large_win_1_0` at $134 is a recorded figure, so it is the one row of that
-/// column pinned here; the figures its larger sizes carry are not recorded
-/// anywhere this crate can read and are deliberately left out, so a recording that
-/// reports them lands as a correction rather than as a failure against a test that
-/// pinned locally authored data.
+/// `m_16xlarge_1_0` at $2,344. Of that family's Windows column the recorded
+/// figures run from `m_large_win_1_0` at $134 to `m_8xlarge_win_1_0` at $2,104,
+/// which are the rows of that column pinned here; the figures its two largest
+/// sizes carry are not recorded anywhere this crate can read and are deliberately
+/// left out, so a recording that reports them lands as a correction rather than as
+/// a failure against a test that pinned locally authored data.
 ///
 /// The rows are published figures, not a run's values: a price is the same for
 /// every caller and every call.
@@ -69,6 +69,10 @@ const PUBLISHED_PRICES: &[(&str, f64)] = &[
     ("m_12xlarge_1_0", 1_764.0),
     ("m_16xlarge_1_0", 2_344.0),
     ("m_large_win_1_0", 134.0),
+    ("m_xlarge_win_1_0", 264.0),
+    ("m_2xlarge_win_1_0", 524.0),
+    ("m_4xlarge_win_1_0", 1_044.0),
+    ("m_8xlarge_win_1_0", 2_104.0),
 ];
 
 /// The Lightsail for Research plan the separate catalog publishes, with the

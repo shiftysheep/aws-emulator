@@ -170,14 +170,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             EnvironmentLookup::environmentArn(reference) => store.environment(reference),
             EnvironmentLookup::Domain(domain) => store.environment_by_domain(domain),
         };
-        let reference = match &input.lookup {
-            EnvironmentLookup::environmentArn(reference) => reference,
-            EnvironmentLookup::Domain(domain) => domain,
-        };
 
         let found = found.ok_or_else(|| {
             GetEnvironmentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::environment_not_found_message(reference),
+                // The refusal names the identifier of the environment that was not found,
+                // which is its id: the ARN arm carries one whichever form it took, while a
+                // portal domain nothing publishes under names no environment at all, so that
+                // arm states the fixed text alone.
+                message: match &input.lookup {
+                    EnvironmentLookup::environmentArn(reference) => {
+                        crate::state::environment_not_found_message(reference)
+                    }
+                    EnvironmentLookup::Domain(_) => {
+                        crate::state::environment_not_found_by_domain_message()
+                    }
+                },
             })
         })?;
 

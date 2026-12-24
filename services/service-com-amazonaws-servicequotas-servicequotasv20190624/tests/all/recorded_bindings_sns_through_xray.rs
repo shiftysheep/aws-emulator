@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 
 use crate::default_catalogs_sns_through_xray::{metric_json, Metric};
 use crate::quota_workflow::{
-    client, default_quotas as defaults, emulator, service_inventory as inventory, Client,
+    client, default_quotas as defaults, emulator, service_inventory as inventory, Client, ACCOUNT,
 };
 
 /// One binding: the code, and every member of the quota the service publishes under it.
@@ -548,7 +548,7 @@ const BOUND: &[Bound] = &[
         resource_plane: None,
     },
     // A quota OF A RESOURCE: the firewall service publishes the association plane of one
-    // web ACL as raisable for an individual web ACL as well as account-wide, which is the
+    // web ACL as raisable for an individual web ACL alone, which is the
     // `QuotaContext` a client tells a per-resource limit from an account-wide one by.
     Bound {
         service_code: "wafv2",
@@ -562,7 +562,7 @@ const BOUND: &[Bound] = &[
                       for regional.",
         period: None,
         metric: Metric::None,
-        resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
+        resource_plane: Some(("AWS::WAFv2::WebACL", "PER_RESOURCE")),
     },
     Bound {
         service_code: "wafv2",
@@ -847,8 +847,19 @@ async fn a_code_publishes_the_members_of_its_own_quota() {
 
             // The APPLIED plane resolves the same key to the same quota while nothing is
             // applied over the default, so a client that resolved a code once reads one
-            // quota through either plane.
-            let applied = caller.ok("GetServiceQuota", pair).await["Quota"].clone();
+            // quota through either plane. A quota raised ONLY for an individual resource is
+            // read on that plane, the one plane its published level gives it.
+            let mut applied_pair = pair.clone();
+            if bound
+                .resource_plane
+                .is_some_and(|(_, level)| level == "PER_RESOURCE")
+            {
+                applied_pair["ContextId"] = json!(format!(
+                    "arn:aws:{}:{region}:{ACCOUNT}:probe",
+                    bound.service_code
+                ));
+            }
+            let applied = caller.ok("GetServiceQuota", applied_pair).await["Quota"].clone();
             for member in [
                 "QuotaName",
                 "Value",
@@ -880,11 +891,22 @@ async fn adjustability_decides_whether_an_increase_is_accepted() {
         // Above the value in force, so the only thing left to refuse the request for is
         // the quota's published adjustability.
         let desired = bound.value.max(1.0) * 2.0;
-        let body = json!({
+        let mut body = json!({
             "ServiceCode": bound.service_code,
             "QuotaCode": bound.quota_code,
             "DesiredValue": desired,
         });
+        // A quota the service publishes as adjustable ONLY for an individual resource takes
+        // the increase on that plane: the request names the resource it is asked for.
+        if bound
+            .resource_plane
+            .is_some_and(|(_, level)| level == "PER_RESOURCE")
+        {
+            body["ContextId"] = json!(format!(
+                "arn:aws:{}:eu-west-3:{ACCOUNT}:probe",
+                bound.service_code
+            ));
+        }
 
         if bound.adjustable {
             let accepted = caller.ok("RequestServiceQuotaIncrease", body).await;

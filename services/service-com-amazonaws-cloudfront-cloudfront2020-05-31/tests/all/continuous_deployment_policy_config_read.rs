@@ -29,7 +29,10 @@ use crate::response_headers_policy_lifecycle::text;
 
 /// `GET /2020-05-31/continuous-deployment-policy/{Id}/config`, from the operation's `http`
 /// binding.
-async fn get_policy_config(router: &MultiServiceRouter, id: &str) -> Answer {
+///
+/// `pub(crate)` so a sibling suite that reads a policy's configuration back through this
+/// reader drives it over this one wire path rather than growing a copy of it.
+pub(crate) async fn get_policy_config(router: &MultiServiceRouter, id: &str) -> Answer {
     call(
         router,
         "GET",

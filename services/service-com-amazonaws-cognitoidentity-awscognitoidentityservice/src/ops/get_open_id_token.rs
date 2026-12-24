@@ -229,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )),
             ),
         ]);
-        let outcome = self.mint(input, ctx).await;
+        let outcome = self.mint(input).await;
         crate::state::data_events::hold_data_event(
             &*self.engine,
             ctx.parts(),
@@ -259,15 +259,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
     async fn mint(
         &self,
         input: GetOpenIdTokenInput,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<GetOpenIdTokenOutput, GetOpenIdTokenError> {
         // "This is a public API. You do not need any credentials to call this API" (this
         // operation's own doc), so no principal is resolved and no identity-based policy is
-        // consulted: what `ctx` is read for is the ENDPOINT this call reached, which is the
-        // issuer the token it mints names ([`crate::state::published_token_issuer`]) and the
-        // address its holder fetches this issuer's key set at.
-        let issuer =
-            crate::state::published_token_issuer(ctx.parts(), ctx.endpoint().as_str());
+        // consulted. The issuer the minted token names is this service's own, whatever
+        // endpoint the call reached it at ([`crate::state::OIDC_TOKEN_ISSUER`]).
+        let issuer = crate::state::OIDC_TOKEN_ISSUER;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetOpenIdTokenErrorModeled::InternalErrorException(
                 InternalErrorException {
@@ -519,7 +516,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
             &identity_pool_id,
             &identity_id,
             &authenticated_by,
-            &issuer,
+            issuer,
             now,
             expiration,
         ) else {

@@ -95,7 +95,7 @@ use super::types::*;
 use crate::state::{
     cluster_peer_not_found_message, cluster_peers_page_scope, decode_page_token, described_keys,
     normalised_filters, page_size, unsupported_cluster_peer_filter_name_message, ClusterPeerRecord,
-    CLUSTER_PEER_FILTER_NAMES, MAX_CLUSTER_PEERS_PER_PAGE,
+    OntapLookup, CLUSTER_PEER_FILTER_NAMES, MAX_CLUSTER_PEERS_PER_PAGE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -222,11 +222,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let keys = match described_keys(&store.cluster_peers, &selected, &filters) {
             Ok(keys) => keys,
             Err(missing) => {
+                // The id that could not be reported is not part of how AWS words this error
+                // class: the sentence names what was asked and the resource only, so the
+                // missing id decides only THAT this is a refusal.
+                let _unreported: String = missing;
                 return Err(DescribeClusterPeersErrorModeled::ClusterPeerNotFound(
                     ClusterPeerNotFound {
-                        // Built from the id the caller asked about, so the response says
-                        // WHICH of the requested ids is missing.
-                        message: Some(cluster_peer_not_found_message(&missing)),
+                        message: Some(cluster_peer_not_found_message(OntapLookup::Describe)),
                     },
                 )
                 .into());

@@ -48,7 +48,8 @@ use std::sync::Arc;
 /// the two operations that require one refuse it with.
 pub mod caller_platform;
 
-/// How a `@required` member the request submitted EMPTY is refused.
+/// What a `@required` member of this service is held to: the constraints its shape declares,
+/// and nothing beside them.
 pub mod required_members;
 
 /// The facts this service states about its own boundary constraint clauses.

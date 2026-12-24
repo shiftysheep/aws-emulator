@@ -21,8 +21,10 @@
 //! and how many roles the account holds.
 //!
 //! Cross-service routing for the `iam` signing name the two IAM-family services share is
-//! covered by `shared_signing_name_routing.rs`; the legs it does not reach are in
-//! `iam_signing_name_routing.rs`.
+//! covered by `iam_and_signer_signing_name_routing.rs`, which reads it over the whole
+//! assembled router (the two hand-mounted suites that once read it,
+//! `shared_signing_name_routing.rs` and `iam_signing_name_routing.rs`, are retired — see
+//! their own headers).
 
 use std::sync::Arc;
 

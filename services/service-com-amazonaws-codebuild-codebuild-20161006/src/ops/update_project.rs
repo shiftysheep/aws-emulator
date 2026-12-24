@@ -481,6 +481,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same discipline for the resulting SECONDARY SOURCES: each is checked out into
+        // the directory its own `sourceIdentifier` names
+        // (`crate::state::secondary_sources_violation`), so an update that would leave the
+        // project with a source no build could address is refused and the project stays as it
+        // was.
+        if let Some(message) = project
+            .secondary_sources
+            .as_deref()
+            .and_then(crate::state::secondary_sources_violation)
+        {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The same discipline for the resulting BADGE: a badge reports the state of the builds
+        // of the project's repository (`crate::state::badge_source_violation`), so an update
+        // that would leave a badge enabled on a source that has none — whichever of the two
+        // members this request changed — is refused and the project stays as it was.
+        if let Some(message) = project.source.as_ref().and_then(|source| {
+            crate::state::badge_source_violation(
+                project
+                    .badge
+                    .as_ref()
+                    .is_some_and(|badge| badge.badge_enabled),
+                source,
+            )
+        }) {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // The same discipline for the resulting ENVIRONMENT: a build of the project runs it,
         // so the image it names has to be an image reference and the compute it asks for has
         // to be compute that environment can have (`crate::state::project_environment_violation`,

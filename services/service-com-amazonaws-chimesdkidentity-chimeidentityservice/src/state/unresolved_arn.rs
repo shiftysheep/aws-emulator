@@ -32,6 +32,11 @@
 //!   refusal that differs between callers, naming the resource the ARN was addressed AS
 //!   ([`AddressedResource`]) where the caller is addressed by that ARN.
 //!
+//! One space of ARNs is answered before that question is even asked: a call ADDRESSED BY the
+//! ARN of an `AppInstanceBot` this store holds no bot under ([`unresolved_bot_decision`]) is
+//! not told whether a bot is there, so it earns the permanent refusal whichever way the ARN
+//! came to resolve to nothing. See that function for the rule and for what it does NOT cover.
+//!
 //! Which SHAPE carries each class is therefore the reporting handler's to pick, out of the
 //! shapes its own model declares, which is why [`classify_unresolved_arn`] answers in a
 //! vocabulary of CAUSES ([`UnresolvedClass`]) and not in any one operation's error enum: the
@@ -45,9 +50,11 @@
 //! promotion rather than by the ARN of a resource of this store, and holding no promotion for
 //! that pair means the caller administers nothing here, so that read answers the permanent
 //! refusal and has no absence arm to decide. `DescribeAppInstanceBot` is the one caller of
-//! [`unresolved_arn_decision`]: its own model is the only one in this service declaring a 404
-//! shape, so it reports the absence class through that shape while reading the class, the
-//! code and the sentence from this one rule like every other caller.
+//! [`unresolved_arn_decision`] that reads the decision rather than [`UnresolvedRefusal`]: its
+//! own model is the only one in this service declaring a 404 shape, so the absences it is left
+//! to report — the ARNs [`unresolved_bot_decision`] does not answer, which name no bot — go
+//! through that shape, while the class, the code and the sentence are this one rule's like
+//! every other caller's.
 //!
 //! Reads only: whichever way it answers, nothing is written.
 
@@ -178,6 +185,18 @@ pub struct UnresolvedDecision {
     pub message: String,
 }
 
+/// The one permanent refusal this service answers with: the class, the `Code` a client
+/// branches on, and the one fixed sentence it carries — which names nothing of the request
+/// and nothing of this store, so it discloses neither the resource nor the reason.
+#[must_use]
+fn forbidden_decision() -> UnresolvedDecision {
+    UnresolvedDecision {
+        class: UnresolvedClass::Forbidden,
+        code: FORBIDDEN_CODE,
+        message: FORBIDDEN_REQUEST_MESSAGE.to_string(),
+    }
+}
+
 /// THE statement of the rule: which class and which `Code` an ARN this service holds no live
 /// resource under earns, for each reason it can hold none.
 ///
@@ -204,11 +223,7 @@ pub fn classify_unresolved_arn(
         // of a resource the delete cascaded away with it — so the instance that would have
         // served the call is gone and the call is one this caller may no longer make: the
         // modelled permanent refusal.
-        UnresolvedArn::DeletedAppInstance => UnresolvedDecision {
-            class: UnresolvedClass::Forbidden,
-            code: FORBIDDEN_CODE,
-            message: FORBIDDEN_REQUEST_MESSAGE.to_string(),
-        },
+        UnresolvedArn::DeletedAppInstance => forbidden_decision(),
         // Nothing this service holds ever carried the ARN, so the answer is an ABSENCE,
         // carrying the `NotFound` code; the serving operation reports it through the most
         // specific absence shape its own model declares.
@@ -260,6 +275,39 @@ pub fn unresolved_arn_decision(
     classify_unresolved_arn(store.unresolved_arn(arn), || {
         absent_resource_message(addressed, arn)
     })
+}
+
+/// The verdict for a call ADDRESSED BY `bot_arn`, the ARN of an `AppInstanceBot` — the one
+/// resource of this service whose own operations do not report whether it is there.
+///
+/// A request whose addressed resource is a bot of an app instance that this store holds no
+/// bot under is one the caller is not allowed to make: it is answered with the modelled
+/// permanent refusal ([`forbidden_decision`] — HTTP 403, naming no ARN and no reason),
+/// whether no bot was ever minted under that ARN, one was minted and deleted, or the app
+/// instance it hangs off is gone. So the answer is the same for every ARN of that space and a
+/// caller learns nothing from it about which bots exist, while the bots of an app instance it
+/// may read are still listed and described through the operations addressed by the INSTANCE.
+///
+/// It covers the bot's SPACE and nothing beyond it ([`super::addresses_app_instance_bot`]):
+/// an ARN handed to one of these operations that names no bot at all — an app instance's own
+/// ARN, an `AppInstanceUser`, another member's or another service's resource — withholds
+/// nothing about any bot, so it stays the ABSENCE the shared rule above decides, reported
+/// through the most specific absence shape the serving operation declares. Nor does it reach
+/// an operation that merely CARRIES a bot ARN as a member of a request addressed to another
+/// resource (the identity `CreateAppInstanceAdmin` promotes under an app instance it is
+/// addressed by): the refusal is about the resource the request addresses.
+///
+/// `store` is this service's own state, already locked by the caller; the verdict is read
+/// under that guard, so it belongs to the same snapshot as the lookup that found nothing.
+#[must_use]
+pub fn unresolved_bot_decision(
+    store: &ComAmazonawsChimesdkidentityChimeidentityserviceState,
+    bot_arn: &str,
+) -> UnresolvedDecision {
+    if super::addresses_app_instance_bot(bot_arn) {
+        return forbidden_decision();
+    }
+    unresolved_arn_decision(store, AddressedResource::AppInstanceBot, bot_arn)
 }
 
 /// The same rule for a caller that has ALREADY read [`UnresolvedArn`] from the store —

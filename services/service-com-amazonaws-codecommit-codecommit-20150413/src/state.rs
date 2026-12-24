@@ -270,26 +270,39 @@ pub const MAX_OBJECT_BYTES_PER_REPOSITORY: usize = 64 * 1024 * 1024;
 /// How many branches one repository holds before `CreateBranch`, or a push
 /// through the git transport, refuses the write.
 ///
-/// The emulator's OWN bound, not an AWS limit: a branch is a caller-named
-/// reference kept for the life of the repository, and
-/// [`Repository::prune_history`] never drops a branch tip, so an unbounded number
-/// of branches would pin an unbounded number of commits and defeat
-/// [`MAX_COMMITS_RETAINED`]. It is therefore deliberately well BELOW that bound,
-/// which is what lets pruning always reach it. Every record it holds is released
-/// by `DeleteRepository`.
-pub const MAX_BRANCHES_PER_REPOSITORY: usize = 64;
+/// The emulator's OWN bound, not an AWS limit: CodeCommit publishes no limit on
+/// the branches of a repository, so what this figure has to be is large enough
+/// that no reference set a client really builds meets it, and finite so the
+/// store cannot grow without end. A repository mirrored into CodeCommit carries
+/// its whole `refs/heads` namespace — a release branch per version, a branch per
+/// open change — and arrives in ONE
+/// `git push refs/heads/*:refs/heads/*`, so the figure is set well above such a
+/// set rather than at the handful an interactive client creates by hand; it is
+/// also above `crate::ops::list_branches::PAGE_SIZE`, so a repository at this
+/// size is one `ListBranches` really pages over.
+///
+/// What a branch costs is bounded beside it: [`Repository::prune_history`] never
+/// drops a branch tip, so each branch pins the commit it names, and a projected
+/// commit's own cost is bounded by [`MAX_FILES_PER_TREE`] — while the git
+/// objects those commits are built from stay inside
+/// [`MAX_OBJECTS_PER_REPOSITORY`] and [`MAX_OBJECT_BYTES_PER_REPOSITORY`].
+/// Branches that share a commit (which a mirrored namespace largely does) pin
+/// one between them. Every record this bound holds is released by
+/// `DeleteRepository`.
+pub const MAX_BRANCHES_PER_REPOSITORY: usize = 2_000;
 
 /// How many commits that no ref names one repository keeps readable — the
 /// commits `CreateUnreferencedMergeCommit` writes.
 ///
-/// The emulator's OWN bound, for exactly the reason
-/// [`MAX_BRANCHES_PER_REPOSITORY`] gives and at the same figure: a retained
-/// unreferenced commit roots its own history against
-/// [`Repository::prune_history`], so an unbounded number of them would pin an
-/// unbounded number of commits and defeat [`MAX_COMMITS_RETAINED`]. The oldest
-/// are released first ([`Repository::retain_unreferenced`]), and every record is
-/// released by `DeleteRepository`.
-pub const MAX_UNREFERENCED_COMMITS: usize = MAX_BRANCHES_PER_REPOSITORY;
+/// The emulator's OWN bound: a retained unreferenced commit roots its own
+/// history against [`Repository::prune_history`], so an unbounded number of them
+/// would pin an unbounded number of commits and defeat
+/// [`MAX_COMMITS_RETAINED`]. Unlike a branch it is not a reference a client
+/// names and comes back to, so it is held well BELOW that retention bound, which
+/// is what lets pruning always reach it. The oldest are released first
+/// ([`Repository::retain_unreferenced`]), and every record is released by
+/// `DeleteRepository`.
+pub const MAX_UNREFERENCED_COMMITS: usize = 64;
 
 /// How many tags one repository holds before a push refuses to create another.
 ///

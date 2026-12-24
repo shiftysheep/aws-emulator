@@ -9,9 +9,12 @@
 //! narrowed by the criteria the request names — the one command a `CommandId` names, the
 //! commands that hold an invocation for an `InstanceId`, and the filters
 //! ([`crate::state::commands::CommandRecord::matches_filter`]), which narrow together.
-//! A criterion no stored command meets selects none rather than refusing the read; an id
-//! no command of the Region carries is the one refusal (`InvalidCommandId`), because
-//! "lists only the specified command" names a command rather than describing one.
+//! A criterion no stored command meets selects none rather than refusing the read, the
+//! `CommandId` included: "(Optional) If provided, lists only the specified command" makes the
+//! id a CRITERION of the listing like the others, so an id no command of the Region carries
+//! narrows the history to nothing and the read answers an empty page. The operations that
+//! address ONE command by that id — the cancel and the per-node reads — are the ones that
+//! refuse it (`InvalidCommandId`).
 //!
 //! The history is reported most recent first and paged by `MaxResults`, with the next
 //! page's first command id handed back as the `NextToken` — a cursor on the result rather
@@ -314,18 +317,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // "(Optional) If provided, lists only the specified command"
-        // (`ListCommandsRequest$CommandId`): a command id NAMES a command, so an id no
-        // command of this Region carries names none to list.
+        // (`ListCommandsRequest$CommandId`): the id NARROWS this listing the way the node id
+        // and the filters beside it do, so an id no command of this Region carries selects no
+        // command and the page is empty — the listing reports a history rather than addressing
+        // one command, and the operations that do address one (`CancelCommand`,
+        // `GetCommandInvocation`) are where an id that resolves nothing is refused.
         let only = input.command_id.as_deref().filter(|id| !id.is_empty());
-        if let Some(id) = only {
-            if store.command(&region, id).is_none() {
-                // "The specified command ID isn't valid": the refusal names the id that
-                // resolved no command, the way every read of this slice words it.
-                return Err(crate::scaffolded::Scaffolded::invalid_command_id(
-                    crate::state::commands::command_not_found(id),
-                ));
-            }
-        }
 
         let mut matching: Vec<&CommandRecord> = store
             .commands_in_region(&region)

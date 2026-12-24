@@ -272,6 +272,18 @@ pub(crate) fn on_a_router<F>(name: &'static str, body: F)
 where
     F: FnOnce(MultiServiceRouter) + Send + 'static,
 {
+    // Handed on as a trait object, so the sized thread and the assembly below are compiled
+    // ONCE for this test target rather than once per calling suite: this target links every
+    // service crate and its compiled code has to stay inside the link budget.
+    on_an_assembled_router(name, Box::new(body));
+}
+
+/// Run `body` the way [`on_a_router`] documents, taking it as a trait object so every suite
+/// shares one compiled copy of this driver.
+pub(crate) fn on_an_assembled_router(
+    name: &'static str,
+    body: Box<dyn FnOnce(MultiServiceRouter) + Send>,
+) {
     std::thread::Builder::new()
         .name(name.to_string())
         .stack_size(BOOT_STACK_SIZE)

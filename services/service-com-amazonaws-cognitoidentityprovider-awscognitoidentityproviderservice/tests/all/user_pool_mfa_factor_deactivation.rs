@@ -10,7 +10,9 @@
 //! must set up MFA before they can sign in" (`MfaConfiguration` in this service's
 //! model), so such a pool takes at least one activated factor; and
 //! `MfaConfiguration` = `OFF`, which turns the challenge off and so cannot switch
-//! a factor ON in the same call. Every other combination of the mode and the
+//! a factor ON in the same call — carrying the email-message block is itself
+//! switching that factor on, since the block is only a template a pool holds to
+//! challenge with. Every other combination of the mode and the
 //! blocks is stored, echoed and projected as sent, in both directions and however
 //! often it is re-applied.
 //!
@@ -18,9 +20,11 @@
 //! `SoftwareTokenMfaConfigType` can arrive in (left out, carried with `Enabled`
 //! omitted so the member's modelled default applies, and carried with each of its
 //! two values), and whether the email-message and passkey blocks accompany it. Rows
-//! that would ask a pool to REQUIRE a challenge it could never present are the one
-//! combination the rule excludes, so they are not in this table; the refusal they
-//! get is pinned in `user_pool_mfa_posture_rewrite`.
+//! that would ask a pool to REQUIRE a challenge it could never present, and rows
+//! that would switch a factor on while turning MFA off, are the combinations the
+//! rule excludes, so they are not in this table; the refusals they
+//! get are pinned in `user_pool_mfa_posture_rewrite` and in
+//! `a_factor_switched_on_while_mfa_is_turned_off_is_refused` below.
 //!
 //! Each row runs against a pool first driven to a fully activated posture, so a
 //! handler that latched the activation on, or stored nothing, fails the row rather
@@ -225,7 +229,7 @@ fn factor_cases() -> Vec<FactorCase> {
                     // call, so those rows are refused rather than stored: they
                     // are asserted by
                     // `a_factor_switched_on_while_mfa_is_turned_off_is_refused`.
-                    if mode == "OFF" && *expected_enabled == Some(true) {
+                    if mode == "OFF" && activates_a_factor {
                         continue;
                     }
                     cases.push(FactorCase {
@@ -359,8 +363,10 @@ async fn de_activating_a_factor_does_not_need_the_mode_to_move() {
 }
 
 /// RULE: turning MFA off and switching a factor ON are opposite asks, so one call
-/// cannot do both: a request that carries `MfaConfiguration` = `OFF` together
-/// with a factor configuration whose activation state is on is refused, and
+/// cannot do both: a request that leaves the pool's MFA `OFF` while switching one
+/// of the factors a challenge is presented over on — a software token whose
+/// activation state is on, or an email-message template, which carries no
+/// activation state and so is switched on by being sent at all — is refused, and
 /// nothing of it is stored. A factor block that activates nothing is stored as
 /// sent, which is the documented way to deactivate one.
 #[tokio::test]
@@ -374,28 +380,49 @@ async fn a_factor_switched_on_while_mfa_is_turned_off_is_refused() {
     const REFUSAL: &str =
         "Invalid MFA configuration given, can't turn off MFA and configure an MFA together.";
 
-    // The rows differ along what else the request carries beside the activated
-    // software token: the email-message block, the passkey block, both, and
-    // neither — none of which changes that the call switches a factor on.
-    let refused: [(&str, Value); 4] = [
-        ("the activated factor alone", json!({})),
+    // The rows differ along WHICH factor the call switches on — the software
+    // token through its activation state, the email-message template, which has
+    // no activation state of its own, or both — and along what else accompanies
+    // it: a de-activated software token, the passkey block, or nothing, none of
+    // which changes that the call switches a factor on. The last row carries no
+    // `MfaConfiguration` at all, the request that leaves MFA off by default.
+    let refused: [(&str, Value); 6] = [
         (
-            "with the email OTP block",
-            json!({ "EmailMfaConfiguration": email_block() }),
+            "the activated software token alone",
+            json!({ "SoftwareTokenMfaConfiguration": { "Enabled": true } }),
         ),
         (
-            "with the passkey block",
-            json!({ "WebAuthnConfiguration": web_authn_block() }),
-        ),
-        (
-            "with both other blocks",
+            "the activated software token with the passkey block",
             json!({
-                "EmailMfaConfiguration": email_block(),
+                "SoftwareTokenMfaConfiguration": { "Enabled": true },
                 "WebAuthnConfiguration": web_authn_block(),
             }),
         ),
+        (
+            "the email OTP block alone",
+            json!({ "EmailMfaConfiguration": email_block() }),
+        ),
+        (
+            "the email OTP block beside a de-activated software token",
+            json!({
+                "EmailMfaConfiguration": email_block(),
+                "SoftwareTokenMfaConfiguration": { "Enabled": false },
+            }),
+        ),
+        (
+            "the email OTP block, the activated software token and the passkey block",
+            json!({
+                "EmailMfaConfiguration": email_block(),
+                "SoftwareTokenMfaConfiguration": { "Enabled": true },
+                "WebAuthnConfiguration": web_authn_block(),
+            }),
+        ),
+        (
+            "the email OTP block with the mode left out, which leaves MFA off",
+            json!({ "EmailMfaConfiguration": email_block(), "MfaConfiguration": Value::Null }),
+        ),
     ];
-    for (row, extra) in refused {
+    for (row, members) in refused {
         // Each row starts from a pool that really has the factor activated, so
         // the refusal is read off the REQUEST rather than off what was stored.
         ok(
@@ -410,12 +437,15 @@ async fn a_factor_switched_on_while_mfa_is_turned_off_is_refused() {
         let mut request = json!({
             "UserPoolId": &user_pool_id,
             "MfaConfiguration": "OFF",
-            "SoftwareTokenMfaConfiguration": { "Enabled": true },
         });
-        for (member, value) in extra
-            .as_object()
-            .expect("the extra members are an object")
-        {
+        for (member, value) in members.as_object().expect("the members are an object") {
+            if value.is_null() {
+                request
+                    .as_object_mut()
+                    .expect("the request is an object")
+                    .remove(member.as_str());
+                continue;
+            }
             request[member.as_str()] = value.clone();
         }
         let (status, payload) = call(&router, "SetUserPoolMfaConfig", &request).await;

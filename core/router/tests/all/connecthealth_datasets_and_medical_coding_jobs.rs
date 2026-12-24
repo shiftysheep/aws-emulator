@@ -7,17 +7,21 @@
 //! The RULE under test: a job that ran to completion reports the codes document it wrote as
 //! `medicalCodingOutput.uri`, and that object IS THERE — read back through Amazon S3's own
 //! `GetObject`, the service that OWNS it. The document carries, under its one top-level
-//! `medicalCodes` member, exactly the codes the plane that LINKS clinical text to a code set
+//! `medicalCodes` member, the codes of the note in BOTH ontologies a coding job codes into:
+//! the DIAGNOSES are exactly the codes the plane that LINKS clinical text to a code set
 //! returned for the job's own text (Amazon Comprehend Medical's `InferICD10CM`, asked here
-//! directly for the same note), each naming its code set, its code and its unit and citing
-//! the passages of that note it was read from at the offsets those passages sit at. Three
-//! services answer one question, which is why this suite lives here rather than in any one
-//! service's crate.
+//! directly for the same note), and a job whose start configured an ENCOUNTER also carries the
+//! procedure line item that encounter is billed as, naming the diagnoses that justify it and
+//! carrying the modifier its encounter licenses. Every entry states its ordinal, its code set,
+//! its code, that set's descriptor for it, its unit, the pass's score and the statements of
+//! that note it was read from, at the offsets those statements sit at. Three services answer
+//! one question, which is why this suite lives here rather than in any one service's crate.
 //!
 //! The rows differ along what the rule generalises over: the clinical text the job coded
-//! (several conditions, one, and a note that states none), whether the start names a dataset,
-//! and the shape of the configured output path — a bucket root, a deep prefix, and a prefix
-//! with no trailing separator.
+//! (several conditions, one, and a note that states none), whether the start configures an
+//! encounter and what that encounter states, whether the start names a dataset, and the shape
+//! of the configured output path — a bucket root, a deep prefix, and a prefix with no
+//! trailing separator.
 //!
 //! Everything about the pair that one service alone answers — the ids and ARNs it mints, the
 //! parameters it persists and projects, the statuses the clock moves a job through, the
@@ -253,7 +257,7 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
             poll_until_dataset_active(&router, &runtime, &domain_id, &dataset_id);
 
             // One row per note the rule distinguishes, each with the output-path shape it
-            // writes under.
+            // writes under and the encounter, if any, its start configures.
             struct CodingRow {
                 case: &'static str,
                 dataset: Option<String>,
@@ -262,6 +266,13 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                 /// Whether the note states a condition at all, so the plane that links an
                 /// ontology has a code to return for it.
                 links_a_code: bool,
+                /// The encounter and patient the start configures, if it configures any.
+                context: Option<Value>,
+                /// The procedure code the configured encounter is billed as, with the
+                /// modifier codes that encounter licenses — by the published levelling of the
+                /// office-visit family, which selects on the patient's status and the total
+                /// time on the date of the encounter.
+                procedure: Option<(&'static str, Vec<&'static str>)>,
             }
             let rows: Vec<CodingRow> = vec![
                 CodingRow {
@@ -270,6 +281,8 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                     output_path: format!("s3://{BUCKET}"),
                     note: "Established patient reports a cough.",
                     links_a_code: true,
+                    context: None,
+                    procedure: None,
                 },
                 CodingRow {
                     case: "a note stating several, into a prefix with a trailing separator",
@@ -277,6 +290,8 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                     output_path: format!("s3://{BUCKET}/2026/01/codes/"),
                     note: "Known hypertension and asthma; the cough is unchanged.",
                     links_a_code: true,
+                    context: None,
+                    procedure: None,
                 },
                 CodingRow {
                     case: "a note stating none, into a prefix with no trailing separator",
@@ -284,6 +299,39 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                     output_path: format!("s3://{BUCKET}/codes"),
                     note: "Chart reviewed with the care team; records were filed.",
                     links_a_code: false,
+                    context: None,
+                    procedure: None,
+                },
+                CodingRow {
+                    case: "a telehealth encounter of an established patient",
+                    dataset: None,
+                    output_path: format!("s3://{BUCKET}/encounters/"),
+                    note: "Hypertension is stable. The blood pressure was reviewed today. \
+                           Continue the current therapy.",
+                    links_a_code: true,
+                    context: Some(json!({
+                        "patientContext": { "status": "ESTABLISHED" },
+                        "encounterContext": {
+                            "encounterType": "TELEHEALTH",
+                            "encounterDurationMinutes": 25,
+                        },
+                    })),
+                    procedure: Some(("99213", vec!["95"])),
+                },
+                CodingRow {
+                    case: "an encounter of a new patient, held in person",
+                    dataset: None,
+                    output_path: format!("s3://{BUCKET}/new-patients/"),
+                    note: "The patient reports a cough. It has lasted a week.",
+                    links_a_code: true,
+                    context: Some(json!({
+                        "patientContext": { "status": "NEW" },
+                        "encounterContext": {
+                            "encounterType": "IN_PERSON",
+                            "encounterDurationMinutes": 45,
+                        },
+                    })),
+                    procedure: Some(("99204", Vec::new())),
                 },
             ];
 
@@ -295,6 +343,8 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                     output_path,
                     note,
                     links_a_code,
+                    context,
+                    procedure,
                 } = row;
                 let mut body = json!({
                     "text": note,
@@ -302,6 +352,11 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                 });
                 if let Some(dataset) = dataset {
                     body["datasetId"] = json!(dataset);
+                }
+                if let Some(members) = context.as_ref().and_then(Value::as_object) {
+                    for (member, stated) in members {
+                        body[member.as_str()] = stated.clone();
+                    }
                 }
                 let started = connecthealth(
                     &router,
@@ -375,8 +430,8 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                          medicalCodes, got {document}"
                     )
                 });
-                // The codes are the LINKING PLANE's, for this job's own note: the same codes
-                // that plane reports when it is asked directly, each carried once.
+                // The DIAGNOSES are the LINKING PLANE's, for this job's own note: the same
+                // codes that plane reports when it is asked directly, each carried once.
                 let expected: BTreeSet<String> =
                     linked_codes(&router, &runtime, case, note).into_iter().collect();
                 assert_eq!(
@@ -385,7 +440,11 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                     "case {case:?}: a note stating a condition is a note the linking plane has \
                      a code for, got {expected:?}"
                 );
-                let reported: BTreeSet<String> = codes
+                let diagnoses: Vec<&Value> = codes
+                    .iter()
+                    .filter(|code| code["system"].as_str() == Some("ICD10"))
+                    .collect();
+                let reported: BTreeSet<String> = diagnoses
                     .iter()
                     .filter_map(|code| code["name"].as_str().map(str::to_string))
                     .collect();
@@ -395,16 +454,29 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                      returned for this note, got {document}"
                 );
                 let characters: Vec<char> = note.chars().collect();
-                for code in codes {
+                for (index, code) in codes.iter().enumerate() {
                     assert_eq!(
-                        code["system"].as_str(),
-                        Some("ICD10"),
-                        "case {case:?}: a code the ICD-10-CM pass linked names that code set, \
-                         got {code}"
+                        code["sequence"].as_u64(),
+                        u64::try_from(index + 1).ok(),
+                        "case {case:?}: every entry is numbered by where it sits, got {code}"
+                    );
+                    for member in ["system", "name", "description"] {
+                        assert!(
+                            code[member]
+                                .as_str()
+                                .is_some_and(|stated| !stated.is_empty()),
+                            "case {case:?}: every entry states {member}, got {code}"
+                        );
+                    }
+                    assert!(
+                        code["confidence"]
+                            .as_f64()
+                            .is_some_and(|score| (0.0..=1.0).contains(&score)),
+                        "case {case:?}: every entry states the pass's score, got {code}"
                     );
                     assert!(
-                        code["name"].as_str().is_some_and(|name| !name.is_empty()),
-                        "case {case:?}: a code names itself, got {code}"
+                        code["linkedCodes"].is_array(),
+                        "case {case:?}: every entry states what justifies it, got {code}"
                     );
                     assert_eq!(
                         code["unit"].as_u64(),
@@ -443,6 +515,82 @@ fn a_completed_medical_coding_job_stores_the_object_its_response_reports() {
                         );
                     }
                 }
+                for diagnosis in &diagnoses {
+                    assert_eq!(
+                        (&diagnosis["linkedCodes"], &diagnosis["modifiers"]),
+                        (&json!([]), &Value::Null),
+                        "case {case:?}: a diagnosis is justified by the note itself and carries \
+                         no modifier, got {diagnosis}"
+                    );
+                }
+
+                // And the ENCOUNTER a start configured is billed as its own procedure line
+                // item, which names the diagnoses that support it.
+                let billed: Vec<&Value> = codes
+                    .iter()
+                    .filter(|code| code["system"].as_str() == Some("CPT"))
+                    .collect();
+                let Some((expected_code, expected_modifiers)) = procedure else {
+                    assert!(
+                        billed.is_empty(),
+                        "case {case:?}: a job that configured no encounter bills no procedure, \
+                         got {document}"
+                    );
+                    continue;
+                };
+                assert_eq!(
+                    billed.len(),
+                    1,
+                    "case {case:?}: a configured encounter is billed once, got {document}"
+                );
+                let line_item = billed[0];
+                assert_eq!(
+                    line_item["name"].as_str(),
+                    Some(*expected_code),
+                    "case {case:?}: the encounter must be coded at the level its status and \
+                     total time select, got {line_item}"
+                );
+                assert_eq!(
+                    line_item["modifiers"]
+                        .as_array()
+                        .map(|carried| carried
+                            .iter()
+                            .filter_map(|modifier| modifier["code"].as_str())
+                            .collect::<Vec<_>>())
+                        .unwrap_or_default(),
+                    *expected_modifiers,
+                    "case {case:?}: the line item carries the modifiers its encounter \
+                     licenses, got {line_item}"
+                );
+                for modifier in expected_modifiers {
+                    assert!(
+                        line_item["description"]
+                            .as_str()
+                            .is_some_and(|stated| stated.contains(modifier)),
+                        "case {case:?}: an applied modifier is appended to the descriptor, got \
+                         {line_item}"
+                    );
+                }
+                let named: Vec<(Option<&str>, Option<u64>)> = line_item["linkedCodes"]
+                    .as_array()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: a line item names what justifies it, got {line_item}")
+                    })
+                    .iter()
+                    .map(|linked| (linked["name"].as_str(), linked["sequence"].as_u64()))
+                    .collect();
+                assert_eq!(
+                    named,
+                    diagnoses
+                        .iter()
+                        .map(|diagnosis| (
+                            diagnosis["name"].as_str(),
+                            diagnosis["sequence"].as_u64()
+                        ))
+                        .collect::<Vec<_>>(),
+                    "case {case:?}: the line item names the diagnosis entries of its own \
+                     document, got {document}"
+                );
             }
         })
         .expect("spawn the medical coding object thread")

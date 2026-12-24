@@ -8,15 +8,20 @@
 //! `artifactStore` under the layout the CodePipeline artifact store uses —
 //! `<pipeline name>/<output artifact name>/<unique id>`, the unique id being
 //! [`UNIQUE_LENGTH`] characters of letters and digits — so the object one execution
-//! produced never overwrites another's, the key fits `S3Location$key`'s modelled length,
-//! and the key one run published is a FACT about that run: every read reports the same
-//! one, while another execution of the same pipeline and the same artifact name publishes
-//! a different one.
+//! produced never overwrites another's, and that key fits `S3Location$key`'s modelled
+//! length whatever the two names are: `PipelineName` and `ArtifactName` are each modelled
+//! up to 100 characters of their own, so a key carrying both whole would not fit the member
+//! reporting it, and each name is then held to its share of the key while the unique id is
+//! kept whole. The key one run published is a FACT about that run: every read reports the
+//! same one, while another execution of the same pipeline and the same artifact name
+//! publishes a different one.
 //!
-//! The rows differ along what the rule generalises over: the artifact name (a plain word
-//! and one carrying the other characters an artifact name may hold) and the pipeline the
-//! artifact belongs to; each row is read twice and run twice, which is where the stability
-//! and the uniqueness halves of the rule are asserted.
+//! The rows differ along what the rule generalises over: the artifact name (a plain word,
+//! one carrying the other characters an artifact name may hold, and one at `ArtifactName`'s
+//! own modelled maximum of 100 characters, which the key cannot carry whole and stay inside
+//! `S3Location$key`'s 100) and the pipeline the artifact belongs to; each row is read twice
+//! and run twice, which is where the stability and the uniqueness halves of the rule are
+//! asserted.
 //!
 //! The harness is `tests/all/execution_engine.rs`'s, because an artifact is only written
 //! when the action's real work runs against the emulated Amazon S3 service, and every
@@ -61,21 +66,33 @@ struct Row {
     case: &'static str,
     pipeline: &'static str,
     artifact: &'static str,
+    /// Whether the two names together are longer than the key may carry, so that each is
+    /// held to its share of [`KEY_LENGTH`] rather than reported whole.
+    names_trimmed: bool,
 }
 
-/// The rows: two pipelines, so the pipeline part of the key is not one constant, and two
-/// artifact names, one of them carrying the hyphen and underscore an artifact name may
-/// hold beside letters and digits.
+/// The rows: two pipelines, so the pipeline part of the key is not one constant, and three
+/// artifact names — a plain word, one carrying the hyphen and underscore an artifact name
+/// may hold beside letters and digits, and one at `ArtifactName`'s modelled maximum of 100
+/// characters, which no key can carry whole beside a pipeline name and a unique id.
 const ROWS: &[Row] = &[
     Row {
         case: "a one-word artifact name",
         pipeline: "artifact-keys-plain",
         artifact: "Bundle",
+        names_trimmed: false,
     },
     Row {
         case: "an artifact name carrying a hyphen and an underscore",
         pipeline: "artifact-keys-punctuated",
         artifact: "Site_Content-2",
+        names_trimmed: false,
+    },
+    Row {
+        case: "an artifact name at ArtifactName's modelled maximum of 100 characters",
+        pipeline: "artifact-keys-bounded",
+        artifact: "Bundle_Of_An_Artifact_Name_At_The_Modelled_Maximum_Of_Hundred_Characters_Which_An_Artifact_Name_Hold",
+        names_trimmed: true,
     },
 ];
 
@@ -148,13 +165,49 @@ fn assert_key_form(row: &Row, location: &Value) -> String {
         row.case,
         key.len()
     );
-    let prefix = format!("{}/{}/", row.pipeline, row.artifact);
-    let unique = key.strip_prefix(&prefix).unwrap_or_else(|| {
+    let (reported_pipeline, rest) = key.split_once('/').unwrap_or_else(|| {
         panic!(
-            "case {:?}: expected a key under {prefix:?}, got {key:?}",
+            "case {:?}: the key names the pipeline's own folder, got {key:?}",
             row.case
         )
     });
+    let (reported_artifact, unique) = rest.split_once('/').unwrap_or_else(|| {
+        panic!(
+            "case {:?}: the key names the artifact's own folder, got {key:?}",
+            row.case
+        )
+    });
+    match row.names_trimmed {
+        // Both names fit beside the unique id, so the key carries each of them WHOLE.
+        false => assert_eq!(
+            (reported_pipeline, reported_artifact),
+            (row.pipeline, row.artifact),
+            "case {:?}: expected a key under {:?}, got {key:?}",
+            row.case,
+            format!("{}/{}/", row.pipeline, row.artifact)
+        ),
+        // They do not, so each name is held to what the key may carry of it — still the
+        // pipeline's folder and still the artifact's, and still nothing else.
+        true => {
+            assert_eq!(
+                key.chars().count(),
+                KEY_LENGTH.1,
+                "case {:?}: a key the names overflow uses every character it may, got \
+                 {key:?}",
+                row.case
+            );
+            assert!(
+                !reported_pipeline.is_empty() && row.pipeline.starts_with(reported_pipeline),
+                "case {:?}: the first part is the pipeline's name, got {key:?}",
+                row.case
+            );
+            assert!(
+                !reported_artifact.is_empty() && row.artifact.starts_with(reported_artifact),
+                "case {:?}: the second part is the artifact's name, got {key:?}",
+                row.case
+            );
+        }
+    }
     assert_eq!(
         unique.chars().count(),
         UNIQUE_LENGTH,

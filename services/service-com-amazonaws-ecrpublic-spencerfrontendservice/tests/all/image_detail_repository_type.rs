@@ -5,12 +5,10 @@
 //!
 //! The rules under test:
 //!
-//! 1. A described image reports the tier of the repository that holds it only where this
-//!    registry has a tier to report: the member is STATED for a premium repository's image
-//!    and absent for an ordinary (`FREE`) public repository's, on the same "a member nothing
-//!    has set is not reported" rule `imageStatus` and `scheduledDeletionAt` follow — so the
-//!    entry for an image of a repository `CreateRepository` made carries no `repositoryType`
-//!    whatever the image is, however many tags it has and however the request selected it.
+//! 1. A described image reports the tier of the repository that holds it: every repository
+//!    of this registry sits in exactly one tier, so the member is STATED on every entry —
+//!    the default tier (`FREE`) for a repository `CreateRepository` made — whatever the
+//!    image is, however many tags it has and however the request selected it.
 //! 2. Every operation that names a repository in both tiers carries an optional
 //!    `repositoryType` that SELECTS which repository the call acts on, and a request that
 //!    names none acts in the default tier ("If you don't specify a type, Amazon ECR uses
@@ -98,6 +96,7 @@ const TAGGED_IMAGE_MEMBERS: &[&str] = &[
     "imageTags",
     "registryId",
     "repositoryName",
+    "repositoryType",
 ];
 
 /// The same, for a manifest pushed without a tag: `imageTags` is a member the service has
@@ -110,6 +109,7 @@ const UNTAGGED_IMAGE_MEMBERS: &[&str] = &[
     "imageSizeInBytes",
     "registryId",
     "repositoryName",
+    "repositoryType",
 ];
 
 /// The same, for a tagged manifest LIST: it references no config blob, so it states no
@@ -122,6 +122,7 @@ const TAGGED_LIST_MEMBERS: &[&str] = &[
     "imageTags",
     "registryId",
     "repositoryName",
+    "repositoryType",
 ];
 
 /// One repository of the table: the `repositoryName` form it exercises and its images.
@@ -193,13 +194,15 @@ async fn describe(
     (details, next)
 }
 
-/// Assert that `entry` states no tier for this registry's free repository, and carries
-/// exactly `members`.
+/// Assert that `entry` states this registry's tier for the repository that holds the image,
+/// and carries exactly `members`.
 fn assert_entry(entry: &Value, repository: &str, members: &[&str], case: &str) {
     let actual = entry["repositoryType"].as_str();
     assert_eq!(
-        actual, None,
-        "case {case:?}: expected no repositoryType on a free repository's image, got {entry}"
+        actual,
+        Some(EXPECTED_TIER),
+        "case {case:?}: expected repositoryType {EXPECTED_TIER:?} on a free repository's image, \
+         got {entry}"
     );
     assert!(
         REPOSITORY_TYPE_VALUES.contains(&EXPECTED_TIER),

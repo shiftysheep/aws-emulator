@@ -184,6 +184,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::forbidden_with_code(code, message),
                     )
                 }
+                ::service_common::chime_tags::WithdrawnClass::NotFound => {
+                    UntagResourceErrorModeled::NotFoundException(crate::state::not_found_with_code(
+                        code, message,
+                    ))
+                }
             }
             .into());
         }

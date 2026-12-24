@@ -130,7 +130,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "wafv2",
         service_name: "AWS WAF",
-        quota_count: 34,
+        quota_count: 35,
         withdrawn: &["WebACLsPerRegion", "RuleGroupsPerRegion"],
     },
     Catalog {
@@ -427,7 +427,7 @@ const ROWS: &[Row] = &[
                       for regional.",
         period: None,
         metric: Metric::None,
-        resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
+        resource_plane: Some(("AWS::WAFv2::WebACL", "PER_RESOURCE")),
     },
     Row {
         service_code: "wafv2",
@@ -842,22 +842,34 @@ async fn a_published_row_reports_the_facts_aws_publishes() {
         );
 
         // The applied plane is keyed on the same code, so a client that read a code out of
-        // the default catalog resolves its value in force too.
-        let applied = caller.ok("GetServiceQuota", pair).await["Quota"].clone();
-        assert_eq!(
-            (
-                applied["QuotaCode"].clone(),
-                applied["QuotaName"].clone(),
-                applied["Value"].clone()
-            ),
-            (
-                json!(row.quota_code),
-                json!(row.quota_name),
-                json!(row.value)
-            ),
-            "case {case}: the applied read resolves the same quota at its default value, got \
-             {applied}"
-        );
+        // the default catalog resolves its value in force too — except for a quota the
+        // service publishes as adjustable ONLY for an individual resource, which has no
+        // account-wide plane for that read to answer on.
+        if row.resource_plane.is_some_and(|(_, level)| level == "PER_RESOURCE") {
+            let (status, error) = caller.refused("GetServiceQuota", pair).await;
+            assert_eq!(
+                (status, error.as_str()),
+                (400, "IllegalArgumentException"),
+                "case {case}: a quota raised only for an individual resource has no \
+                 account-wide applied record"
+            );
+        } else {
+            let applied = caller.ok("GetServiceQuota", pair).await["Quota"].clone();
+            assert_eq!(
+                (
+                    applied["QuotaCode"].clone(),
+                    applied["QuotaName"].clone(),
+                    applied["Value"].clone()
+                ),
+                (
+                    json!(row.quota_code),
+                    json!(row.quota_name),
+                    json!(row.value)
+                ),
+                "case {case}: the applied read resolves the same quota at its default value, \
+                 got {applied}"
+            );
+        }
     }
 }
 
@@ -1161,7 +1173,7 @@ const BINDINGS: &[Binding] = &[
         resource_plane: None,
     },
     // The same resource plane as the VPC row above, at the OTHER level an increase can be
-    // asked for: here both the account and the individual web ACL.
+    // asked for: here the individual web ACL alone.
     Binding {
         service_code: "wafv2",
         quota_code: "L-B32E8672",
@@ -1172,7 +1184,7 @@ const BINDINGS: &[Binding] = &[
         adjustable: true,
         period: None,
         metric: Metric::None,
-        resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
+        resource_plane: Some(("AWS::WAFv2::WebACL", "PER_RESOURCE")),
     },
     // A RESOURCE count where the catalog used to publish an API CALL count, under the
     // service dimension `AWS/Usage` publishes WAF's resource counts under.
@@ -1463,24 +1475,35 @@ async fn a_code_publishes_the_quota_the_service_binds_to_it() {
             }
 
             // The listing carries exactly the record the single read returned, and the
-            // applied plane resolves the same key at the same default.
+            // applied plane resolves the same key at the same default — unless the quota is
+            // raised ONLY for an individual resource, which has no account-wide plane.
             let listed = defaults(&caller, row.service_code).await;
             assert!(
                 listed.contains(&quota),
                 "case {case}: the listing must carry the record the single read returned, got \
                  {listed:?}"
             );
-            let applied = caller.ok("GetServiceQuota", pair).await["Quota"].clone();
-            assert_eq!(
-                (
-                    applied["QuotaName"].clone(),
-                    applied["Value"].clone(),
-                    applied["Unit"].clone()
-                ),
-                (json!(row.quota_name), json!(row.value), json!(row.unit)),
-                "case {case}: the applied read resolves the same quota at its default, got \
-                 {applied}"
-            );
+            if row.resource_plane.is_some_and(|(_, level)| level == "PER_RESOURCE") {
+                let (status, error) = caller.refused("GetServiceQuota", pair).await;
+                assert_eq!(
+                    (status, error.as_str()),
+                    (400, "IllegalArgumentException"),
+                    "case {case}: a quota raised only for an individual resource has no \
+                     account-wide applied record"
+                );
+            } else {
+                let applied = caller.ok("GetServiceQuota", pair).await["Quota"].clone();
+                assert_eq!(
+                    (
+                        applied["QuotaName"].clone(),
+                        applied["Value"].clone(),
+                        applied["Unit"].clone()
+                    ),
+                    (json!(row.quota_name), json!(row.value), json!(row.unit)),
+                    "case {case}: the applied read resolves the same quota at its default, got \
+                     {applied}"
+                );
+            }
         }
     }
 }

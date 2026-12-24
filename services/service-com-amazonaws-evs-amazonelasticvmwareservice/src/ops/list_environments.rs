@@ -203,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::page_cursor(&page_token_key, &scope, input.next_token.as_deref())
                 .map_err(ListEnvironmentsErrorModeled::ValidationException)?;
 
-        let mut matching = state
+        let matching = state
             .environments
             .range::<str, _>((
                 match start_after.as_deref() {
@@ -217,15 +217,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     && (wanted_states.is_empty() || wanted_states.contains(&environment.state))
             });
 
-        let environment_summaries: Vec<EnvironmentSummary> = matching
-            .by_ref()
-            .take(page_size)
-            .map(|(_, environment)| environment.to_summary())
-            .collect();
-        // The next page starts at the first environment this one did not report.
-        let next_token = matching
-            .next()
-            .map(|(id, _)| crate::state::encode_page_token(&page_token_key, &scope, id));
+        // The page, and the token for the next one, by the one closing step every
+        // paginated operation of this service shares ([`crate::state::page_of`]): all
+        // this listing brings is the key its environments are ordered by.
+        let (environment_summaries, next_token): (Vec<EnvironmentSummary>, _) =
+            crate::state::page_of(
+                matching,
+                page_size,
+                &page_token_key,
+                &scope,
+                |(_, environment)| environment.to_summary(),
+                |(cursor, _)| cursor,
+            );
 
         Ok(ListEnvironmentsOutput {
             next_token,

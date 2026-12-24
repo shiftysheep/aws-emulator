@@ -60,11 +60,6 @@ use ::service_common::date_time_json::FractionalSeconds;
 /// catalog entries for this class name it.
 const ACCESSIBILITY_SERIES: &str = "ACR";
 
-/// The category this class is published in — the same one the certificates and
-/// attestations carry: an accessibility-conformance report is an evaluation of a product
-/// against published criteria.
-const ACCESSIBILITY_CATEGORY: &str = "Certifications and Attestations";
-
 /// `AcceptanceType$PASSTHROUGH`: an accessibility-conformance report is published for
 /// everyone, so no click-through acceptance of its term is required of a downloader. The
 /// recorded entries of this class carry this value.
@@ -200,7 +195,7 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         name: "Accessibility Conformance Report (VPAT) - Amazon Connect",
         description: ACCESSIBILITY_DESCRIPTION,
         series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
+        category: CERTIFICATIONS_CATEGORY,
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-Amazon-Connect.pdf",
         term_object: "Accessibility-Conformance-Report-Amazon-Connect-Term.txt",
@@ -221,7 +216,7 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         name: "Accessibility Conformance Report (VPAT) - Amazon Polly",
         description: ACCESSIBILITY_DESCRIPTION,
         series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
+        category: CERTIFICATIONS_CATEGORY,
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-Amazon-Polly.pdf",
         term_object: "Accessibility-Conformance-Report-Amazon-Polly-Term.txt",
@@ -248,7 +243,7 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         name: "Accessibility Conformance Report (VPAT) - AWS Resource Explorer",
         description: ACCESSIBILITY_DESCRIPTION,
         series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
+        category: CERTIFICATIONS_CATEGORY,
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-AWS-Resource-Explorer.pdf",
         term_object: "Accessibility-Conformance-Report-AWS-Resource-Explorer-Term.txt",
@@ -263,7 +258,7 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         name: "Accessibility Conformance Report (VPAT) - AWS Transfer Family",
         description: ACCESSIBILITY_DESCRIPTION,
         series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
+        category: CERTIFICATIONS_CATEGORY,
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-AWS-Transfer-Family.pdf",
         term_object: "Accessibility-Conformance-Report-AWS-Transfer-Family-Term.txt",
@@ -286,7 +281,7 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         name: "Accessibility Conformance Report (VPAT) - AWS Directory Service",
         description: ACCESSIBILITY_DESCRIPTION,
         series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
+        category: CERTIFICATIONS_CATEGORY,
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-AWS-Directory-Service.pdf",
         term_object: "Accessibility-Conformance-Report-AWS-Directory-Service-Term.txt",
@@ -312,7 +307,7 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         name: "Accessibility Conformance Report (VPAT) - Amazon SageMaker Neo",
         description: ACCESSIBILITY_DESCRIPTION,
         series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
+        category: CERTIFICATIONS_CATEGORY,
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-Amazon-SageMaker-Neo.pdf",
         term_object: "Accessibility-Conformance-Report-Amazon-SageMaker-Neo-Term.txt",
@@ -343,7 +338,7 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         // did not publish.
         description: ACCESSIBILITY_DESCRIPTION_NO_BREAK,
         series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
+        category: CERTIFICATIONS_CATEGORY,
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-AWS-Console-Mobile-Application-Android.pdf",
         term_object: "Accessibility-Conformance-Report-AWS-Console-Mobile-Application-Android-Term.txt",

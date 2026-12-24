@@ -350,6 +350,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(refusal);
             }
+            // And the AMI that version names has to EXIST, exactly as it must when a group is
+            // created or updated: an instance has nothing to run without the image its version
+            // names, so a refresh cannot move the group's instances onto an id the account can
+            // see no image under
+            // ([`crate::state::group_configuration::unresolvable_launch_image_error`]).
+            if let Some(refusal) =
+                crate::state::group_configuration::unresolvable_launch_image_error(
+                    &*self.engine,
+                    &crate::state::request_region(ctx.parts()),
+                    desired.launch_template.as_ref(),
+                    desired.mixed_instances_policy.as_ref(),
+                )
+            {
+                return Err(refusal);
+            }
             // And the instance TYPE the replaced instances are launched as has to be stated
             // somewhere the desired configuration carries it, exactly as it must when a group
             // is created or updated: a refresh cannot move the group's instances onto a

@@ -30,7 +30,9 @@
 //! when no target TABLE says so, so it is the sink of a request that names no `Sinks` and is
 //! not read by one that does; the member of `Location` that carries arguments names the
 //! connection type written through, its arguments are the write's connection options, and
-//! the one named `format` is the write's own format argument. A request that states
+//! the one that states the write's FORMAT — the `format` argument itself, or the
+//! `classification` the Data Catalog states a dataset's format as — is the write's own
+//! format argument. A request that states
 //! NEITHER — nowhere for the mapped data to go — is refused with `InvalidInputException`
 //! before anything is looked up, under the rule this operation shares with the mapping
 //! proposal ([`crate::ops::get_mapping::states_a_destination`]).
@@ -168,14 +170,27 @@ const UNTYPED_FIELD_TYPE: &str = "string";
 const MATCH_CATALOG_CHOICE: &str = "MATCH_CATALOG";
 
 /// The name of the `Location` argument that states the FORMAT the mapped data is written
-/// in. Every other argument of the location is a connection option of the write, but the
-/// format is an argument of the write itself, so the generated call carries it as one
-/// ([`location_sink`]).
+/// in OUTRIGHT. An argument that names the format — this one, or the catalog's
+/// classification of the data ([`CLASSIFICATION_ARGUMENT`]) — is an argument of the write
+/// itself, so the generated call carries it as one; every OTHER argument of the location is a
+/// connection option of the write ([`location_sink`]).
 ///
 /// The name is matched exactly: a `CodeGenNodeArg$Name` is the name of an argument of the
 /// generated code, and an argument name of that code is case-sensitive, so an argument named
-/// any other way is one of the connection options rather than this one.
+/// any other way states no format of its own.
 const FORMAT_ARGUMENT: &str = "format";
+
+/// The name of the `Location` argument that states the format as the Data Catalog states it:
+/// a classification is "an identifier of the data format" a dataset is held in
+/// (`smithy_query(query="shape",shape="GrokClassifier")`, member `Classification`, the value a
+/// classifier writes on a table it catalogs), so a location naming it names the format its
+/// data is written in.
+///
+/// A format is an argument of the WRITE and not a connection option of it, so this argument
+/// is read the way the format argument itself is ([`FORMAT_ARGUMENT`]): taken out of the
+/// options the writer is handed and passed as the writer's own `format`. Matched exactly,
+/// for the reason above.
+const CLASSIFICATION_ARGUMENT: &str = "classification";
 
 /// The format files are written in where the location names none: the format the service's
 /// own codegen writes a file target in when the plan states no other, which the recorded
@@ -421,16 +436,24 @@ fn push(nodes: &mut Vec<Node>, kind: NodeKind, input: Option<usize>) -> usize {
 fn location_sink(location: Option<&Location>) -> Option<NodeKind> {
     let (connection_type, args) = super::get_mapping::addressed_location(location)?;
     let mut format = None;
+    let mut classification = None;
     let mut options: Vec<(String, String)> = Vec::with_capacity(args.len());
     for arg in args {
-        // The format is the writer's own argument, so it is taken OUT of the options the
-        // writer is handed; the last one the location states is the one it writes in.
+        // The format is the writer's own argument, so neither the argument naming it nor the
+        // catalog property that states the same thing is one of the options the writer is
+        // handed; the last one the location states is the one it writes in.
         if arg.name == FORMAT_ARGUMENT {
             format = Some(arg.value.clone());
+        } else if arg.name == CLASSIFICATION_ARGUMENT {
+            classification = Some(arg.value.clone());
         } else {
             options.push((arg.name.clone(), arg.value.clone()));
         }
     }
+    // The write's own `format` argument states the format outright; a location that states
+    // only how the catalog CLASSIFIES its data is written in the format that classification
+    // names.
+    format = format.or(classification);
     // A file target is written through a format, so the generated write names one even where
     // the location does not.
     if format.is_none() && connection_type == super::get_mapping::S3_CONNECTION_TYPE {
@@ -692,8 +715,12 @@ fn scala_call(kind: &NodeKind, name: &str, input: &str) -> String {
             options,
             format: written_in,
         } => format!(
+            // The Scala writer takes its arguments in the order its own signature declares
+            // them — the connection type, the options document, the context it writes under
+            // and then the format — which is where the format stands in the generated call,
+            // whatever order the node's ANNOTATION lists the plan's arguments in.
             "glueContext.getSinkWithFormat(connectionType = {connection_type}, options = \
-             JsonOptions(\"\"\"{options}\"\"\"){format}, {context})\
+             JsonOptions(\"\"\"{options}\"\"\"), {context}{format})\
              .writeDynamicFrame({input})",
             connection_type = quoted(connection_type),
             options = option_object(
@@ -756,11 +783,14 @@ const SCALA_BASE_IMPORTS: &[&str] = &[
 
 /// A class a generated Scala script imports only where its own statements need it, as the text
 /// such a statement carries: a script resolving a choice constructs the choice, so only such a
-/// script imports the class it is constructed from; and the options document class is what the
+/// script imports the class it is constructed from; a script APPLYING a mapping applies it
+/// through the library's mapping specification, so only such a script imports that class; and
+/// the options document class is what the
 /// Glue Scala WRITER takes a write's options as, so a script writing a frame out imports it,
 /// as does one whose own statements spell such a document.
 const SCALA_OPTIONAL_IMPORTS: &[(&str, &str)] = &[
     ("ChoiceOption(", "com.amazonaws.services.glue.ChoiceOption"),
+    ("applyMapping(", "com.amazonaws.services.glue.MappingSpec"),
     ("JsonOptions(", "com.amazonaws.services.glue.util.JsonOptions"),
     (
         "writeDynamicFrame(",

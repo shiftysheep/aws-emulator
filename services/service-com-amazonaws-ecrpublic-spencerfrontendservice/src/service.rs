@@ -201,8 +201,8 @@ fn own_clause(violation: &Violation) -> Option<String> {
 ///
 /// TWO validators answer a bad request, and each has its own vocabulary:
 ///
-/// * the service's OWN parameter validation ([`own_requirement`]) — the repository name,
-///   the registry id or alias, the image tag — which states the PARAMETER it validates
+/// * the service's OWN parameter validation ([`own_requirement`]) — the repository name, the
+///   registry id or alias — which states the PARAMETER it validates
 ///   (the singular name, even when the value arrived as an entry of a list) and its own
 ///   sentence, in which `must …` carries no leading `Member`. It is stated in preference
 ///   to the modelled constraint a value also broke, because it is the check that refused
@@ -237,12 +237,18 @@ fn clause(violation: &Violation) -> String {
             return stated(collection, &requirement);
         }
     }
-    // The collection's OWN `@length` — how many entries it may carry — is stated at the name
-    // of the LIST SHAPE the member targets, with the bare rule ([`collection_length_rule`]).
-    if let Some(refused) = collection_length_clause(&violation.path, &violation.kind) {
-        return refused;
-    }
     let member = published_path(&violation.path);
+    // The entry-count CEILING of a collection this service polices itself is published under
+    // the name the service documents that collection by, and stated as a sentence of its own
+    // ([`CEILINGS_PUBLISHED_AS`]).
+    if let ViolationKind::MaxLength(max) = &violation.kind {
+        if let Some(published) = ceiling_published_as(&violation.path) {
+            return stated(
+                published,
+                &format!("Must have length less than or equal to {max}"),
+            );
+        }
+    }
     // The members whose length rule the service states bare — see [`BARE_RULE_PATHS`],
     // keyed on the WIRE member the request carried rather than on the path the service
     // publishes it under.
@@ -302,53 +308,6 @@ fn path_of(req: &aws_smithy_runtime_api::http::Request) -> &str {
     path.split('?').next().unwrap_or(path)
 }
 
-/// The LIST members whose own `@length` ECR Public states at the name of the LIST SHAPE the
-/// member targets, and that shape's name.
-///
-/// How many entries a collection may carry is a constraint of the LIST SHAPE rather than of
-/// one value inside it, and the service states it at that shape's own name — the `@length`
-/// the model declares on the list, which is also where the bound in the clause comes from.
-/// That is a different question from a constraint one ELEMENT broke, which is stated at the
-/// WIRE member carrying it with the element shape's whole set ([`element_set`]).
-///
-/// Keyed on the member name, so the substitution holds for every operation taking that member
-/// and for a member nested inside an input structure (`catalogData.architectures`). Read from
-/// the model: `smithy_query(query="operation", operation="…")` gives each input member's
-/// target, and `smithy_query(query="shape", shape="…List")` the `@length` on it. A member
-/// whose target DIFFERS between operations is absent deliberately — `layerDigests` is
-/// `BatchedOperationLayerDigestList` on the availability batch and `LayerDigestList` on an
-/// upload's completion, and a refusal does not say which operation it came from, so naming
-/// either shape would be a guess; such a member keeps the clause below, exactly as
-/// [`element_set`] leaves a member whose candidate sets disagree.
-const COLLECTION_SHAPES: &[(&str, &str)] = &[
-    ("repositoryNames", "RepositoryNameList"),
-    ("imageIds", "ImageIdentifierList"),
-    ("tags", "TagList"),
-    ("tagKeys", "TagKeyList"),
-    ("marketplaceProducts", "MarketplaceProductIdList"),
-    ("architectures", "ArchitectureList"),
-    ("operatingSystems", "OperatingSystemList"),
-];
-
-/// The clause ECR Public states for a collection whose own `@length` a request broke — how
-/// many entries it carried — or `None` for a violation that is not that.
-///
-/// The member is the LIST SHAPE the collection targets ([`COLLECTION_SHAPES`]) and the rule is
-/// stated bare, the way the service states a rule about a parameter rather than about a
-/// member inside one.
-fn collection_length_clause(path: &str, kind: &ViolationKind) -> Option<String> {
-    let member = path.rsplit_once('.').map_or(path, |(_, member)| member);
-    let (_, shape) = COLLECTION_SHAPES
-        .iter()
-        .find(|(collection, _)| *collection == member)?;
-    let requirement = match kind {
-        ViolationKind::MinLength(min) => format!("Must have length greater than or equal to {min}"),
-        ViolationKind::MaxLength(max) => format!("Must have length less than or equal to {max}"),
-        _ => return None,
-    };
-    Some(stated(shape, &requirement))
-}
-
 /// The member paths ECR Public publishes under a different spelling from the wire member
 /// name, and the spelling it publishes.
 ///
@@ -373,15 +332,41 @@ fn published_path(path: &str) -> &str {
         .map_or(path, |(_, published)| *published)
 }
 
+/// The collection members whose entry-count CEILING the service publishes under the name of
+/// the LIST they carry rather than under the wire member name, and that name.
+///
+/// How much one request may carry is a limit the service polices in its own code before it
+/// does the work the request asks for, so it states that ceiling about the value it polices
+/// — the list of repository names a reader takes — rather than about the position the request
+/// spelled it at, and states it as a sentence of its own, with no leading `Member`. The
+/// sibling private ECR service answers the same ceiling the same way
+/// (`services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/src/service.rs`,
+/// `SIZE_CEILINGS_ECR_POLICES_ITSELF`); neither service's private helper is reachable from
+/// the other.
+///
+/// Only the MAXIMUM is such a ceiling: a `@length` minimum says nothing about how much a call
+/// may carry — a list that names nothing asks for nothing — so an empty list keeps the walk's
+/// own clause at the member the request spells, which is where every other modelled bound of
+/// a member is stated ([`clause`]).
+const CEILINGS_PUBLISHED_AS: &[(&str, &str)] = &[("repositoryNames", "RepositoryNameList")];
+
+/// The name the service publishes `path`'s entry-count ceiling at, or `None` when that
+/// member's ceiling is stated at the member itself ([`CEILINGS_PUBLISHED_AS`]).
+fn ceiling_published_as(path: &str) -> Option<&'static str> {
+    CEILINGS_PUBLISHED_AS
+        .iter()
+        .find(|(member, _)| *member == path)
+        .map(|(_, published)| *published)
+}
+
 /// The PARAMETER a violation's path names, as the service's own validation names it: the
 /// last member of the path, with an entry of a collection resolved to the singular parameter
 /// that collection carries ([`ELEMENT_PARAMETERS`]).
 ///
 /// The service's own validation is of a VALUE, not of a position: a repository name is
-/// validated as a repository name whether the request carried one or a list of them, and an
-/// image tag whether it arrived on a push, on an identifier or on an identifier inside a
-/// list. So the parameter it states is the value's own, and the walk's path to it is not
-/// part of the sentence. (A path whose value the service validates ITSELF nowhere falls
+/// validated as a repository name whether the request carried one or a list of them. So the
+/// parameter it states is the value's own, and the walk's path to it is not part of the
+/// sentence. (A path whose value the service validates ITSELF nowhere falls
 /// through to the modelled clause, which keeps the walk's whole path.)
 fn validated_parameter(path: &str) -> &str {
     if let Some(collection) = ::service_common::validation::list_of_element(path) {
@@ -428,10 +413,17 @@ const REGISTRY_PARAMETER: &str = "registryId";
 /// Each sentence is that validator's, not the framework's: `must …` with no leading `Member`,
 /// and the article the validator itself writes. What each validator checks is its own too —
 /// the repository naming rules are the length FLOOR and the grammar (a name past the ceiling
-/// is refused by the modelled constraint, which states that one), the registry parameter's
-/// are both bounds of an id-or-alias and the shape of an account id, and an image tag's is
-/// the character set a tag is composed of (`crate::state::image_tag`, the one home of that
-/// rule and of the handlers that apply it).
+/// is refused by the modelled constraint, which states that one), and the registry parameter's
+/// are both bounds of an id-or-alias and the shape of an account id.
+///
+/// The image TAG is one of them: the character set a tag is composed of
+/// ([`crate::state::image_tag`]) is the EXPRESSION the service holds every tag to, and that
+/// expression admits no empty value (its `+` requires a character) — so a tag the walk reported
+/// under the modelled `@length` FLOOR is a tag outside the service's own expression, and the
+/// service states it as one, at the tag parameter and in the quoted form. The tag's CEILING is
+/// not the grammar's business: a long tag of admitted characters is one the expression accepts
+/// and the modelled constraint refuses, so that bound keeps the modelled clause, at the whole
+/// path the walk built to the member.
 fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
     match &violation.kind {
         ViolationKind::MinLength(min) if REPOSITORY_NAME_PARAMETERS.contains(&parameter) => {
@@ -443,14 +435,16 @@ fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
         ViolationKind::MaxLength(max) if parameter == REGISTRY_PARAMETER => {
             Some(format!("must have a length less than or equal to {max}"))
         }
+        ViolationKind::MinLength(_)
+            if parameter == crate::state::image_tag::IMAGE_TAG_PARAMETER =>
+        {
+            Some(crate::state::image_tag::tag_grammar_requirement())
+        }
         ViolationKind::Pattern(pattern) if OWN_EXPRESSION_PARAMETERS.contains(&parameter) => {
             Some(format!(
                 "must satisfy regular expression '{}'",
                 as_stated(pattern)
             ))
-        }
-        _ if parameter == crate::state::image_tag::IMAGE_TAG_PARAMETER => {
-            crate::state::image_tag::stated_grammar_requirement(violation.value.as_deref())
         }
         _ => None,
     }

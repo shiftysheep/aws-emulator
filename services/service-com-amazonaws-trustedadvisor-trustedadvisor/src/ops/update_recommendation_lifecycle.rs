@@ -103,8 +103,13 @@ use super::types::*;
 // members — lives in `crate::state`, because the organization-level
 // `UpdateOrganizationRecommendationLifecycle` applies the SAME rule to its own
 // entry type: it models the same stage and reason-code enums and carries the
-// same "only supports prioritized recommendations" sentence.
-use crate::state::{apply_lifecycle_update, lifecycle_update_conflict};
+// same "only supports prioritized recommendations" sentence. `missing_resource`
+// is that same crate's one home for the 404 this handler answers when the
+// identifier names nothing in the store, worded from the stored entry's own
+// noun.
+use crate::state::{
+    apply_lifecycle_update, lifecycle_update_conflict, missing_resource, RecommendationEntry,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -246,12 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(
                 UpdateRecommendationLifecycleErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: format!(
-                            "no recommendation with the identifier {}",
-                            input.recommendation_identifier
-                        ),
-                    },
+                    missing_resource::<RecommendationEntry>(&input.recommendation_identifier),
                 )
                 .into(),
             );

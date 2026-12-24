@@ -69,5 +69,11 @@ wire traits, no hand-written schema or serializer. The same mechanism is used by
 declaration for declaration, so a restatement that drops a member, renames one on
 the wire or changes a target fails — and so does a snapshot refresh that finally
 declares either element, which is the signal to delete the overlay and go back to
-the snapshot's own shape. The wire halves are pinned by
+the snapshot's own shape. `tests/all/overlay_shapes_are_declared_from_the_overlay.rs`
+pins the other half: every shape the overlay restates with an added element is
+DECLARED from the overlay in this crate's source. That is the half a model refresh
+takes back, because it re-renders the generated type modules from the snapshot
+alone — a declaration left naming the snapshot carries the added element nowhere,
+since the schema a response is written against is generated from the member list of
+the model the declaration names. The wire halves are pinned by
 `tests/all/dedicated_host_capacity.rs` and `tests/all/dhcp_options.rs`.

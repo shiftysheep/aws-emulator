@@ -480,16 +480,23 @@ fn evaluate_rule(rule: &RuleDeclaration, resolved: &BTreeMap<String, String>) ->
     }
 }
 
-/// What a `VariableCheck` evaluation publishes about the comparison it made.
+/// What a `VariableCheck` evaluation publishes about the comparison it made: the
+/// PROVIDER's own sentence for the verdict it reached.
 ///
-/// Both sides are named as the evaluation RESOLVED them — the value the variable held
-/// and the value the rule checked it against — so a reader of either verdict can see
-/// what was compared and with which operator, and the two verdicts read differently.
+/// The summary is "the external provider summary for the rule execution"
+/// (`RuleExecutionResult$externalExecutionSummary`), so it is the text this provider
+/// publishes, not a description of it: a comparison that holds publishes the one fixed
+/// sentence saying the rule succeeded, while one that does not publishes the operator it
+/// compared with and then the two sides in the order the provider states them — the
+/// value the rule EXPECTED (its `Value`) and then what the variable it checks resolved
+/// to. Nothing of either sentence is chosen here beyond those variable parts.
 fn comparison_summary(variable: &str, operator: &str, value: &str, holds: bool) -> String {
-    let outcome = if holds { "holds" } else { "does not hold" };
+    if holds {
+        return format!("{PROVIDER_VARIABLE_CHECK} rule succeeded.");
+    }
     format!(
-        "The {PROVIDER_VARIABLE_CHECK} rule compared the variable value {variable} with \
-         {value} using the {operator} operator, which {outcome}."
+        "{PROVIDER_VARIABLE_CHECK} rule failed for the operator {operator}. Expected the \
+         value {value} but instead got {variable}"
     )
 }
 

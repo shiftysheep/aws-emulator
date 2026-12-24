@@ -12,7 +12,10 @@
 //! The rules, each stated over the commands rather than over one query:
 //!
 //! * a command that removes the repeats of a value (`dedup`) decides which records are kept, so
-//!   it is the last thing a pipeline does other than bounding how many rows it returns;
+//!   it is the last thing a pipeline does other than bounding how many rows it returns — and the
+//!   grammar admits no command but that row bound and an AGGREGATION after it, so every other
+//!   command written there is a symbol the parse cannot read rather than a rule the compiler
+//!   states a sentence for;
 //! * ordering the records (`sort`) and bounding how many are kept (`limit`) also decide
 //!   something about the RECORDS, and an aggregation after either folds those records into rows
 //!   of its own — so each stands after the LAST aggregation of the pipeline and not before it;
@@ -30,20 +33,33 @@ use super::QueryCompileFailure;
 /// is refused with — `None` for a stage standing where the pipeline admits it, which is every
 /// stage of a query that compiles.
 ///
-/// `earlier` is the command of each stage the compiler has already read, in order, and `clause`
+/// `earlier` is the command of each stage the compiler has already read, in order, `clause`
 /// is the span of the stage being read: the command word through the last character of what it
-/// acts on, which is the text a failure about the command itself points at.
+/// acts on, which is the text a failure about the command itself points at — and `word` is the
+/// span of the command WORD alone, which is the text a failure about a symbol the parse could not
+/// read points at.
 pub(super) fn out_of_place(
     command: &str,
     earlier: &[String],
     clause: (usize, usize),
+    word: (usize, usize),
 ) -> Option<QueryCompileFailure> {
     // Deduplicating the records decides which of them are kept, and every command the query
     // syntax writes after it but the row bound would read or fold those records again: a
     // deduplication is the last thing a pipeline does, other than bounding how many rows it
-    // returns. The refusal names the command written after it, which is this stage's own.
+    // returns.
     if command != super::LIMIT && earlier.iter().any(|read| read == DEDUP) {
-        return Some(failure(&dedup_before_message(command), clause));
+        // The grammar reads an AGGREGATION there — folding the records is written after a
+        // deduplication and refused by the rule, so that refusal is the compile failure of the
+        // command, naming the command written after the deduplication. Every OTHER command is a
+        // word the parse cannot read where it stands, so the fault is the symbol itself: the
+        // failure carries no sentence of its own and is stated as the symbol the parse stopped on
+        // and where it sits ([`super::unexpected_symbol_at`], which the caller words from this
+        // span).
+        if command == super::STATS {
+            return Some(failure(&dedup_before_message(command), clause));
+        }
+        return Some(unreadable_command(command, word));
     }
     // A comparison with the previous period compares the CLUSTERS of the two periods, so the
     // clusters have to be in hand: only the clustering command produces them.
@@ -75,12 +91,30 @@ const DEDUP: &str = "dedup";
 /// The command that orders the records by the fields it names.
 const SORT: &str = "sort";
 
-/// The text a query whose deduplication is followed by anything but a row bound is refused
-/// with, after the prefix every compile failure of this service opens with
+/// The text a query whose deduplication is followed by the one command the grammar does read
+/// there is refused with, after the prefix every compile failure of this service opens with
 /// ([`super::COMPILE_ERROR_PREFIX`]): the rule it broke, naming the command written after the
 /// deduplication — the one variable part, taken from the query itself.
 fn dedup_before_message(command: &str) -> String {
     format!("Dedup cannot be used before {command}")
+}
+
+/// A command word the parse cannot read where the stage writes it, as the failure the query is
+/// refused with: the fault is the WORD, so the failure carries the span of that word and no
+/// sentence of its own — the caller states it as the symbol the parse stopped on and the place
+/// that symbol sits at in the query it compiled, the way every syntax fault of this module is
+/// stated.
+///
+/// The modelled detail beside it carries the compiler's own account, which names the command the
+/// query spelled there.
+fn unreadable_command(command: &str, word: (usize, usize)) -> QueryCompileFailure {
+    let (start_char_offset, end_char_offset) = word;
+    QueryCompileFailure {
+        message: format!("The {command} command cannot follow a {DEDUP} command."),
+        refusal: None,
+        start_char_offset,
+        end_char_offset,
+    }
 }
 
 /// The same for a comparison with the previous period that no clustering stands before.
@@ -172,11 +206,49 @@ mod tests {
             ("an aggregation with no ordering before it", &["fields"], "stats", false),
         ];
         for (case, earlier, command, refused) in cases {
-            let answered = out_of_place(command, &commands(earlier), (0, 1));
+            let answered = out_of_place(command, &commands(earlier), (0, 1), (0, 1));
             assert_eq!(
                 answered.is_some(),
                 refused,
                 "case {case:?}: expected refused={refused}, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: after a deduplication the grammar reads the row bound and the aggregation and no
+    /// other command, so the aggregation is refused with the compile failure of that rule while
+    /// every other command there is a symbol the parse could not read — a failure the caller
+    /// states as that symbol and its place.
+    #[test]
+    fn a_command_after_a_deduplication_is_refused_as_the_grammar_reads_it() {
+        // (case, the command being read, the sentence the refusal states, if it states one)
+        let cases: [(&str, &str, Option<&str>); 6] = [
+            (
+                "an aggregation, which the grammar reads there",
+                "stats",
+                Some("Compile Error - Dedup cannot be used before stats"),
+            ),
+            ("an ordering", "sort", None),
+            ("a projection", "fields", None),
+            ("a selection", "filter", None),
+            ("a clustering", "pattern", None),
+            ("a second deduplication", "dedup", None),
+        ];
+        for (case, command, refusal) in cases {
+            let answered = out_of_place(command, &commands(&["dedup"]), (0, 9), (0, 4))
+                .unwrap_or_else(|| panic!("case {case:?}: the command is refused after a dedup"));
+            assert_eq!(
+                answered.refusal.as_deref(),
+                refusal,
+                "case {case:?}: expected the refusal {refusal:?}, got {answered:?}"
+            );
+            // A fault the parse could not read is placed at the command WORD, and one the
+            // compiler states a rule for at the whole stage.
+            let placed = (answered.start_char_offset, answered.end_char_offset);
+            let expected = if refusal.is_some() { (0, 9) } else { (0, 4) };
+            assert_eq!(
+                placed, expected,
+                "case {case:?}: expected the span {expected:?}, got {placed:?}"
             );
         }
     }

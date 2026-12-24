@@ -29,13 +29,20 @@
 //! `InsightSummaries` list, which is what a fresh account answers; it never
 //! invents one, and being a reader it writes nothing.
 //!
+//! The group selector is judged BEFORE the window: which group to summarise is
+//! what the request asks for, so a request that names no single group is refused
+//! for its selector whatever window it carries, and a caller correcting its
+//! selector is not told about a time range it did not get wrong.
+//!
 //! The window itself goes through the crate's one check
 //! ([`crate::state::validate_window`]), so this operation refuses the same
 //! windows, with the same wording, as every other operation taking a required
-//! `[StartTime, EndTime]` — plus the horizon this read publishes on its own
-//! bounds, "the start time can't be more than 30 days old"
-//! ([`crate::state::validate_insight_lookback`]), which is refused rather than
-//! answered with an empty listing.
+//! `[StartTime, EndTime]`: one running backwards, and one naming instants no
+//! recorded data could carry. Nothing is refused for being OLD — "the start time
+//! can't be more than 30 days old" is how far back the service REPORTS insights,
+//! so a window reaching further back selects no insight and is answered with an
+//! empty `InsightSummaries` list, which is the successful answer for a window
+//! holding none.
 //!
 //! ## Shape of an operation
 //!
@@ -223,20 +230,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let window_start = crate::state::epoch_seconds(&input.start_time);
         let window_end = crate::state::epoch_seconds(&input.end_time);
-        // The crate's ONE window check, so every operation taking a required
-        // `[StartTime, EndTime]` refuses the same windows with the same wording.
-        let now = crate::state::now_epoch_seconds();
-        if let Err(window) = crate::state::validate_window(window_start, window_end, now) {
-            return Err(refuse(window.message(window_start, window_end)));
-        }
-        // And the horizon this read publishes on its own bounds: insights are
-        // reported over the last [`crate::state::MAX_INSIGHT_LOOKBACK_DAYS`]
-        // days, so a window beginning before that is refused rather than
-        // answered with an empty listing — which a caller could not tell from a
-        // window the service holds no insight in.
-        if let Err(message) = crate::state::validate_insight_lookback(window_start, now) {
-            return Err(refuse(message));
-        }
 
         let store = state.lock();
 
@@ -248,6 +241,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with one wording. A group's `FilterExpression` does not enter it: an
         // insight carries the group it belongs to, so nothing here has to
         // evaluate one.
+        //
+        // Judged BEFORE the window, because the group is WHAT would be
+        // summarised: a request that names no single group is refused for its
+        // selector whatever window it carries, so a caller is never told about a
+        // time range it did not get wrong.
         let region = crate::state::request_region(ctx.parts());
         let selected = store
             .find_group(
@@ -273,6 +271,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 other => refuse(other.message().to_string()),
             })?;
+
+        // The crate's ONE window check, so every operation taking a required
+        // `[StartTime, EndTime]` refuses the same windows with the same
+        // wording: one running backwards, and one naming instants no recorded
+        // data could carry. A window reaching far BACK is not among them —
+        // "the start time can't be more than 30 days old" states how far back
+        // insights are reported, so an older window selects none and is
+        // answered with an empty listing rather than refused.
+        if let Err(window) = crate::state::validate_window(
+            window_start,
+            window_end,
+            crate::state::now_epoch_seconds(),
+        ) {
+            return Err(refuse(window.message(window_start, window_end)));
+        }
 
         // A token this service issued names the insight the next page starts
         // at. One still inside the keyspace being walked is honoured even if

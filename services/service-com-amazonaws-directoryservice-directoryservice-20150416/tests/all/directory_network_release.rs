@@ -23,14 +23,24 @@
 //! placement suites share) and every assertion about a group is READ BACK from EC2 itself: a
 //! group this service only pretended to delete would still be in EC2's own listing and could
 //! not pass. Nothing reaches into either store.
+//!
+//! The same rule from the CALLER's side closes the suite: what a create places on the caller's
+//! network HOLDS that network, so while the directory is there the owner of subnets and VPCs
+//! refuses the caller's own `DeleteSubnet` and `DeleteVpc` in its dependency class, and once
+//! `DeleteDirectory` has released everything the create was given those same deletes are served
+//! — the caller has its VPC back. That is the end-to-end form of the per-resource assertions
+//! above: a release this service only recorded would leave the caller's network unreclaimable.
 
 use std::collections::BTreeSet;
 
+use aws_sdk_ec2::error::ProvideErrorMetadata as _;
 use serde_json::{json, Value};
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 use crate::ad_connector::connect_directory;
-use crate::directory_dns_addresses::{ec2_client, network, AccountSubnet, ABSENT_SUBNET};
+use crate::directory_dns_addresses::{
+    ec2_client, lend_network, network, AccountSubnet, ABSENT_SUBNET,
+};
 use crate::directory_lifecycle::{create_directory, descriptions, ok, string, PASSWORD};
 use crate::microsoft_ad::create_microsoft_ad;
 
@@ -381,4 +391,167 @@ async fn a_directory_that_was_given_no_security_group_releases_nothing() {
         "case {unplaced:?}: expected a teardown with no group to release to leave the account's \
          groups alone"
     );
+}
+
+/// EC2's own code for a delete its resource's own dependencies forbid
+/// (`DependencyViolation`): what a caller's delete of a subnet, or of the VPC that subnet
+/// sits in, is refused with while something of the account still sits there — "If you attempt
+/// to delete a security group that is associated with an instance or network interface … the
+/// operation fails with `DependencyViolation`" is the same class EC2 states for the deletes of
+/// a subnet and a VPC.
+const DEPENDENCY_VIOLATION: &str = "DependencyViolation";
+
+/// The network a caller LENDS a directory for one row is minted through EC2's own API by the
+/// shared `crate::directory_dns_addresses::lend_network`, so this suite builds no network of its
+/// own kind: a row takes the whole of it away again the way a client does.
+///
+/// Whether EC2 — the owner of both — still holds the VPC `vpc_id`, asked through its own
+/// `DescribeVpcs` so a row reads the reclaim off the owner rather than off this service.
+async fn ec2_holds_vpc(ec2: &aws_sdk_ec2::Client, vpc_id: &str, case: &str) -> bool {
+    ec2.describe_vpcs()
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: EC2 must report the account's VPCs: {error:?}")
+        })
+        .vpcs()
+        .iter()
+        .any(|vpc| vpc.vpc_id() == Some(vpc_id))
+}
+
+/// One row of the table below: the create it drives, the VPC block it mints and the subnets
+/// cut out of it, each with the zone it sits in.
+struct ReclaimRow {
+    case: &'static str,
+    kind: Kind,
+    vpc_block: &'static str,
+    subnets: [(&'static str, &'static str); 2],
+}
+
+/// RULE: the network presence a directory's create PLACES in the caller's own network — one
+/// server interface per resolved subnet and the domain controller security group of the VPC
+/// those subnets belong to — holds that network for exactly as long as the directory does. So
+/// while the directory is there the owner of subnets and VPCs refuses the caller's own
+/// `DeleteSubnet` and `DeleteVpc` with its dependency class, and once `DeleteDirectory` has
+/// released everything the create was given, those same deletes are served and the caller has
+/// its network back.
+///
+/// Asserted over every create that PLACES servers, each in a network minted for it alone, so
+/// the reclaim is read off the owner of the resources rather than off this service's record.
+/// The rows differ in the create (Managed Microsoft AD, Simple AD, AD Connector), in the
+/// blocks the VPC and its subnets carry, and in the zone order the create names them in.
+#[tokio::test]
+async fn a_caller_gets_its_network_back_when_the_directory_in_it_is_deleted() {
+    let network = network().await;
+    let router = &network.router;
+    let ec2 = ec2_client(&EmbeddedEmulator::from_router(router.clone()));
+
+    // The rows differ in the create they drive, in the blocks the VPC and its subnets carry,
+    // and in the zone order the create names them in.
+    let rows: [ReclaimRow; 3] = [
+        ReclaimRow {
+            case: "a Managed Microsoft AD in two /24 subnets of its own VPC",
+            kind: Kind::MicrosoftAd,
+            vpc_block: "10.60.0.0/16",
+            subnets: [("10.60.0.0/24", "us-east-1a"), ("10.60.1.0/24", "us-east-1b")],
+        },
+        ReclaimRow {
+            case: "a Simple AD in two /28 subnets of its own VPC",
+            kind: Kind::SimpleAd,
+            vpc_block: "10.61.0.0/16",
+            subnets: [
+                ("10.61.0.0/28", "us-east-1b"),
+                ("10.61.0.16/28", "us-east-1c"),
+            ],
+        },
+        ReclaimRow {
+            case: "an AD Connector in a /20 and a /24, named in reverse zone order",
+            kind: Kind::Connector,
+            vpc_block: "10.62.0.0/16",
+            subnets: [
+                ("10.62.16.0/20", "us-east-1c"),
+                ("10.62.0.0/24", "us-east-1a"),
+            ],
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let ReclaimRow {
+            case,
+            kind,
+            vpc_block,
+            subnets: subnet_blocks,
+        } = row;
+        let lent = lend_network(&ec2, vpc_block, subnet_blocks, case).await;
+        let name = format!("reclaim{index}.example.com");
+        let directory_id = create_in(router, *kind, &name, &lent.vpc, &lent.subnets, case).await;
+
+        // While the directory is there, the caller cannot take back what the create was lent:
+        // the owner refuses each subnet, and the VPC those subnets sit in, in its dependency
+        // class rather than serving a delete that would leave the directory's servers
+        // nowhere.
+        for subnet in &lent.subnets {
+            let refused = ec2
+                .delete_subnet()
+                .subnet_id(&subnet.id)
+                .send()
+                .await
+                .expect_err("a subnet a live directory's servers sit in must not be deleted");
+            assert_eq!(
+                refused.code(),
+                Some(DEPENDENCY_VIOLATION),
+                "case {case:?}: expected {DEPENDENCY_VIOLATION} for the subnet {subnet_id} of \
+                 the live {directory_id}, got {refused:?}",
+                subnet_id = subnet.id
+            );
+        }
+        let refused = ec2
+            .delete_vpc()
+            .vpc_id(&lent.vpc)
+            .send()
+            .await
+            .expect_err("a VPC a live directory is placed in must not be deleted");
+        assert_eq!(
+            refused.code(),
+            Some(DEPENDENCY_VIOLATION),
+            "case {case:?}: expected {DEPENDENCY_VIOLATION} for the VPC {vpc} of the live \
+             {directory_id}, got {refused:?}",
+            vpc = lent.vpc
+        );
+
+        // The directory goes, and with it everything its create placed in that network.
+        delete(router, &directory_id, case).await;
+
+        // Now the caller has its network back: every subnet the directory's servers sat in,
+        // and the VPC itself, are deleted by the owner rather than refused.
+        for subnet in &lent.subnets {
+            ec2.delete_subnet()
+                .subnet_id(&subnet.id)
+                .send()
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "case {case:?}: expected the subnet {subnet_id} of the deleted \
+                         {directory_id} to be deletable, got {error:?}",
+                        subnet_id = subnet.id
+                    )
+                });
+        }
+        ec2.delete_vpc()
+            .vpc_id(&lent.vpc)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "case {case:?}: expected the VPC {vpc} of the deleted {directory_id} to be \
+                     deletable, got {error:?}",
+                    vpc = lent.vpc
+                )
+            });
+        assert!(
+            !ec2_holds_vpc(&ec2, &lent.vpc, case).await,
+            "case {case:?}: expected EC2 to hold no VPC {vpc} once the caller reclaimed it",
+            vpc = lent.vpc
+        );
+    }
 }

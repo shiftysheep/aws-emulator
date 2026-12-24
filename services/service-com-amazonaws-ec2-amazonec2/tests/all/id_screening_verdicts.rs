@@ -120,9 +120,9 @@ struct Screen {
     /// Whether this id KIND is one the SCREEN decodes a long-form identifier of before it
     /// resolves anything, so a long-form value no mint of this store ever handed out is
     /// unreadable rather than merely absent. A fact of the validator, recorded with the
-    /// operation: every operation that resolves a VOLUME of this Region — the describes of the
-    /// account's volumes and the copy of one alike — reads a volume id by its printed form
-    /// alone, so every value of that form reaches their lookup.
+    /// operation: the describes of the account's volumes read a volume id by its printed form
+    /// alone, so every value of that form reaches their lookup, while the COPY of a volume
+    /// decodes the identifier the way its own recorded refusal does.
     decodes_long_identifiers: bool,
 }
 
@@ -149,7 +149,7 @@ fn screens() -> Vec<Screen> {
             malformed_message: |id| format!("The volume ID '{id}' is malformed"),
             not_found_code: "InvalidVolume.NotFound",
             not_found_message: |id| format!("The volume '{id}' does not exist."),
-            decodes_long_identifiers: false,
+            decodes_long_identifiers: true,
         },
         // The same rule at the PARAMETER layer: this operation validates its id LIST as a
         // request parameter, so the FORM half names the parameter and the form it expected.

@@ -105,6 +105,10 @@ async fn assert_own_address(case: &str, host: &str, port: u16) {
              AWS serves ({zone}), got {host:?}"
         );
     }
+    // The pair a client dials: the member's own authority where it carries one, else the `port`
+    // published beside it ([`crate::db_clusters::dialable_endpoint`]).
+    let (host, port) = crate::db_clusters::dialable_endpoint(host, port);
+    let host = host.as_str();
     let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .unwrap_or_else(|error| {

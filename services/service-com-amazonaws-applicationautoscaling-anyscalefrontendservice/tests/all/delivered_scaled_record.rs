@@ -30,8 +30,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::emulator::{
-    alarm_triggered_cause, describes_the_trigger, resource_id_for, Emulator, PolicyAlarm,
-    NOT_SCALED_DESCRIPTION,
+    alarm_triggered_cause, delivered_records, describes_the_trigger, resource_id_for, Emulator,
+    PolicyAlarm, NOT_SCALED_DESCRIPTION,
 };
 
 /// How long a row polls for what the clock performs: well past the quarter-second the in-process
@@ -188,7 +188,7 @@ async fn drive(row: &Row) {
              got {withheld:?}"
         );
         let listed = activities(&emulator, &target, case).await;
-        let delivered = scaled_records(&listed);
+        let delivered = delivered_records(&listed);
         assert!(
             delivered.is_empty(),
             "case {case:?}: expected a withheld decision to record no delivered movement, got \
@@ -214,7 +214,7 @@ async fn drive(row: &Row) {
     // The record a client reads for that movement: the ONE with no `NotScaledReasons`, which names
     // the capacity it set and is caused by the alarm and the policy that asked for it.
     let listed = awaited_settled(&emulator, &target, case).await;
-    let delivered = scaled_records(&listed);
+    let delivered = delivered_records(&listed);
     assert_eq!(
         delivered.len(),
         1,
@@ -265,20 +265,12 @@ async fn drive(row: &Row) {
             );
         }
         assert_eq!(
-            scaled_records(&view).len(),
+            delivered_records(&view).len(),
             1,
             "case {case:?}: expected the one delivered record with IncludeNotScaledActivities \
              {include_not_scaled}, got {view:?}"
         );
     }
-}
-
-/// The records of DELIVERED movements in `listed`: the ones carrying no `NotScaledReasons`.
-fn scaled_records(listed: &[Value]) -> Vec<&Value> {
-    listed
-        .iter()
-        .filter(|activity| !activity["NotScaledReasons"].is_array())
-        .collect()
 }
 
 /// Register `target` with the window `bounds`.
@@ -386,7 +378,7 @@ async fn awaited_settled(emulator: &Emulator, target: &Value, case: &str) -> Vec
     let deadline = Instant::now() + POLL_FOR;
     loop {
         let listed = activities(emulator, target, case).await;
-        let settled = scaled_records(&listed)
+        let settled = delivered_records(&listed)
             .first()
             .is_some_and(|activity| activity["StatusCode"] == json!(SUCCESSFUL));
         if settled {

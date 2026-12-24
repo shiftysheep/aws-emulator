@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateMember
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateMember`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateMember::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: ends the membership between this administrator account and the
+//! account the request addresses, leaving the association RECORD where it is
+//! under the status a membership that has ended carries — which is what makes
+//! `DeleteMember`, the call that deletes the association outright, a different
+//! operation. The id the request addresses the account by is read as the
+//! account id it is BEFORE any state is consulted.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +147,80 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateMember` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateMemberErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateMember"))
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(DisassociateMemberErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "the Macie member store is unavailable on this engine".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+        // An association belongs to one region, so this reaches only the
+        // associations of the region the request addressed.
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        // What the `{id}` label holds is the id of an Amazon Web Services
+        // account, whose form the model states on no member of this request
+        // (`id` targets a bare `__string`), so reading it is this handler's. A
+        // value that is not an account id names no account at all, so it is
+        // refused as the syntax error it is — before any state is consulted,
+        // including whether Macie is enabled, the way every request-line value
+        // of this service is read (`crate::state::request_syntax`).
+        if let Some(refusal) = crate::state::member_account_id_refusal(&input.id) {
+            return Err(DisassociateMemberErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+
+        let mut state = store.lock();
+
+        // Macie has to be enabled in the region before any of its resources can
+        // be read or written, as every other operation of this service requires.
+        if state.session(&region).is_none() {
+            return Err(DisassociateMemberErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(crate::state::MACIE_NOT_ENABLED_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // This operation "disassociates an Amazon Macie administrator account
+        // from a member account", so it acts on an association this
+        // administrator holds: an account it holds none for is none of this
+        // account's business, which is what the service says wherever such an
+        // account is named.
+        let Some(member) = state.member_mut(&region, &input.id) else {
+            return Err(DisassociateMemberErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::NOT_AN_ASSOCIATED_MEMBER_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        // What the call leaves behind: the membership has ENDED, and the
+        // association record is still held — a later `GetMember` reports it, a
+        // `ListMembers` asked for all accounts enumerates it, and
+        // `DeleteMember` is what removes it. `updatedAt` is "when the status of
+        // the relationship between the account and the administrator account
+        // last changed", so a call that ends a live membership stamps it, while
+        // one addressing an association already in that status changes nothing
+        // and leaves the stamp where it is.
+        if member.relationship_status != crate::state::MEMBER_REMOVED_RELATIONSHIP_STATUS {
+            member.relationship_status =
+                crate::state::MEMBER_REMOVED_RELATIONSHIP_STATUS.to_string();
+            member.updated_at = now;
+        }
+
+        // `DisassociateMemberResponse` models no members: success is the empty
+        // body the operation's 200 carries.
+        Ok(DisassociateMemberOutput {})
     }
 }

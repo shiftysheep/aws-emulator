@@ -197,6 +197,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        let authorization_server_issuer =
+            crate::state::provider_configuration::authorization_server_issuer(
+                &input.provider_configuration_input,
+                &region,
+            );
         let (provider_type, provider_configuration) =
             crate::state::provider_configuration::resolve(
                 ctx,
@@ -218,6 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 client_token: input.client_token,
                 provider_type,
                 provider_configuration,
+                authorization_server_issuer,
                 managed_secret_discriminator: pool_context.secret_discriminator.clone(),
                 tags,
             },

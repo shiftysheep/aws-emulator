@@ -365,7 +365,7 @@ async fn an_embedding_model_a_knowledge_base_does_not_support_is_refused() {
         ModelRow {
             case: "another provider's text-generation model",
             embedding_model:
-                "arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-sonnet-4-20250514-v1:0"
+                "arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0"
                     .to_string(),
             index: INDEX,
             accepted: false,

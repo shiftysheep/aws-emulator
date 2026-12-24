@@ -388,11 +388,16 @@ async fn a_change_that_states_no_records_deletes_the_record_configurations() {
         update(&router, &service_id, change).await;
 
         let service = read(&router, &service_id).await;
-        // The member itself stays on the shape — a service always reports a
-        // `DnsConfig` — so "deleted" is read off the records it no longer registers.
+        // The structure itself stays on the shape — a service always reports a
+        // `DnsConfig` — so "deleted" is read off a configuration that lists no record at
+        // all any more.
+        assert!(
+            service["DnsConfig"].is_object(),
+            "case {case:?}: a service still reports a DnsConfig structure, got {service}"
+        );
         assert_eq!(
             service["DnsConfig"]["DnsRecords"],
-            json!([]),
+            Value::Null,
             "case {case:?}: the record configurations are deleted, got {service}"
         );
         assert_eq!(

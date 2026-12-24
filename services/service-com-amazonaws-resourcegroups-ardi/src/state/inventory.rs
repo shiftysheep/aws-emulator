@@ -63,16 +63,13 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
 ) -> Vec<TaggedResource> {
-    // What the owning services themselves hold tags for, read BEFORE the tagging
-    // store is locked, exactly as that service's own readers read it.
-    let owned = tagging::state::owners::tagged_resources(engine, region);
-    let Some(state) = tagging::state::service_state(engine) else {
-        return Vec::new();
-    };
-    // The resources of this region: the owners' own tag sets merged with the ones
-    // recorded against an ARN no owning service answers for, each resource once.
-    let view = state.lock();
-    view.resources_in_region(owned, region)
+    // The resources of this region, read through the tagging service's OWN
+    // projection of them — the owners' tag sets merged with the ones recorded
+    // against an ARN no owning service answers for, each resource once — so a query
+    // selects over exactly what `GetResources` reports. It takes the locks in that
+    // service's own order, this service's store untouched.
+    tagging::state::reported_resources(engine, region)
+        .unwrap_or_default()
         .into_iter()
         .map(|entry| TaggedResource {
             resource_arn: entry.arn,

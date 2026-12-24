@@ -349,6 +349,17 @@ pub use family_members::{
     SCHEME_MEMBER,
 };
 
+/// The ALPN policy a TLS listener is configured with: how many a listener names, which names
+/// the service publishes, and the refusal each clause answers.
+pub mod alpn_policy_names;
+
+pub use alpn_policy_names::{
+    alpn_policy_count_message, alpn_policy_not_found_message, check_alpn_policy,
+    publishes_alpn_policy, AlpnPolicyRefusal, ALPN_POLICIES_PER_LISTENER, ALPN_POLICY_HTTP1_ONLY,
+    ALPN_POLICY_HTTP2_ONLY, ALPN_POLICY_HTTP2_OPTIONAL, ALPN_POLICY_HTTP2_PREFERRED,
+    ALPN_POLICY_NAMES, ALPN_POLICY_NONE,
+};
+
 /// The CLIENT CERTIFICATE IDENTITY FILTERS a listener admits a connection by, and which
 /// requests may state one at all.
 pub mod client_certificate_identity_filters;
@@ -400,6 +411,15 @@ pub use load_balancer_endpoint::{
 pub mod published_names;
 
 pub use published_names::register_published_names;
+
+/// The authentication SESSION a load balancer seals for a user one of its authenticate
+/// actions signed in, and the key it signs the claims it hands a target with.
+pub mod authenticated_sessions;
+
+pub use authenticated_sessions::{
+    AuthenticatedSession, AuthenticatedSessions, CLAIMS_SIGNING_ALGORITHM,
+    DEFAULT_AUTHENTICATION_SESSION_TIMEOUT,
+};
 
 /// Whether an IAM ROLE another service was handed may perform the actions a target-group
 /// REGISTRATION performs here.
@@ -4390,6 +4410,12 @@ pub struct ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
     /// quota the create enforces; dropping an entry closes the port and severs every
     /// connection in flight on it.
     pub load_balancer_endpoints: HashMap<String, LoadBalancerEndpoint>,
+    /// The authentication SESSIONS this emulator's load balancers have sealed, by the
+    /// opaque id the client's own cookie carries ([`AuthenticatedSessions`]): the sessions
+    /// a user-authentication action established when the identity provider's answer came
+    /// back to the load balancer's own callback. Bounded and swept against the clock, so it
+    /// does not grow with the number of sign-ins.
+    pub authenticated_sessions: AuthenticatedSessions,
 }
 
 impl ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {

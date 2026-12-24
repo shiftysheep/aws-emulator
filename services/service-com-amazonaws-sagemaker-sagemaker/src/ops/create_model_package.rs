@@ -326,10 +326,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The identity the request asks for, before any of it is registered: an
         // unversioned package is identified by its own name and no group, a version by
-        // the group it joins (named here, per `ArnOrName`, by name or by group ARN).
+        // the group it joins (named here, per `ArnOrName`, by name or by group ARN — whose
+        // ARN form is held to the model-package-group ARN's own grammar, because the member's
+        // own pattern admits an ARN of any resource type, `crate::state::arn_or_name`).
         let (target_name, target_group) = match requested {
             Requested::Unversioned(name) => (name.to_string(), None),
             Requested::Versioned(group) => {
+                if let Some(refusal) = crate::state::model_package_group_arn_form_refusal(group) {
+                    return Err(crate::scaffolded::Scaffolded::validation(refusal));
+                }
                 let group_name = crate::state::name_from_arn_or_name(group).to_string();
                 (group_name.clone(), Some(group_name))
             }

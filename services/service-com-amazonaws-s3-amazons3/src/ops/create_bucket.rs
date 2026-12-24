@@ -433,6 +433,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bucket, which is placed in ONE zone (`CreateBucketConfiguration$Location`) of the
         // endpoint's Region rather than in a Region, and which the API serves a different
         // surface on.
+        //
+        // What that configuration SAYS is judged next, from the bytes the request carried: a
+        // codec reads an element it does not know by ignoring it, so a document that
+        // misspells, misnests or invents one — or that names a single member of a container
+        // twice, or names another container of this API as its root — parses to a
+        // configuration missing the member that element was meant to carry, and what S3
+        // answers such a document is that the document did not validate
+        // ([`crate::state::create_bucket_document_is_malformed`]) rather than something about
+        // the placement it parsed to: a client told its placement is invalid re-sends the same
+        // misspelled element forever.
+        //
+        // After the DIRECTORY bucket naming rules above, which decide whether a name carrying
+        // their reserved suffix is one S3 can hold a bucket under at all, and before the
+        // general purpose naming rules below, which are reached only once the document has said
+        // whether this create asks for a directory bucket or a general purpose one.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .filter(|document| !crate::service::wire::carries_no_document(document))
+            .is_some_and(crate::state::create_bucket_document_is_malformed)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                crate::state::MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
+        }
+
         let placement = directory_placement(&input.bucket, &endpoint_region, configuration)?;
 
         // The NAME a general purpose bucket comes into being under has to be one S3 can
@@ -1005,16 +1032,52 @@ fn directory_placement(
         .and_then(|configuration| configuration.bucket.as_ref())
         .and_then(|info| info.r#type.as_deref())
         == Some(crate::state::DIRECTORY_BUCKET_TYPE);
+    let bucket_info = configuration.and_then(|configuration| configuration.bucket.as_ref());
     let location = configuration.and_then(|configuration| configuration.location.as_ref());
-    if !asks_for_directory {
-        // A `Location` without a directory `Bucket` names a zone for a bucket that is not
-        // placed in one: "this functionality is only supported by directory buckets"
-        // (`CreateBucketConfiguration$Location`), which is a parameter that is not valid
-        // for this request.
-        if location.is_some() {
-            return Err(invalid_request());
+    // The placement of a DIRECTORY bucket is stated by a PAIR of containers: the `Location`
+    // says which zone the bucket goes in ("the location type is Availability Zone or Local
+    // Zone", `CreateBucketConfiguration$Location`) and the `Bucket` beside it says what kind of
+    // bucket it is, both "only supported by directory buckets". A document naming one of them
+    // without the other states half a placement, and WHICH half it left out is what the caller
+    // is told, because the two are different repairs:
+    //
+    // * a `Location` with no `Bucket` beside it places a bucket S3 puts in no zone at all,
+    //   which is no configuration the published schema declares — the document is what did not
+    //   validate ([`malformed_configuration_document`]);
+    // * a `Bucket` asking for a directory bucket with no `Location` beside it is a placement
+    //   with the ZONE left unstated, which S3 answers by naming the element the configuration
+    //   is missing ([`missing_location_element`], recorded behaviour) — the caller adds that
+    //   element rather than re-writing the document.
+    if location.is_none() {
+        if bucket_info.is_none() {
+            return Ok(None);
         }
-        return Ok(None);
+        // A `Bucket` with no `Location` beside it: WHICH refusal depends on the NAME the
+        // create asks for, because the name is what decides which rules a configuration is
+        // held under — the `--x-s3` suffix is reserved to directory buckets
+        // ([`crate::state::DIRECTORY_BUCKET_SUFFIX`]), and the name was judged against those
+        // rules before this ran ([`directory_bucket_name_refusal`]). A configuration under
+        // such a name IS a directory bucket's with its zone left unstated, which S3 answers by
+        // naming the element the configuration is missing
+        // ([`missing_location_element`], recorded behaviour) — the caller adds that element.
+        // Under any other name the configuration asks for a directory bucket where no
+        // directory bucket can be held at all, which is no configuration the published schema
+        // declares for that request, so what did not validate is the document
+        // ([`malformed_configuration_document`], also recorded behaviour).
+        return match bucket.ends_with(crate::state::DIRECTORY_BUCKET_SUFFIX) {
+            true => Err(missing_location_element()),
+            false => Err(malformed_configuration_document()),
+        };
+    }
+    if bucket_info.is_none() {
+        return Err(malformed_configuration_document());
+    }
+    if !asks_for_directory {
+        // Both containers, and the `Bucket` names no directory bucket: `BucketType` publishes
+        // the one value `Directory` (`smithy_query(query="shape",shape="BucketType")`), so a
+        // pair stating any other kind asks for a bucket placed in a zone that is not a
+        // directory bucket — a parameter that is not valid for this request.
+        return Err(invalid_request());
     }
 
     // The zone: `LocationInfo$Type` is an enum, so the boundary has already refused a value
@@ -1106,6 +1169,38 @@ fn invalid_request() -> CreateBucketError {
         crate::state::INVALID_REQUEST_CODE,
         crate::state::INVALID_REQUEST_STATUS,
         crate::state::INVALID_REQUEST_MESSAGE,
+    )
+}
+
+/// The refusal S3 answers a create whose `CreateBucketConfiguration` does not validate against
+/// the schema this API publishes for it: `MalformedXML` (400) under that code's own FIXED
+/// published sentence, with nothing of the request in it.
+///
+/// The one refusal every document of this service that does not validate earns
+/// ([`crate::state::create_bucket_document_is_malformed`] judges the document's ELEMENTS), so a
+/// configuration that states no placement the published schema declares is answered the same
+/// way as one that misspells an element.
+fn malformed_configuration_document() -> CreateBucketError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::MALFORMED_XML_CODE,
+        crate::state::MALFORMED_XML_STATUS,
+        crate::state::MALFORMED_XML_MESSAGE,
+    )
+}
+
+/// The refusal S3 answers a create that asks for a DIRECTORY bucket and states no `Location`
+/// for it: `InvalidRequest` (400) with the sentence naming the element the configuration is
+/// missing.
+///
+/// Recorded behaviour, and the sentence is FIXED text — the element it names is the one such a
+/// configuration can be missing, and nothing of the request is interpolated into it. A client
+/// branching on the code reads "add the `Location` element" rather than "re-write the
+/// document", which is what [`malformed_configuration_document`] would say.
+fn missing_location_element() -> CreateBucketError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_REQUEST_CODE,
+        crate::state::INVALID_REQUEST_STATUS,
+        "Missing Location element in Bucket Configuration.",
     )
 }
 

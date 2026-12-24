@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op EnableImage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `EnableImage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: writes the account's own AMI back into the `available` state in
+//! [`crate::state`], so every read reports it as usable again. This is the ONLY file to touch
+//! for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`EnableImage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The other end of the one state `DisableImage` takes away, written through the store's one
+//! writer of it ([`crate::state::ComAmazonawsEc2Amazonec2State::enable_image`]): "the
+//! re-enabled AMI is marked as `available` and can be used for instance launches, appears in
+//! describe operations, and can be shared". The STATE is all it writes — the accounts,
+//! organizations and Organizational Units "that lost access to the AMI when it was disabled do
+//! not regain access automatically", so the launch permissions the disable dropped stay
+//! dropped until `ModifyImageAttribute` grants them again.
+//!
+//! The refusals: a value this service cannot read as an AMI id — one outside the printed form,
+//! or a long-form id it never issued — is `InvalidAMIID.Malformed`; a `DryRun` request is
+//! `DryRunOperation`; a readable id the account can see no image for is `InvalidAMIID.NotFound`;
+//! an AMI the account does not own is `AuthFailure`, since "only the AMI owner can re-enable
+//! a disabled AMI"; and an AMI standing in a state this call cannot move it out of — a `pending`
+//! image a copy is still assembling, say — is `IncorrectState`.
 //!
 //! ## Shape of an operation
 //!
@@ -139,18 +148,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `EnableImage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(EnableImageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("EnableImage"))
+        use crate::state::{
+            IMAGE_STATE_AVAILABLE, IMAGE_STATE_DISABLED, dry_run_operation,
+            exportable_image_id_is_well_formed, incorrect_state_of, internal_error, request_region,
+            require_own_image, require_service_state, unresolvable_image_id,
+        };
+
+        // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
+        // the id it names is resolved among — an AMI is a resource of one Region. The store is
+        // reached through the engine held on `self`.
+        let region = request_region(ctx.parts());
+
+        // A value outside the form EC2 has issued AMI ids in names no image that could ever
+        // exist, so it is refused before anything is looked up under it, in the reading and the
+        // wording the disable of this same state answers it with (`crate::ops::disable_image`,
+        // where the two halves of that reading are set out).
+        if !exportable_image_id_is_well_formed(&input.image_id) {
+            return Err(unresolvable_image_id(&input.image_id));
+        }
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request" (`DryRun`): the permission question, answered before the image
+        // it names is resolved and before the write — the place the disable of this same state
+        // answers it too.
+        if input.dry_run == Some(true) {
+            return Err(dry_run_operation());
+        }
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+        // A `pending` AMI a create or a copy produced reaches `available` at an instant that
+        // call fixed, so that move is owed whether or not anybody asked: it is applied before
+        // this one resolves the image it is to change.
+        store.materialize_due_transitions();
+
+        // "Only the AMI owner can re-enable a disabled AMI": the id has to resolve to an image
+        // this account owns, through the crate's one owner rule for a change to ONE image, in
+        // the wording the disable of this same state answers it with.
+        require_own_image(&store, &region, &input.image_id)?;
+
+        // "Re-enables a DISABLED AMI": an image standing anywhere else is in a state this call
+        // cannot move it out of — a `pending` AMI a copy is still assembling reaches `available`
+        // on the store's own clock and nothing may carry it there early — so it is refused for
+        // the state it is in, in the sentence this crate answers `IncorrectState` with
+        // ([`crate::state::incorrect_state_of`]). An AMI that is already `available` has nothing
+        // to re-enable and is answered as the success it already is.
+        let stood_in = store.image_state(&input.image_id).unwrap_or_default();
+        if stood_in != IMAGE_STATE_DISABLED && stood_in != IMAGE_STATE_AVAILABLE {
+            return Err(incorrect_state_of("AMI", &input.image_id, &stood_in));
+        }
+
+        // Written through the store's ONE writer of that state, which answers whether the AMI
+        // stands `available` afterwards: the image is usable again, and the launch permissions
+        // it lost are left as they are.
+        if !store.enable_image(&input.image_id) {
+            return Err(internal_error(format!(
+                "the image '{}' checked a moment ago could not be re-enabled",
+                input.image_id
+            )));
+        }
+
+        Ok(EnableImageOutput {
+            r#return: Some(true),
+        })
     }
 }

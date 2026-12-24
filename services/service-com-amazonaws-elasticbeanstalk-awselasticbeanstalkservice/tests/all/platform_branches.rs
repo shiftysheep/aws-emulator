@@ -908,7 +908,7 @@ async fn a_page_size_below_the_modelled_minimum_is_refused() {
 
 /// Walk every page at `max_records`, with the filter terms in `filters`,
 /// returning the branches in the order they were reported.
-async fn walk_pages(
+pub(crate) async fn walk_pages(
     emulator: &Emulator,
     case: &str,
     max_records: usize,

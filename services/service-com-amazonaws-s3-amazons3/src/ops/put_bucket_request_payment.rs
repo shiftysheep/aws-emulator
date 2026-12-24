@@ -214,6 +214,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // The DOCUMENT is judged first, from the bytes the request carried: a codec reads an
+        // element it does not know by ignoring it, so a document that misspells, misnests or
+        // invents one — or that names `Payer` twice, or names another container of this API as
+        // its root — parses to a configuration missing the member that element was meant to
+        // carry, and what S3 answers such a document is that the document did not validate
+        // ([`crate::state::request_payment_document_is_malformed`]). Before the bucket lookup,
+        // which is where the boundary's own refusal of this document would have been answered
+        // too.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .filter(|document| !crate::service::wire::carries_no_document(document))
+            .is_some_and(crate::state::request_payment_document_is_malformed)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
+        }
+
         // `RequestPaymentConfiguration$Payer` is a REQUIRED `Payer`, whose values are
         // `BucketOwner` and `Requester` (`PAYER_VALUES`). A payload whose `Payer` is
         // outside them does not validate against the schema the API publishes, which AWS

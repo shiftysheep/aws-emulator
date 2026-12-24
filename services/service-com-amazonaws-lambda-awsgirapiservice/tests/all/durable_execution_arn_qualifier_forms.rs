@@ -415,9 +415,9 @@ async fn a_qualified_identifier_of_a_held_function_resolves_to_its_execution() {
 }
 
 /// RULE (what a parameter violation IS kept for): the 400 belongs to a value that addresses no
-/// execution of this endpoint — an ARN of another Region — and it is drawn by that value
-/// whatever qualifier form it carries, so no qualifier the member admits is ever the thing
-/// refused.
+/// execution of this endpoint — an ARN of another Region, which is refused with the sentence
+/// that quotes the handle back — and it is drawn by that value whatever qualifier form it
+/// carries, so no qualifier the member admits is ever the thing refused.
 #[tokio::test]
 async fn an_identifier_of_another_region_is_the_parameter_violation_whatever_it_is_qualified_by() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -454,7 +454,7 @@ async fn an_identifier_of_another_region_is_the_parameter_violation_whatever_it_
                 "case {case:?}: expected {INVALID_PARAMETER}, got {:?}",
                 answer.error_code()
             );
-            let expected = String::from("Invalid Durable Execution ARN");
+            let expected = format!("Invalid durable execution arn: '{arn}'");
             let reported = message(&answer);
             assert_eq!(
                 reported, expected,

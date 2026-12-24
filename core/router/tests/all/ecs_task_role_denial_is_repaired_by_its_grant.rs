@@ -14,8 +14,8 @@
 //! with the essential container's `exitCode` and `GetLogEvents` on
 //! `<awslogs-stream-prefix>/<container>/<task-id>` returns the lines the program wrote.
 //!
-//! What this suite adds beside [`crate::ecs_task_role_publishes_to_its_topic`], which pins the
-//! grant decision itself, is the ACCOUNT every one of those decisions is taken in, written the
+//! What this suite adds beside [`crate::ecs_task_role_documents_in_force_at_each_launch`], which
+//! pins the grant decision itself, is the ACCOUNT every one of those decisions is taken in, written the
 //! way a client writes it rather than the shortest way that works:
 //!
 //! * the execution role is granted by ATTACHING the policy AWS publishes for one

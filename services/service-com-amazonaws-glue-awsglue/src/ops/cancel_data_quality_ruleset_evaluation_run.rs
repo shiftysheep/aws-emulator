@@ -155,13 +155,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // admits at all, so it is refused by the request-validation layer rather than by this
         // operation: HTTP 400 `ValidationException` carrying the one clause that fired
         // ([`crate::service::hash_string_pattern_refusal`] says why the walk cannot state it).
-        // Every value the expression DOES admit is an address like any other and is resolved
-        // against the store below — this surface publishes no further grammar for the member,
-        // so an id nothing was minted under is the run's absence and not a malformed request.
+        // Every value the expression DOES admit is held to the grammar every run id this
+        // service mints has.
         if let Some(message) =
             crate::service::hash_string_pattern_refusal(RUN_ID_MEMBER_PATH, &input.run_id)
         {
             return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+        // A value the expression admits that is written in no form a run id of this service
+        // takes ([`crate::state::is_data_quality_run_id`]) names no run that could ever exist,
+        // so it is this operation's modelled `InvalidInputException` rather than the run's
+        // absence, decided before the store is read.
+        if !crate::state::is_data_quality_run_id(&input.run_id) {
+            return Err(
+                CancelDataQualityRulesetEvaluationRunErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::messages::invalid_data_quality_run_id()),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {

@@ -192,10 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "Constraints: You can specify either the ClusterIdentifier parameter or
-        // the Marker parameter, but not both."
+        // the Marker parameter, but not both." Amazon Redshift's own wording for
+        // this combination names the two members and nothing of the request.
         if input.cluster_identifier.is_some() && input.marker.is_some() {
             return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
-                "You can specify either the ClusterIdentifier parameter or the Marker parameter, but not both.",
+                st::members_cannot_both_be_provided_message("ClusterIdentifier", "Marker"),
             ));
         }
 

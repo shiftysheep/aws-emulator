@@ -189,7 +189,37 @@ impl MigrationJobKind {
             Self::Terminate => LAUNCH_STATUS_TERMINATED,
         }
     }
+
+    /// The sentence a refused start of this kind answers at the TOP level of its
+    /// `ConflictException`: the one fixed sentence the API words a batch it could not act
+    /// on with, naming the work this start asked for and no value from the request or the
+    /// store — the per-server reasons travel in the `errors` list instead. See
+    /// [`batch_refusal`].
+    pub fn batch_refusal_message(self) -> &'static str {
+        match self {
+            Self::Test => COULD_NOT_LAUNCH_TEST_INSTANCE,
+            Self::Cutover => COULD_NOT_LAUNCH_CUTOVER_INSTANCE,
+            Self::Terminate => COULD_NOT_TERMINATE_LAUNCHED_INSTANCE,
+        }
+    }
 }
+
+/// The sentence a refused `StartTest` answers with, in full.
+const COULD_NOT_LAUNCH_TEST_INSTANCE: &str = "Could not launch any test instance - some or \
+     all of the specified source servers do not exist, or have the wrong lifecycle state, \
+     or other issue encountered.";
+
+/// The sentence a refused `StartCutover` answers with: the same sentence, naming the
+/// instance kind that start launches.
+const COULD_NOT_LAUNCH_CUTOVER_INSTANCE: &str = "Could not launch any cutover instance - \
+     some or all of the specified source servers do not exist, or have the wrong lifecycle \
+     state, or other issue encountered.";
+
+/// The sentence a refused `TerminateTargetInstances` answers with, likewise naming the
+/// work it asked for.
+const COULD_NOT_TERMINATE_LAUNCHED_INSTANCE: &str = "Could not terminate any launched \
+     instance - some or all of the specified source servers do not exist, or have the wrong \
+     lifecycle state, or other issue encountered.";
 
 /// One stored migration job: the run a start recorded over the source servers it named.
 ///
@@ -301,13 +331,13 @@ impl MigrationJob {
 /// the shape its own model declares for it.
 #[derive(Debug)]
 pub enum MigrationJobRefusal {
-    /// The request named `sourceServerID`s the account holds no source server under:
-    /// `ConflictException` (HTTP 409) carrying one entry per unresolved id — see
-    /// [`unresolved_source_servers`].
-    UnresolvedSourceServers(ConflictException),
-    /// The request asked to terminate the target instances of a source server whose
-    /// life cycle state the operation does not act on.
-    LifeCycleStateConflict(ConflictException),
+    /// The start could not act on one or more of the source servers the request named —
+    /// ids the account holds no source server under ([`unresolved_source_servers`]), or
+    /// servers in a life cycle state the operation does not act on
+    /// ([`life_cycle_state_not_actionable`]): the whole request is refused with the
+    /// `ConflictException` (HTTP 409) [`batch_refusal`] builds, carrying one entry per
+    /// offending server.
+    BatchRefusal(ConflictException),
     /// The store already holds [`MIGRATION_JOB_QUOTA`] jobs. Boxed: the modelled shape
     /// is the largest of these refusals, and this one is the rarest.
     QuotaExceeded(Box<ServiceQuotaExceededException>),
@@ -406,11 +436,16 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             }
         }
         if !unresolved.is_empty() {
-            return Err(MigrationJobRefusal::UnresolvedSourceServers(
-                unresolved_source_servers(&unresolved),
-            ));
+            return Err(MigrationJobRefusal::BatchRefusal(unresolved_source_servers(
+                kind,
+                &unresolved,
+            )));
         }
 
+        // The whole batch is checked against the life cycle states this kind of start acts
+        // on before anything is recorded, for the same reason: a refusal reports every
+        // server it was refused for, not only the first one met.
+        let mut not_actionable: Vec<ErrorDetails> = Vec::new();
         let mut participating_server_ids: Vec<String> = Vec::new();
         for source_server_id in source_server_ids {
             let Some(server) = self.source_server_of(account_id, source_server_id) else {
@@ -422,17 +457,25 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             if kind == MigrationJobKind::Terminate {
                 if let Some(state) = server.life_cycle_state() {
                     if TERMINATE_REFUSED_LIFE_CYCLE_STATES.contains(&state) {
-                        let conflict = source_server_life_cycle_state_conflict(
-                            source_server_id,
-                            state,
-                        );
-                        return Err(MigrationJobRefusal::LifeCycleStateConflict(conflict));
+                        if !not_actionable.iter().any(|entry| {
+                            entry.resource_id.as_deref() == Some(source_server_id.as_str())
+                        }) {
+                            not_actionable
+                                .push(life_cycle_state_not_actionable(source_server_id, state));
+                        }
+                        continue;
                     }
                 }
             }
             if !participating_server_ids.contains(source_server_id) {
                 participating_server_ids.push(source_server_id.clone());
             }
+        }
+        if !not_actionable.is_empty() {
+            return Err(MigrationJobRefusal::BatchRefusal(batch_refusal(
+                kind,
+                not_actionable,
+            )));
         }
 
         // The store is bounded per account AND in total, and the bound is read ahead of
@@ -529,14 +572,18 @@ pub fn migration_job_arn(region: &str, job_id: &str) -> String {
 /// (`resourceId`), of WHICH kind (`resourceType`) and WHY, naming the condition's own
 /// error shape (`com.amazonaws.mgn#ResourceNotFoundException`) in `code`.
 ///
-/// The SENTENCE each entry carries, and the top-level one, is the one this service words
-/// a missing source server with — the one [`source_server_not_found`] builds for every
-/// operation that addresses ONE server — so one condition reads the same whichever
-/// operation met it.
+/// The SENTENCE each entry carries is the one this service words a missing source server
+/// with — the one [`source_server_not_found`] builds for every operation that addresses
+/// ONE server — so one condition reads the same whichever operation met it. The top-level
+/// sentence is NOT one of them: it is the fixed batch sentence [`batch_refusal`] words the
+/// whole request with.
 ///
 /// `source_server_ids` is never empty: a caller builds this only for ids that resolved to
 /// nothing.
-pub fn unresolved_source_servers(source_server_ids: &[String]) -> ConflictException {
+pub fn unresolved_source_servers(
+    kind: MigrationJobKind,
+    source_server_ids: &[String],
+) -> ConflictException {
     let errors: Vec<ErrorDetails> = source_server_ids
         .iter()
         .map(|source_server_id| ErrorDetails {
@@ -551,8 +598,21 @@ pub fn unresolved_source_servers(source_server_ids: &[String]) -> ConflictExcept
             ),
         })
         .collect();
+    batch_refusal(kind, errors)
+}
+
+/// The refusal a bulk start answers when it could not act on one or more of the source
+/// servers the request named: the whole request is refused, the TOP-LEVEL `message` is the
+/// one fixed sentence this kind of start words such a batch with
+/// ([`MigrationJobKind::batch_refusal_message`]) — fixed text carrying no id, no state and
+/// no count — and `errors` carries one entry per offending server, which is where the
+/// per-server reason lives. The top-level `resourceId`/`resourceType` name no single
+/// server, because a batch refusal is about the batch.
+///
+/// `errors` is never empty: a caller builds this only for servers it was refused for.
+pub fn batch_refusal(kind: MigrationJobKind, errors: Vec<ErrorDetails>) -> ConflictException {
     ConflictException {
-        message: errors.first().and_then(|first| first.message.clone()),
+        message: Some(kind.batch_refusal_message().to_string()),
         code: None,
         resource_id: None,
         resource_type: None,
@@ -586,23 +646,24 @@ pub fn not_a_date_time(member: &str) -> ValidationException {
 /// What the `fieldList` entry of such a refusal says about the member.
 const NOT_A_DATE_TIME_FIELD_MESSAGE: &str = "not a date and time";
 
-/// The modelled refusal for a request to terminate the target instances of a source
-/// server whose life cycle state that operation does not act on: the request conflicts
-/// with the server's current state, which the message names beside the server in
-/// `resourceId`.
-pub fn source_server_life_cycle_state_conflict(
+/// The `errors` entry for a source server whose life cycle state the start does not act
+/// on — the other reason a batch is refused, which the fixed top-level sentence names
+/// ("or have the wrong lifecycle state"): the entry names the server in `resourceId`, its
+/// kind in `resourceType` and the state the request conflicts with in `message`.
+pub fn life_cycle_state_not_actionable(
     source_server_id: &str,
     life_cycle_state: &str,
-) -> ConflictException {
-    ConflictException {
+) -> ErrorDetails {
+    ErrorDetails {
         message: Some(format!(
             "Cannot terminate the target instances of a source server with a \
              lifeCycle.state of {life_cycle_state}"
         )),
         code: None,
         resource_id: Some(source_server_id.to_string()),
-        resource_type: Some(super::remote_source_action_jobs::SOURCE_SERVER_RESOURCE_TYPE.to_string()),
-        errors: None,
+        resource_type: Some(
+            super::remote_source_action_jobs::SOURCE_SERVER_RESOURCE_TYPE.to_string(),
+        ),
     }
 }
 

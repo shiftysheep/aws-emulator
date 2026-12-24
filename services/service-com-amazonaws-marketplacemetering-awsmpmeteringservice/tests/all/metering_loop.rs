@@ -73,6 +73,11 @@ mod band_edges;
 /// reason as the module above.
 #[path = "metering_loop/request_readings_before_the_caller.rs"]
 mod request_readings_before_the_caller;
+/// WHICH member of a record names its buyer — the customer identifier or the account id —
+/// read by the entitlement and by the licence an agreement-style record names. A `#[path]`
+/// child of this suite for the same reason as the module above.
+#[path = "metering_loop/customer_members_of_a_record.rs"]
+mod customer_members_of_a_record;
 
 /// The seller's published product every happy-path call in this suite meters against.
 const PRODUCT: &str = "7xkh1qv0ab2cd3ef4gh5ij6kl";
@@ -1887,6 +1892,9 @@ async fn batch_meter_usage_refuses_an_invalid_request_whole() {
             "InvalidProductCodeException",
         ),
         (
+            // The member may be left out (it is optional with a `""` default), but a batch
+            // naming no licence either named no product at all, so the member that had to
+            // name one is what refuses the whole request.
             "no product code at all",
             json!({"UsageRecords": [good(now - 10)]}),
             400,
@@ -2903,6 +2911,9 @@ async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
             product_code_beside_license_arns::UNSUPPORTED_PRODUCT_CODE.to_string(),
         ),
         (
+            // The member may be left out (it is optional with a `""` default), and a batch
+            // naming no licence either named no product at all: the member that had to name
+            // one is what the refusal states, as the absent value it carried.
             "neither a product code nor a license anywhere in the request",
             json!({"UsageRecords": [
                 {"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
@@ -2913,6 +2924,8 @@ async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
                 .to_string(),
         ),
         (
+            // The same member submitted EMPTY carries a value, which the clause quotes, under
+            // the length floor the API publishes for it.
             "a product code sent as the empty string, which names no product either",
             json!({"ProductCode": "", "UsageRecords": [
                 {"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
@@ -3086,8 +3099,9 @@ struct PlatformRow {
 
 /// An operation served only to software signing with the compute platform's own role
 /// refuses every other caller, before anything of the request is resolved against the
-/// seller's catalog but after the refusals the request's own members decide — and an
-/// operation with no such requirement serves the same caller.
+/// seller's catalog but after the refusals the request's own members decide — a member that
+/// names no product included — and an operation with no such requirement serves the same
+/// caller.
 ///
 /// The rows differ along the operation, whether the caller presents the platform's
 /// temporary credential, and what the request itself carries.
@@ -3104,6 +3118,10 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
     let unauthorized =
         "User is not authorized to call MeterUsage or calling from an unsupported platform.";
     let unsupported = "This operation can only be called from within an ECS task or an EKS pod";
+    // The clause a request that named NO product is refused with — a reading of the request's
+    // own member, so it is stated ahead of where the caller is metering from.
+    let names_no_product = "Value '' at 'productCode' failed to satisfy constraint: Member must \
+                            have length greater than or equal to 1";
     let refused = |case, operation, platform, body, code, member, message| PlatformRow {
         case,
         operation,
@@ -3146,6 +3164,9 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
             unauthorized,
         ),
         refused(
+            // A `ProductCode` that names no product is a reading of the REQUEST, so it is
+            // answered before the caller is judged — the one refusal of these rows that does
+            // name the member and the length it had to have.
             "MeterUsage naming no product at all: the request is read first",
             "MeterUsage",
             false,
@@ -3153,7 +3174,7 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
                    "Timestamp": now - 60}),
             "ValidationException",
             "message",
-            "Value '' at 'productCode' failed to satisfy constraint: Member must have length greater than or equal to 1",
+            names_no_product,
         ),
         refused(
             "RegisterUsage from a caller presenting no platform credential",
@@ -3180,7 +3201,7 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
             json!({"ProductCode": "", "PublicKeyVersion": KEY_VERSION_CURRENT}),
             "ValidationException",
             "message",
-            "Value '' at 'productCode' failed to satisfy constraint: Member must have length greater than or equal to 1",
+            names_no_product,
         ),
         served(
             "MeterUsage from the platform's own role",
@@ -3242,22 +3263,28 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
     }
 }
 
-/// A member whose shape admits the empty string and that must still name something is
-/// refused when the request names nothing in it, before anything resolves what it names.
+/// A product code that names NO product is refused as the member that had to name one: the
+/// API publishes a length floor of one character for it, so a value of none — and, where the
+/// member may be left out, its absence — is answered as this service's own reading of the
+/// request, ahead of the caller's platform and of the seller's catalog.
 ///
-/// Naming nothing has two forms and they are two clauses: a value the request submitted
-/// that is too short to name anything, and no value at all — which is what a member the
-/// request omitted carries, whatever the model would default it to. The rows differ along
-/// the operation, along whether the member is `@required` or carries a `""`
-/// `@addedDefault`, and along which of the two forms the request is in.
+/// `ProductCode`'s shape declares `@length(0..255)` and `^[-a-zA-Z0-9/=:_.@]*$`
+/// (`smithy_query(query="shape", shape="ProductCode")`), so the floor is this service's to
+/// enforce and its clause travels alone, with no `validation error(s) detected` preamble. The
+/// rows differ along the operation, along whether the member is `@required` or carries a `""`
+/// `@addedDefault`, and along whether the request submitted the member empty or left it out.
 #[tokio::test]
-async fn a_required_member_that_names_nothing_is_refused_as_the_constraint_it_breaks() {
+async fn a_product_code_that_names_no_product_is_refused_as_that_member() {
     let (router, _engine) = seeded();
     let now = now_secs();
 
-    let empty_value =
-        "Value '' at 'productCode' failed to satisfy constraint: Member must have length greater than or equal to 1";
-    let absent = "Value null at 'productCode' failed to satisfy constraint: Member must not be null";
+    // The two clauses, built from the member the API names and the floor it publishes rather
+    // than copied from one answer: the value a request submitted is quoted, and a member it
+    // did not carry has no value to quote.
+    let submitted_empty = "Value '' at 'productCode' failed to satisfy constraint: Member must \
+                           have length greater than or equal to 1";
+    let left_out = "Value null at 'productCode' failed to satisfy constraint: Member must not \
+                    be null";
 
     // (case, the operation, the request, the message)
     let rows: &[(&str, &str, Value, &str)] = &[
@@ -3266,13 +3293,13 @@ async fn a_required_member_that_names_nothing_is_refused_as_the_constraint_it_br
             "MeterUsage",
             json!({"ProductCode": "", "UsageDimension": "Users", "UsageQuantity": 1,
                    "Timestamp": now - 60}),
-            empty_value,
+            submitted_empty,
         ),
         (
             "RegisterUsage with an empty product code",
             "RegisterUsage",
             json!({"ProductCode": "", "PublicKeyVersion": KEY_VERSION_CURRENT}),
-            empty_value,
+            submitted_empty,
         ),
         (
             "BatchMeterUsage with an empty product code and no license anywhere",
@@ -3281,7 +3308,7 @@ async fn a_required_member_that_names_nothing_is_refused_as_the_constraint_it_br
                 {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
                  "Dimension": "Users", "Quantity": 1},
             ]}),
-            empty_value,
+            submitted_empty,
         ),
         (
             "BatchMeterUsage with no product code and no license anywhere",
@@ -3290,7 +3317,7 @@ async fn a_required_member_that_names_nothing_is_refused_as_the_constraint_it_br
                 {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
                  "Dimension": "Users", "Quantity": 1},
             ]}),
-            absent,
+            left_out,
         ),
     ];
 
@@ -3310,6 +3337,13 @@ async fn a_required_member_that_names_nothing_is_refused_as_the_constraint_it_br
             error_message(&answered),
             *message,
             "case {case:?}: expected {message:?}, got {:?}",
+            error_message(&answered)
+        );
+        // This service's own reading answers about the one member it refused, so its clause
+        // travels alone.
+        assert!(
+            !error_message(&answered).contains("validation error"),
+            "case {case:?}: expected no envelope in front of the clause, got {:?}",
             error_message(&answered)
         );
     }
@@ -4186,354 +4220,6 @@ type IdentityRow<Expected> = (
     Option<&'static str>,
     Expected,
 );
-
-/// A record identifies ONE buyer with a PAIR of members — `CustomerIdentifier`
-/// "represents an individual buyer" and `CustomerAWSAccountId` "specifies the AWS account
-/// ID of the buyer" — so the seller's entitlement list names that buyer when ANY form the
-/// record carries is a form the list holds, never only the first form the record happens
-/// to spell.
-///
-/// The rows differ along which form the product is published entitling, which forms the
-/// record names its buyer by, and whether the forms it names are entitled: a record naming
-/// both forms is honored wherever either form is entitled, and refused only where neither
-/// is.
-#[tokio::test]
-async fn entitlement_reads_both_customer_members_a_record_names() {
-    let (router, engine) = seeded();
-    let now = now_secs();
-    {
-        let state = engine.state::<MeteringState>();
-        let mut state = state.lock();
-        state.products.insert(
-            PRODUCT_ENTITLING_THE_ACCOUNT.to_string(),
-            product_entitling(CUSTOMER_BY_ACCOUNT),
-        );
-        state.products.insert(
-            PRODUCT_ENTITLING_THE_IDENTIFIER.to_string(),
-            product_entitling(CUSTOMER_BY_IDENTIFIER),
-        );
-    }
-
-    // (case, the product, the record's CustomerIdentifier, its CustomerAWSAccountId, the
-    // status the ledger must answer)
-    let rows: &[IdentityRow<&str>] = &[
-        (
-            "entitled by account id, a record naming that account id alone",
-            PRODUCT_ENTITLING_THE_ACCOUNT,
-            None,
-            Some(CUSTOMER_BY_ACCOUNT),
-            "Success",
-        ),
-        (
-            "entitled by account id, a record naming BOTH forms of that buyer",
-            PRODUCT_ENTITLING_THE_ACCOUNT,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            Some(CUSTOMER_BY_ACCOUNT),
-            "Success",
-        ),
-        (
-            "entitled by account id, a record naming an unresolved identifier beside it",
-            PRODUCT_ENTITLING_THE_ACCOUNT,
-            Some(UNENTITLED_IDENTIFIER),
-            Some(CUSTOMER_BY_ACCOUNT),
-            "Success",
-        ),
-        (
-            "entitled by account id, a record naming the legacy identifier alone",
-            PRODUCT_ENTITLING_THE_ACCOUNT,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            None,
-            "CustomerNotSubscribed",
-        ),
-        (
-            "entitled by account id, a record naming neither entitled form",
-            PRODUCT_ENTITLING_THE_ACCOUNT,
-            Some(UNENTITLED_IDENTIFIER),
-            Some(UNENTITLED_ACCOUNT),
-            "CustomerNotSubscribed",
-        ),
-        (
-            "entitled by legacy identifier, a record naming that identifier alone",
-            PRODUCT_ENTITLING_THE_IDENTIFIER,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            None,
-            "Success",
-        ),
-        (
-            "entitled by legacy identifier, a record naming BOTH forms of that buyer",
-            PRODUCT_ENTITLING_THE_IDENTIFIER,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            Some(CUSTOMER_BY_ACCOUNT),
-            "Success",
-        ),
-        (
-            "entitled by legacy identifier, a record naming an unentitled account beside it",
-            PRODUCT_ENTITLING_THE_IDENTIFIER,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            Some(UNENTITLED_ACCOUNT),
-            "Success",
-        ),
-        (
-            "entitled by legacy identifier, a record naming the account id alone",
-            PRODUCT_ENTITLING_THE_IDENTIFIER,
-            None,
-            Some(CUSTOMER_BY_ACCOUNT),
-            "CustomerNotSubscribed",
-        ),
-        (
-            "entitled in both forms, a record naming both",
-            PRODUCT,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            Some(CUSTOMER_BY_ACCOUNT),
-            "Success",
-        ),
-    ];
-
-    for (index, (case, product, identifier, account, status)) in rows.iter().enumerate() {
-        // A dimension of its own per row, so no row's record shares another's
-        // de-duplication key and every row is judged on its customer members alone. The
-        // reported instant stays a minute old for every row: a record is dated inside the
-        // open billing month, which the window's grace rule requires of one dated in a
-        // month that has ended.
-        let dimension = DIMENSIONS[index % DIMENSIONS.len()];
-        let request = json!({
-            "ProductCode": product,
-            "UsageRecords": [record_naming(now - 60, *identifier, *account, dimension)],
-        });
-        let before = ledger_len(&engine);
-        let answered = ok_call(&router, "BatchMeterUsage", &request).await;
-        let result = &answered["Results"][0];
-        assert_eq!(
-            result.get("Status").and_then(Value::as_str),
-            Some(*status),
-            "case {case:?}: expected {status}, got {result}"
-        );
-
-        if *status == "Success" {
-            let id = metering_record_id_of(case, result);
-            assert_eq!(
-                ledger_len(&engine),
-                before + 1,
-                "case {case:?}: an honored record is written to the ledger, got {} records after {before}",
-                ledger_len(&engine)
-            );
-            {
-                let state = engine.state::<MeteringState>();
-                let state = state.lock();
-                let stored = state
-                    .metering_records
-                    .back()
-                    .expect("the honored record is in the ledger");
-                assert_eq!(
-                    stored.metering_record_id, id,
-                    "case {case:?}: the reported MeteringRecordId is the id the record is stored under, got {stored:?}"
-                );
-                assert_eq!(
-                    stored.product_code, *product,
-                    "case {case:?}: the usage is metered against the named product, got {stored:?}"
-                );
-            }
-            // Read back over the wire: "identical requests are idempotent", so the retry
-            // replays the id the first call stored rather than metering again.
-            let retried = ok_call(&router, "BatchMeterUsage", &request).await;
-            assert_eq!(
-                metering_record_id_of(case, &retried["Results"][0]),
-                id,
-                "case {case:?}: a retry replays the stored MeteringRecordId, got {retried}"
-            );
-            assert_eq!(
-                ledger_len(&engine),
-                before + 1,
-                "case {case:?}: a retry stores no second record, got {} records after {before}",
-                ledger_len(&engine)
-            );
-        } else {
-            assert!(
-                result.get("MeteringRecordId").is_none(),
-                "case {case:?}: an unhonored record reports no MeteringRecordId, got {result}"
-            );
-            assert_eq!(
-                ledger_len(&engine),
-                before,
-                "case {case:?}: an unhonored record writes nothing, got {} records after {before}",
-                ledger_len(&engine)
-            );
-        }
-    }
-}
-
-/// A granted license naming its buyer ONLY by the legacy `CustomerIdentifier`, the form
-/// the seeded `LICENSE_BY_ACCOUNT` leaves empty.
-const LICENSE_BY_IDENTIFIER_ALONE: &str =
-    "arn:aws:license-manager::315241236658:license:l-77665544332211009988aabbccddeeff";
-
-/// The same pair rule on the license path: a license names the record's buyer when any
-/// form the license holds is a form the record named, so a record naming both forms meters
-/// under a license granted in either one, and a license holding neither form the record
-/// named resolves nothing.
-///
-/// The rows differ along which form the license was granted in, which forms the record
-/// names, and whether they are the same buyer at all.
-#[tokio::test]
-async fn a_license_names_the_buyer_by_either_member_of_a_record() {
-    let (router, engine) = seeded();
-    let now = now_secs();
-    {
-        let state = engine.state::<MeteringState>();
-        let mut state = state.lock();
-        state.licenses.insert(
-            LICENSE_BY_IDENTIFIER_ALONE.to_string(),
-            License {
-                product_code: PRODUCT.to_string(),
-                customer_aws_account_id: String::new(),
-                customer_identifier: CUSTOMER_BY_IDENTIFIER.to_string(),
-                active_from_secs: now - 30 * DAY,
-                active_until_secs: None,
-            },
-        );
-    }
-
-    // (case, the license the record names, its CustomerIdentifier, its
-    // CustomerAWSAccountId, whether the license names the record's buyer)
-    let rows: &[IdentityRow<bool>] = &[
-        (
-            "granted to the account alone, a record naming that account id",
-            LICENSE_BY_ACCOUNT,
-            None,
-            Some(CUSTOMER_BY_ACCOUNT),
-            true,
-        ),
-        (
-            "granted to the account alone, a record naming BOTH forms of that buyer",
-            LICENSE_BY_ACCOUNT,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            Some(CUSTOMER_BY_ACCOUNT),
-            true,
-        ),
-        (
-            "granted to the legacy identifier alone, a record naming that identifier",
-            LICENSE_BY_IDENTIFIER_ALONE,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            None,
-            true,
-        ),
-        (
-            "granted to the legacy identifier alone, a record naming BOTH forms",
-            LICENSE_BY_IDENTIFIER_ALONE,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            Some(CUSTOMER_BY_ACCOUNT),
-            true,
-        ),
-        (
-            "granted in both forms, a record naming both",
-            LICENSE_BY_IDENTIFIER,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            Some(CUSTOMER_BY_ACCOUNT),
-            true,
-        ),
-        (
-            "granted to the legacy identifier alone, a record naming an account it does not hold",
-            LICENSE_BY_IDENTIFIER_ALONE,
-            None,
-            Some(CUSTOMER_BY_ACCOUNT),
-            false,
-        ),
-        (
-            "granted to another buyer, a record naming both forms of this one",
-            LICENSE_OF_ANOTHER_BUYER,
-            Some(CUSTOMER_BY_IDENTIFIER),
-            Some(CUSTOMER_BY_ACCOUNT),
-            false,
-        ),
-        (
-            "granted to the account alone, a record naming neither of that buyer's forms",
-            LICENSE_BY_ACCOUNT,
-            Some(UNENTITLED_IDENTIFIER),
-            Some(UNENTITLED_ACCOUNT),
-            false,
-        ),
-    ];
-
-    for (index, (case, license_arn, identifier, account, names_the_buyer)) in
-        rows.iter().enumerate()
-    {
-        let dimension = DIMENSIONS[index % DIMENSIONS.len()];
-        let mut record = record_naming(now - 60, *identifier, *account, dimension);
-        record["LicenseArn"] = json!(license_arn);
-        // The license style names no `ProductCode` at all: the ARN identifies the product.
-        let request = json!({"UsageRecords": [record]});
-        let before = ledger_len(&engine);
-
-        if *names_the_buyer {
-            let answered = ok_call(&router, "BatchMeterUsage", &request).await;
-            let result = &answered["Results"][0];
-            assert_eq!(
-                result.get("Status").and_then(Value::as_str),
-                Some("Success"),
-                "case {case:?}: a license that names the record's buyer honors it, got {result}"
-            );
-            let id = metering_record_id_of(case, result);
-            {
-                let state = engine.state::<MeteringState>();
-                let state = state.lock();
-                let stored = state
-                    .metering_records
-                    .back()
-                    .expect("the honored record is in the ledger");
-                assert_eq!(
-                    stored.metering_record_id, id,
-                    "case {case:?}: the reported MeteringRecordId is the id the record is stored under, got {stored:?}"
-                );
-                assert_eq!(
-                    stored.license_arn.as_deref(),
-                    Some(*license_arn),
-                    "case {case:?}: the ledger records the agreement the usage was metered under, got {stored:?}"
-                );
-                assert_eq!(
-                    stored.product_code, PRODUCT,
-                    "case {case:?}: the usage is metered against the product the license grants, got {stored:?}"
-                );
-            }
-            assert_eq!(
-                ledger_len(&engine),
-                before + 1,
-                "case {case:?}: exactly one record is written, got {} after {before}",
-                ledger_len(&engine)
-            );
-            // Read back over the wire: the retry replays the stored id.
-            let retried = ok_call(&router, "BatchMeterUsage", &request).await;
-            assert_eq!(
-                metering_record_id_of(case, &retried["Results"][0]),
-                id,
-                "case {case:?}: a retry replays the stored MeteringRecordId, got {retried}"
-            );
-        } else {
-            let (status, answered) = call(&router, "BatchMeterUsage", &request).await;
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected HTTP 400, got {status}: {answered}"
-            );
-            assert_eq!(
-                error_code(&answered),
-                "InvalidLicenseException",
-                "case {case:?}: expected InvalidLicenseException, got {}",
-                error_code(&answered)
-            );
-            assert_eq!(
-                error_message(&answered),
-                "Provide valid, active LicenseArns for a single product and retry.",
-                "case {case:?}: expected the license sentence, got {:?}",
-                error_message(&answered)
-            );
-        }
-        assert_eq!(
-            ledger_len(&engine),
-            if *names_the_buyer { before + 1 } else { before },
-            "case {case:?}: only a record whose license names its buyer is metered, got {} after {before}",
-            ledger_len(&engine)
-        );
-    }
-}
 
 /// Every segment of the signature `RegisterUsage` mints travels in ONE coding of a JOSE
 /// value: base64url without padding (RFC 7515 §2, which is RFC 4648 §5 "with all trailing

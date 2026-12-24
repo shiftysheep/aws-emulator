@@ -33,7 +33,7 @@ use smithy_server_runtime::MultiServiceRouter;
 const REGION: &str = "us-west-2";
 
 /// A role ARN inside `RoleArn`'s pattern, for every service here.
-const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/evaluator-exec";
+pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/evaluator-exec";
 
 /// How long the setup waits for a created function to reach the state an invocation needs,
 /// and how long it waits between two looks. Generous: it waits for the CONDITION, so it
@@ -43,7 +43,7 @@ const ACTIVE_DEADLINE: Duration = Duration::from_secs(60);
 const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The session the submitted spans belong to.
-const SESSION: &str = "session-code-based-evaluator";
+pub(crate) const SESSION: &str = "session-code-based-evaluator";
 
 /// The two traces the submitted spans belong to, and the spans of each: `TraceId` is 32
 /// hexadecimal characters and `SpanId` 16.
@@ -117,7 +117,7 @@ type Lambda =
 
 /// The three services over ONE shared engine, as the router mounts them, so this plane's
 /// in-process callback reaches this very Lambda and this very control plane.
-fn router() -> MultiServiceRouter {
+pub(crate) fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The suite exercises the services, not SigV4: each call carries a credential scope so
@@ -131,7 +131,7 @@ fn router() -> MultiServiceRouter {
 
 /// One call to the service whose signing name is `signing_name`. The two AgentCore planes
 /// share a signing name and are told apart by the route each model binds.
-async fn call(
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     signing_name: &str,
     method: &str,
@@ -251,7 +251,7 @@ async fn create_function(router: &MultiServiceRouter, name: &str, answer: &str) 
 
 /// Create a code-based evaluator at `level` naming `lambda_arn`, and answer its
 /// `evaluatorId`.
-async fn create_evaluator(
+pub(crate) async fn create_evaluator(
     router: &MultiServiceRouter,
     name: &str,
     level: &str,
@@ -337,7 +337,7 @@ fn reference_inputs() -> Vec<Value> {
 }
 
 /// One `Evaluate` call on `evaluator_id`.
-async fn evaluate(
+pub(crate) async fn evaluate(
     router: &MultiServiceRouter,
     evaluator_id: &str,
     target: Option<Value>,

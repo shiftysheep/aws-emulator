@@ -553,6 +553,24 @@ pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundExceptio
     }
 }
 
+/// `ResourceNotFoundException`'s payload carrying a `Code` and a sentence this service did not
+/// pick, for the reason [`bad_request_with_code`] gives: the refusal an ARN of ANOTHER family
+/// member's resource earns is that member's, and only the SHAPE, the `RequestId` and the
+/// `ResourceName` — which carries the ARN the call named, as that member documents — are this
+/// service's.
+pub fn tagged_resource_not_found_with_code(
+    code: impl Into<String>,
+    message: impl Into<String>,
+    resource_arn: &str,
+) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        code: Some(code.into()),
+        message: Some(message.into()),
+        request_id: refusal_request_id(),
+        resource_name: Some(resource_arn.to_string()),
+    }
+}
+
 /// `TooManyTagsException`'s payload for a tagging call that would take a resource past
 /// [`MAX_TAGS_PER_RESOURCE`] tags; `requested` is how many tags the resource would have
 /// ended up with.

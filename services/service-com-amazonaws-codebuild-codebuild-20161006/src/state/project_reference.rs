@@ -54,6 +54,54 @@ use super::{
 pub const INVALID_PROJECT_ARN_REGION_MESSAGE: &str =
     "Invalid project ARN: region does not match caller's region";
 
+/// What CodeBuild states as the reason a value handed to it where a project's ARN belongs is
+/// not one, carried by the modelled `InvalidInputException`.
+///
+/// Fixed text, under [`INVALID_PROJECT_ARN_REGION_MESSAGE`]'s rule — the sentence that answers
+/// the ONE member of this service addressing a project by its ARN alone
+/// (`UpdateProjectVisibility$projectArn`) when the value is no such ARN. It names the member at
+/// fault by the term CodeBuild names it in the region sentence above and quotes neither the
+/// value nor the form an ARN takes, so every rejected value is refused with the same words —
+/// the way this service refuses the other resources it addresses by ARN
+/// (`super::INVALID_REPORT_ARN_MESSAGE`, `super::INVALID_REPORT_GROUP_ARN_MESSAGE`).
+pub const INVALID_PROJECT_ARN_MESSAGE: &str = "Invalid project ARN";
+
+/// Why `value` cannot be the ARN a request addresses ONE project by, as the message the
+/// modelled `InvalidInputException` carries — or `None` when it can.
+///
+/// The ONE rule the member that takes a project's ARN alone is judged by
+/// (`UpdateProjectVisibility$projectArn`, typed only as `NonEmptyString`), so one value gets
+/// one sentence whichever layer sees it: the constraint walk brings the empty value here before
+/// any handler runs (`crate::service::refusal`), and the handler asks the same question of
+/// every other value.
+///
+/// Its clauses are asked in the order an ARN is read:
+///
+/// 1. a region field that cannot be a Region at all is the first FIELD at fault
+///    ([`super::arn_region_violation`]), and only then is the resource behind it read;
+/// 2. the NAME the value carries has to be one a project could be created under, by the one
+///    project-name rule of this service ([`super::project_name_violation`], which reads the
+///    name out of a project ARN and takes any other value for the name it is) — the EMPTY
+///    value included, which that rule states as the project identifier it is missing;
+/// 3. a value that names a project but is no project ARN of this service addresses none here,
+///    because this member takes the ARN and nothing else — a bare project name included
+///    ([`INVALID_PROJECT_ARN_MESSAGE`], the sentence this service's other ARN-addressed
+///    resources have).
+///
+/// The SYNTAX question only, under [`super::report_arn_violation`]'s rule: a well-formed
+/// project ARN this account holds no project under stays the store's answer.
+pub fn project_arn_violation(value: &str) -> Option<String> {
+    if let Some(stated) = arn_region_violation(value) {
+        return Some(stated);
+    }
+    if let Some(stated) = super::project_name_violation(value) {
+        return Some(stated);
+    }
+    project_name_from_arn(value)
+        .is_none()
+        .then(|| INVALID_PROJECT_ARN_MESSAGE.to_string())
+}
+
 /// Why a project ARN cannot be resolved for the caller that sent it: the ARN fields are
 /// read in order, so the variant is the FIRST question the value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]

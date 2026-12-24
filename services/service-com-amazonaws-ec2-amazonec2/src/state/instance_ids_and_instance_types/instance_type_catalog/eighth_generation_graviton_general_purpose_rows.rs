@@ -409,9 +409,11 @@ pub(super) static EIGHTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS
     // M8gn — the same Graviton4 general purpose host with twice its EBS allocation and the
     // adapter built for the network, which is what its `n` names.
     PublishedInstanceTypeFacts::of("m8gn.medium")
-        // The narrowest row of the ladder: the share ONE vCPU holds of the host's 120,000 Mbps and
-        // 480,000 IOPS, which is what the family's published IOPS column carries at this width.
-        .ebs(625, 2_500, GRAVITON4_BURST_MBPS, GRAVITON4_BURST_IOPS)
+        // The narrowest row of the ladder, which is the one that does NOT follow from the share a
+        // vCPU holds of the host's 120,000 Mbps and 480,000 IOPS: AWS publishes the floor of the
+        // family's table for it — 760 Mbps, 95 MB/s in the column's other unit, and the 2,500 IOPS
+        // of that same floor — above the 625 Mbps a single vCPU's share would come to.
+        .ebs(760, 2_500, GRAVITON4_BURST_MBPS, GRAVITON4_BURST_IOPS)
         .dedicated_ebs_attachments(32)
         .network("Up to 25 Gigabit")
         .network_bandwidth(3.125, 25.0)

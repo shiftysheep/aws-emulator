@@ -226,18 +226,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The canned ACL this write names has to be one a BUCKET accepts. The value is judged
-        // HERE rather than at the boundary because the refusal carries members of its own —
-        // see [`crate::service::wire::rejected_canned_acl`], which is where the request's own
+        // The canned ACL this write names has to be one a BUCKET accepts — but whether its
+        // VALUE is one is a statement about the ACL, which a bucket taking no ACLs at all has
+        // nothing to say about, so the judgement is held and raised after that gate below
+        // ([`crate::state::ACL_NOT_SUPPORTED_CODE`]). The value is judged in this handler
+        // rather than at the boundary because the refusal carries members of its own — see
+        // [`crate::service::wire::rejected_canned_acl`], which is where the request's own
         // header is read, and `crate::scaffolded::Scaffolded::invalid_canned_acl`, which is
         // the envelope S3 answers it with. The set is the BUCKET canned ACLs
         // ([`crate::state::is_bucket_canned_acl`]), read off this operation's own member.
-        if let Some(value) = crate::service::wire::rejected_canned_acl(
+        let rejected_canned_acl = crate::service::wire::rejected_canned_acl(
             ctx.parts(),
             super::types::PUT_BUCKET_ACL_INPUT_SCHEMA,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
-        }
+        )
+        .map(str::to_string);
 
         // An ACCEPTED value the member's own enum does not publish — the bucket row of the
         // published table the enum omits — is withheld from the codec with every other
@@ -314,8 +316,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both the ACL the request names and the published rules it is judged against are
         // decided BEFORE anything is written, so a refused put leaves the bucket's current
         // ACL exactly as it was.
-        let grants = requested_grants(&input)?;
-        crate::state::validate_acl_grants(&grants, &bucket.region).map_err(refusal)?;
+        //
+        // The refusal each of those rules earns is raised in the order S3 answers them in: a
+        // refusal about what the REQUEST ITSELF states — its document does not validate against
+        // the schema the API publishes for an access control policy, there is none where one is
+        // required, it names one ACL in two forms at once, or it carries a body beside an ACL
+        // its headers already name ([`crate::service::object_write::is_acl_statement_refusal`])
+        // — is answered as the request is read and before anything about the bucket; every
+        // other one is about WHO the ACL names, which a bucket taking no ACLs at all has
+        // nothing to say about, so it is held until after the gate below.
+        let judged = requested_grants(&input).and_then(|grants| {
+            crate::state::validate_acl_grants(&grants, &bucket.region).map_err(refusal)?;
+            Ok(grants)
+        });
+        let requested = match rejected_canned_acl.as_deref() {
+            // A request whose canned ACL carries a value this surface does not accept DOES
+            // name an ACL, so what is wrong with it is that value rather than anything the
+            // rules above read out of an ACL the codec never bound.
+            Some(value) => Err(invalid_canned_acl(value)),
+            None => match judged {
+                Err(stated)
+                    if crate::service::object_write::is_acl_statement_refusal(&stated) =>
+                {
+                    return Err(stated)
+                }
+                judged => judged,
+            },
+        };
 
         // Block Public Access: with `BlockPublicAcls` on, S3 "causes the following
         // behavior: PUT Bucket ACL and PUT Object ACL calls fail if the specified ACL is
@@ -330,19 +357,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `AccessDenied` — the guardrail denies the call, naming the principal, the action,
         // the resource and the setting that prevented it, the way the object half of the
         // same guardrail words it — and the stored ACL is left exactly as it was.
-        if let Some(refusal) = crate::service::object_write::public_acl_refusal(
-            crate::state::settings_in_force(bucket.public_access_block(), account_block),
-            None,
-            Some(&grants),
-            || {
-                crate::state::block_public_acls_denial(
-                    &caller.arn,
-                    PUT_BUCKET_ACL_ACTION,
-                    &crate::state::bucket_arn(&input.bucket),
-                )
-            },
-        ) {
-            return Err(refusal);
+        if let Ok(grants) = requested.as_ref() {
+            if let Some(refusal) = crate::service::object_write::public_acl_refusal(
+                crate::state::settings_in_force(bucket.public_access_block(), account_block),
+                None,
+                Some(grants),
+                || {
+                    crate::state::block_public_acls_denial(
+                        &caller.arn,
+                        PUT_BUCKET_ACL_ACTION,
+                        &crate::state::bucket_arn(&input.bucket),
+                    )
+                },
+            ) {
+                return Err(refusal);
+            }
         }
 
         if acls_disabled {
@@ -352,7 +381,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::ACL_NOT_SUPPORTED_MESSAGE,
             ));
         }
-
+        let grants = requested?;
         // "Sets the permissions on an existing bucket using access control lists" (this
         // operation's documentation): the ACL the request names becomes the bucket's ACL
         // in full, whether it had one already or still carried the default.
@@ -572,6 +601,13 @@ fn requested_grants(
 /// into this operation's error channel.
 fn refusal(rejection: crate::state::AclRejection) -> PutBucketAclError {
     crate::scaffolded::Scaffolded::acl_rejection(rejection)
+}
+
+/// The refusal a canned ACL carrying `value` earns, in this operation's error channel — the one
+/// envelope every operation that takes a canned ACL answers an unaccepted value with
+/// ([`crate::scaffolded::Scaffolded::invalid_canned_acl`]).
+fn invalid_canned_acl(value: &str) -> PutBucketAclError {
+    crate::scaffolded::Scaffolded::invalid_canned_acl(value)
 }
 
 /// The HTTP status every ACL refusal of this operation that is not one of

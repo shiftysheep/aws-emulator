@@ -11,12 +11,16 @@
 //! constrained only by the model's `range` min 0
 //! (`smithy_query(query="operation",operation="CompleteSnapshot")`). It is never refused
 //! synchronously — every modelled count is accepted with the operation's `@http(code: 202)`
-//! answer carrying the status the completion was applied to — and it is what the completion
-//! CHECKS: the snapshot finalises to `completed` only when the declared count is the number
-//! of distinct block indexes that were written into it, and otherwise to `error` (both
-//! members of the modelled `Status` enum,
-//! `smithy_query(query="shape",shape="com.amazonaws.ebs#Status")`), where no read resolves
-//! it.
+//! acknowledgement of the sealing request — and it is what the completion CHECKS: the
+//! snapshot finalises to `completed` only when the declared count is the number of distinct
+//! block indexes that were written into it, and otherwise to `error` (both members of the
+//! modelled `Status` enum, `smithy_query(query="shape",shape="com.amazonaws.ebs#Status")`),
+//! where no read resolves it.
+//!
+//! The finalised status is observed through the calls that REPORT the record — the read path
+//! resolving a snapshot whose content is final, and the write path refusing a snapshot whose
+//! completion has been taken — because the direct APIs model no read of a snapshot's status
+//! and the completion's own 202 acknowledges the request rather than reporting the record.
 //!
 //! RULE 2: once a completion has been accepted, no further block is written ("You cannot
 //! write new blocks to a snapshot after it has been completed", `CompleteSnapshot`), and the
@@ -37,7 +41,73 @@ use crate::snapshot_block_loop::{
 
 /// The fixed sentence the service answers a write to an already-completed snapshot with,
 /// mirroring `crate::state::SNAPSHOT_ALREADY_COMPLETED_MESSAGE`.
-const ALREADY_COMPLETED: &str = "Snapshot is already completed";
+///
+/// `pub(crate)` so the sibling suites that observe a finalised record through this refusal
+/// read the sentence from the suite whose rule it is.
+pub(crate) const ALREADY_COMPLETED: &str = "Snapshot is already completed";
+
+/// Assert the record of `snapshot_id` finalised to `completed`: a snapshot whose content is
+/// final is the one the read path resolves, and the only one
+/// (`read_path_requires_a_completed_snapshot.rs` owns that rule), so its blocks are listed.
+///
+/// `pub(crate)` so every suite whose completion must land on a status reads it back the same
+/// way: through the operations that report the record, never through the acknowledgement of
+/// the request that changed it.
+pub(crate) async fn assert_finalised_completed(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    snapshot_id: &str,
+) {
+    let listing = list_blocks(router, snapshot_id, "").await;
+    assert_eq!(
+        listing.status, 200,
+        "case {case:?}: a snapshot the completion finalised to completed must be listable, got \
+         {} with body {}",
+        listing.status,
+        String::from_utf8_lossy(&listing.body)
+    );
+}
+
+/// Assert the record of `snapshot_id` finalised to `error`: no read resolves such a snapshot,
+/// and a block write into it is refused as a snapshot whose completion has been taken — which
+/// is what tells it from one still pending, into which a write is accepted.
+pub(crate) async fn assert_finalised_error(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    snapshot_id: &str,
+) {
+    let listing = list_blocks(router, snapshot_id, "").await;
+    assert_eq!(
+        listing.status, 404,
+        "case {case:?}: a snapshot the completion finalised to error must resolve nowhere, got \
+         {} with body {}",
+        listing.status,
+        String::from_utf8_lossy(&listing.body)
+    );
+    assert!(
+        listing.error_code().ends_with("ResourceNotFoundException"),
+        "case {case:?}: expected the ResourceNotFoundException error code, got {:?}",
+        listing.error_code()
+    );
+
+    let data = block_bytes(211);
+    let refused = put_block(
+        router,
+        snapshot_id,
+        0,
+        data.clone(),
+        BLOCK_SIZE,
+        &checksum(&data),
+    )
+    .await;
+    assert_eq!(
+        member(&refused, "Message"),
+        ALREADY_COMPLETED,
+        "case {case:?}: the completion was taken, so a write into the record must be refused as \
+         an already-completed snapshot rather than accepted, got {}",
+        refused.json()
+    );
+}
 
 /// One row of the table: what the snapshot inherits, what is written into it, the count its
 /// completion declares, and the status that completion must finalise it to.
@@ -247,7 +317,8 @@ async fn pending_snapshot(router: &smithy_server_runtime::MultiServiceRouter, ro
 }
 
 /// Assert `reply` is the 202 that accepts a completion: the operation's modelled success
-/// status, carrying the status the record was in when the request arrived, and no refusal.
+/// status, acknowledging the sealing request with the snapshot's status while that sealing
+/// is outstanding, and no refusal.
 fn assert_accepted(case: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 202,
@@ -282,36 +353,17 @@ async fn the_declared_count_decides_the_status_the_completion_finalises_to() {
         let accepted = complete_snapshot(&router, &snapshot_id, row.declared_count).await;
         assert_accepted(row.case, &accepted);
 
-        // The finalised status, read back off the record through a repeat of the call: the
-        // completion was applied by the accepted one, so nothing is left outstanding.
-        let read_back = complete_snapshot(&router, &snapshot_id, row.declared_count).await;
-        assert_eq!(
-            read_back.status, 202,
-            "case {:?}: reading the status back must answer 202, got {} with body {}",
-            row.case,
-            read_back.status,
-            String::from_utf8_lossy(&read_back.body)
-        );
-        assert_eq!(
-            member(&read_back, "Status"),
-            row.finalised,
-            "case {:?}: expected the record to finalise to {:?}, got {}",
-            row.case,
-            row.finalised,
-            read_back.json()
-        );
+        // The acknowledgement of a repeat says the same thing as the first one: it reports
+        // the sealing request, never the record the earlier call finalised.
+        let repeated = complete_snapshot(&router, &snapshot_id, row.declared_count).await;
+        assert_accepted(&format!("{}, completed again", row.case), &repeated);
 
-        // The read path follows that status: a snapshot that completed serves exactly the
-        // blocks it holds, and one that finalised to `error` resolves nowhere.
-        let listing = list_blocks(&router, &snapshot_id, "").await;
+        // The finalised status, through the calls that report the record: a snapshot that
+        // completed serves exactly the blocks it holds, and one that finalised to `error`
+        // resolves nowhere and takes no further block.
         if row.finalised == "completed" {
-            assert_eq!(
-                listing.status, 200,
-                "case {:?}: a completed snapshot must be listable, got {} with body {}",
-                row.case,
-                listing.status,
-                String::from_utf8_lossy(&listing.body)
-            );
+            assert_finalised_completed(&router, row.case, &snapshot_id).await;
+            let listing = list_blocks(&router, &snapshot_id, "").await;
             let listed: Vec<i32> = listed_blocks(&listing)
                 .iter()
                 .map(|(index, _)| *index)
@@ -324,20 +376,7 @@ async fn the_declared_count_decides_the_status_the_completion_finalises_to() {
                 row.case
             );
         } else {
-            assert_eq!(
-                listing.status, 404,
-                "case {:?}: a snapshot that finalised to error must resolve nowhere, got {} with \
-                 body {}",
-                row.case,
-                listing.status,
-                String::from_utf8_lossy(&listing.body)
-            );
-            assert!(
-                listing.error_code().ends_with("ResourceNotFoundException"),
-                "case {:?}: expected the ResourceNotFoundException error code, got {:?}",
-                row.case,
-                listing.error_code()
-            );
+            assert_finalised_error(&router, row.case, &snapshot_id).await;
         }
     }
 }

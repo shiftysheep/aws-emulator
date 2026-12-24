@@ -19,8 +19,9 @@
 //!    back to the primary cluster the upgrade ends and the release does not move.
 //! 5. A `RetentionAction` ends the retention period, which ends the upgrade — and
 //!    `RollbackToPrimaryCluster` puts the domain back onto the cluster it came from.
-//! 6. `UpdateClone` takes EXACTLY ONE of the three settings, and only against a domain
-//!    that has an upgrade in progress.
+//! 6. `UpdateClone` takes one setting per request — the retention PERIOD riding with the
+//!    cutover onto the cloned cluster it is the period of — and only against a domain that
+//!    has an upgrade in progress.
 //! 7. `DescribeDomainChangeProgress` answers about the change a `ChangeId` names, the
 //!    most recent one when it names none, and refuses with AWS's constant sentence every
 //!    read that resolves to no change-progress record at all.
@@ -46,6 +47,24 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// The retention period the clone cases start their upgrade with, in hours.
 const RETENTION_HOURS: i64 = 24;
+
+/// The whole sentence a request carrying `RetentionInHours` is refused with when it is not
+/// cutting the domain over to the cloned cluster — fixed text naming the input member, with
+/// no variable part, spelled out here so the wording is the expectation.
+const RETENTION_NEEDS_CLONE_CUTOVER: &str =
+    "RetentionInHours is only valid when cutting over to the cloned cluster";
+
+/// The whole sentence a request naming none of the three settings is refused with, and the
+/// one a traffic shift asked for beside a cutover is refused with — fixed text naming the
+/// input members, with no variable part, spelled out here so the wording is the expectation.
+const NO_SETTING: &str =
+    "One of TrafficSplitOptions, CutoverOptions or RetentionOptions must be provided.";
+/// See [`NO_SETTING`].
+const SHIFT_WITH_CUTOVER: &str =
+    "TrafficSplitOptions and CutoverOptions cannot be provided together.";
+/// See [`NO_SETTING`]: a setting asked for beside the action that ends the retention period.
+const ONE_SETTING_ONLY: &str =
+    "Specify exactly one of TrafficSplitOptions, CutoverOptions, or RetentionOptions";
 
 /// The whole sentence a progress read is refused with when it resolves to no
 /// change-progress record — a constant with no variable part, spelled out here rather than
@@ -654,17 +673,25 @@ async fn the_retention_period_is_reported_and_can_be_ended() {
             "case {label:?}: the service reports what it does when the period ends"
         );
 
-        // Changing the period is reported by the next read of the upgrade.
-        let shortened = update_clone(
+        // The period is a parameter of the cutover onto the cloned cluster, so once that
+        // cutover is made a request carrying it on its own is refused rather than applied.
+        let late = update_clone(
             &router,
             name,
             &json!({"RetentionOptions": {"RetentionInHours": 1}}),
         )
         .await;
         assert_eq!(
-            shortened.at(label, "/RetentionOptions"),
-            &json!({"RetentionInHours": 1}),
-            "case {label:?}: the retention period a call sets is the one reported back"
+            late.status, 400,
+            "case {label:?}: RetentionInHours without a cutover to the cloned cluster is \
+             refused, got {} {}",
+            late.status, late.body
+        );
+        assert_eq!(
+            late.text(label, "/message"),
+            RETENTION_NEEDS_CLONE_CUTOVER,
+            "case {label:?}: expected {RETENTION_NEEDS_CLONE_CUTOVER:?}, got {}",
+            late.body
         );
 
         let ended = update_clone(
@@ -689,7 +716,10 @@ async fn the_retention_period_is_reported_and_can_be_ended() {
         let after = update_clone(
             &router,
             name,
-            &json!({"RetentionOptions": {"RetentionInHours": RETENTION_HOURS}}),
+            &json!({"TrafficSplitOptions": {
+                "Strategy": "ShiftReadTrafficPercent",
+                "CloneReadTrafficPercent": 10
+            }}),
         )
         .await;
         assert_eq!(
@@ -713,8 +743,8 @@ async fn the_retention_period_is_reported_and_can_be_ended() {
     }
 }
 
-/// RULE 6: exactly one setting per request, and only on a domain that has an upgrade in
-/// progress.
+/// RULE 6: one setting per request — the retention period riding with the cutover it is
+/// the period of — and only on a domain that has an upgrade in progress.
 #[tokio::test]
 async fn update_clone_takes_exactly_one_setting_of_an_upgrade_in_progress() {
     let router = router();
@@ -775,16 +805,19 @@ async fn update_clone_takes_exactly_one_setting_of_an_upgrade_in_progress() {
     )
     .await;
 
-    // Rows differ along how many of the three settings a request names, and along a
-    // retention period under the published minimum of one hour.
+    // Rows differ along WHICH settings a request names together — none of them, a shift
+    // beside a cutover, the cutover beside the action that ends the period — and along a
+    // retention period under the published minimum of one hour, set with the cutover it
+    // belongs to. Each row states the sentence its own rule is refused with.
     let cases = [
-        ("no setting at all", json!({})),
+        ("no setting at all", json!({}), NO_SETTING),
         (
-            "two settings",
+            "a traffic shift and a cutover",
             json!({
-                "CutoverOptions": {"Target": "ClonedCluster"},
-                "RetentionOptions": {"RetentionInHours": RETENTION_HOURS}
+                "TrafficSplitOptions": {"Strategy": "ShiftReadTrafficPercent", "CloneReadTrafficPercent": 10},
+                "CutoverOptions": {"Target": "ClonedCluster"}
             }),
+            SHIFT_WITH_CUTOVER,
         ),
         (
             "all three settings",
@@ -793,13 +826,26 @@ async fn update_clone_takes_exactly_one_setting_of_an_upgrade_in_progress() {
                 "CutoverOptions": {"Target": "ClonedCluster"},
                 "RetentionOptions": {"RetentionInHours": RETENTION_HOURS}
             }),
+            SHIFT_WITH_CUTOVER,
         ),
         (
-            "a retention period under the minimum",
-            json!({"RetentionOptions": {"RetentionInHours": 0}}),
+            "a cutover and a retention action",
+            json!({
+                "CutoverOptions": {"Target": "ClonedCluster"},
+                "RetentionOptions": {"RetentionAction": "DeletePrimaryCluster"}
+            }),
+            ONE_SETTING_ONLY,
+        ),
+        (
+            "a traffic shift and a retention action",
+            json!({
+                "TrafficSplitOptions": {"Strategy": "ShiftReadTrafficPercent", "CloneReadTrafficPercent": 10},
+                "RetentionOptions": {"RetentionAction": "DeletePrimaryCluster"}
+            }),
+            ONE_SETTING_ONLY,
         ),
     ];
-    for (label, body) in cases {
+    for (label, body, message) in cases {
         let refused = update_clone(&router, name, &body).await;
         assert_eq!(
             refused.status, 400,
@@ -811,7 +857,37 @@ async fn update_clone_takes_exactly_one_setting_of_an_upgrade_in_progress() {
             "case {label:?}: refused as a ValidationException, got {:?}",
             refused.error_type
         );
+        assert_eq!(
+            refused.text(label, "/message"),
+            message,
+            "case {label:?}: expected {message:?}, got {}",
+            refused.body
+        );
     }
+
+    // A retention period under the published minimum is refused where the member that
+    // carries it is accepted at all: with the cutover it is the period of.
+    let under = update_clone(
+        &router,
+        name,
+        &json!({
+            "CutoverOptions": {"Target": "ClonedCluster"},
+            "RetentionOptions": {"RetentionInHours": 0}
+        }),
+    )
+    .await;
+    assert_eq!(
+        under.status, 400,
+        "a retention period under the minimum is refused, got {} {}",
+        under.status, under.body
+    );
+    assert!(
+        under
+            .text("under the minimum", "/message")
+            .contains("RetentionInHours"),
+        "the refusal names the member that carries the period, got {}",
+        under.body
+    );
 
     // None of those refusals changed the upgrade: it is still waiting on the caller.
     let still_waiting = progress(&router, name, Some(&upgrade_change)).await;

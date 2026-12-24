@@ -103,6 +103,20 @@ enum Collect {
     },
     /// A mode that reads the same walk and then restores the value half of each clause.
     Restoring(fn(&dyn smithy_server_runtime::ServerHttpProtocol, &RtRequest) -> Vec<Violation>),
+    /// The mode that restores ONLY the value half the framework ELIDED, held as the three
+    /// values it needs rather than as a function compiled once per operation
+    /// ([`QuotedRefusals::restoring_elided_values_quoting_up_to`]).
+    ///
+    /// Why this one is held as values while the modes above travel as function pointers: a
+    /// service that wraps EVERY operation pays one copy of whatever body it names per
+    /// operation, which is what the test binary linking every service cannot afford — the same
+    /// reason [`Collect`] holds the plain walk as values.
+    RestoringElidedValues {
+        read: crate::validation::ReadInput,
+        schema: &'static aws_smithy_schema::Schema,
+        /// The largest single value one clause quotes, the ceiling the SERVICE states.
+        max_echo: usize,
+    },
 }
 
 impl Collect {
@@ -123,6 +137,18 @@ impl Collect {
                     .violations
             }
             Self::Restoring(collect) => collect(protocol, req),
+            Self::RestoringElidedValues {
+                read,
+                schema,
+                max_echo,
+            } => crate::validation::refusing_violations_with_echoes_read_quoting_up_to(
+                *read, schema, protocol, req, *max_echo,
+            )
+            .into_iter()
+            .map(|(violation, echo)| {
+                crate::validation_message::quoting_the_whole_submitted_value(violation, &echo)
+            })
+            .collect(),
         }
     }
 }
@@ -185,6 +211,38 @@ impl QuotedRefusals {
         Self {
             operation: Box::new(operation),
             collect: Collect::Restoring(restoring_elided_values::<O>),
+        }
+    }
+
+    /// [`Self::restoring_elided_values`], with the largest single value one clause may quote
+    /// stated by the SERVICE rather than taken from [`crate::validation::MAX_RESTORED_ECHO`].
+    ///
+    /// The knob [`Self::quoting_up_to`] takes, on the mode that restores ONLY the clause the
+    /// framework elided, and it is stated for the same reason: the shared ceiling is sized for
+    /// the members most models declare, and a model that declares a `@length` maximum ABOVE it
+    /// — a policy document, a template — has refusals whose value could never be quoted in
+    /// full, which is the one thing an AWS constraint clause always does. A service whose model
+    /// declares such a member states its own ceiling here, from that member's declared maximum,
+    /// so the ceiling is a MODEL constant and no response is sized by the request. Everything
+    /// else is [`Self::restoring_elided_values`]'s: the same collecting walk, the same
+    /// violations, the same treatment of every clause the framework wrote from something that
+    /// is not an elided value, and the same wording through the service's own refusal channel.
+    ///
+    /// The ceiling is named FIRST, so a caller spells it and leaves the operation's own type to
+    /// be inferred from the argument.
+    pub fn restoring_elided_values_quoting_up_to<
+        const MAX_ECHO: usize,
+        O: Operation + ErasedOperation + 'static,
+    >(
+        operation: O,
+    ) -> Self {
+        Self {
+            operation: Box::new(operation),
+            collect: Collect::RestoringElidedValues {
+                read: crate::validation::read_of::<O>(),
+                schema: <O as Operation>::INPUT_SCHEMA,
+                max_echo: MAX_ECHO,
+            },
         }
     }
 }

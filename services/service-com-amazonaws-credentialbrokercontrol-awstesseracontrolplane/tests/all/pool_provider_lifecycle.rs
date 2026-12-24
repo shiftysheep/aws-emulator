@@ -205,6 +205,32 @@ impl Broker {
         Answer { status, body }
     }
 
+    /// A secret the ACCOUNT owns, holding `material` under `json_key`, as a fixture
+    /// for the rows that reference a secret of the caller's own. Answers its ARN.
+    async fn owned_secret(
+        &self,
+        name: &str,
+        json_key: &str,
+        material: &str,
+        token: &str,
+    ) -> String {
+        let created = self
+            .secrets(
+                "CreateSecret",
+                &json!({
+                    "Name": name,
+                    "ClientRequestToken": token,
+                    "SecretString": json!({json_key: material}).to_string(),
+                }),
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "the fixture secret {name:?} must be created, got {created:?}"
+        );
+        created.text("ARN")
+    }
+
     async fn create_pool(&self, request: &Value) -> Answer {
         self.post("/CreateCredentialProviderPool", request).await
     }
@@ -1659,6 +1685,264 @@ async fn a_deleted_provider_settles_out_of_existence_without_another_call() {
             "the provider must leave the pool on its own, got {polled:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// RULE: deleting a provider deletes every Secrets Manager secret THIS SERVICE
+/// created to hold that provider's material, and leaves every secret the caller
+/// owns exactly as it stands.
+///
+/// The rows differ along what the rule generalises over: which kind of material the
+/// provider holds (an API key, an OAuth client secret, the secret of the second
+/// client an on-behalf-of exchange authenticates with), how many secrets the service
+/// created for one provider, and who owns each secret the provider names.
+#[tokio::test]
+async fn a_deleted_provider_takes_only_the_secrets_the_service_created() {
+    let broker = Broker::new();
+    let pool_id = broker.ready_pool("secret-cleanup-pool").await;
+
+    // Two secrets the ACCOUNT owns, for the rows that reference one of its own.
+    let owned_key = broker
+        .owned_secret(
+            "customer-owned-api-key",
+            "key",
+            "owned-key",
+            "aaaaaaaa-1111-2222-3333-444444444444",
+        )
+        .await;
+    let owned_client_secret = broker
+        .owned_secret(
+            "customer-owned-client-secret",
+            "secret",
+            "owned-client-secret",
+            "bbbbbbbb-1111-2222-3333-444444444444",
+        )
+        .await;
+
+    /// Where a read reports one secret holder: the member path of the holder's ARN
+    /// without the `Arn`/`Source` suffix those two members share.
+    const API_KEY_HOLDER: &str =
+        "providerConfiguration/apiKeyConfiguration/apiKeySecretOutput/apiKeySecret";
+    const GITHUB_CLIENT_HOLDER: &str = "providerConfiguration/oauthConfiguration/\
+         vendorConfigurationOutput/githubConfiguration/clientAuthenticationConfiguration/\
+         clientSecret";
+    const OKTA_CLIENT_HOLDER: &str = "providerConfiguration/oauthConfiguration/\
+         vendorConfigurationOutput/oktaConfiguration/clientAuthenticationConfiguration/\
+         clientSecret";
+    const OKTA_EXCHANGE_CLIENT_HOLDER: &str = "providerConfiguration/oauthConfiguration/\
+         vendorConfigurationOutput/oktaConfiguration/onBehalfOfTokenExchangeConfiguration/\
+         tokenExchangeRequesterConfiguration/requesterClientAuthenticationConfiguration/\
+         clientSecret";
+
+    struct Row {
+        case: &'static str,
+        name: &'static str,
+        configuration: Value,
+        /// The holders of the secrets the SERVICE created, which the delete takes.
+        managed: &'static [&'static str],
+        /// The holders of the secrets the CALLER owns, which the delete leaves.
+        external: &'static [&'static str],
+    }
+    let rows = vec![
+        Row {
+            case: "an API key the service stores in a secret it owns",
+            name: "api-key-managed",
+            configuration: api_key_configuration("sk-live-3001"),
+            managed: &[API_KEY_HOLDER],
+            external: &[],
+        },
+        Row {
+            case: "an API key held in a secret the caller owns",
+            name: "api-key-external",
+            configuration: json!({
+                "apiKeyConfiguration": {
+                    "apiKeySecretInput": {
+                        "apiKeySecretReference": {
+                            "secretId": "customer-owned-api-key",
+                            "jsonKey": "key",
+                        }
+                    }
+                }
+            }),
+            managed: &[],
+            external: &[API_KEY_HOLDER],
+        },
+        Row {
+            case: "an OAuth client secret the service stores",
+            name: "oauth-managed",
+            configuration: oauth_configuration("gh-client"),
+            managed: &[GITHUB_CLIENT_HOLDER],
+            external: &[],
+        },
+        Row {
+            case: "an OAuth client secret held in a secret the caller owns",
+            name: "oauth-external",
+            configuration: json!({
+                "oauthConfiguration": {
+                    "allowedGrantTypes": ["CLIENT_CREDENTIALS"],
+                    "vendorConfigurationInput": {
+                        "githubConfiguration": {
+                            "clientAuthenticationConfiguration": {
+                                "clientId": "gh-client",
+                                "clientSecret": {
+                                    "clientSecretReference": {
+                                        "secretId": "customer-owned-client-secret",
+                                        "jsonKey": "secret",
+                                    }
+                                },
+                            }
+                        }
+                    },
+                }
+            }),
+            managed: &[],
+            external: &[GITHUB_CLIENT_HOLDER],
+        },
+        Row {
+            case: "two secrets of its own and one of the caller's",
+            name: "oauth-exchange-mixed",
+            configuration: json!({
+                "oauthConfiguration": {
+                    "allowedGrantTypes": ["CLIENT_CREDENTIALS"],
+                    "vendorConfigurationInput": {
+                        "oktaConfiguration": {
+                            "oktaDomain": "example.okta.com",
+                            "clientAuthenticationConfiguration": {
+                                "clientId": "okta-client",
+                                "clientSecret": {"clientSecret": "okta-secret-value"},
+                            },
+                            "onBehalfOfTokenExchangeConfiguration": {
+                                "subjectTokenSource": {"credentialProviderSelf": {}},
+                                "tokenExchangeRequesterConfiguration": {
+                                    "requesterClientAuthenticationConfiguration": {
+                                        "clientId": "exchange-client",
+                                        "clientSecret": {"clientSecret": "exchange-secret-value"},
+                                    }
+                                },
+                            },
+                        }
+                    },
+                }
+            }),
+            managed: &[OKTA_CLIENT_HOLDER, OKTA_EXCHANGE_CLIENT_HOLDER],
+            external: &[],
+        },
+    ];
+
+    for row in &rows {
+        let provider_id = broker
+            .ready_provider(&pool_id, row.name, &row.configuration)
+            .await;
+        let read = broker.get_provider(&pool_id, &provider_id).await;
+
+        // What the provider holds BEFORE the delete: every secret it names is one
+        // Secrets Manager really holds, and each is owned by whoever supplied it.
+        let mut managed_arns: Vec<String> = Vec::new();
+        for holder in row.managed {
+            let source = read.deep(&format!("{holder}Source"));
+            assert_eq!(
+                source, "MANAGED",
+                "case {:?}: {holder} must hold a secret the service created, got {read:?}",
+                row.case
+            );
+            let arn = read.deep(&format!("{holder}Arn"));
+            let held = broker
+                .secrets("GetSecretValue", &json!({"SecretId": arn}))
+                .await;
+            assert_eq!(
+                held.status, 200,
+                "case {:?}: {holder} must name a secret that exists before the delete, got \
+                 {held:?}",
+                row.case
+            );
+            managed_arns.push(arn);
+        }
+        let mut external_arns: Vec<String> = Vec::new();
+        for holder in row.external {
+            let source = read.deep(&format!("{holder}Source"));
+            assert_eq!(
+                source, "EXTERNAL",
+                "case {:?}: {holder} must hold a secret the caller owns, got {read:?}",
+                row.case
+            );
+            external_arns.push(read.deep(&format!("{holder}Arn")));
+        }
+
+        let accepted = broker.delete_provider(&pool_id, &provider_id).await;
+        assert_eq!(
+            accepted.status, 202,
+            "case {:?}: the delete must be accepted, got {accepted:?}",
+            row.case
+        );
+
+        // Every secret the service created for the provider is deleted with it: its
+        // value is no longer readable, and Secrets Manager reports it as a secret
+        // whose deletion is now recorded.
+        for arn in &managed_arns {
+            let held = broker
+                .secrets("GetSecretValue", &json!({"SecretId": arn}))
+                .await;
+            assert_eq!(
+                held.status, 400,
+                "case {:?}: the value of a deleted secret must not be readable, got {held:?}",
+                row.case
+            );
+            assert_eq!(
+                held.error_code(),
+                "InvalidRequestException",
+                "case {:?}: a secret marked for deletion is refused for its state, got {held:?}",
+                row.case
+            );
+            let described = broker
+                .secrets("DescribeSecret", &json!({"SecretId": arn}))
+                .await;
+            assert!(
+                described.has("DeletedDate"),
+                "case {:?}: the secret the service created must be deleted with the provider, \
+                 got {described:?}",
+                row.case
+            );
+        }
+        // Every secret the caller owns is left exactly as it stands.
+        for arn in &external_arns {
+            let held = broker
+                .secrets("GetSecretValue", &json!({"SecretId": arn}))
+                .await;
+            assert_eq!(
+                held.status, 200,
+                "case {:?}: a secret the caller owns must be untouched, got {held:?}",
+                row.case
+            );
+            let described = broker
+                .secrets("DescribeSecret", &json!({"SecretId": arn}))
+                .await;
+            assert!(
+                !described.has("DeletedDate"),
+                "case {:?}: no deletion may be recorded against the caller's secret, got \
+                 {described:?}",
+                row.case
+            );
+        }
+        // Leave the pool empty for the next row.
+        broker.settle_now();
+    }
+
+    // The caller's own secrets outlive every provider that referenced them.
+    for (case, arn, material) in [
+        ("the API key secret", &owned_key, "owned-key"),
+        ("the client secret", &owned_client_secret, "owned-client-secret"),
+    ] {
+        let held = broker
+            .secrets("GetSecretValue", &json!({"SecretId": arn}))
+            .await;
+        assert_eq!(
+            held.status, 200,
+            "case {case:?}: the caller's secret must still be readable, got {held:?}"
+        );
+        assert!(
+            held.text("SecretString").contains(material),
+            "case {case:?}: the caller's secret must still hold its material, got {held:?}"
+        );
     }
 }
 

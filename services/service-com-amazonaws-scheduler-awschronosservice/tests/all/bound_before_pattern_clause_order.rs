@@ -8,7 +8,9 @@
 //! counted `ValidationException` envelope with that member's BOUND clause before its
 //! EXPRESSION clause — the order the request-validation pass evaluates them in — whatever
 //! binding carried the value (a URI label, a query parameter, a body member), whichever
-//! bound was broken (the minimum or the maximum) and whichever operation was called.
+//! bound was broken (the minimum or the maximum) and whichever operation was called, at
+//! every position but the few whose OWN refusals are recorded the other way round, which
+//! `tests/all/recorded_clause_order.rs` pins.
 //! Members whose clauses are stated in several of them keep the order the operation's input
 //! shape declares them.
 //!
@@ -95,7 +97,8 @@ type Row = (
 );
 
 #[tokio::test]
-async fn one_members_bound_clause_precedes_its_expression_clause_in_every_binding() {
+async fn one_members_bound_clause_precedes_its_expression_clause_in_every_binding_but_a_recorded_position(
+) {
     let over_long_admitted = admitted(MAX_LENGTH + 1);
     let over_long_outside = outside(MAX_LENGTH + 1);
     let one_outside = outside(1);
@@ -147,7 +150,8 @@ async fn one_members_bound_clause_precedes_its_expression_clause_in_every_bindin
             None,
             "clientToken",
             String::new(),
-            vec![min_length(1), pattern_requirement(TOKEN_PATTERN)],
+            // The one position of this table recorded expression-first.
+            vec![pattern_requirement(TOKEN_PATTERN), min_length(1)],
         ),
         (
             "DeleteSchedule with a name label past the maximum and outside the expression"
@@ -262,11 +266,12 @@ async fn one_members_bound_clause_precedes_its_expression_clause_in_every_bindin
 }
 
 #[tokio::test]
-async fn several_members_keep_the_declared_member_order_around_each_bound_clause() {
+async fn several_members_keep_the_declared_member_order_around_each_members_own_pair() {
     // `DeleteScheduleInput` declares `Name`, then `GroupName`, then `ClientToken`
     // (`smithy_query(query="operation", operation="DeleteSchedule")`), so a request breaking
     // both constraints of two of them states four clauses: the members in that declared
-    // order, and each member's bound clause before its expression clause.
+    // order, and each member's own pair in the order that POSITION is recorded in — the
+    // group name's bound clause first, the client token's expression clause first.
     let case = "DeleteSchedule with an empty groupName and an empty clientToken";
     let message = refusal_message(
         case,
@@ -278,8 +283,8 @@ async fn several_members_keep_the_declared_member_order_around_each_bound_clause
     let expected = envelope(&[
         clause("", "groupName", &min_length(1)),
         clause("", "groupName", &pattern_requirement(NAME_PATTERN)),
-        clause("", "clientToken", &min_length(1)),
         clause("", "clientToken", &pattern_requirement(TOKEN_PATTERN)),
+        clause("", "clientToken", &min_length(1)),
     ]);
     assert_eq!(
         message, expected,

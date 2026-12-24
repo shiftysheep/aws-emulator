@@ -220,6 +220,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let metadata: ::std::collections::BTreeMap<String, String> =
             input.metadata.unwrap_or_default().into_iter().collect();
+        // The key shape's own constraints, which no walk ahead of this handler applies.
+        if let Some(refusal) =
+            crate::state::metadata_key_refusal(crate::state::METADATA_MEMBER, metadata.keys())
+        {
+            return Err(CreateMemoryErrorModeled::ValidationException(refusal).into());
+        }
         crate::state::check_metadata_keys(metadata.keys())
             .map_err(CreateMemoryErrorModeled::ValidationException)?;
 
@@ -301,7 +307,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|strategy| strategy.r#type.clone())
         else {
             return Err(CreateMemoryErrorModeled::ValidationException(
-                memories::undeclared_strategy("name", &space.space_id, &input.name),
+                // `CreateMemory` names the strategy by name alone — "the memory's type comes
+                // from that strategy" — so the refusal reports no type.
+                memories::undeclared_strategy("name", &input.name, None),
             )
             .into());
         };
@@ -349,6 +357,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     space.memory_expiry_days,
                     now_millis,
                 ),
+                // "Absent for a memory created directly with CreateMemory": this record is
+                // derived from no event.
+                source_event_ids: Vec::new(),
                 seq,
             },
         );

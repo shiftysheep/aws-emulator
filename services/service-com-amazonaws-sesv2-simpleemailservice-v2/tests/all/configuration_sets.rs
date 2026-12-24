@@ -11,9 +11,9 @@
 //! configuration (with the service's documented default for every option the request did
 //! not configure) and leaves it unchanged, and a call the service cannot serve is refused
 //! with the modelled error for its reason — a duplicate name with `AlreadyExistsException`,
-//! a name outside the documented character-and-length rule or an enum member outside its
-//! modelled value set with `BadRequestException`, and a name the account does not hold
-//! with `NotFoundException`.
+//! a name outside the documented character rule or past the documented length ceiling (each
+//! in its own sentence) or an enum member outside its modelled value set with
+//! `BadRequestException`, and a name the account does not hold with `NotFoundException`.
 //!
 //! The tables below span what the rule generalises over: which option objects the create
 //! carries (none, each one, several together), the values inside them (both `TlsPolicy`
@@ -329,10 +329,9 @@ struct ConfigurationSetCase {
     case: &'static str,
     name: String,
     body: Value,
-    /// `DeliveryOptions` as the read must report it: an EMPTY object where the request
-    /// configured no delivery options at all, since every set has delivery options and the
-    /// ones a set carries are the ones a write configured, and otherwise exactly the
-    /// members the request carried.
+    /// `DeliveryOptions` as the read must report it: the structure is there for every
+    /// existing set, carrying exactly the members the request configured — an EMPTY structure
+    /// where the request configured no delivery options.
     delivery_options: Value,
     /// `ReputationOptions$ReputationMetricsEnabled`.
     /// What the request configured, or the state a set nobody configured starts in,
@@ -444,7 +443,10 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ConfigurationSetName": "tls-require-300",
                 "DeliveryOptions": {"TlsPolicy": "REQUIRE", "MaxDeliverySeconds": 300},
             }),
-            delivery_options: json!({"TlsPolicy": "REQUIRE", "MaxDeliverySeconds": 300}),
+            delivery_options: json!({
+                "TlsPolicy": "REQUIRE",
+                "MaxDeliverySeconds": 300,
+            }),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -460,7 +462,10 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ConfigurationSetName": "tls-optional-50400",
                 "DeliveryOptions": {"TlsPolicy": "OPTIONAL", "MaxDeliverySeconds": 50400},
             }),
-            delivery_options: json!({"TlsPolicy": "OPTIONAL", "MaxDeliverySeconds": 50400}),
+            delivery_options: json!({
+                "TlsPolicy": "OPTIONAL",
+                "MaxDeliverySeconds": 50400,
+            }),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -586,7 +591,10 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     {"Key": "owner", "Value": "configuration-sets"},
                 ],
             }),
-            delivery_options: json!({"TlsPolicy": "REQUIRE", "MaxDeliverySeconds": 1800}),
+            delivery_options: json!({
+                "TlsPolicy": "REQUIRE",
+                "MaxDeliverySeconds": 1800,
+            }),
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: json!({
@@ -658,11 +666,11 @@ async fn create_persists_the_configuration_and_get_reads_it_back() {
             read.body
         );
         // `LastFreshStart` is "the date and time when the reputation metrics were last
-        // given a fresh start", which for a set whose sending was never disabled and
-        // re-enabled is when the set was created — so every stored set reports one.
+        // given a fresh start" — an event none of these sets has had, since sending for
+        // none of them has been disabled and re-enabled — so none of them reports one.
         assert!(
-            read.body.pointer("/ReputationOptions/LastFreshStart").is_some(),
-            "case {:?}: expected a LastFreshStart on the stored set, got {:?}",
+            read.body.pointer("/ReputationOptions/LastFreshStart").is_none(),
+            "case {:?}: expected no LastFreshStart on a set that has had no fresh start, got {:?}",
             case.case,
             read.body
         );
@@ -761,60 +769,83 @@ async fn create_persists_the_configuration_and_get_reads_it_back() {
     }
 }
 
-/// One row of the name table: the name, and whether SES accepts it.
+/// One row of the name table: the name, and the refusal SES answers it with — `None` for a
+/// name SES accepts.
 struct NameCase {
     case: &'static str,
     name: String,
-    accepted: bool,
+    refusal: Option<String>,
 }
 
 /// The rows of the name table.
 ///
 /// The rule is `ConfigurationSetName`'s own documentation — "The name can contain up to 64
 /// alphanumeric characters, including letters, numbers, hyphens (-) and underscores (_)
-/// only" — so the rows walk each allowed character class, the published length bound and
-/// one character past it, and characters from outside the allowed set.
+/// only" — which is TWO requirements, each refused in its own sentence: the rows walk each
+/// allowed character class, the published length bound and lengths past it (refused for the
+/// length alone), characters from outside the allowed set (refused for the character rule
+/// whatever the length), and a name that breaks both.
 fn name_cases() -> Vec<NameCase> {
+    let charset = |name: &str| {
+        Some(format!(
+            "Invalid configuration set name <{name}>: only alphanumeric ASCII characters, \
+             '_', and '-' are allowed."
+        ))
+    };
+    let too_long = Some("Configuration set name cannot exceed 64 characters.".to_string());
     vec![
         NameCase {
             case: "one letter",
             name: "s".to_string(),
-            accepted: true,
+            refusal: None,
         },
         NameCase {
             case: "one digit",
             name: "7".to_string(),
-            accepted: true,
+            refusal: None,
         },
         NameCase {
             case: "mixed case, digits, hyphen and underscore",
             name: "Set-02_Alpha".to_string(),
-            accepted: true,
+            refusal: None,
         },
         NameCase {
             case: "the published length bound",
             name: "n".repeat(64),
-            accepted: true,
+            refusal: None,
         },
         NameCase {
             case: "one character past the published length bound",
             name: "n".repeat(65),
-            accepted: false,
+            refusal: too_long.clone(),
+        },
+        NameCase {
+            case: "far past the published length bound, every character allowed",
+            name: "a-b_9".repeat(40),
+            refusal: too_long,
         },
         NameCase {
             case: "a dot is not an allowed character",
             name: "set.with.dots".to_string(),
-            accepted: false,
+            refusal: charset("set.with.dots"),
         },
         NameCase {
             case: "a plus is not an allowed character",
             name: "set+plus".to_string(),
-            accepted: false,
+            refusal: charset("set+plus"),
         },
         NameCase {
             case: "a non-ASCII letter is not alphanumeric for this rule",
             name: "sét".to_string(),
-            accepted: false,
+            refusal: charset("sét"),
+        },
+        NameCase {
+            // Both requirements broken at once: the character rule is the one reported,
+            // since a name carrying a character SES does not admit is refused for that
+            // character whatever its length.
+            case: "past the bound and carrying a character outside the set",
+            name: format!("{}!", "n".repeat(70)),
+            refusal: charset(&format!("{}!", "n".repeat(70))),
         },
     ]
 }
@@ -825,7 +856,7 @@ async fn a_name_outside_the_documented_rule_is_refused() {
 
     for case in name_cases() {
         let created = ses.create_set(json!({"ConfigurationSetName": case.name})).await;
-        if case.accepted {
+        let Some(refusal) = case.refusal.as_deref() else {
             assert_eq!(
                 created.status, 200,
                 "case {:?}: expected 200 for name {:?}, got {} {:?}",
@@ -841,7 +872,7 @@ async fn a_name_outside_the_documented_rule_is_refused() {
                 read.body
             );
             continue;
-        }
+        };
         assert_eq!(
             (created.status, created.error_code().as_str()),
             (400, "BadRequestException"),
@@ -853,14 +884,18 @@ async fn a_name_outside_the_documented_rule_is_refused() {
         );
         assert_eq!(
             created.message(),
-            format!(
-                "Invalid configuration set name <{}>: only alphanumeric ASCII characters, \
-                 '_', and '-' are allowed.",
-                case.name
-            ),
-            "case {:?}: the refusal must be AWS's own sentence naming the rejected name, got {:?}",
+            refusal,
+            "case {:?}: expected the sentence AWS answers for the rule the name breaks, got {:?}",
             case.case,
             created.message()
+        );
+        // A refused create stores nothing under the name it asked for, so the read of it
+        // answers a refusal rather than a set the create left behind.
+        let read = ses.get_set(&case.name).await;
+        assert_ne!(
+            read.status, 200,
+            "case {:?}: a refused create must persist nothing, got {:?}",
+            case.case, read.body
         );
     }
 }

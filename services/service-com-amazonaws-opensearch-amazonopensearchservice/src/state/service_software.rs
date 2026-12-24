@@ -31,7 +31,17 @@ use super::*;
 /// eight digits of a calendar date, and the build of a later release is never older than
 /// the build of an earlier one ([`upgrade_rank`]'s order), so a drift report comparing two
 /// domains orders them the way their engine versions are ordered.
-pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 36] = [
+///
+/// WHICH build a domain is PROVISIONED with is therefore a property of its engine version,
+/// read from this table. Which build it can be UPDATED onto is not: the `R<YYYYMMDD>` in a
+/// label is the DATE the service published that build, and a publication covers every
+/// engine version the service still supports — which is why one date appears under several
+/// version labels on the real service — so the build currently published for every
+/// supported line is the newest date this catalog carries, offered to a domain under its
+/// own version's label ([`available_service_software_release`]). The two readings are
+/// deliberately different: the table says what each release was provisioned with, and its
+/// newest date says what the service is publishing now.
+pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 37] = [
     ("Elasticsearch_1.5", "R20210727"),
     ("Elasticsearch_2.3", "R20210928"),
     ("Elasticsearch_5.1", "R20211123"),
@@ -68,6 +78,7 @@ pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 36] = [
     ("OpenSearch_3.3", "R20270126"),
     ("OpenSearch_3.5", "R20270323"),
     ("OpenSearch_3.7", "R20270525"),
+    ("OpenSearch_3.9", "R20270727"),
 ];
 
 /// The `R<YYYYMMDD>` build label of the service software the service currently provisions
@@ -107,11 +118,64 @@ pub fn current_service_software_build(engine_version: &str) -> &'static str {
 /// two domains on different releases never report one build and an upgraded domain comes
 /// up on the build of the release it was upgraded onto.
 pub fn service_software_release(engine_version: &str) -> String {
-    let build = current_service_software_build(engine_version);
+    service_software_label(engine_version, current_service_software_build(engine_version))
+}
+
+/// The label a domain running `engine_version` reports `build` under; see
+/// [`service_software_release`] for the two forms.
+///
+/// ONE statement of the form, so the release a domain RUNS and the release it can be moved
+/// onto ([`available_service_software_release`]) are spelled the same way.
+fn service_software_label(engine_version: &str, build: &str) -> String {
     if engine_version.starts_with(ENGINE_TYPE_OPENSEARCH) {
         return format!("{}_{build}", engine_version.replace('.', "_"));
     }
     build.to_string()
+}
+
+/// The newest `R<YYYYMMDD>` build the service has published, which is the build currently
+/// published for EVERY engine version it supports ([`SERVICE_SOFTWARE_RELEASES`] states why:
+/// the date in a label is the service's publication date, and a publication covers every
+/// supported version).
+///
+/// A build is dated, and every label in the catalog carries the eight digits of its date
+/// behind the same `R`, so the newest build is the greatest label — the same ordering the
+/// catalog's own relation is stated in. Folded over the catalog from its first row rather
+/// than reduced to an `Option`, because the catalog is a non-empty const: there is no empty
+/// case to answer for.
+#[must_use]
+pub fn newest_service_software_build() -> &'static str {
+    SERVICE_SOFTWARE_RELEASES
+        .iter()
+        .fold(SERVICE_SOFTWARE_RELEASES[0].1, |newest, (_, build)| {
+            newest.max(*build)
+        })
+}
+
+/// The service software release a domain running `engine_version` can be MOVED ONTO, or
+/// `None` when it is already running the newest build the service has published.
+///
+/// The service goes on publishing service software builds for the engine versions it
+/// supports, so the build a domain is PROVISIONED with ([`current_service_software_build`])
+/// is the one current for its release rather than the newest one there is: a domain for whose
+/// line a later build has been published is one "you're able to update your service software
+/// version" on (`ServiceSoftwareOptions$UpdateAvailable`), which is `DeploymentStatus`'s
+/// `ELIGIBLE`, and a domain already on the newest build has no release to take and reports
+/// `COMPLETED`. The build it would take is the newest published one
+/// ([`newest_service_software_build`]) under the label its OWN engine version carries,
+/// because a release of the service software is built for an engine version — which is the
+/// whole difference between this and [`service_software_release`]: the same publication,
+/// named for the version that would run it.
+///
+/// This is what makes the deployment surface reachable at all: `StartServiceSoftwareUpdate`
+/// deploys the release this answers, `CancelServiceSoftwareUpdate` calls off a deployment of
+/// it that has not begun, and the rollback window a landed deployment opens is what
+/// `RollbackServiceSoftwareUpdate` undoes it inside.
+#[must_use]
+pub fn available_service_software_release(engine_version: &str) -> Option<String> {
+    let running = current_service_software_build(engine_version);
+    let published = newest_service_software_build();
+    (published > running).then(|| service_software_label(engine_version, published))
 }
 
 /// A service software deployment in flight on a domain: the release it is moving the
@@ -342,10 +406,16 @@ impl ServiceSoftware {
     /// current release of the software built for the engine version it was created on
     /// ([`service_software_release`]), nothing is deploying, and there is no earlier
     /// release to roll back to.
+    ///
+    /// Whether a release is available for it to be moved onto follows from the catalog
+    /// rather than from the age of the domain ([`available_service_software_release`]): the
+    /// service keeps publishing builds for the versions it supports, so a domain provisioned
+    /// with the build current for its release is eligible for a later one from the moment it
+    /// comes up, and one already on the newest published build is not.
     pub fn initial(engine_version: &str) -> Self {
         Self {
             current_version: service_software_release(engine_version),
-            available_version: None,
+            available_version: available_service_software_release(engine_version),
             deployment: None,
             pending_update: None,
             rollback_to: None,

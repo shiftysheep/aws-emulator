@@ -29,6 +29,13 @@ use crate::project_build_lifecycle::{
 fn stored_settings() -> Value {
     json!({
         "description": "the stored description",
+        // A source with a repository of its own, so the badge member below is one this
+        // project may have at all: a build badge reports the state of the builds of a
+        // repository, and CodeBuild refuses one for a source that names none.
+        "source": {
+            "type": "GITHUB",
+            "location": "https://github.com/example/repo",
+        },
         "sourceVersion": "refs/heads/main",
         "timeoutInMinutes": 30,
         "queuedTimeoutInMinutes": 15,

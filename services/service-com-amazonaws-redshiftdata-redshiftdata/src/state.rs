@@ -2812,6 +2812,7 @@ fn copy_into(
     match loaded {
         Ok(loaded) => {
             database.system.record_load_errors(loaded.rejected);
+            database.system.record_replacements(loaded.replacements);
             database
                 .load_counts
                 .record(connection, loaded.rows, MAX_RETAINED_SESSIONS);

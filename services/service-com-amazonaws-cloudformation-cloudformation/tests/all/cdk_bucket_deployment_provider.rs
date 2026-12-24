@@ -28,8 +28,10 @@
 //!
 //! The rows differ along what the rule generalises over: whether the destination is the
 //! bucket's own root or a prefix under it, how many files the archive carries and what is in
-//! them, and whether the destination already holds an object the source does not (which the
-//! `--delete` the construct passes prunes away).
+//! them, whether the destination already holds an object the source does not (which the
+//! `--delete` the construct passes prunes away), and how many OTHER entries the layer ships
+//! beside the CLI it carries — a bundled command-line tool is thousands of files, and the
+//! program the provider runs is one entry among them.
 
 use serde_json::json;
 use service_com_amazonaws_cloudformation_cloudformation::state::status;
@@ -273,6 +275,24 @@ struct DeploymentRow {
     /// The object the destination already holds that the source does not, which the `--delete`
     /// the deployment passes prunes away.
     stale: &'static str,
+    /// How many MODULES the layer ships beside the CLI's own entry: the real bundled tool is a
+    /// tree of thousands of files, and the program the provider runs is one entry among them.
+    layer_modules: usize,
+}
+
+/// The entries one row's layer carries: the thousands of modules a bundled tool is made of,
+/// and the CLI's own entry behind them at the path the provider runs.
+fn layer_entries(row: &DeploymentRow) -> Vec<(String, Vec<u8>)> {
+    let mut entries: Vec<(String, Vec<u8>)> = (0..row.layer_modules)
+        .map(|index| {
+            (
+                format!("awscli/botocore/module{index:05}.py"),
+                format!("# module {index}\nVALUE = {index}\n").into_bytes(),
+            )
+        })
+        .collect();
+    entries.push(("awscli/aws".to_string(), CLI_ENTRY.to_vec()));
+    entries
 }
 
 const DEPLOYMENT_ROWS: &[DeploymentRow] = &[
@@ -290,6 +310,7 @@ const DEPLOYMENT_ROWS: &[DeploymentRow] = &[
             ("css/site.css", "body { color: teal }"),
         ],
         stale: "left-behind.txt",
+        layer_modules: 0,
     },
     // A deeper prefix, a single file, and a document body: the rule is about the command lines
     // the provider runs, so neither the shape of the destination nor the number of files
@@ -305,6 +326,24 @@ const DEPLOYMENT_ROWS: &[DeploymentRow] = &[
         prefix: "static/v1",
         files: &[("data/report.json", r#"{"rows": 2}"#)],
         stale: "static/v1/stale.json",
+        layer_modules: 0,
+    },
+    // The layer the construct really attaches: the CLI's own entry behind the thousands of
+    // modules a bundled tool ships. The rule is about the program the provider runs, so what
+    // else that archive carries does not change it — the program is there and the command lines
+    // it is run with carry the files.
+    DeploymentRow {
+        case: "a layer that ships the tool's own tree beside the program",
+        stack: "bucket-deployment-bundled",
+        staging: "bucket-deployment-bundled-staging",
+        destination: "bucket-deployment-bundled-site",
+        role: "bucket-deployment-bundled-role",
+        function: "bucket-deployment-bundled-provider",
+        layer_name: "bucket-deployment-bundled-awscli",
+        prefix: "",
+        files: &[("index.html", "<h1>bundled</h1>")],
+        stale: "gone.txt",
+        layer_modules: 5_000,
     },
 ];
 
@@ -317,11 +356,16 @@ async fn a_provider_that_publishes_with_its_layers_cli_completes_the_stack() {
         given_bucket(&router, case, row.destination).await;
         // The layer's archive and the deployment's source asset, staged as a toolkit stages
         // them.
+        let layer = layer_entries(row);
+        let layer: Vec<(&str, &[u8])> = layer
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+            .collect();
         given_object(
             &router,
             case,
             &format!("/{}/{LAYER_KEY}", row.staging),
-            &archive(&[("awscli/aws", CLI_ENTRY)]),
+            &archive(&layer),
         )
         .await;
         let entries: Vec<(&str, &[u8])> = row

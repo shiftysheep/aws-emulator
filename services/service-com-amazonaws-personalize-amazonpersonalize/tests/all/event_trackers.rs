@@ -5,7 +5,8 @@
 //! ingestion its tracking id addresses.
 //!
 //! RULE: an event tracker is a STORED resource of a dataset group — one per group,
-//! addressed by an ARN minted from its name and carrying a tracking id minted with it —
+//! addressed by an ARN whose resource segment is an id the create generates for it and
+//! carrying a tracking id minted with it —
 //! and `ListEventTrackers` REPORTS what the account holds: HTTP 200 with the summary of
 //! every tracker (narrowed to one group when `datasetGroupArn` is given), writing nothing,
 //! never refusing because the account holds none, `maxResults` bounding one page, the
@@ -60,11 +61,36 @@ fn tracker_names() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The ARN this service mints for the event tracker `name`, as
-/// `src/state/trackers.rs::event_tracker_arn` builds it — so a row can predict the key the
-/// listing orders by.
-fn expected_tracker_arn(name: &str) -> String {
-    format!("arn:aws:personalize:{REGION}:{ACCOUNT}:event-tracker/{name}")
+/// The prefix of every event-tracker ARN this account mints, as
+/// `src/state/trackers.rs::event_tracker_arn` builds it. What follows it is the tracker's
+/// OWN generated id, so no row can predict a tracker's ARN from the name it asked for.
+fn tracker_arn_prefix() -> String {
+    format!("arn:aws:personalize:{REGION}:{ACCOUNT}:event-tracker/")
+}
+
+/// An ARN of the minted form whose id no create ever minted, so nothing resolves for it.
+/// Its id is hexadecimal of the same character set as a minted one, which is what makes a
+/// refusal for it a refusal about the resource rather than about the ARN's shape.
+fn unminted_tracker_arn(index: usize) -> String {
+    format!("{}{index:032x}", tracker_arn_prefix())
+}
+
+/// Assert `arn` is an event-tracker ARN of the shape this service mints: the account's
+/// `event-tracker/` prefix followed by a generated lowercase-hex id, which is never the
+/// `name` the create was asked for.
+fn assert_tracker_arn_shape(case: &str, arn: &str, name: &str) {
+    let prefix = tracker_arn_prefix();
+    let id = arn.strip_prefix(&prefix).unwrap_or_else(|| {
+        panic!("case {case:?}: expected an ARN starting {prefix:?}, got {arn:?}")
+    });
+    assert!(
+        !id.is_empty() && id.chars().all(|digit| matches!(digit, '0'..='9' | 'a'..='f')),
+        "case {case:?}: expected a generated lowercase-hex id after {prefix:?}, got {arn:?}"
+    );
+    assert_ne!(
+        id, name,
+        "case {case:?}: expected an id independent of the requested name, got {arn:?}"
+    );
 }
 
 /// The dataset type an event tracker's events are appended to: "Amazon Personalize then
@@ -116,10 +142,10 @@ pub(crate) async fn create_tracker(
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a trackingId, got {body:?}"))
         .to_string();
-    assert_eq!(
-        arn,
-        expected_tracker_arn(name),
-        "case {case:?}: expected the ARN this service mints for the name"
+    assert_tracker_arn_shape(case, &arn, name);
+    assert_ne!(
+        arn, tracking_id,
+        "case {case:?}: expected the ARN and the tracking id to be separate values"
     );
     assert!(
         !tracking_id.is_empty() && tracking_id.len() <= 256,
@@ -144,15 +170,15 @@ fn listed_arns(listed: &[Value]) -> Vec<String> {
 
 /// Assert one summary reports what the record holds, and nothing a summary does not
 /// carry.
-fn assert_summary(case: &str, summary: &Value, names: &[String]) {
+fn assert_summary(case: &str, summary: &Value, created: &[(String, String)]) {
     let name = summary["name"].as_str().unwrap_or_default().to_string();
-    assert!(
-        names.contains(&name),
-        "case {case:?}: unexpected tracker {summary:?}"
-    );
+    let (_, arn) = created
+        .iter()
+        .find(|(created_name, _)| *created_name == name)
+        .unwrap_or_else(|| panic!("case {case:?}: unexpected tracker {summary:?}"));
     assert_eq!(
         summary["eventTrackerArn"].as_str(),
-        Some(expected_tracker_arn(&name).as_str()),
+        Some(arn.as_str()),
         "case {case:?}: expected {name:?}'s own ARN, got {summary:?}"
     );
     let status = summary["status"].as_str().unwrap_or_default();
@@ -195,19 +221,19 @@ async fn list_event_trackers_reports_every_tracker_at_every_page_size() {
     // that holds none so the filter has something to exclude.
     let names = tracker_names();
     let mut groups: Vec<(String, String)> = Vec::new();
+    let mut created: Vec<(String, String)> = Vec::new();
     for (index, (case, name)) in names.iter().enumerate() {
         let group = create_trackable_group(&emulator, &format!("et-dsg-{index}"), case).await;
         let (arn, _) = create_tracker(&emulator, &group, name, case).await;
+        created.push((name.clone(), arn.clone()));
         groups.push((group, arn));
     }
     let empty_group = create_active_group(&emulator, "et-dsg-empty", "a group with no tracker").await;
 
-    let mut expected: Vec<String> = names
-        .iter()
-        .map(|(_, name)| expected_tracker_arn(name))
-        .collect();
+    // Each tracker's ARN is the one its own create answered with — a generated id no row
+    // computes from the name it asked for.
+    let mut expected: Vec<String> = created.iter().map(|(_, arn)| arn.clone()).collect();
     expected.sort();
-    let created_names: Vec<String> = names.iter().map(|(_, name)| name.clone()).collect();
 
     // `maxResults` is modelled 1..100: every size inside the range reports exactly the
     // catalog, as does an absent `maxResults`, and both published bounds are accepted.
@@ -221,7 +247,7 @@ async fn list_event_trackers_reports_every_tracker_at_every_page_size() {
             "case {case:?}: expected every created tracker exactly once, in ARN order"
         );
         for summary in &listed {
-            assert_summary(&case, summary, &created_names);
+            assert_summary(&case, summary, &created);
         }
     }
 
@@ -301,15 +327,13 @@ async fn list_event_trackers_resumes_only_from_a_token_it_issued() {
     let emulator = Emulator::new();
 
     let names = tracker_names();
+    let mut expected: Vec<String> = Vec::new();
     for (index, (case, name)) in names.iter().enumerate() {
         let group =
             create_trackable_group(&emulator, &format!("et-token-dsg-{index}"), case).await;
-        create_tracker(&emulator, &group, name, case).await;
+        let (arn, _) = create_tracker(&emulator, &group, name, case).await;
+        expected.push(arn);
     }
-    let mut expected: Vec<String> = names
-        .iter()
-        .map(|(_, name)| expected_tracker_arn(name))
-        .collect();
     expected.sort();
 
     // A real page of this listing, and a real page of a SIBLING listing: the first is the
@@ -412,9 +436,8 @@ async fn a_create_is_refused_when_its_group_is_unknown_or_already_tracked() {
     );
 
     // "Only one event tracker can be associated with a dataset group": a second create
-    // against the tracked group collides under ANY name, and the same name in another
-    // group collides on the ARN it would mint. Both carry the ARN of the tracker already
-    // there.
+    // against the tracked group collides under ANY name, and a name a tracker already holds
+    // collides in another group too. Both carry the ARN of the tracker already there.
     for (case, body, colliding) in [
         (
             "a second tracker in a group that already has one",
@@ -450,6 +473,93 @@ async fn a_create_is_refused_when_its_group_is_unknown_or_already_tracked() {
         listed_arns(&listed),
         vec![tracked_arn],
         "case \"after the refusals\": expected the stored tracker and nothing else"
+    );
+}
+
+/// RULE: the segment of an event tracker's ARN after `event-tracker/` is an id this
+/// service generates for that tracker — a lowercase-hex value the request cannot predict —
+/// and the name the create asked for is reported only as the resource's `name`.
+///
+/// The rows vary what the rule generalises over: the shape of the name (its length bounds,
+/// every character class the model's pattern permits, and a name that could itself pass for
+/// a hex id), and whether the name has been used by a tracker before.
+#[tokio::test]
+async fn a_tracker_arn_carries_a_generated_id_rather_than_the_requested_name() {
+    let emulator = Emulator::new();
+
+    let mut names = tracker_names();
+    // A name made of hex digits alone: even then the id is the tracker's own, not the name.
+    names.push(("a name that could pass for an id", "deadbeef".to_string()));
+
+    let mut minted: Vec<(String, String)> = Vec::new();
+    for (index, (case, name)) in names.iter().enumerate() {
+        let group = create_trackable_group(&emulator, &format!("et-id-dsg-{index}"), case).await;
+        let (arn, _) = create_tracker(&emulator, &group, name, case).await;
+
+        // The read serves the name the create was asked for, beside the ARN it minted: the
+        // name is echoed as a member, never as the resource segment.
+        let (status, read) = emulator
+            .call_with_arn("DescribeEventTracker", "eventTrackerArn", &arn)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DescribeEventTracker to answer 200, got {status} {read:?}"
+        );
+        let tracker = &read["eventTracker"];
+        assert_eq!(
+            tracker["name"].as_str(),
+            Some(name.as_str()),
+            "case {case:?}: expected the requested name to be reported as the name, got \
+             {tracker:?}"
+        );
+        assert_eq!(
+            tracker["eventTrackerArn"].as_str(),
+            Some(arn.as_str()),
+            "case {case:?}: expected the read to report the ARN the create minted, got \
+             {tracker:?}"
+        );
+        minted.push((case.to_string(), arn));
+    }
+
+    // One id per tracker: no two trackers of the account share an ARN.
+    for (left, (left_case, left_arn)) in minted.iter().enumerate() {
+        for (right_case, right_arn) in minted.iter().skip(left + 1) {
+            assert_ne!(
+                left_arn, right_arn,
+                "case {left_case:?} vs {right_case:?}: expected each tracker its own ARN"
+            );
+        }
+    }
+
+    // A name a DELETED tracker used is free again, and the tracker created under it is
+    // addressed by an ARN of its own: the ARN a client kept resolves to nothing rather than
+    // to the new tracker.
+    let case = "a name re-used after a delete";
+    let group = create_trackable_group(&emulator, "et-id-dsg-reused", case).await;
+    let (first_arn, _) = create_tracker(&emulator, &group, "reusedTracker", case).await;
+    let (status, body) = emulator
+        .call_with_arn("DeleteEventTracker", "eventTrackerArn", &first_arn)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DeleteEventTracker to answer 200, got {status} {body:?}"
+    );
+    let (second_arn, _) = create_tracker(&emulator, &group, "reusedTracker", case).await;
+    assert_ne!(
+        first_arn, second_arn,
+        "case {case:?}: expected the re-created tracker a fresh ARN"
+    );
+    let (status, body) = emulator
+        .call_with_arn("DescribeEventTracker", "eventTrackerArn", &first_arn)
+        .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the deleted tracker's ARN to resolve to nothing, got \
+         {status} {body:?}"
+    );
+    assert!(
+        error_code(&body).contains("ResourceNotFoundException"),
+        "case {case:?}: expected ResourceNotFoundException, got {body:?}"
     );
 }
 
@@ -546,10 +656,12 @@ async fn a_create_is_refused_until_its_group_holds_an_interactions_dataset() {
                 "case {case:?}: expected CreateEventTracker to answer 200, got {status} \
                  {answered:?}"
             );
-            assert_eq!(
-                answered["eventTrackerArn"].as_str(),
-                Some(expected_tracker_arn(&name).as_str()),
-                "case {case:?}: expected the minted tracker ARN, got {answered:?}"
+            assert_tracker_arn_shape(
+                case,
+                answered["eventTrackerArn"].as_str().unwrap_or_else(|| {
+                    panic!("case {case:?}: expected an eventTrackerArn, got {answered:?}")
+                }),
+                &name,
             );
             let tracking_id = answered["trackingId"].as_str().unwrap_or_default();
             assert!(
@@ -579,8 +691,8 @@ async fn a_create_is_refused_until_its_group_holds_an_interactions_dataset() {
             "case {case:?}: expected a refusal to carry no tracker, got {answered:?}"
         );
 
-        // The refused create stored nothing: the group holds no tracker, and the ARN it
-        // would have minted resolves to nothing.
+        // The refused create stored nothing: the group holds no tracker, and an ARN of the
+        // form a served create mints resolves to nothing either.
         let listed = list_all(
             &emulator,
             "ListEventTrackers",
@@ -597,13 +709,13 @@ async fn a_create_is_refused_until_its_group_holds_an_interactions_dataset() {
             .call_with_arn(
                 "DescribeEventTracker",
                 "eventTrackerArn",
-                &expected_tracker_arn(&name),
+                &unminted_tracker_arn(index),
             )
             .await;
         assert_eq!(
             status, 400,
-            "case {case:?}: expected DescribeEventTracker to refuse the ARN the refused \
-             create would have minted, got {status} {read:?}"
+            "case {case:?}: expected DescribeEventTracker to refuse an ARN no create minted, \
+             got {status} {read:?}"
         );
 
         // And the precondition is the only thing in the way: once the group holds the Item
@@ -627,10 +739,12 @@ async fn a_create_is_refused_until_its_group_holds_an_interactions_dataset() {
             "case {case:?}: expected the create to be served once the group holds the \
              interactions dataset, got {status} {answered:?}"
         );
-        assert_eq!(
-            answered["eventTrackerArn"].as_str(),
-            Some(expected_tracker_arn(&name).as_str()),
-            "case {case:?}: expected the minted tracker ARN, got {answered:?}"
+        assert_tracker_arn_shape(
+            case,
+            answered["eventTrackerArn"].as_str().unwrap_or_else(|| {
+                panic!("case {case:?}: expected an eventTrackerArn, got {answered:?}")
+            }),
+            &name,
         );
         assert!(
             answered["trackingId"]

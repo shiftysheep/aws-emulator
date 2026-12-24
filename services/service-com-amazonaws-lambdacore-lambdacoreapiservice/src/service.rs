@@ -219,7 +219,7 @@ fn stated_refusal<O: Operation>(
 ) -> Option<(Vec<Violation>, Refused)> {
     let (violations, lists) =
         service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
-    let stated = validation::refusal(&violations, || lists)?;
+    let stated = validation::refusal(&violations, &|| lists.clone())?;
     Some((violations, stated))
 }
 

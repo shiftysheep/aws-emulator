@@ -399,7 +399,16 @@ async fn two_different_identity_source_requests_under_one_client_token_conflict(
         );
 
         // Under a token of its own the second request is served, and what it
-        // asked for is what state holds.
+        // asked for is what state holds. The store holds ONE identity source
+        // (the published quota), so the source this row already created is
+        // deleted first — which is about making room, not about the token: the
+        // second request carries a token of its own either way.
+        ok(
+            &router,
+            "DeleteIdentitySource",
+            &json!({ "policyStoreId": store_id, "identitySourceId": created_id }),
+        )
+        .await;
         second["clientToken"] = json!(format!("other-{index}"));
         let other = ok(&router, "CreateIdentitySource", &second).await;
         let other_id = other["identitySourceId"]
@@ -1212,6 +1221,11 @@ struct CreateRow {
     /// `IDENTITY_SOURCE`, `POLICY_STORE`, `POLICY`, `POLICY_TEMPLATE`, `SCHEMA`,
     /// `POLICY_STORE_ALIAS`.
     resource_type: &'static str,
+    /// Whether a policy store holds only ONE resource of this kind, so a create
+    /// that must succeed needs the one the store holds deleted first
+    /// (`MAX_IDENTITY_SOURCES_PER_STORE`, the published quota on identity
+    /// sources per policy store).
+    one_per_store: bool,
     /// The request the token is used with, carrying no `clientToken` of its own.
     first: Value,
     /// A request differing from `first` in exactly one parameter, so the two can
@@ -1271,6 +1285,7 @@ async fn one_replay_decision_serves_every_idempotency_token_create() {
             list_operation: "ListPolicyStores",
             list_member: "policyStores",
             resource_type: "POLICY_STORE",
+            one_per_store: false,
             first: json!({
                 "validationSettings": { "mode": "OFF" },
                 "description": "the first call",
@@ -1287,6 +1302,7 @@ async fn one_replay_decision_serves_every_idempotency_token_create() {
             list_operation: "ListPolicies",
             list_member: "policies",
             resource_type: "POLICY",
+            one_per_store: false,
             first: json!({
                 "policyStoreId": store_id,
                 "definition": {
@@ -1307,6 +1323,7 @@ async fn one_replay_decision_serves_every_idempotency_token_create() {
             list_operation: "ListPolicyTemplates",
             list_member: "policyTemplates",
             resource_type: "POLICY_TEMPLATE",
+            one_per_store: false,
             first: json!({
                 "policyStoreId": store_id,
                 "statement": TEMPLATE_STATEMENT,
@@ -1325,6 +1342,7 @@ async fn one_replay_decision_serves_every_idempotency_token_create() {
             list_operation: "ListIdentitySources",
             list_member: "identitySources",
             resource_type: "IDENTITY_SOURCE",
+            one_per_store: true,
             first: json!({
                 "policyStoreId": store_id,
                 "configuration": cognito_provider(&pool),
@@ -1346,20 +1364,45 @@ async fn one_replay_decision_serves_every_idempotency_token_create() {
         let token = format!("one-decision-{index}");
 
         // A request that carries NO token is never a replay: two identical calls
-        // create two resources.
+        // create two resources. Where a policy store holds only ONE resource of
+        // the kind, the first of them is deleted again to make room for the
+        // second — how many resources the store already holds is not what the
+        // token decision is about.
         let held = listed(&router, row, &store_id).await.len();
         let one = ok(&router, &create, &row.first).await;
+        let one_id = one[row.id_member].as_str().unwrap_or_default().to_string();
+        if row.one_per_store {
+            ok(
+                &router,
+                &remove,
+                &reference(&store_id, row.id_member, &one_id),
+            )
+            .await;
+        }
         let two = ok(&router, &create, &row.first).await;
         assert_ne!(
             one[row.id_member], two[row.id_member],
             "case {case:?}: a tokenless request must create its own resource, got {one} and {two}"
         );
+        // Both creates reached state; where the kind's per-store quota is one,
+        // what is left is the one the quota allows.
+        let after_tokenless = if row.one_per_store { 1 } else { held + 2 };
         assert_eq!(
             listed(&router, row, &store_id).await.len(),
-            held + 2,
-            "case {case:?}: expected two more than the {held} resources already held, got {:?}",
+            after_tokenless,
+            "case {case:?}: expected {after_tokenless} resources after two tokenless creates \
+             on the {held} already held, got {:?}",
             listed(&router, row, &store_id).await
         );
+        if row.one_per_store {
+            let two_id = two[row.id_member].as_str().unwrap_or_default().to_string();
+            ok(
+                &router,
+                &remove,
+                &reference(&store_id, row.id_member, &two_id),
+            )
+            .await;
+        }
 
         // The token's first call, and then its replay: the SAME answer, and
         // nothing new in state.
@@ -1381,9 +1424,10 @@ async fn one_replay_decision_serves_every_idempotency_token_create() {
             "case {case:?}: the same token and parameters must replay {created}, got {replay}"
         );
         let after_replay = listed(&router, row, &store_id).await;
+        let after_token = if row.one_per_store { 1 } else { held + 3 };
         assert_eq!(
             after_replay.len(),
-            held + 3,
+            after_token,
             "case {case:?}: the replay must create nothing, got {after_replay:?}"
         );
         assert!(

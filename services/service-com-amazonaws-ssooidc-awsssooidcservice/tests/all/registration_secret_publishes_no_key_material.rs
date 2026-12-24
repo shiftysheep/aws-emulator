@@ -4,29 +4,30 @@
 //! credential means when the caller presents it again.
 //!
 //! RULE: a registration is answered with ONE credential and with nothing of the key
-//! material this service holds — the only structure a `clientSecret` carries is the single
-//! trailing base64url protected header the service's own model records for a
-//! `RegisterClient`-issued secret, whose members are exactly `kid` and `alg` with the `alg`
-//! the keyed MAC that secret is authenticated with and never the algorithm an identity
-//! token of this service is signed under; no other member of the response carries encoded
-//! structure at all; and the whole reported string is the credential, so no part of it —
-//! the material without the header, the header without the material, the value short of a
-//! character at either end — authenticates on its own.
+//! material this service holds — a `clientSecret` is the compact serialization of a JWS
+//! (RFC 7515 §7.1) whose protected header carries exactly the two members the service's own
+//! model records for a `RegisterClient`-issued secret, `kid` and `alg`, with the `alg` the
+//! keyed MAC that credential is authenticated with and never the algorithm an identity
+//! token of this service is signed under; neither that header nor the claims it covers name
+//! any part of a key; no other member of the response carries encoded structure at all; and
+//! the whole reported string is the credential, so no part of it — a segment on its own,
+//! the signed input without its authenticator, the authenticated claims without their
+//! header, the value short of a character at either end — authenticates on its own.
 //!
 //! The form itself is the one this service's own model carries: the `CreateToken` examples
 //! of `com-amazonaws-ssooidc-awsssooidcservice.json`
 //! (`smithy_query(query="operation",operation="CreateToken")`, `smithy.api#examples`) hold
-//! a `RegisterClient`-issued pair whose `clientSecret` is secret material followed by the
-//! base64url of a `{"kid":…,"alg":…}` header, and `ClientSecret` is a bare `@sensitive`
-//! string with no `@length` and no `@pattern`
-//! (`smithy_query(query="shape",shape="ClientSecret")`). So what the suites beside this one
-//! pin is that FORM (`registration_credential_form.rs`), the recorded header template byte
-//! for byte (`registration_secret_recorded_tail.rs`) and the binding of the pair to its
-//! registration (`client_secret_binding.rs`). What is pinned HERE is the BOUND on what that
-//! form publishes — two header members and no key material, nothing encoded anywhere else
-//! in the response, and no key of the token signer named — together with the one thing a
-//! holder of such a value has to be able to rely on: that the string it stores whole is the
-//! credential and a shortened copy of it is not.
+//! a `RegisterClient`-issued pair whose `clientSecret` carries a `{"kid":…,"alg":…}`
+//! header, and `ClientSecret` is a bare `@sensitive` string with no `@length` and no
+//! `@pattern` (`smithy_query(query="shape",shape="ClientSecret")`). So what the suites
+//! beside this one pin is that FORM (`registration_credential_form.rs`), the published
+//! header and where it sits (`registration_secret_recorded_header.rs`), the authenticator
+//! and the claims behind it (`registration_secret_recorded_tail.rs`) and the binding of the
+//! pair to its registration (`client_secret_binding.rs`). What is pinned HERE is the BOUND
+//! on what that form publishes — two header members, no member of a key anywhere, nothing
+//! encoded anywhere else in the response, and no key of the token signer named — together
+//! with the one thing a holder of such a value has to be able to rely on: that the string
+//! it stores whole is the credential and a shortened copy of it is not.
 //!
 //! Every case drives the service through the router the production emulator serves, using
 //! the harness the device-flow suite beside this file builds.
@@ -38,8 +39,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 use service_common::jwt::decode_base64url;
 use ssooidc::state::{
-    client_secret_protected_header, CLIENT_SECRET_ALGORITHM, GRANT_TYPE_DEVICE_CODE,
-    GRANT_TYPE_REFRESH_TOKEN, ID_TOKEN_SIGNING_ALGORITHM,
+    client_secret_claims, client_secret_protected_header, client_secret_segments,
+    CLIENT_SECRET_ALGORITHM, GRANT_TYPE_DEVICE_CODE, GRANT_TYPE_REFRESH_TOKEN,
+    ID_TOKEN_SIGNING_ALGORITHM,
 };
 
 use crate::device_authorization_flow::{assert_failure, start_url, text, Emulator};
@@ -50,6 +52,11 @@ use crate::device_authorization_flow::{assert_failure, start_url, text, Emulator
 /// own `CreateToken` example. Anything else — a JWK's `kty`/`crv`/`x`/`y`/`n`/`e`, let alone
 /// its private `k`/`d` — would be key material leaving this process.
 const HEADER_MEMBERS: [&str; 2] = ["kid", "alg"];
+
+/// The members a JWK states a key by (RFC 7517 §4, RFC 7518 §6): the ones a public key
+/// publishes and the two a PRIVATE key does. No object a registration publishes may name
+/// one of them, whichever segment of the credential it sits in.
+const KEY_MEMBERS: [&str; 10] = ["jwk", "kty", "crv", "x", "y", "n", "e", "k", "d", "x5c"];
 
 /// The fixed `error_description` of an `invalid_client` refusal whose `clientSecret` is no
 /// usable secret of the registration its `clientId` names.
@@ -108,22 +115,25 @@ fn encoded_objects_in_suffixes(value: &str) -> Vec<(usize, Value)> {
         .collect()
 }
 
-/// The trailing protected header of `client_secret` and the material ahead of it, located
-/// by DECODING rather than by any width this suite writes out: the shortest suffix of the
-/// value that decodes to a JSON object.
-fn split_at_header(case: &str, client_secret: &str) -> (String, String, Value) {
-    let (width, header) = encoded_objects_in_suffixes(client_secret)
-        .into_iter()
-        .min_by_key(|(width, _)| *width)
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: no suffix of the clientSecret decodes to a protected header")
-        });
-    let split = client_secret.len() - width;
-    (
-        client_secret[..split].to_string(),
-        client_secret[split..].to_string(),
-        header,
-    )
+/// The three segments of the credential, located by the service's own reader of the form so
+/// this suite keeps no second idea of where a segment begins.
+fn segments<'a>(case: &str, client_secret: &'a str) -> [&'a str; 3] {
+    client_secret_segments(client_secret).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: the clientSecret is not the compact serialization of a JWS: \
+             {client_secret:?}"
+        )
+    })
+}
+
+/// The members `object` names, as the set to compare against a published one.
+fn members(case: &str, which: &str, object: &Value) -> BTreeSet<String> {
+    object
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?}: the {which} is no object: {object}"))
+        .keys()
+        .cloned()
+        .collect()
 }
 
 /// Register `body` in `region` and report the 200's body.
@@ -157,11 +167,11 @@ async fn authenticate(
         .await
 }
 
-/// RULE (above): the protected header a secret carries names the key the secret was
+/// RULE (above): the protected header a credential leads with names the key it was
 /// authenticated under and the MAC that authenticated it, and NOTHING else — exactly the
 /// two recorded members, an `alg` that is the keyed MAC and not the algorithm this service
-/// signs identity tokens under, and no key material of any kind; and no other member of the
-/// response carries encoded structure at all.
+/// signs identity tokens under, and no member of a key in that header or in the claims it
+/// covers; and no other member of the response carries encoded structure at all.
 #[tokio::test]
 async fn a_registration_publishes_two_header_members_and_no_key_material() {
     let emulator = Emulator::new();
@@ -171,31 +181,21 @@ async fn a_registration_publishes_two_header_members_and_no_key_material() {
             let case = format!("{region} with {metadata}");
             let response = register(&emulator, &case, region, &body).await;
             let client_secret = text(&response, "clientSecret");
-            let (material, tail, header) = split_at_header(&case, &client_secret);
+            let [header_segment, claims_segment, authenticator_segment] =
+                segments(&case, &client_secret);
 
-            // The service's own reader of the form reads the same header the suffix search
-            // found, so this suite keeps no second idea of where that header starts.
-            assert_eq!(
-                client_secret_protected_header(&client_secret).as_ref(),
-                Some(&header),
-                "case {case:?}: the service's reader and the suffix search disagree about the \
-                 protected header of {client_secret:?}"
-            );
-            assert!(
-                !material.is_empty(),
-                "case {case:?}: the clientSecret carries no material ahead of its header: \
-                 {client_secret:?}"
-            );
+            let header = client_secret_protected_header(&client_secret).unwrap_or_else(|| {
+                panic!("case {case:?}: the clientSecret carries no protected header")
+            });
+            let claims = client_secret_claims(&client_secret)
+                .unwrap_or_else(|| panic!("case {case:?}: the clientSecret carries no claims"));
 
-            let members: BTreeSet<&str> = header
-                .as_object()
-                .unwrap_or_else(|| panic!("case {case:?}: the header is no object: {header}"))
-                .keys()
-                .map(String::as_str)
-                .collect();
             assert_eq!(
-                members,
-                HEADER_MEMBERS.into_iter().collect::<BTreeSet<&str>>(),
+                members(&case, "protected header", &header),
+                HEADER_MEMBERS
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<BTreeSet<String>>(),
                 "case {case:?}: expected a protected header of exactly {HEADER_MEMBERS:?}, got \
                  {header}"
             );
@@ -220,47 +220,58 @@ async fn a_registration_publishes_two_header_members_and_no_key_material() {
                  {client_secret:?}"
             );
 
-            // Every string the response carries, the secret included: that one header is
-            // the ONE encoded object a registration publishes, and the secret carries no
-            // second one. A longer suffix of the secret decoding to the SAME object is the
-            // same header read across a whitespace byte of material, not a second one.
+            // Neither object the credential publishes states a key: not the header that
+            // NAMES the key, and not the claims it covers.
+            for (which, object) in [("protected header", &header), ("claims", &claims)] {
+                for key_member in KEY_MEMBERS {
+                    assert!(
+                        !members(&case, which, object).contains(key_member),
+                        "case {case:?}: the {which} publishes the key member {key_member:?}: \
+                         {object}"
+                    );
+                }
+            }
+
+            // Those two are the ONLY objects the credential publishes: the authenticator
+            // over them states nothing of its own.
+            assert!(
+                ::serde_json::from_slice::<Value>(
+                    &decode_base64url(authenticator_segment).unwrap_or_else(|| panic!(
+                        "case {case:?}: the authenticator {authenticator_segment:?} is no base64url"
+                    ))
+                )
+                .is_err(),
+                "case {case:?}: the authenticator segment publishes structure: \
+                 {authenticator_segment:?}"
+            );
+            assert!(
+                !header_segment.is_empty() && !claims_segment.is_empty(),
+                "case {case:?}: the credential carries an empty segment: {client_secret:?}"
+            );
+
+            // And no OTHER member of the response carries encoded structure at all.
             for (member, value) in response
                 .as_object()
                 .unwrap_or_else(|| panic!("case {case:?}: the response is no object: {response}"))
                 .iter()
+                .filter(|(member, _)| *member != "clientSecret")
                 .filter_map(|(member, value)| value.as_str().map(|value| (member, value)))
             {
                 let encoded = encoded_objects_in_suffixes(value);
-                if member == "clientSecret" {
-                    assert_eq!(
-                        encoded.iter().map(|(width, _)| *width).min(),
-                        Some(tail.len()),
-                        "case {case:?}: expected the header at the tail of the clientSecret, got \
-                         {encoded:?}"
-                    );
-                    for (width, object) in &encoded {
-                        assert_eq!(
-                            object, &header,
-                            "case {case:?}: the clientSecret publishes a second encoded object in \
-                             its last {width} characters: {value:?}"
-                        );
-                    }
-                } else {
-                    assert!(
-                        encoded.is_empty(),
-                        "case {case:?}: `{member}` publishes encoded structure {encoded:?}: \
-                         {value:?}"
-                    );
-                }
+                assert!(
+                    encoded.is_empty(),
+                    "case {case:?}: `{member}` publishes encoded structure {encoded:?}: {value:?}"
+                );
             }
         }
     }
 }
 
 /// RULE (above): the whole reported string is the credential — it authenticates, and no
-/// part of it does: not the material without its header, not the header without its
-/// material, not the value short of a character at either end. Refusing a part leaves the
-/// registration's own credential untouched.
+/// part of it does: not a segment on its own, not the signed input without its
+/// authenticator, not the authenticated claims without their header, not the value short of
+/// a character at either end. Refusing a part leaves the registration's own credential
+/// untouched.
 #[tokio::test]
 async fn no_part_of_a_registration_secret_authenticates_on_its_own() {
     let emulator = Emulator::new();
@@ -271,7 +282,7 @@ async fn no_part_of_a_registration_secret_authenticates_on_its_own() {
             let response = register(&emulator, &case, region, &body).await;
             let client_id = text(&response, "clientId");
             let client_secret = text(&response, "clientSecret");
-            let (material, tail, _) = split_at_header(&case, &client_secret);
+            let [header, claims, authenticator] = segments(&case, &client_secret);
 
             // The value as reported is the credential.
             let (status, started) =
@@ -282,10 +293,20 @@ async fn no_part_of_a_registration_secret_authenticates_on_its_own() {
             );
 
             // A part of it is not. The parts span the ways a holder could shorten the
-            // value: at the seam the form has, and by one character at either end.
+            // value: at each seam the serialization has, and by one character at either
+            // end.
             let parts: Vec<(&str, String)> = vec![
-                ("the material without its header", material.clone()),
-                ("the header without its material", tail.clone()),
+                ("the protected header alone", header.to_string()),
+                ("the claims alone", claims.to_string()),
+                ("the authenticator alone", authenticator.to_string()),
+                (
+                    "the signed input without its authenticator",
+                    format!("{header}.{claims}"),
+                ),
+                (
+                    "the claims without their header",
+                    format!("{claims}.{authenticator}"),
+                ),
                 (
                     "the value short of its last character",
                     client_secret[..client_secret.len() - 1].to_string(),

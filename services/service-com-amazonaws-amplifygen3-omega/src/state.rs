@@ -22,6 +22,7 @@
 
 pub mod access_control;
 pub mod access_log_delivery;
+pub mod branches;
 pub mod environment_updates;
 pub mod git_connections;
 pub mod identity_provider;
@@ -51,6 +52,10 @@ pub use source_uploads::{
     source_upload_zip_url, too_many_source_uploads_message, SourceUpload, SourceUploadTarget,
     SourceUploads, MAX_SOURCE_UPLOADS, MAX_STORED_ZIP_BYTES, MAX_ZIP_BYTES,
     SOURCE_UPLOAD_URL_VALIDITY, SOURCE_UPLOAD_WINDOW, UPLOAD_URL_UNAVAILABLE_MESSAGE,
+};
+pub use branches::{
+    branch_arn, parse_branch_arn, Branch, BranchArnParts, RestoreWindow, BRANCH_DOES_NOT_EXIST,
+    BRANCH_NOT_RESTORABLE,
 };
 pub use git_connections::{
     branch_not_found_message, file_not_found_message, file_too_large_message,
@@ -282,6 +287,29 @@ impl ComAmazonawsAmplifygen3OmegaState {
     pub fn page_token_key(&self) -> PageTokenKey {
         self.page_tokens
     }
+
+    /// The tags carried by the resource `resource_arn` addresses, or `None` when this
+    /// store holds no resource under that ARN.
+    ///
+    /// The tagging surface addresses a resource by the ARN it was MINTED with
+    /// (`ListTagsForResource`, `TagResource` and `UntagResource` all bind
+    /// `resourceArn`), so the lookup matches the ARN each stored resource reports —
+    /// [`App::app_arn`] and [`Environment::environment_arn`], the two resource classes
+    /// this service stores tags on — rather than taking a name apart from the ARN's
+    /// text. An ARN of another service, another region or another account therefore
+    /// resolves to nothing, exactly as one naming a resource that was never created or
+    /// has been deleted does.
+    pub fn resource_tags(&self, resource_arn: &str) -> Option<&BTreeMap<String, String>> {
+        self.apps.values().find_map(|app| {
+            if app.app_arn == resource_arn {
+                return Some(&app.tags);
+            }
+            app.environments
+                .values()
+                .find(|environment| environment.environment_arn == resource_arn)
+                .map(|environment| &environment.tags)
+        })
+    }
 }
 
 /// One app, as the operations that read it report it.
@@ -434,6 +462,12 @@ pub struct Environment {
     /// environment holds at most one and a read of an environment holding none reports that
     /// access control is not enabled on it ([`access_control`]).
     pub access_control: Option<access_control::AccessControl>,
+    /// The branches of this environment's backend, keyed by the name each is addressed by,
+    /// in one total order for the same reason as [`App::environments`].
+    ///
+    /// Empty until something creates one, which is what makes a read addressed to a branch of
+    /// this environment report that the branch does not exist ([`branches`]).
+    pub branches: BTreeMap<String, Branch>,
 }
 
 impl Environment {
@@ -979,6 +1013,17 @@ pub fn app_not_found_message(app_name: &str) -> String {
 /// looked for in; the two names are its only variable parts.
 pub fn environment_not_found_message(app_name: &str, environment_name: &str) -> String {
     format!("Environment with name '{environment_name}' not found in app '{app_name}'")
+}
+
+/// The `ResourceNotFoundException` message for an ARN this service holds no resource
+/// under — of another service, region or account, never created, or deleted since.
+///
+/// The tagging surface addresses its resource by ARN rather than by name, so the
+/// sentence names the resource class the request reached, quotes the ARN it carried and
+/// ends with the state it reports, like the name-addressed refusals beside it; the ARN
+/// is its only variable part.
+pub fn resource_not_found_message(resource_arn: &str) -> String {
+    format!("Resource with ARN '{resource_arn}' not found")
 }
 
 /// The `ResourceNotFoundException` message for an environment that has no access control

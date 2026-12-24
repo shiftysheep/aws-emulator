@@ -156,7 +156,16 @@ impl super::TargetGroupRecord {
     /// not restart, and one a caller's own `DeregisterTargets` asked for is not shortened by
     /// the host going away under it — exactly as a deregistration asked for twice keeps the
     /// first instant ([`super::target_health::TargetGroupRecord::deregister`]).
+    ///
+    /// A target group no load balancer forwards to has no connections to drain and reports
+    /// no `draining` for one to be observable in
+    /// ([`super::TargetGroupRecord::drains_connections`]), so the registration simply leaves
+    /// it — the same removal a `DeregisterTargets` of such a group performs.
     fn release_gone_host(&mut self, key: &TargetKey, now: SystemTime) {
+        if !self.drains_connections() {
+            self.targets.remove(key);
+            return;
+        }
         if let Some(target) = self.targets.get_mut(key) {
             if target.draining_until.is_none() {
                 target.draining_until = Some(due_at(now, DRAIN_OF_A_GONE_HOST));

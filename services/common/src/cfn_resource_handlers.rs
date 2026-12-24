@@ -48,6 +48,15 @@ struct CataloguedDiagnostic {
 /// Where a catalogued sentence names the resource the diagnostic is about.
 const IDENTIFIER_PLACEHOLDER: &str = "{Identifier}";
 
+/// Where a catalogued sentence names the ACCOUNT the refused call was made for.
+///
+/// A handler that relays its client's rendering carries the owning service's own answer, and
+/// some of those answers name the resource as the account and the identifier together — the
+/// pair that service addresses one of its own records by. The account is this emulator's own,
+/// read from the one place every service reads it from, so a diagnostic cannot name an account
+/// no other answer of this emulator does.
+const ACCOUNT_PLACEHOLDER: &str = "{AccountId}";
+
 /// What the handler that owns a resource type states for a resource it cannot find, keyed by
 /// `TypeName` — the registry's own key.
 ///
@@ -64,6 +73,18 @@ const IDENTIFIER_PLACEHOLDER: &str = "{Identifier}";
 /// is what a handler built on the generic resource-provider base class states.
 const NOT_FOUND_DIAGNOSTICS: &[(&str, CataloguedDiagnostic)] = &[
     (
+        "AWS::ApiGateway::RestApi",
+        CataloguedDiagnostic {
+            // The read handler calls `apigateway:GetRestApi`, which refuses an api id that
+            // service does not hold with "Invalid API identifier specified
+            // <account>:<identifier>" — the pair Amazon API Gateway addresses one of its own
+            // records by — and the handler relays that answer rather than wording an absence
+            // of its own.
+            sentence: "Invalid API identifier specified {AccountId}:{Identifier}",
+            sdk_service: Some("ApiGateway"),
+        },
+    ),
+    (
         "AWS::CloudWatch::Alarm",
         CataloguedDiagnostic {
             sentence: "Alarm does not exist",
@@ -74,6 +95,16 @@ const NOT_FOUND_DIAGNOSTICS: &[(&str, CataloguedDiagnostic)] = &[
         "AWS::DynamoDB::Table",
         CataloguedDiagnostic {
             sentence: "Table: {Identifier} does not exist.",
+            sdk_service: None,
+        },
+    ),
+    (
+        "AWS::EC2::KeyPair",
+        CataloguedDiagnostic {
+            // The key-pair handler reports the absence as its own bare diagnosis: it names
+            // neither the resource nor the reference the request carried, so nothing of the
+            // request reaches this sentence.
+            sentence: "NotFound",
             sdk_service: None,
         },
     ),
@@ -103,10 +134,12 @@ pub fn not_found_diagnostic(type_name: &str, identifier: &str) -> Option<NotFoun
         .find(|(name, _)| *name == type_name)?;
     Some(NotFoundDiagnostic {
         // The sentence names the resource wherever the owning handler's wording does, with
-        // the identifier the caller named.
+        // the identifier the caller named, and the account the refused call was made for
+        // wherever that wording names it too.
         sentence: catalogued
             .sentence
-            .replace(IDENTIFIER_PLACEHOLDER, identifier),
+            .replace(IDENTIFIER_PLACEHOLDER, identifier)
+            .replace(ACCOUNT_PLACEHOLDER, ::engine::emulator_account_id()),
         sdk_service: catalogued.sdk_service,
     })
 }
@@ -151,6 +184,10 @@ mod tests {
             ),
             ("AWS::S3::Bucket", "assets", Some("Bucket not found")),
             ("AWS::SNS::Topic", "events", Some("Topic does not exist")),
+            // A type whose handler reports the absence as its own bare diagnosis, naming
+            // neither the resource nor the reference the request carried.
+            ("AWS::EC2::KeyPair", "launch-key", Some("NotFound")),
+            ("AWS::EC2::KeyPair", "key-0123456789abcdef0", Some("NotFound")),
             // A type reported through the generic base class, a type of no catalogued
             // service, and a value that is no type name at all.
             ("AWS::SSM::Parameter", "/held", None),
@@ -168,6 +205,23 @@ mod tests {
         }
     }
 
+    /// RULE: a sentence that names the ACCOUNT the refused call was made for carries this
+    /// emulator's own account id, beside the identifier the caller named.
+    #[test]
+    fn a_sentence_that_names_the_account_carries_the_emulators_own() {
+        let account = ::engine::emulator_account_id();
+        for identifier in ["abcdefghij", "orders-api", ""] {
+            let expected =
+                format!("Invalid API identifier specified {account}:{identifier}");
+            let sentence = not_found_sentence("AWS::ApiGateway::RestApi", identifier);
+            assert_eq!(
+                sentence.as_deref(),
+                Some(expected.as_str()),
+                "case {identifier:?}: expected {expected:?}, got {sentence:?}"
+            );
+        }
+    }
+
     /// RULE: the client-exception envelope belongs to the handler, not to the caller — the
     /// `Service` it names travels with the diagnostic, and only for the types whose handler
     /// carries its client's rendering.
@@ -175,7 +229,9 @@ mod tests {
     fn the_client_rendering_travels_with_the_diagnostic() {
         let rows: &[(&str, Option<&str>)] = &[
             ("AWS::SNS::Topic", Some("Sns")),
+            ("AWS::ApiGateway::RestApi", Some("ApiGateway")),
             ("AWS::DynamoDB::Table", None),
+            ("AWS::EC2::KeyPair", None),
             ("AWS::CloudWatch::Alarm", None),
             ("AWS::S3::Bucket", None),
         ];

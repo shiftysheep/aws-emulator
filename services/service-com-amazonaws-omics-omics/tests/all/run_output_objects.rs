@@ -320,17 +320,19 @@ async fn a_completed_runs_outputs_are_objects_in_the_store_that_owns_its_output_
             "case {case:?}: a read must report the same output location the start did"
         );
 
-        // What Amazon S3 holds under that location, read through its OWN API.
+        // What Amazon S3 holds under that location, read through its OWN API. Where the row
+        // expects an object, its existence is the CONDITION and is polled for under the same
+        // deadline; where the row expects none, one read settles it.
         let key = format!("{OUTPUT_PREFIX}/{run_id}/{RUN_OUTPUTS_OBJECT_KEY}");
-        let answered = emulator
-            .s3()
-            .get_object()
-            .bucket(BUCKET)
-            .key(&key)
-            .send()
-            .await;
         match row.outputs {
             Value::Null => {
+                let answered = emulator
+                    .s3()
+                    .get_object()
+                    .bucket(BUCKET)
+                    .key(&key)
+                    .send()
+                    .await;
                 assert!(
                     answered.is_err(),
                     "case {case:?}: a run that did not complete must leave no object at \
@@ -338,8 +340,26 @@ async fn a_completed_runs_outputs_are_objects_in_the_store_that_owns_its_output_
                 );
             }
             expected => {
-                let object = answered
-                    .unwrap_or_else(|error| panic!("case {case:?}: {key} must exist: {error}"));
+                let object = loop {
+                    match emulator
+                        .s3()
+                        .get_object()
+                        .bucket(BUCKET)
+                        .key(&key)
+                        .send()
+                        .await
+                    {
+                        Ok(object) => break object,
+                        Err(error) => {
+                            assert!(
+                                Instant::now() < deadline,
+                                "case {case:?}: {key} must exist within {POLL_DEADLINE:?}: \
+                                 {error}"
+                            );
+                            tokio::time::sleep(POLL_PAUSE).await;
+                        }
+                    }
+                };
                 let bytes = object
                     .body
                     .collect()

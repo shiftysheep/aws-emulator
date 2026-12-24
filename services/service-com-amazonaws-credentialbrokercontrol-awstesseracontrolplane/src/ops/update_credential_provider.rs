@@ -189,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whose configuration does not match the stored provider writes no secret
         // material before it is refused.
         let provider_configuration = match input.provider_configuration_input {
-            None => None,
+            None => (None, None),
             Some(configuration) => {
                 let requested_type =
                     crate::state::provider_configuration::provider_type_of(&configuration);
@@ -199,19 +199,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
-                Some((
-                    addressed.provider_type.clone(),
-                    crate::state::provider_configuration::resolve_update(
-                        ctx,
-                        &region,
-                        &addressed.pool,
-                        &addressed.resulting_name,
-                        configuration,
-                        &addressed.held_configuration,
-                    )
-                    .await
-                    .map_err(refused_configuration)?,
-                ))
+                // Derived from the request before the configuration is resolved, the way a
+                // create derives it: the vendor's tenant value is on the INPUT alone.
+                let issuer = crate::state::provider_configuration::authorization_server_issuer(
+                    &configuration,
+                    &region,
+                );
+                (
+                    Some((
+                        addressed.provider_type.clone(),
+                        crate::state::provider_configuration::resolve_update(
+                            ctx,
+                            &region,
+                            &addressed.pool,
+                            &addressed.resulting_name,
+                            configuration,
+                            &addressed.held_configuration,
+                        )
+                        .await
+                        .map_err(refused_configuration)?,
+                    )),
+                    issuer,
+                )
             }
         };
 
@@ -222,7 +231,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
             crate::state::ProviderUpdate {
                 name: input.name,
-                provider_configuration,
+                provider_configuration: provider_configuration.0,
+                authorization_server_issuer: provider_configuration.1,
             },
         );
         drop(store);

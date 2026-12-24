@@ -305,13 +305,13 @@ async fn an_unissued_pagination_token_is_refused_with_its_planes_fixed_sentence(
     }
 }
 
-/// RULE: a listing NESTED under a parent resolves that parent BEFORE it judges the cursor it
-/// was handed, so a listing for a parent this account does not hold is the modelled 404
-/// `ResourceNotFoundException` whatever cursor the request carried — while the same listing of
-/// a parent it holds still answers the modelled success, and refuses a cursor this service
-/// never issued there.
+/// RULE: a listing NESTED under a parent judges the cursor it was handed BEFORE it resolves
+/// that parent, so a request carrying a cursor this service never issued is the modelled 400
+/// `ValidationException` whether or not the parent exists — while a listing of an absent parent
+/// that carries no cursor at all is the modelled 404 `ResourceNotFoundException`, and the same
+/// listing of a parent it holds answers the modelled success.
 #[tokio::test]
-async fn a_nested_listing_resolves_its_parent_before_it_judges_the_cursor() {
+async fn a_nested_listing_judges_the_cursor_before_it_resolves_its_parent() {
     let router = router();
     let gateway = create_gateway(&router, "presentgateway").await;
 
@@ -350,21 +350,26 @@ async fn a_nested_listing_resolves_its_parent_before_it_judges_the_cursor() {
             )
             .await;
             assert_eq!(
-                status, 404,
-                "case {case:?}: expected HTTP 404 — the page is OF the gateway, so the absent \
-                 parent is reported whatever cursor the request carried — got {status} \
-                 ({answered})"
+                status, 400,
+                "case {case:?}: expected HTTP 400 — a cursor this service never issued names a \
+                 place in no listing of it, so it is judged before the parent is resolved — got \
+                 {status} ({answered})"
             );
             assert_eq!(
                 error_code(&answered),
-                "ResourceNotFoundException",
-                "case {case:?}: expected the modelled ResourceNotFoundException, got {answered}"
+                "ValidationException",
+                "case {case:?}: expected the modelled ValidationException, got {answered}"
+            );
+            assert_eq!(
+                text(&answered, "message"),
+                GATEWAY_SENTENCE,
+                "case {case:?}: expected the plane's fixed sentence, got {}",
+                text(&answered, "message")
             );
         }
 
-        // The same cursor on a gateway this account DOES hold is still refused for its
-        // provenance, so what the rows above report is the parent and not a cursor nothing
-        // judges.
+        // The same cursor on a gateway this account DOES hold is refused the same way, so
+        // what the rows above report is the cursor and not the parent.
         for (form, token) in foreign_tokens() {
             let case = format!("the {collection} of a held gateway with {form}");
             let (status, answered) = send(

@@ -84,10 +84,13 @@ const REPORTED_VALUE_SETS: &[(&[&str], &[&str])] = &[
 /// path the walk reports that list at and already rendered
 /// (`service_common::validation::submitted_lists`). It is a closure because it is only
 /// needed for rule 4 — a violation found on a list ELEMENT, whose clause states the whole
-/// list — so a refusal that has none never walks the request again.
+/// list — so a refusal that has none never walks the request again. Taken as a REFERENCE to
+/// a trait object rather than as a generic parameter: an emulator links every operation of
+/// every service at once, so a generic here would be one copy of this body, and of
+/// everything it calls, per operation of this service.
 pub(super) fn refusal(
     violations: &[Violation],
-    lists: impl FnOnce() -> HashMap<String, String>,
+    lists: &dyn Fn() -> HashMap<String, String>,
 ) -> Option<Refused> {
     if violations.is_empty() {
         return None;
@@ -503,7 +506,7 @@ mod tests {
         ];
 
         for (case, found, expected) in rows {
-            let stated = refusal(std::slice::from_ref(&found), || {
+            let stated = refusal(std::slice::from_ref(&found), &|| {
                 HashMap::from([(
                     "channels.1.member.eventPublishers".to_string(),
                     "[NotARealPublisher]".to_string(),
@@ -562,7 +565,7 @@ mod tests {
                 submitted.join(", ")
             );
 
-            let stated = refusal(&violations, || lists.clone())
+            let stated = refusal(&violations, &|| lists.clone())
                 .unwrap_or_else(|| panic!("case {case:?}: expected a stated refusal"));
             assert_eq!(
                 stated.message, expected,
@@ -597,7 +600,7 @@ mod tests {
             let slice = &found[..count];
             let reference = aws_smithy_schema_server::envelope(slice)
                 .unwrap_or_else(|| panic!("case {count} clauses: the framework words these"));
-            let stated = refusal(slice, HashMap::new)
+            let stated = refusal(slice, &HashMap::new)
                 .unwrap_or_else(|| panic!("case {count} clauses: expected a stated refusal"));
             assert_eq!(
                 stated.message, reference,
@@ -612,7 +615,7 @@ mod tests {
     /// here.
     #[test]
     fn no_violations_is_no_refusal() {
-        let stated = refusal(&[], HashMap::new);
+        let stated = refusal(&[], &HashMap::new);
         assert!(
             stated.is_none(),
             "case no violations: expected None, got {stated:?}"
@@ -633,7 +636,7 @@ mod tests {
                 sensitive: false,
             }],
             // `submitted_lists` offers nothing for this list.
-            HashMap::new,
+            &HashMap::new,
         )
         .expect("a stated refusal");
         let expected = format!(

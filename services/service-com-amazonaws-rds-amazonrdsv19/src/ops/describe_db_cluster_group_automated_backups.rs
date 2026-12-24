@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDBClusterGroupAutomatedBackups
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDBClusterGroupAutomatedBackups`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation reports the automated backups of the DB cluster groups this
+//! service's store holds, and the `retained` backups a delete that was asked to keep them
+//! left behind. It is the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDBClusterGroupAutomatedBackups::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! broken".
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +155,131 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDBClusterGroupAutomatedBackups` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDBClusterGroupAutomatedBackupsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDBClusterGroupAutomatedBackups"))
+        // RDS is regional: a request sees only the automated backups of the Region it was
+        // signed for.
+        let region = crate::state::request_region(ctx)
+            .map_err(DescribeDBClusterGroupAutomatedBackupsError::validation)?;
+        // "Constraints: Minimum 20, maximum 100", which is also this member's own `@range`.
+        let page_size = crate::state::check_max_records(input.max_records)
+            .map_err(DescribeDBClusterGroupAutomatedBackupsError::invalid_parameter_value)?;
+        let filters = input.filters.unwrap_or_default();
+        check_filter_names(&filters)
+            .map_err(DescribeDBClusterGroupAutomatedBackupsError::invalid_parameter_value)?;
+        // Reached only with no filter at all, since the check above refuses every name this
+        // report has no meaning for; it stays so the filter-term bound still holds the day a
+        // filter name becomes supported.
+        crate::state::check_filter_terms(&filters)
+            .map_err(DescribeDBClusterGroupAutomatedBackupsError::validation)?;
+        // "You can't specify both DBClusterGroupIdentifier and DBClusterGroupResourceId":
+        // two members that each narrow the report to one group, which is the Query API's
+        // `InvalidParameterCombination`.
+        if input.db_cluster_group_identifier.is_some() && input.db_cluster_group_resource_id.is_some()
+        {
+            return Err(
+                DescribeDBClusterGroupAutomatedBackupsError::invalid_parameter_combination(
+                    "DBClusterGroupIdentifier and DBClusterGroupResourceId can't both be \
+                     specified"
+                        .to_string(),
+                ),
+            );
+        }
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a fabricated empty list.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        // A report materialises the transitions the clock already made due: the ones owed at
+        // this instant whether or not anybody called.
+        store.settle_due_transitions(&region);
+
+        // "Returns the automated backups of DB cluster groups, including retained automated
+        // backups of deleted DB cluster groups": a group this store still holds has backups
+        // projected from its own record, and a group that has been deleted with its backups
+        // retained leaves a record behind
+        // ([`crate::state::RetainedClusterGroupBackupRecord`]) — one report over both sources,
+        // keyed by the group's immutable resource id so a page boundary is a cursor that
+        // cannot move when a group is deleted.
+        let mut candidates: Vec<(String, DBClusterGroupAutomatedBackup)> = store
+            .db_cluster_groups_in(&region)
+            .into_iter()
+            .filter(|group| group.reports_own_automated_backup())
+            .map(|group| (group.resource_id.clone(), group.automated_backup_to_wire()))
+            .chain(
+                store
+                    .retained_cluster_group_backups_in(&region)
+                    .into_iter()
+                    .map(|backup| (backup.resource_id.clone(), backup.to_wire())),
+            )
+            .collect();
+        candidates.sort_by(|(left, _), (right, _)| left.cmp(right));
+        // "The user-supplied identifier of the DB cluster group. If you specify it, Amazon RDS
+        // returns the automated backups of DB cluster groups with this identifier": the
+        // identifier "is stored as a lowercase string", so it is folded before it is matched,
+        // and a value that narrows the report to nothing is the modelled not-found fault
+        // rather than an empty list.
+        if let Some(requested) = &input.db_cluster_group_identifier {
+            let identifier = crate::state::db_cluster_group_key(requested);
+            candidates.retain(|(_, backup)| {
+                backup.db_cluster_group_identifier.as_deref() == Some(identifier.as_str())
+            });
+            if candidates.is_empty() {
+                return Err(not_found());
+            }
+        }
+        // "The resource ID of the DB cluster group. Use the resource ID for a DB cluster group
+        // that was deleted" — the one member that still names a group this store no longer
+        // holds.
+        if let Some(requested) = &input.db_cluster_group_resource_id {
+            candidates.retain(|(resource_id, _)| resource_id.eq_ignore_ascii_case(requested));
+            if candidates.is_empty() {
+                return Err(not_found());
+            }
+        }
+
+        // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
+        // token this codec could not have produced is refused: see `crate::state::paginate`.
+        let page = crate::state::paginate(candidates, input.marker.as_deref(), page_size)
+            .map_err(DescribeDBClusterGroupAutomatedBackupsError::invalid_parameter_value)?;
+        Ok(DescribeDBClusterGroupAutomatedBackupsOutput {
+            marker: page.next_marker,
+            db_cluster_group_automated_backups: Some(page.items),
+        })
     }
 }
+
+/// The modelled not-found fault for a value that narrows the report to no automated backups.
+///
+/// The fault states "the specified automated backup of the DB cluster group wasn't found.
+/// Verify that the DB cluster group identifier or resource ID is correct" — a sentence with no
+/// variable part, which is why the value the request carried is not interpolated into it
+/// ([`crate::state::DB_CLUSTER_GROUP_AUTOMATED_BACKUP_NOT_FOUND_MESSAGE`]).
+fn not_found() -> DescribeDBClusterGroupAutomatedBackupsError {
+    DescribeDBClusterGroupAutomatedBackupsErrorModeled::DBClusterGroupAutomatedBackupNotFoundFault(
+        DBClusterGroupAutomatedBackupNotFoundFault {
+            message: Some(
+                crate::state::DB_CLUSTER_GROUP_AUTOMATED_BACKUP_NOT_FOUND_MESSAGE.to_string(),
+            ),
+        },
+    )
+    .into()
+}
+
+/// Refuse a filter this operation does not support.
+///
+/// Its `Filters` member documents no filter name at all — "a filter that specifies one or
+/// more automated backups to describe", with no supported-name list, unlike the describe
+/// operations of this service that publish one — so there is no name whose meaning this
+/// report could implement. A filter is refused rather than ignored, because ignoring it would
+/// report automated backups the caller excluded.
+fn check_filter_names(filters: &[Filter]) -> Result<(), String> {
+    match filters.first() {
+        None => Ok(()),
+        Some(filter) => Err(crate::state::unrecognized_filter_name_message(
+            &filter.name,
+        )),
+    }
+}
+

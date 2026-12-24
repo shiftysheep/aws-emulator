@@ -171,7 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What the request asks for is settled before any repository is resolved: a tag
         // key no caller may set is a bad request whether or not the resource exists.
         // `tags` is modelled `@required`, so the request always carries the member.
-        let requested = crate::state::stored_tags(Some(&input.tags)).map_err(tag_error)?;
+        let requested = crate::state::mutated_tags(&input.tags).map_err(tag_error)?;
 
         let mut store = state.lock();
         // A `resourceArn` that is not a well-formed ECR Public repository ARN is a bad

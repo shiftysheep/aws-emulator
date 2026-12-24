@@ -1795,6 +1795,36 @@ pub fn length_is_within(value: &str, bounds: &::std::ops::RangeInclusive<usize>)
     bounds.contains(&value.chars().count())
 }
 
+/// The MODELLED length bounds of a login provider's NAME, `IdentityProviderName`
+/// (`len 1..128`,
+/// `smithy_query(query="shape",shape="IdentityProviderName,LoginsList")`) — the shape every
+/// provider-keyed map of this model is keyed by and the one the provider-name list
+/// `UnlinkIdentity` takes is a list OF.
+pub const IDENTITY_PROVIDER_NAME_LENGTH: ::std::ops::RangeInclusive<usize> = 1..=128;
+
+/// The longest provider NAME this endpoint ADMITS, wider than the 128
+/// [`IDENTITY_PROVIDER_NAME_LENGTH`] declares.
+///
+/// Observed behaviour of the service rather than anything the model states, and the same
+/// figure at every member a provider name reaches: a name of 129 characters and one of 2048
+/// are both admitted by the length rule and then answered over what the request asked for,
+/// while only a longer one — or an empty one — is refused by the length rule itself. A
+/// provider name spelled the way this endpoint spells one runs long: an Amazon Cognito user
+/// pool carries the app client the token was issued to appended to its issuer
+/// ("cognito-idp.us-east-1.amazonaws.com/us-east-1_abcdefghi:app_client_id",
+/// `SetIdentityPoolRolesInput$RoleMappings`).
+pub const ADMITTED_PROVIDER_NAME_MAX: usize = 2048;
+
+/// Whether `provider_name` is a name a login provider could be known by at all: one inside
+/// the bounds [`IDENTITY_PROVIDER_NAME_LENGTH`] states.
+///
+/// A name outside them names no provider of any pool — nothing this service, or the account,
+/// could ever have indexed a login under — so a request that carries one carries a bad input
+/// parameter rather than a provider whose record is missing.
+pub fn names_a_possible_provider(provider_name: &str) -> bool {
+    length_is_within(provider_name, &IDENTITY_PROVIDER_NAME_LENGTH)
+}
+
 /// The one message a constraint refusal carries: the envelope AWS wraps modelled-constraint
 /// violations in, stating how many it DETECTED and naming the ones in `violations`. Shared
 /// by every operation of this service that refuses a value the model bounds, so the refusals
@@ -2518,18 +2548,20 @@ impl IdentityAccessRefusal {
 /// which forgets the oldest issuances to stay inside it.
 pub const MAX_OUTSTANDING_OPEN_ID_TOKENS: usize = 10_000;
 
-/// The issuer AWS DOCUMENTS for the OpenID Connect tokens this service mints.
+/// The issuer AWS DOCUMENTS for the OpenID Connect tokens this service mints, and the one
+/// every token minted here names in its `iss` claim.
 /// Amazon Cognito Identity's OIDC tokens are issued by
 /// `https://cognito-identity.amazonaws.com`, which is also the principal an IAM role's
 /// trust policy names to let an identity pool's users assume it
 /// (`AssumeRoleWithWebIdentity$RoleArn`: "The trust policies of these roles must accept
 /// the cognito-identity.amazonaws.com service principal").
 ///
-/// A host of this form resolves nowhere near this process, and a token's `iss` is the address
-/// its holder DEREFERENCES the issuer's documents at, so a minted token names the endpoint of
-/// this emulator the mint was served at instead ([`published_token_issuer`]); this value is
-/// the issuer such a caller is answered where it reached no endpoint of this emulator's own,
-/// and both spellings name this one issuer ([`is_published_token_issuer`]).
+/// It is the name every consumer matches such a token by — the `Logins` entry it is redeemed
+/// under, that trust policy's principal, and the `Provider` the Security Token Service reports
+/// — so it is what the mint stamps into the token. WHERE a holder dereferences this issuer's
+/// documents is the other half: this emulator serves them at the well-known paths under every
+/// address it answers on ([`issuer_addressed_at`]), and a value naming either spelling is read
+/// as this service's own ([`is_published_token_issuer`]).
 pub const OIDC_TOKEN_ISSUER: &str = "https://cognito-identity.amazonaws.com";
 
 /// The Cognito Identity service principal, which an issued token names among the
@@ -3918,9 +3950,9 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
 /// names the issuing call presented).
 ///
 /// The claims are the OIDC registered ones (RFC 7519 §4.1) an Amazon Cognito Identity token
-/// carries and NOTHING ELSE: `issuer` as `iss` — the issuer this service publishes to the
-/// caller of the mint ([`published_token_issuer`]), which is where that caller dereferences
-/// the discovery document and the key set the token's signature is checked against — the
+/// carries and NOTHING ELSE: `issuer` as `iss` — the issuer AWS documents for this service
+/// ([`OIDC_TOKEN_ISSUER`]), under which this emulator serves the discovery document and the key
+/// set the token's signature is checked against — the
 /// identity pool as the audience, the identity as the subject, the `amr` authentication-methods
 /// reference ([`authentication_methods`]) and the validity window (`iat`, `exp`).
 ///
@@ -4653,6 +4685,31 @@ pub fn record_served_call<Eng: Send + Sync + 'static, T, E>(
         error.shape_name() == crate::scaffolded::ACCESS_DENIED_CODE
             && error.http_status() == crate::scaffolded::ACCESS_DENIED_STATUS
     });
+    recorded_served_call(
+        engine,
+        parts,
+        call,
+        error_code,
+        error_message,
+        stopped_at_authorization,
+    );
+}
+
+/// The record itself, over what one call ANSWERED rather than over the types it answered with
+/// — the whole body of [`record_served_call`] but the reading of its outcome.
+///
+/// Split out of it because that reading is the only part about the operation's own output and
+/// error TYPES, and an emulator links every operation of every service at once: this way the
+/// document is built by one body however many operations record through it, instead of once per
+/// operation.
+fn recorded_served_call<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    parts: &http::request::Parts,
+    call: &ServedCall<'_>,
+    error_code: Option<String>,
+    error_message: Option<String>,
+    stopped_at_authorization: bool,
+) {
     let caller = ::service_common::management_events::recorded_caller(parts);
     let session = recorded_session(engine, caller.access_key_id.as_deref());
     ::service_common::audited_operation::hold_management_event(
@@ -4898,7 +4955,8 @@ pub fn record_issued_web_identity<Eng: Send + Sync + 'static>(
             // service's own name rather than an address of this process
             // ([`OIDC_TOKEN_ISSUER`], the service principal a role's trust policy grants the
             // assume to). WHERE a verifier dereferences the issuer's documents is the other
-            // half, and it is the token's own `iss` ([`published_token_issuer`]).
+            // half, and it is served under both spellings of this issuer
+            // ([`issuer_addressed_at`]).
             issuer: OIDC_TOKEN_ISSUER.to_string(),
             audience: issued.identity_pool_id.clone(),
             subject: issued.identity_id.clone(),

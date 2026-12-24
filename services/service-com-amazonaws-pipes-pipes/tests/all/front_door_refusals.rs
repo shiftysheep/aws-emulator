@@ -16,9 +16,11 @@
 //! * a member carried OUTSIDE the body has no body-schema clause: a `@httpQuery` value that
 //!   is EMPTY where the model requires at least one character never arrives as a parameter
 //!   at all, and the refusal names the member alone;
-//! * the pipe NAME is the one member the control plane validates itself, and it is reported
-//!   as this service's own `ValidationErrorFields` document — in the exception's `message`
-//!   AND in the modelled `fieldList` — naming the member as the control plane spells it.
+//! * the pipe NAME a request MINTS is the one member the control plane validates itself, and
+//!   it is reported as this service's own `ValidationErrorFields` document — in the
+//!   exception's `message` AND in the modelled `fieldList` — naming the member as the control
+//!   plane spells it; a name a request RESOLVES, and a filter argument that narrows a
+//!   listing, are not graded at all and are answered by the lookup and the listing.
 //!
 //! Each table's rows span what the rule generalises over (which member, which operation,
 //! the form and the length of the value — including values far past the 256 bytes the
@@ -438,24 +440,51 @@ async fn an_empty_query_value_names_the_member_alone() {
     );
 }
 
-/// RULE: a pipe NAME outside `PipeName`'s modelled pattern is the control plane's OWN
-/// refusal: the `ValidationErrorFields` document naming the member as the control plane
-/// spells it and the expression the model declares, carried both in the exception's
-/// `message` and in the modelled `fieldList` — the same document whichever operation
-/// addressed the pipe by that name, and whatever else the request got wrong.
+/// RULE: the pipe NAME a request MINTS is graded against `PipeName`'s own rules, and a name
+/// outside one of them is the control plane's OWN refusal: the `ValidationErrorFields`
+/// document naming the member as the control plane spells it and stating the rule the name
+/// broke, carried both in the exception's `message` and in the modelled `fieldList` —
+/// whatever else the request got wrong.
 ///
-/// The rows differ along the operation (every one that addresses one pipe by name, read and
-/// write) and along which character the name carries that the pattern excludes.
+/// A name a request RESOLVES is a different rule and has its own table in
+/// `a_resolved_pipe_name_is_looked_up_rather_than_graded` below: the name of a pipe that
+/// cannot exist is reported ABSENT.
+///
+/// The rows differ along which of the shape's rules the name breaks (the pattern, the length
+/// maximum), along which character the pattern excludes and how far past the maximum the name
+/// is, and along what else the request carries.
 #[tokio::test]
-async fn a_pipe_name_outside_its_pattern_is_reported_as_the_services_own_document() {
-    let expected_message = format!(
-        r#"{{"ValidationErrorFields":[{{"Name":"PipeName","Message":"Invalid pattern for pipe name. Pipe name should match pattern {}."}}]}}"#,
-        PIPE_NAME_PATTERN.replace('\\', r"\\")
-    );
+async fn a_minted_pipe_name_outside_its_shape_is_reported_as_the_services_own_document() {
+    // (the name sent, the sentence the control plane states for the rule it broke).
+    let names: Vec<(String, String)> = ["bad@name", "bad~name", "bad!name", "bad$name", "bad,name"]
+        .iter()
+        .map(|name| {
+            (
+                (*name).to_string(),
+                format!(
+                    "Invalid pattern for pipe name. Pipe name should match pattern \
+                     {PIPE_NAME_PATTERN}."
+                ),
+            )
+        })
+        .chain([MAX_PIPE_NAME + 1, MAX_PIPE_NAME + 73].map(|length| {
+            (
+                "n".repeat(length),
+                format!(
+                    "Invalid length for pipe name. Pipe name should be up to \
+                     {MAX_PIPE_NAME} characters."
+                ),
+            )
+        }))
+        .collect();
 
-    for name in ["bad@name", "bad~name", "bad!name", "bad$name", "bad,name"] {
+    for (name, stated) in names {
         let router = router();
-        // (the case, method, uri, body) of every operation that addresses one pipe by name.
+        let expected_message = format!(
+            r#"{{"ValidationErrorFields":[{{"Name":"PipeName","Message":"{}"}}]}}"#,
+            stated.replace('\\', r"\\")
+        );
+        // (the case, method, uri, body) of the one operation that MINTS the name it is given.
         let rows: Vec<(&str, &str, String, Option<Value>)> = vec![
             (
                 "CreatePipe",
@@ -475,21 +504,6 @@ async fn a_pipe_name_outside_its_pattern_is_reported_as_the_services_own_documen
                     json!({"Description": "x".repeat(MAX_DESCRIPTION + 1)}),
                 )),
             ),
-            ("DescribePipe", "GET", format!("/v1/pipes/{name}"), None),
-            (
-                "UpdatePipe",
-                "PUT",
-                format!("/v1/pipes/{name}"),
-                Some(json!({"RoleArn": ROLE})),
-            ),
-            (
-                "StartPipe",
-                "POST",
-                format!("/v1/pipes/{name}/start"),
-                None,
-            ),
-            ("StopPipe", "POST", format!("/v1/pipes/{name}/stop"), None),
-            ("DeletePipe", "DELETE", format!("/v1/pipes/{name}"), None),
         ];
 
         for (operation, method, uri, body) in rows {
@@ -498,18 +512,236 @@ async fn a_pipe_name_outside_its_pattern_is_reported_as_the_services_own_documen
             assert_refused(&case, &refused, &expected_message);
             assert_eq!(
                 refused.member("fieldList"),
-                &json!([{
-                    "name": "PipeName",
-                    "message": format!(
-                        "Invalid pattern for pipe name. Pipe name should match pattern \
-                         {PIPE_NAME_PATTERN}."
-                    ),
-                }]),
+                &json!([{ "name": "PipeName", "message": stated }]),
                 "case {case:?}: the fieldList must carry the same entry as the message, \
                  got {refused:?}"
             );
         }
     }
+}
+
+/// The published bound of `PipeName`. Source:
+/// `smithy_query(query="shape",shape="PipeName")` over
+/// `services/service-com-amazonaws-pipes-pipes/smithy-model/com-amazonaws-pipes-pipes.json`
+/// — `@length(min: 1, max: 64)`.
+const MAX_PIPE_NAME: usize = 64;
+
+/// Every operation that ADDRESSES one pipe by the `Name` the URI carries and resolves it
+/// against the store, as (the operation, its method, the path template around the name, the
+/// body it carries). Source: `smithy_query(query="digest")` over the same model — the `@http`
+/// binding of `DescribePipe`, `UpdatePipe`, `StartPipe`, `StopPipe` and `DeletePipe`.
+/// `CreatePipe` carries the same label and is deliberately NOT here: it mints the name.
+///
+/// The last row is the write whose BODY would itself be refused, and belongs only to a name
+/// the shape would never have admitted: such a name can name no stored pipe, so it is
+/// reported absent whatever the body carries, while a name the shape DOES admit leaves the
+/// body's own rules — which this service applies — to be reported first.
+fn name_addressed_lookups(
+    name: &str,
+    outside_the_shape: bool,
+) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
+    let mut rows: Vec<(&'static str, &'static str, String, Option<Value>)> = vec![
+        ("DescribePipe", "GET", format!("/v1/pipes/{name}"), None),
+        (
+            "UpdatePipe",
+            "PUT",
+            format!("/v1/pipes/{name}"),
+            Some(json!({"RoleArn": ROLE})),
+        ),
+        (
+            "StartPipe",
+            "POST",
+            format!("/v1/pipes/{name}/start"),
+            None,
+        ),
+        ("StopPipe", "POST", format!("/v1/pipes/{name}/stop"), None),
+        ("DeletePipe", "DELETE", format!("/v1/pipes/{name}"), None),
+    ];
+    if outside_the_shape {
+        rows.push((
+            "UpdatePipe with a bad body as well",
+            "PUT",
+            format!("/v1/pipes/{name}"),
+            Some(json!({
+                "RoleArn": ROLE,
+                "Description": "x".repeat(MAX_DESCRIPTION + 1),
+            })),
+        ));
+    }
+    rows
+}
+
+/// RULE: an operation that RESOLVES a pipe by the name in its URI hands that name to the
+/// lookup as it arrived instead of grading it against `PipeName`'s form, so a name no stored
+/// pipe carries — including one the shape would never have admitted — is reported ABSENT:
+/// HTTP 404 `NotFoundException` whose message is `Pipe <name> does not exist.` with the name
+/// echoed as the request URI spelled it, percent escapes and all.
+///
+/// The rows differ along what puts the name outside the shape (past the published maximum by
+/// one and by far more, each character the pattern excludes, a character carried as the
+/// percent escape a client sends it as, both rules at once) and along which operation
+/// resolved it — including, for a name the shape would never have admitted, the write whose
+/// body is wrong too. A name INSIDE the shape that no pipe carries is a row as well, so what
+/// the rule turns on is the pipe being absent and not the name's form.
+#[tokio::test]
+async fn a_resolved_pipe_name_is_looked_up_rather_than_graded() {
+    // (the case, the name as the URI carries it, whether it is outside `PipeName`'s form).
+    let names: Vec<(&str, String, bool)> = vec![
+        ("one past the maximum", "p".repeat(MAX_PIPE_NAME + 1), true),
+        ("far past the maximum", "q".repeat(MAX_PIPE_NAME + 97), true),
+        (
+            "a character outside the pattern",
+            "gone@pipe".to_string(),
+            true,
+        ),
+        ("another such character", "gone~pipe".to_string(), true),
+        ("a third such character", "gone$pipe".to_string(), true),
+        (
+            // `!` is outside the unreserved set an SDK leaves alone in a path label, so a
+            // client sends it escaped and the sentence echoes the escape.
+            "a percent-escaped character outside the pattern",
+            "gone%21pipe".to_string(),
+            true,
+        ),
+        (
+            "outside the pattern AND past the maximum",
+            format!("{}@{}", "r".repeat(MAX_PIPE_NAME), "s".repeat(8)),
+            true,
+        ),
+        (
+            "inside the shape but absent",
+            "absent.pipe_1-x".to_string(),
+            false,
+        ),
+    ];
+
+    let router = router();
+    // A stored pipe, so the rows are answered by a store that holds something and not by an
+    // empty one.
+    let created = create(&router, "stored.pipe", minimal_body(SOURCE_SQS, TARGET_LAMBDA)).await;
+    assert_eq!(
+        created.status, 200,
+        "the fixture pipe must be created, got {created:?}"
+    );
+
+    for (why, name, outside_the_shape) in names {
+        for (operation, method, uri, body) in name_addressed_lookups(&name, outside_the_shape) {
+            let case = format!("{operation}: {why}");
+            let answered = call(&router, method, &uri, body, REGION).await;
+            assert_eq!(
+                (answered.status, answered.error_code.as_str()),
+                (404, "NotFoundException"),
+                "case {case:?}: expected 404 NotFoundException for {name:?}, got {answered:?}"
+            );
+            assert_eq!(
+                answered.message(),
+                format!("Pipe {name} does not exist."),
+                "case {case:?}: the message must echo the name the request carried, \
+                 got {answered:?}"
+            );
+        }
+    }
+
+    // The pipe that IS there is still reachable by its own name, so the rows above report an
+    // absent pipe rather than refusing every lookup.
+    let described = describe(&router, "stored.pipe").await;
+    assert_eq!(
+        described.status, 200,
+        "the stored pipe must still be readable, got {described:?}"
+    );
+}
+
+/// RULE: a `ListPipes` filter argument is MATCHED against the stored pipes rather than graded
+/// against the shape it targets, so a value no pipe can match — a prefix past `PipeName`'s
+/// maximum, a prefix carrying characters a pipe name cannot, a state outside the modelled
+/// enum — answers HTTP 200 carrying `Pipes: []` instead of a refusal.
+///
+/// The rows differ along which argument narrows the listing (the name prefix, the two state
+/// filters, the source and target prefixes), along what puts the value outside its shape
+/// (length past the maximum, a character the pattern excludes, a value the enum does not
+/// name) and along whether the argument stands alone or beside others.
+#[tokio::test]
+async fn a_listing_filter_outside_its_shape_answers_an_empty_page() {
+    let router = router();
+    for name in ["listed.one", "listed-two"] {
+        let created = create(&router, name, minimal_body(SOURCE_SQS, TARGET_LAMBDA)).await;
+        assert_eq!(
+            created.status, 200,
+            "case {name:?}: the fixture pipe must be created, got {created:?}"
+        );
+    }
+
+    // (the case, the query string). `SourcePrefix`/`TargetPrefix` target `ResourceArn`,
+    // `@length(1, 1600)`; `DesiredState` targets `RequestedPipeState` (RUNNING | STOPPED) and
+    // `CurrentState` targets `PipeState`. Source:
+    // `smithy_query(query="operation",operation="ListPipes")`.
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "NamePrefix one past the maximum",
+            format!("?NamePrefix={}", "l".repeat(MAX_PIPE_NAME + 1)),
+        ),
+        (
+            "NamePrefix far past the maximum",
+            format!("?NamePrefix={}", "listed".repeat(MAX_PIPE_NAME)),
+        ),
+        (
+            "NamePrefix outside the pattern",
+            "?NamePrefix=listed@one".to_string(),
+        ),
+        (
+            "NamePrefix outside the pattern, matched literally",
+            "?NamePrefix=listed.one~".to_string(),
+        ),
+        (
+            "DesiredState outside the enum",
+            "?DesiredState=PAUSED".to_string(),
+        ),
+        (
+            "CurrentState outside the enum",
+            "?CurrentState=ARCHIVED".to_string(),
+        ),
+        (
+            "SourcePrefix past the maximum",
+            format!("?SourcePrefix={}", "a".repeat(1601)),
+        ),
+        (
+            "TargetPrefix past the maximum",
+            format!("?TargetPrefix={}", "b".repeat(1601)),
+        ),
+        (
+            "a filter outside its shape beside one inside it",
+            "?NamePrefix=listed&DesiredState=HIBERNATED".to_string(),
+        ),
+        (
+            "two filters outside their shapes",
+            format!(
+                "?NamePrefix={}&CurrentState=ARCHIVED",
+                "l".repeat(MAX_PIPE_NAME + 2)
+            ),
+        ),
+    ];
+
+    for (case, query) in rows {
+        let listed = call(&router, "GET", &format!("/v1/pipes{query}"), None, REGION).await;
+        assert_eq!(
+            listed.status, 200,
+            "case {case:?}: expected 200, got {listed:?}"
+        );
+        assert_eq!(
+            listed.member("Pipes"),
+            &json!([]),
+            "case {case:?}: the answer must carry an empty Pipes, got {listed:?}"
+        );
+    }
+
+    // A filter INSIDE its shape that matches still matches, so the rows above answer an empty
+    // page because nothing matched and not because every filter is ignored.
+    let listed = call(&router, "GET", "/v1/pipes?NamePrefix=listed.", None, REGION).await;
+    assert_eq!(
+        listed.member("Pipes").as_array().map(Vec::len),
+        Some(1),
+        "a prefix inside the shape must still select the pipe it names, got {listed:?}"
+    );
 }
 
 /// One row of the numeric-range table: the source parameter a value is sent for, and the

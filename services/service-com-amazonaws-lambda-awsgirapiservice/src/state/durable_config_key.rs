@@ -241,22 +241,38 @@ pub fn effective_durable_key(previous: Option<&str>, requested: Option<&str>) ->
     }
 }
 
+/// The key-service operation this refusal names as the call that reported the key's state:
+/// the key is ASKED about before the configuration is stated, and `DescribeKey` is the call
+/// that answers what state it is in.
+const DURABLE_KEY_STATE_CALL: &str = "DescribeKey";
+
 /// How Lambda words the refusal of a durable configuration naming a key whose own key state
-/// admits no cryptographic operation at the moment the configuration is stated: the member,
-/// the value the REQUEST carried for it, the state the key service reports the key in, and
-/// what such a configuration requires instead.
+/// admits no cryptographic operation at the moment the configuration is stated: the
+/// configuration it could not apply, the key the REQUEST named, the state the key service
+/// reports that key in, where the caller fixes it, and the KMS call that reported the state
+/// with what it reported.
 ///
-/// Worded as AWS words the OTHER refusal of this member — the member, its value and the fact
-/// about the key the key service reported, then the requirement
-/// ([`unsymmetric_durable_key_message`]) — because both refuse the same member for the same
-/// reason: the key could not wrap a data key. The fixed text is the class's; the variable
-/// parts are the caller's own value and the key state the key service reports, spelled as that
-/// service's own `KeyState` value — never a state this service assumed for the key.
+/// The form every refusal this service states about a key takes: Lambda's own sentence for the
+/// work it could not do under the key, then the KMS call and the fact that call answered with
+/// (`KMS Exception:`/`KMS Message:`, as
+/// [`crate::state::execution::environment_key`] states them for the key a function's
+/// environment variables are encrypted with). The fixed text is the class's; the variable parts
+/// are the caller's own value and the state the key service reports, worded as that service
+/// words a `KeyState` in a sentence
+/// ([`crate::state::execution::environment_key::key_state_prose`]) — never a state this service
+/// assumed for the key.
+///
+/// Recorded behaviour: the refusal of an `UpdateFunctionConfiguration` whose `DurableConfig`
+/// names a key the key service reports as disabled carries exactly this text, with the key's own
+/// ARN as its only variable part (corpus `simparity-behavioral-aws-v1`, check
+/// `kms__lambda.durable-config-update-naming-a-disabled-kms-key-rejected`).
 #[must_use]
 pub fn unusable_durable_key_message(kms_key_arn: &str, key_state: &str) -> String {
+    let state = crate::state::execution::environment_key::key_state_prose(key_state);
     format!(
-        "The {DURABLE_KEY_MEMBER} value {kms_key_arn} is not enabled (key state: \
-         {key_state}). Durable Functions require an enabled KMS key."
+        "Lambda was unable to configure your durable function because the specified KMS key \
+         {kms_key_arn} is {state}. Please check your KMS key settings. KMS Exception: \
+         {DURABLE_KEY_STATE_CALL} KMS Message: Key is {state}"
     )
 }
 
@@ -557,27 +573,31 @@ mod tests {
         }
     }
 
-    /// RULE: the refusal of an unusable key names the member, the value the request carried
-    /// and the key state the key service reports — one row per `KeyState` a key can be
-    /// reported under that admits no cryptographic operation (source: the key service's
+    /// RULE: the refusal of an unusable key states the durable configuration Lambda could not
+    /// apply, the key the request named, the state the key service reports it in, and the KMS
+    /// call that reported that state with what it reported — one row per `KeyState` a key can
+    /// be reported under that admits no cryptographic operation (source: the key service's
     /// `KeyState` enum, `smithy_query(query="shape",shape="KeyState")`), so no state needs a
-    /// sentence of its own.
+    /// sentence of its own. Every word is written out here rather than read from the
+    /// implementation, so a wrong constant there cannot make this pass.
     #[test]
-    fn the_refusal_names_the_member_the_value_and_the_reported_state() {
+    fn the_refusal_states_the_configuration_the_key_and_the_reported_state() {
         let key_arn = "arn:aws:kms:eu-west-1:000000000000:key/3f2b";
+        // (the `KeyState` the key service reports, that state as the key service words it)
         let rows = [
-            "Disabled",
-            "Creating",
-            "PendingDeletion",
-            "PendingImport",
-            "PendingReplicaDeletion",
-            "Unavailable",
+            ("Disabled", "disabled"),
+            ("Creating", "creating"),
+            ("PendingDeletion", "pending deletion"),
+            ("PendingImport", "pending import"),
+            ("PendingReplicaDeletion", "pending replica deletion"),
+            ("Unavailable", "unavailable"),
         ];
-        for key_state in rows {
+        for (key_state, state) in rows {
             let stated = unusable_durable_key_message(key_arn, key_state);
             let expected = format!(
-                "The DurableConfig.KMSKeyArn value {key_arn} is not enabled (key state: \
-                 {key_state}). Durable Functions require an enabled KMS key."
+                "Lambda was unable to configure your durable function because the specified \
+                 KMS key {key_arn} is {state}. Please check your KMS key settings. KMS \
+                 Exception: DescribeKey KMS Message: Key is {state}"
             );
             assert_eq!(
                 stated, expected,

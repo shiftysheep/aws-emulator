@@ -33,6 +33,11 @@
 //! only Lambda ANSWERING that this account holds no such function refuses a registration, so
 //! an emulator with no Lambda to ask registers what it is given rather than refusing a
 //! registration AWS serves.
+//!
+//! What the connector then PUBLISHES about itself is the next question, put to that same
+//! function through that same client ([`super::published_connector_configuration`]): this
+//! module settles whether there is a function to call at all, that one asks it what the
+//! connector is.
 
 /// The ARN vendor (service namespace) of a Lambda function — `aws.api#service$arnNamespace`
 /// of the Lambda model, and the first label of its endpoint host.
@@ -156,6 +161,10 @@ fn function_is_absent(
 /// The Lambda client this service resolves a function through: the in-process callback into
 /// this same emulator, at the endpoint of the function's OWN Region.
 ///
+/// Shared with the ask that reads what the connector publishes
+/// ([`super::published_connector_configuration`]), so the two questions this service puts to a
+/// connector's function cannot reach different endpoints.
+///
 /// The Region comes off the ARN rather than off the request, because that is the endpoint the
 /// function lives behind, and it is read as a Region LABEL
 /// (`service_common::arn::region_label`, through `region_of`) because the value lands in the
@@ -163,7 +172,7 @@ fn function_is_absent(
 /// The transport is in-process, so retries, timeouts, stalled-stream protection and identity
 /// caching — each of which needs a sleep implementation this client is not given — are
 /// disabled, exactly as this service's Secrets Manager client disables them.
-fn lambda_client(
+pub(crate) fn lambda_client(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     lambda_arn: &str,
 ) -> ::aws_sdk_lambda::Client {

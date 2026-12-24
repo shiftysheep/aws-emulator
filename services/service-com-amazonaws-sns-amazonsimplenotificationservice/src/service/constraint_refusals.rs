@@ -77,12 +77,30 @@ type Collect = fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<(Vec<Violation>
 
 /// The refusal of one request against `O`'s input, worded with the halves only the request
 /// can state, or `None` when the request breaks no modelled constraint.
+///
+/// Only the WALK is per-operation — it reads that operation's own input schema — so the
+/// wording around it is a non-generic function ([`worded`]) this hands its result to rather
+/// than a body copied into every operation's instantiation of this one: the table below files
+/// one row per modelled operation, so each line of a generic body here is compiled as many
+/// times as the service has operations.
 fn collect<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Option<Refused>)> {
     let (violations, lists) =
         ::service_common::validation::refusing_violations_with_lists::<O>(protocol, req);
+    worded(violations, &lists, O::INPUT_SCHEMA)
+}
+
+/// How this service words the `violations` a walk of one operation's input found, with the
+/// `lists` that walk read back and the `input_schema` it walked, or `None` when it found none.
+///
+/// ONE copy for the whole service ([`collect`] states why).
+fn worded(
+    violations: Vec<Violation>,
+    lists: &HashMap<String, String>,
+    input_schema: &'static Schema,
+) -> Option<(Vec<Violation>, Option<Refused>)> {
     if violations.is_empty() {
         return None;
     }
@@ -91,8 +109,8 @@ fn collect<O: Operation>(
     // in nothing but the two halves above.
     let chosen = super::stated_refusal(
         &Refusal::Invalid(violations.clone()),
-        &[O::INPUT_SCHEMA],
-        &lists,
+        &[input_schema],
+        lists,
     );
     Some((violations, chosen))
 }

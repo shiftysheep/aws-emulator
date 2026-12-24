@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for ONE rule of this API's error envelope: a refusal that the
-//! resource a request names does not exist is answered with **HTTP 404** carrying the
+//! DOMAIN a request names does not exist is answered with **HTTP 404** carrying the
 //! `ResourceNotFoundException` error class.
 //!
 //! The model annotates that shape with `@httpError(409)`
@@ -9,17 +9,17 @@
 //! sentence says 400 instead), so the annotation is not what a client sees on any
 //! reading of the model: the status the service answers with is the requirement, and it
 //! is the status every operation BELOW answers a refusal of this class on. It is not
-//! the status of every refusal this API can make: a `DeletePackage` naming an id that
-//! resolves to no package is answered as a bad input value instead — HTTP 400
-//! `ValidationException` with the service's own fixed sentence (the service crate's
-//! `state::PACKAGE_NOT_FOUND_MESSAGE`, pinned by `super::package_removal`) — which is
-//! why that operation is not a row here.
+//! the status of every refusal this API can make: a `PackageID` that resolves to no
+//! package is answered as a bad input value instead — HTTP 400 `ValidationException`
+//! with the service's own fixed sentence (the service crate's
+//! `state::PACKAGE_NOT_FOUND_MESSAGE`) — which is the rule
+//! `super::package_not_found_refusal` holds over every operation that resolves a
+//! package, and why no package row is a case here.
 //!
 //! The rule is asserted over a TABLE, not over one call: every operation of this crate
-//! that resolves a named resource, both resource kinds it addresses (a domain and a
-//! package), each HTTP method those routes use (GET, POST, DELETE), each place the
-//! identifier is bound (a URI label, a query parameter, a body member), and identifier
-//! forms at the published bounds of `DomainName` (length 3..28,
+//! that resolves a domain by name, each HTTP method those routes use (GET, POST,
+//! DELETE), each place the identifier is bound (a URI label, a query parameter), and
+//! identifier forms at the published bounds of `DomainName` (length 3..28,
 //! `^[a-z][a-z0-9\-]+$`) — including a name that exists only in ANOTHER Region, which
 //! is absent here because a domain is held per Region.
 //!
@@ -145,43 +145,6 @@ fn domain_calls(domain: &str, package: &str) -> Vec<Call> {
     ]
 }
 
-/// Every operation that resolves a PACKAGE by id, called for `package`.
-///
-/// `domain` is a domain that exists, so the association row's refusal is about the
-/// package rather than about the domain.
-fn package_calls(package: &str, domain: &str) -> Vec<Call> {
-    vec![
-        Call {
-            operation: "GetPackageVersionHistory",
-            method: "GET",
-            path: format!("/2015-01-01/packages/{package}/history"),
-            body: None,
-        },
-        Call {
-            operation: "ListDomainsForPackage",
-            method: "GET",
-            path: format!("/2015-01-01/packages/{package}/domains"),
-            body: None,
-        },
-        Call {
-            // The one route that binds the id in the BODY rather than in the URI.
-            operation: "UpdatePackage",
-            method: "POST",
-            path: "/2015-01-01/packages/update".to_string(),
-            body: Some(json!({
-                "PackageID": package,
-                "PackageSource": {"S3BucketName": "pkg-bucket", "S3Key": "v2.txt"}
-            })),
-        },
-        Call {
-            operation: "AssociatePackage",
-            method: "POST",
-            path: format!("/2015-01-01/packages/associate/{package}/{domain}"),
-            body: None,
-        },
-    ]
-}
-
 /// Assert one row of the table: HTTP 404, the `ResourceNotFoundException` class, and a
 /// message that names the identifier that resolved to nothing.
 fn assert_not_found(label: &str, identifier: &str, answer: &Answer) {
@@ -203,7 +166,7 @@ fn assert_not_found(label: &str, identifier: &str, answer: &Answer) {
     );
 }
 
-/// RULE: on every operation of this API, a resource the Region does not hold is
+/// RULE: on every operation of this API, a DOMAIN the Region does not hold is
 /// refused with HTTP 404 `ResourceNotFoundException` — not with the `@httpError(409)`
 /// the model annotates on the shape.
 #[tokio::test]
@@ -216,7 +179,6 @@ async fn an_absent_resource_is_refused_with_http_404_on_every_operation() {
     let present_package = create_package(&router, REGION, "present-package").await;
     // Held by another Region's control plane, so absent in `REGION`.
     let elsewhere_domain = create_domain(&router, OTHER_REGION, "elsewhere-domain").await;
-    let elsewhere_package = create_package(&router, OTHER_REGION, "elsewhere-package").await;
 
     // Domain names spanning what the rule generalises over: the shortest and the
     // longest `DomainName` the model allows (length 3..28), a hyphenated middle case,
@@ -247,28 +209,6 @@ async fn an_absent_resource_is_refused_with_http_404_on_every_operation() {
             )
             .await;
             assert_not_found(&label, domain, &answer);
-        }
-    }
-
-    // Package ids spanning the same dimension: an id of the minted shape that was
-    // never minted, one of an unrelated shape, and one minted in another Region.
-    let absent_packages = [
-        ("an id nothing minted", "pkg-0000000000000000".to_string()),
-        ("an id of another shape", "F12345678".to_string()),
-        ("an id minted in another Region", elsewhere_package.clone()),
-    ];
-    for (form, package) in &absent_packages {
-        for call in package_calls(package, &present_domain) {
-            let label = format!("{} on an absent package ({form})", call.operation);
-            let answer = call_in(
-                &router,
-                REGION,
-                call.method,
-                &call.path,
-                call.body.as_ref(),
-            )
-            .await;
-            assert_not_found(&label, package, &answer);
         }
     }
 

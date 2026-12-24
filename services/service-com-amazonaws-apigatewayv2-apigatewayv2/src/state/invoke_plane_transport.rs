@@ -65,7 +65,7 @@
 //! every api at the path this emulator's front door serves it at, and it is what an api
 //! announces where no socket of its own could be opened.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use ::emulator_server::ResourceListener;
@@ -101,7 +101,29 @@ pub struct InvokePlaneTransport {
     /// ([`OwnEndpoint`]) — an api's socket is the api's, unlike the account's shared plane,
     /// whose record lives as long as the store does.
     own_endpoints: BTreeMap<String, OwnEndpoint>,
+    /// The own-endpoint addresses whose api has been DELETED, which keep answering
+    /// ([`InvokePlaneTransport::retire_own_endpoint`]): an address a client was handed outlives
+    /// the api's records, and the `execute-api` endpoint space answers every address of a
+    /// deleted api's endpoint itself (`crate::service::invoke`, the `404`
+    /// `{"message":"Not Found"}` that space answers an api id this account no longer holds
+    /// with). Each entry is the api's socket and its engine-wide record, kept so the port stays
+    /// open and the register keeps naming this service as what answers there; no api resolves at
+    /// such an address any more ([`InvokePlaneTransport::own_endpoint`],
+    /// [`InvokePlaneTransport::api_of_own_endpoint`]), which is what turns the answer there into
+    /// the endpoint space's own.
+    ///
+    /// Oldest first, and bounded by [`MAX_RETIRED_OWN_ENDPOINTS`].
+    retired_own_endpoints: VecDeque<OwnEndpoint>,
 }
+
+/// How many own-endpoint addresses of DELETED apis keep answering at once.
+///
+/// A bound of THIS EMULATOR rather than of AWS: each retired address is a listening socket this
+/// process holds, and a process cannot hold one for every api it ever deleted, while AWS answers
+/// for a deleted api's endpoint with no socket of its own at all. The addresses retired most
+/// recently are the ones kept — they are the ones a client is still holding — and retiring one
+/// past the bound closes the port of the address retired longest ago.
+pub const MAX_RETIRED_OWN_ENDPOINTS: usize = 32;
 
 /// One api's OWN endpoint: the address it is served at, the engine-wide record that says which
 /// service answers there, and the handle whose life the port's is.
@@ -213,16 +235,44 @@ impl InvokePlaneTransport {
     }
 
     /// Close the socket `api_id`'s own endpoint was served on, and withdraw the engine-wide
-    /// record of it — what an api being DELETED does to its address, and what a create or import
-    /// REFUSED after the socket was opened does to the one it opened. Dropping the handle
-    /// ([`OwnEndpoint`]) closes the port, severs every connection that was open on it and
-    /// forgets the address, so the one an api's artifacts advertised stops answering and stops
-    /// being named as this service's.
+    /// record of it — what a create or import REFUSED after the socket was opened does to the one
+    /// it opened. Dropping the handle ([`OwnEndpoint`]) closes the port, severs every connection
+    /// that was open on it and forgets the address, so the one that was opened stops answering
+    /// and stops being named as this service's.
+    ///
+    /// For an api that WAS created and is now DELETED, [`Self::retire_own_endpoint`] is the call:
+    /// that address was published to a client, which keeps dialling it. This one is for the
+    /// address no caller was ever handed.
     ///
     /// The account's shared plane socket is NOT this api's and stays open: every other api of
     /// the account is still published on it.
     pub fn forget_own_endpoint(&mut self, api_id: &str) {
         self.own_endpoints.remove(api_id);
+    }
+
+    /// Stop resolving `api_id` at the address its own endpoint was served on, while that address
+    /// KEEPS ANSWERING — what a `DeleteApi` does to the address the api published.
+    ///
+    /// An address a client was handed outlives the api's records: `Api$ApiEndpoint` is a URI a
+    /// caller stores and keeps dialling, and the `execute-api` endpoint space answers an address
+    /// whose api this account no longer holds ITSELF — the `404` `{"message":"Not Found"}` it
+    /// answers every other addressing of a deleted api's endpoint with
+    /// (`crate::service::invoke`, where that reading is stated). So the socket is kept and the
+    /// api is unbound from it: a request arriving there is placed on the api the socket was
+    /// opened for (`crate::service::api_endpoint_socket`), the account holds no such api, and the
+    /// endpoint space answers it. Closing the port instead would answer a client dialling that
+    /// URI with a refused connection, which is no answer of the endpoint at all.
+    ///
+    /// Bounded by [`MAX_RETIRED_OWN_ENDPOINTS`]: retiring one past the bound drops the address
+    /// retired longest ago, closing its port. An api that held no socket retires nothing.
+    pub fn retire_own_endpoint(&mut self, api_id: &str) {
+        let Some(endpoint) = self.own_endpoints.remove(api_id) else {
+            return;
+        };
+        self.retired_own_endpoints.push_back(endpoint);
+        while self.retired_own_endpoints.len() > MAX_RETIRED_OWN_ENDPOINTS {
+            self.retired_own_endpoints.pop_front();
+        }
     }
 }
 

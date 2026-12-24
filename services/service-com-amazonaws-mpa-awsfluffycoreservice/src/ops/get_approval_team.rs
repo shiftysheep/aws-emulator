@@ -279,6 +279,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .pending_update
                 .as_ref()
                 .map(|update| update.update_session_arn.clone()),
+            // The services that prevented this team's removal, read off the stored
+            // record: the model reports them for a team whose status code says its
+            // deletion failed validation and for no other, so the record's own status
+            // code is what decides whether the member is reported at all
+            // (`crate::state::ApprovalTeam::reported_deletion_failures`).
+            deletion_failure_details: team.reported_deletion_failures().map(|services| {
+                services
+                    .iter()
+                    .map(|service_name| DeletionFailureDetail {
+                        service_name: Some(service_name.clone()),
+                    })
+                    .collect()
+            }),
             pending_update: team.pending_update.as_ref().map(|update| {
                 let crate::state::StoredApprovalStrategy::MofN {
                     min_approvals_required,

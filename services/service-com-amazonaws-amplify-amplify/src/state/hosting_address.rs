@@ -24,8 +24,9 @@
 //! by prefixing a branch's label to the announced value are PUBLISHED into the register the
 //! resolvers of this emulator answer out of ([`super::published_names`]), so the host a client
 //! composed from the two members
-//! resolves — to the addresses this emulator serves that app's sites at
-//! ([`announced_hosting_addresses`]) — and a label under the app's domain that names no branch
+//! resolves — to the addresses this emulator PUBLISHES for that app's hosting, which are the
+//! addresses of the app's own hosting edge and so carry the class a hosting edge is published at
+//! ([`super::hosting_edge_address`]) — and a label under the app's domain that names no branch
 //! is answered as the name that does not exist it is.
 //!
 //! The ADDRESS such a name resolves to carries no port, and this emulator answers on the port
@@ -82,8 +83,8 @@ pub const HOSTING_DOMAIN_LABEL: &str = "amplifyapp";
 /// itself resolves nowhere on the machine it runs on, so neither is ever announced; the names a
 /// client composes on this one are published into the register the resolvers of this emulator
 /// answer out of ([`super::published_names`]), so a client that resolves names through this
-/// emulator reaches the addresses it serves that app's sites at
-/// ([`announced_hosting_addresses`]).
+/// emulator is answered the addresses this emulator publishes for that app's hosting
+/// ([`super::hosting_edge_address::hosting_edge_addresses`]).
 ///
 /// What a host cannot carry — WHICH port this emulator answers on, WHICH app, and which of its
 /// branches — is carried in the PATH this plane also serves every site under
@@ -99,40 +100,6 @@ pub fn announced_default_domain(ctx: &::smithy_server_runtime::OperationContext<
     ::service_common::data_plane_addressing::host_only(&served_emulator_authority(ctx)).to_string()
 }
 
-/// The addresses this emulator serves an app's sites at, which is what the host composed from
-/// the announced domain RESOLVES to.
-///
-/// The endpoint this emulator ANSWERED the create at — the one the shared reading of a plane
-/// served at this emulator's front door names for a value it persists
-/// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`]) — read as an
-/// address, because an address is what a resolver answers with. An emulator served at a NAME
-/// rather than at an address is reached, like every plane this process opens, on the loopback
-/// interface the core binds its listeners on, so that is the address such an app's sites answer
-/// at.
-///
-/// Resolved once, by the create, and held on the app's record, because the resolver that answers
-/// a name of this app is asked outside any request and so has no endpoint of its own to read.
-pub fn announced_hosting_addresses(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-) -> Vec<::std::net::IpAddr> {
-    let authority = served_emulator_authority(ctx);
-    // The host as an ADDRESS is read the way the zone of an authority is read
-    // ([`::service_common::data_plane_addressing::announced_zone_of_authority`]): without the
-    // brackets an IPv6 literal is written in and without the zone id one may carry, neither of
-    // which is part of an address.
-    let host = ::service_common::data_plane_addressing::host_only(&authority)
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .split('%')
-        .next()
-        .unwrap_or_default()
-        .to_string();
-    let address = host
-        .parse::<::std::net::IpAddr>()
-        .unwrap_or(::std::net::IpAddr::V4(::std::net::Ipv4Addr::LOCALHOST));
-    vec![address]
-}
-
 /// The `host[:port]` this emulator ANSWERED this caller at, for a value it PERSISTS and hands
 /// to later callers: the emulator's own endpoint a client configured with one local address
 /// reached, taken where that host names the interface this emulator's listeners are bound on,
@@ -140,9 +107,10 @@ pub fn announced_hosting_addresses(
 /// plane served at this emulator's FRONT DOOR announces for a stored value
 /// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`]).
 ///
-/// Read once for both halves of what a create announces — the DOMAIN the app's hosting is
-/// announced under and the ADDRESSES the names under it resolve to — so the value a client is
-/// handed and the address it resolves to cannot name two different endpoints.
+/// The DOMAIN an app's hosting is announced under is read off it; the ADDRESSES the names under
+/// that domain resolve to are the app's own hosting edge's
+/// ([`super::hosting_edge_address::hosting_edge_addresses`]), which is a property of the app
+/// rather than of where this emulator answered its create.
 fn served_emulator_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
     let served = ctx.endpoint();
     ::service_common::data_plane_addressing::announced_bound_emulator_authority(

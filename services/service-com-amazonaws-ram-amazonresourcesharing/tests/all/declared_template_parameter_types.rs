@@ -23,9 +23,10 @@
 //! * WHAT the admitted set is: every value the model declares, each accepted and read back,
 //!   beside a declaration that names no type at all, which the optional member admits.
 //!
-//! And the half that is NOT relaxed: a request breaking any OTHER modelled requirement
-//! keeps the refusal the framework's own constraint walk raises for it, whether or not a
-//! declaration's type is wrong too.
+//! And the half that is NOT relaxed: a request breaking any OTHER modelled requirement is
+//! still refused, whether or not a declaration's type is wrong too — with the sentence this
+//! service words that requirement with where it has one (the name a managed permission may
+//! carry), and otherwise with the clause the framework's own constraint walk raises.
 //!
 //! A refused create stores nothing, which this suite reads back through `GetPermission`:
 //! an ARN no permission answers to is the `UnknownResourceException` Resource Access
@@ -33,7 +34,10 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ram_amazonresourcesharing::ops::types::PERMISSION_TEMPLATE_PARAMETER_TYPE_VALUES;
-use service_com_amazonaws_ram_amazonresourcesharing::state::permission_arn;
+use service_com_amazonaws_ram_amazonresourcesharing::state::{
+    permission_arn, permission_name_too_long_message, EMPTY_NAME_MESSAGE,
+    INVALID_PERMISSION_NAME_MESSAGE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 // Every suite in this crate calls the service the one way: through `tests/all/harness.rs`.
@@ -412,23 +416,29 @@ async fn every_other_modelled_requirement_keeps_the_walks_own_refusal() {
 
     // Each row breaks a requirement the model declares on another member — alone, and
     // beside a declaration typed outside the set — so admitting the one request the
-    // handler words cannot be read as admitting any other.
-    let cases: Vec<(&str, Value)> = vec![
+    // handler words cannot be read as admitting any other. A requirement this service words
+    // a sentence for states that sentence when it is all the request broke, and the walk's
+    // own clause when the request broke something else too.
+    let cases: Vec<(&str, Value, Option<String>)> = vec![
         (
             "a name shorter than the declared minimum",
             json!({"name": ""}),
+            Some(EMPTY_NAME_MESSAGE.to_string()),
         ),
         (
+            // 36 is `PermissionName`'s declared maximum, the bound the rows above exceed.
             "a name longer than the declared maximum",
             json!({"name": "N".repeat(37)}),
+            Some(permission_name_too_long_message(36)),
         ),
         (
             "a name outside the declared pattern",
             json!({"name": "no spaces allowed"}),
+            Some(INVALID_PERMISSION_NAME_MESSAGE.to_string()),
         ),
     ];
 
-    for (case, overlay) in &cases {
+    for (case, overlay, stated_alone) in &cases {
         for (declared_type, with) in [
             (None, "alone"),
             (Some("NUMBER"), "beside a type outside the set"),
@@ -458,10 +468,16 @@ async fn every_other_modelled_requirement_keeps_the_walks_own_refusal() {
                 "case {case:?}: expected InvalidParameterException, got {answered:?}"
             );
             let message = error_message(&answered);
-            assert!(
-                message.contains("validation error") && message.contains("failed to satisfy"),
-                "case {case:?}: expected the constraint walk's own refusal, got {message:?}"
-            );
+            match stated_alone.as_deref().filter(|_| declared_type.is_none()) {
+                Some(sentence) => assert_eq!(
+                    message, sentence,
+                    "case {case:?}: expected this service's own sentence, got {message:?}"
+                ),
+                None => assert!(
+                    message.contains("validation error") && message.contains("failed to satisfy"),
+                    "case {case:?}: expected the constraint walk's own refusal, got {message:?}"
+                ),
+            }
         }
     }
 }

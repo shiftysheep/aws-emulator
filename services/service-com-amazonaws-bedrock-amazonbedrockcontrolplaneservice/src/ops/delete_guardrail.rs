@@ -161,53 +161,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         };
 
-        let mut store = state.lock();
-        // The identifier is READ before it is looked up, exactly as every operation
-        // addressing a guardrail reads it: a value carrying no guardrail id names no
-        // guardrail this service could hold
-        // ([`crate::state::unreadable_guardrail_identifier`]).
-        if let Some(refusal) =
-            crate::state::unreadable_guardrail_identifier(&input.guardrail_identifier)
-        {
-            return Err(crate::scaffolded::Scaffolded::validation(refusal));
-        }
-        let id = crate::state::guardrail_id_of(&input.guardrail_identifier).to_string();
+        // The authorizations the deleted guardrail held on its customer managed key, resolved
+        // under the guard below and given back once it has been released.
+        let retired: Vec<crate::state::KeyGrant> = {
+            let mut store = state.lock();
+            // The identifier is READ before it is looked up, exactly as every operation
+            // addressing a guardrail reads it: a value carrying no guardrail id names no
+            // guardrail this service could hold
+            // ([`crate::state::unreadable_guardrail_identifier`]).
+            if let Some(refusal) =
+                crate::state::unreadable_guardrail_identifier(&input.guardrail_identifier)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
+            let id = crate::state::guardrail_id_of(&input.guardrail_identifier).to_string();
 
-        match input.guardrail_version.as_deref() {
-            Some(version) => {
-                let number = crate::state::version_number(version);
-                // The revision is resolved as ONE thing: a guardrail this account does not
-                // hold carries the addressed version no more than a guardrail that is there
-                // and never published it, and both are the same miss of the same resource.
-                let Some(guardrail) = store.guardrails.get_mut(&id) else {
-                    return Err(version_not_found().into());
-                };
-                // `remove_version` also releases the idempotency tokens that named
-                // this version, so a token never outlives the version it minted.
-                if number.is_none_or(|number| guardrail.remove_version(number).is_none()) {
-                    return Err(version_not_found().into());
+            match input.guardrail_version.as_deref() {
+                Some(version) => {
+                    let number = crate::state::version_number(version);
+                    // The revision is resolved as ONE thing: a guardrail this account does not
+                    // hold carries the addressed version no more than a guardrail that is there
+                    // and never published it, and both are the same miss of the same resource.
+                    let Some(guardrail) = store.guardrails.get_mut(&id) else {
+                        return Err(version_not_found().into());
+                    };
+                    // `remove_version` also releases the idempotency tokens that named
+                    // this version, so a token never outlives the version it minted.
+                    if number.is_none_or(|number| guardrail.remove_version(number).is_none()) {
+                        return Err(version_not_found().into());
+                    }
+                    // The guardrail stands, with one revision fewer: it is published
+                    // again so the version that is gone applies to nothing. The guardrail
+                    // still uses its key, so it keeps the authorization it holds on it.
+                    let published = guardrail.clone();
+                    drop(store);
+                    crate::state::publish_guardrail_to_inference(&*self.engine, &published);
+                    Vec::new()
                 }
-                // The guardrail stands, with one revision fewer: it is published
-                // again so the version that is gone applies to nothing.
-                let published = guardrail.clone();
-                drop(store);
-                crate::state::publish_guardrail_to_inference(&*self.engine, &published);
+                None => {
+                    let Some(removed) = store.guardrails.remove(&id) else {
+                        return Err(not_found().into());
+                    };
+                    // The name is free again, and no replayed idempotency token may hand a
+                    // later caller the guardrail that is now gone. The version tokens went
+                    // with the record.
+                    store.guardrail_names.remove(&removed.name);
+                    store.create_tokens.retain(|_, minted| *minted != removed.id);
+                    // A guardrail that is gone applies to nothing, so it is withdrawn from
+                    // the inference plane with no store of this service held.
+                    drop(store);
+                    crate::state::withdraw_guardrail_from_inference(&*self.engine, &removed.id);
+                    removed.kms_grants
+                }
             }
-            None => {
-                let Some(removed) = store.guardrails.remove(&id) else {
-                    return Err(not_found().into());
-                };
-                // The name is free again, and no replayed idempotency token may hand a
-                // later caller the guardrail that is now gone. The version tokens went
-                // with the record.
-                store.guardrail_names.remove(&removed.name);
-                store.create_tokens.retain(|_, minted| *minted != removed.id);
-                // A guardrail that is gone applies to nothing, so it is withdrawn from
-                // the inference plane with no store of this service held.
-                drop(store);
-                crate::state::withdraw_guardrail_from_inference(&*self.engine, &removed.id);
-            }
-        }
+        };
+
+        // The authorization the guardrail held on its customer managed key is given back: an
+        // authorization outlives nothing it was taken for, so `kms:ListGrants` on that key no
+        // longer reports a grant for a guardrail that does not exist
+        // ([`crate::state::kms_grant`]).
+        crate::state::kms_grant::retire(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &retired,
+        )
+        .await;
 
         Ok(DeleteGuardrailOutput {})
     }

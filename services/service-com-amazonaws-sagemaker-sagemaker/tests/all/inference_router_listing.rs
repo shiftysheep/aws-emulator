@@ -23,7 +23,6 @@
 //! can't check"), so no case here waits on an endpoint.
 
 use serde_json::{json, Value};
-
 use service_com_amazonaws_sagemaker_sagemaker::state::STALE_PAGE_TOKEN;
 
 use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator, ACCOUNT};

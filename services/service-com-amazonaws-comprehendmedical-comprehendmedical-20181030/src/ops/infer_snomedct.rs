@@ -116,11 +116,11 @@ use std::sync::OnceLock;
 use crate::ops::infer_icd10_cm::{
     age_spans, candidate_scores, catalogue_of, character_offset, character_starts,
     completed_candidates, cue_governs, cue_trait_names, expand_synonyms, first_family_cues,
-    is_count, lexicon_matches, linked_candidates, lowered, object, site_modifiers, span_confidence,
-    span_ids, split_leading, subtype_qualifier_tokens, term_confidence, tokenize, Candidate,
-    Catalogued, Span, Token, ACUITY_MODIFIERS, ATTRIBUTE_WINDOW_TOKENS, DIRECTION_MODIFIERS,
-    FIRST_ID, QUALITY_MODIFIERS, RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE, WEIGHT_MODIFIER,
-    WEIGHT_PATTERN, WEIGHT_RELATIONSHIP,
+    is_count, lexicon_matches, linked_candidates, lowered, modifier_spans, object, site_modifiers,
+    span_confidence, span_ids, split_leading, subtype_qualifier_tokens, term_confidence, tokenize,
+    Candidate, Catalogued, Span, Token, ACUITY_MODIFIERS, ATTRIBUTE_WINDOW_TOKENS,
+    DIRECTION_MODIFIERS, FIRST_ID, QUALITY_MODIFIERS, RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE,
+    WEIGHT_MODIFIER, WEIGHT_PATTERN, WEIGHT_RELATIONSHIP,
 };
 
 /// The version of the model THIS operation's analysis came from, which is what the
@@ -2487,46 +2487,30 @@ fn of_same_kind(token: &Token, attribute_type: &str) -> bool {
     }
 }
 
-/// The modifiers standing within [`ATTRIBUTE_WINDOW_TOKENS`] tokens of the mention at
-/// `span`, in its own clause, that no other span has taken. Entities are served in
-/// document order, so a modifier between two mentions belongs to the first that reaches
-/// it.
+/// The modifiers of the mention at `span`, as the ONE modifier rule of this service reads
+/// them ([`modifier_spans`]) over this pass's own modifier vocabulary: the ones standing
+/// beside the mention, the ones written inside its own written form, and the ones written
+/// inside a phrase one of them governs. Entities are served in document order, so a modifier
+/// between two mentions belongs to the first that reaches it.
 fn modifier_attributes(
     tokens: &[Token],
     span: &Span,
     covered: &mut [bool],
     entity_category: &'static str,
 ) -> Vec<Attribute> {
-    let clause = tokens[span.tokens.start].clause;
-    let before = span.tokens.start.saturating_sub(ATTRIBUTE_WINDOW_TOKENS)..span.tokens.start;
-    let after = span.tokens.end..(span.tokens.end + ATTRIBUTE_WINDOW_TOKENS).min(tokens.len());
-    let mut attributes = Vec::new();
-    for index in before.chain(after) {
-        if covered[index] || tokens[index].clause != clause {
-            continue;
-        }
-        let Some(attribute_type) = modifier_type(&tokens[index]) else {
-            continue;
-        };
-        let distance = if index < span.tokens.start {
-            span.tokens.start - index - 1
-        } else {
-            index - span.tokens.end
-        };
-        covered[index] = true;
-        let span = Span::of(tokens, index..index + 1);
-        attributes.push(Attribute {
-            attribute_type,
-            category: attribute_category(attribute_type, entity_category),
+    modifier_spans(tokens, span, covered, modifier_type)
+        .into_iter()
+        .map(|modifier| Attribute {
+            attribute_type: modifier.attribute_type,
+            category: attribute_category(modifier.attribute_type, entity_category),
             score: WEIGHT_MODIFIER,
-            distance,
+            distance: modifier.distance,
             // What this modifier itself names in the ontology, which is what the
             // modelled concept list of an attribute reports.
-            concepts: attribute_concepts(tokens, &span),
-            span,
-        });
-    }
-    attributes
+            concepts: attribute_concepts(tokens, &modifier.span),
+            span: modifier.span,
+        })
+        .collect()
 }
 
 /// The traits of the ENTITY at `span`: the one its lexicon entry licenses on its own,
@@ -2792,18 +2776,18 @@ pub fn infer_snomedct(text: &str) -> Vec<SNOMEDCTEntity> {
         entities
             .iter()
             .flat_map(|entity| {
-                std::iter::once(entity.span.start)
+                std::iter::once((entity.span.start, entity.span.end))
                     .chain(
                         entity
                             .attributes
                             .iter()
-                            .map(|attribute| attribute.span.start),
+                            .map(|attribute| (attribute.span.start, attribute.span.end)),
                     )
                     .collect::<Vec<_>>()
             })
-            .chain(ages.iter().map(|age| age.start)),
+            .chain(ages.iter().map(|age| (age.start, age.end))),
     );
-    let id_of = |start: usize| ids.get(&start).copied().unwrap_or(FIRST_ID);
+    let id_of = |span: &Span| ids.get(&(span.start, span.end)).copied().unwrap_or(FIRST_ID);
     let mut reported = Vec::with_capacity(entities.len());
     for entity in entities {
         let written = &text[entity.span.start..entity.span.end];
@@ -2811,7 +2795,7 @@ pub fn infer_snomedct(text: &str) -> Vec<SNOMEDCTEntity> {
             term_confidence(entity.term.term.split(' ').count()),
             written,
         );
-        let id = id_of(entity.span.start);
+        let id = id_of(&entity.span);
         let entity_concepts = entity.term.concepts;
         let traits = entity_traits(
             &tokens,
@@ -2825,7 +2809,7 @@ pub fn infer_snomedct(text: &str) -> Vec<SNOMEDCTEntity> {
         let attributes = attributes
             .into_iter()
             .map(|attribute| {
-                let attribute_id = id_of(attribute.span.start);
+                let attribute_id = id_of(&attribute.span);
                 let relationship_score = (WEIGHT_RELATIONSHIP
                     - RELATIONSHIP_DISTANCE_PENALTY * attribute.distance as f32)
                     .clamp(0.0, 1.0);

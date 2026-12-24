@@ -343,6 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource: the read IS that service's own call, so it is made with no store
         // locked, and the resource it reports is the one the owning API holds.
         let resolution = crate::state::owning_api::Resolution::of(
+            &native,
             ctx,
             &region,
             &input.type_name,

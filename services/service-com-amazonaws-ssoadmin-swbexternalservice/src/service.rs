@@ -51,11 +51,12 @@
 //!   answered in the `Message` member every error shape of this model declares. Routing,
 //!   status, the error code and the text itself all stay with the framework.
 //!
-//! Every request this service claims is one its routing key names, and every surface it
-//! serves is a modelled operation, admitted through the framework's own front door. The address
-//! the two provider reads publish for a catalog entry's portal icon is an address of the
-//! published catalog rather than of this emulator, so this service claims no route for it (see
-//! [`provider_icon`]).
+//! `override_operation` also claims the one surface of this service the model binds no
+//! operation to: the FETCH of a catalog entry's portal icon, at the signed address on this
+//! emulator's own base URL that the two provider reads publish for it (see [`provider_icon`]).
+//! It is claimed only for a pre-signed request, which the framework authenticates before the
+//! route runs, so every surface this service serves is admitted through the framework's own
+//! front door.
 
 pub mod provider_icon;
 pub mod refusal;
@@ -75,6 +76,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The wrapper `override_operation` hands back. Stateless, and held here rather than
     /// built per request because that method answers with a reference to it.
     detail_member: refusal::DetailMemberOperation,
+    /// Serves the signed addresses the two provider reads hand out for a catalog entry's portal
+    /// icon. Claimed through [`Service::override_operation`], which hands it the requests it
+    /// claims (see [`provider_icon`]).
+    provider_icon: provider_icon::ProviderIconRoute,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -85,6 +90,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             detail_member: refusal::DetailMemberOperation,
+            provider_icon: provider_icon::ProviderIconRoute,
         }
     }
 }
@@ -114,6 +120,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // The fetch of a catalog entry's ICON, which the generated table cannot serve: the
+        // model binds no operation to that path, because an icon is the artifact a
+        // `DisplayData` member points at rather than an API call (see [`provider_icon`]).
+        if self.provider_icon.claims(req).is_some() {
+            return Some(&self.provider_icon as &dyn ErasedOperation);
+        }
         // Every request the generated routing table can serve is served through the
         // wrapper, which delegates to that same operation and then reports the detail text
         // of whatever it answered in this service's `Message` member (see [`refusal`]). A
@@ -140,8 +152,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The router calls this when a request reached this service but named no
         // modeled operation — neither `override_operation` nor the generated
         // routing table resolved it. This seam is reached BEFORE the framework verifies the
-        // caller, so this service answers nothing from it: every surface it serves is a modelled
-        // operation and is therefore verified first. An unrouted request keeps the
+        // caller, so this service answers nothing from it: every surface it serves is either a
+        // modelled operation or the pre-signed icon fetch `override_operation` claims, and both
+        // are therefore verified first. An unrouted request keeps the
         // protocol-correct default for this service's envelope (query -> 400 InvalidAction
         // text/xml, awsJson -> 404, rpcv2Cbor -> 404, rest -> 501).
         let _ = req;

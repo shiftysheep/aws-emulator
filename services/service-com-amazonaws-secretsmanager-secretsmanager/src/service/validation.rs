@@ -533,7 +533,7 @@ fn sibling_path(path: &str, member: &str) -> Option<String> {
 fn stated_empty_list(
     operation: Option<&str>,
     violations: &[Violation],
-    leaves: impl FnOnce() -> Vec<(String, String)>,
+    leaves: &dyn Fn() -> Vec<(String, String)>,
 ) -> Option<Refused> {
     let operation = operation?;
     let (stated, violation) = STATED_EMPTY_LISTS
@@ -560,7 +560,7 @@ fn stated_empty_list(
 /// How this service words `refusal`, or `None` to keep the framework's own wording — for the
 /// seam that is handed the violations ALONE, with no request to read a list out of.
 pub(super) fn reword(refusal: &Refusal) -> Option<Refused> {
-    reword_quoting(None, refusal, HashMap::new, Vec::new)
+    reword_quoting(None, refusal, &HashMap::new, &Vec::new)
 }
 
 /// How this service words `refusal`, or `None` to keep the framework's own wording.
@@ -580,11 +580,15 @@ pub(super) fn reword(refusal: &Refusal) -> Option<Refused> {
 /// (`service_common::validation::submitted_request_leaves`), for the one sentence of this
 /// service built from a member the violation is NOT about ([`STATED_EMPTY_LISTS`]); a closure
 /// for the same reason, and the request-less seam passes one that yields nothing there too.
+///
+/// Both closures are taken as REFERENCES to trait objects rather than as generic parameters:
+/// an emulator links every operation of every service at once, so a generic here would be one
+/// copy of this body, and of everything it calls, per operation of this service.
 pub(super) fn reword_quoting(
     operation: Option<&str>,
     refusal: &Refusal,
-    lists: impl FnOnce() -> HashMap<String, String>,
-    leaves: impl FnOnce() -> Vec<(String, String)>,
+    lists: &dyn Fn() -> HashMap<String, String>,
+    leaves: &dyn Fn() -> Vec<(String, String)>,
 ) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
@@ -923,8 +927,8 @@ mod tests {
         reword_quoting(
             Some(operation),
             &Refusal::Invalid(vec![violation]),
-            HashMap::new,
-            || carried,
+            &HashMap::new,
+            &|| carried.clone(),
         )
         .expect("this service words every constraint class it is handed")
     }
@@ -1316,8 +1320,8 @@ mod tests {
                         Some("500"),
                     ),
                 ]),
-                HashMap::new,
-                Vec::new,
+                &HashMap::new,
+                &Vec::new,
             )
             .expect("a request with another broken rule is worded");
             assert_eq!(

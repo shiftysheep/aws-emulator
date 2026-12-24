@@ -200,12 +200,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // What the owning services themselves hold tags for, read BEFORE this
-        // service's own store is locked, so the two are never locked in two
-        // orders.
-        let owned = crate::state::owners::tagged_resources(&*self.engine, &region);
-
-        let Some(state) = crate::state::service_state(&*self.engine) else {
+        // Every resource this API reports for the Region, through the one
+        // projection the three reporting reads share.
+        let Some(reported) = crate::state::reported_resources(&*self.engine, &region) else {
             return Err(GetTagValuesErrorModeled::InternalServiceException(
                 InternalServiceException {
                     message: Some("the tagging store is unavailable".to_string()),
@@ -213,12 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let state = state.lock();
 
         // A `BTreeSet` both de-duplicates across resources and orders the values,
         // which is what makes the cursor below resumable.
-        let values: std::collections::BTreeSet<String> = state
-            .resources_in_region(owned, &region)
+        let values: std::collections::BTreeSet<String> = reported
             .into_iter()
             .filter_map(|mut entry| entry.tags.remove(&input.key))
             .collect();

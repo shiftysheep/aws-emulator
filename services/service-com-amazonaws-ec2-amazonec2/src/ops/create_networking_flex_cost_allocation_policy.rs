@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateNetworkingFlexCostAllocationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateNetworkingFlexCostAllocationPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: creates one Networking Flexible Cost Allocation policy over the network
+//! resource type and the matching policy document the request names, stores it in
+//! [`crate::state`] and answers the id, the ARN and the two instants it was minted with. This
+//! is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateNetworkingFlexCostAllocationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The policy is a RESOURCE: it is held as the modelled description the describe reports,
+//! beside its first document VERSION, which
+//! `GetNetworkingFlexCostAllocationPolicyVersions` reads back — so the store, never this
+//! handler's stack frame, is what a later caller sees. Its id, its ARN, its owner account, its
+//! `account` management and both instants are the service's to decide, and all of them live in
+//! `crate::state::networking_flex_cost_allocation_policies` beside the store, so every reader
+//! reports one policy the one way.
+//!
+//! Every member a request may get wrong is refused with EC2's own code before anything is
+//! stored: a policy document for a resource type other than the one named, a request that
+//! names no document for the type it did name, a reporting granularity or cost dimension
+//! outside the words that resource type's own document publishes, CIDR range mappings given
+//! for a granularity that takes none (or missing for the one that requires them), a prefix kind
+//! outside the two published words, a range that is no CIDR range, and a description past its
+//! published length. `DryRun` is answered after all of them and before the first write, and a
+//! `ClientToken` makes the create idempotent: the same token answers the policy it first
+//! created, and the same token with a different request is the mismatch EC2 refuses.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +183,236 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateNetworkingFlexCostAllocationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateNetworkingFlexCostAllocationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateNetworkingFlexCostAllocationPolicy"))
+        use ::std::time::SystemTime;
+
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            DEFAULT_FLEX_COST_ALLOCATION_SHOW_BACK_ENABLED, FLEX_COST_ALLOCATION_POLICY_RESOURCE,
+            FlexCostAllocationPolicySpec, INSTANCE_FCA_POLICY_DOCUMENT_MEMBER,
+            MAX_CLIENT_TOKEN_CHARS, MAX_FLEX_COST_ALLOCATION_POLICY_DESCRIPTION_CHARS,
+            NAT_FCA_POLICY_DOCUMENT_MEMBER, PCX_FCA_POLICY_DOCUMENT_MEMBER,
+            flex_cost_allocation_policy_document_member,
+            flex_cost_allocation_policy_limit_exceeded,
+            flex_cost_allocation_policy_payload_bytes, flex_cost_allocation_spec_document,
+            idempotent_parameter_mismatch, require_flex_cost_allocation_policy_document,
+            require_service_state, same_flex_cost_allocation_policy_request,
+            stored_bytes_exhausted_message, tags_from_specifications,
+        };
+
+        // A policy is a resource of ONE Region — its own ARN carries the Region it was created
+        // in — so the Region this request was signed for is the one it is minted in. The store
+        // is reached through the engine held on `self`.
+        let region = crate::state::request_region(ctx.parts());
+
+        // "Unique, case-sensitive identifier that you provide to ensure the idempotency of the
+        // request" (`$ClientToken`): the token map keeps whatever it is given for the process's
+        // lifetime, so its length is bounded the way every other create in this crate bounds it.
+        // The model puts no `@length` on this member at all, so this handler is the only place
+        // that bound exists.
+        if input
+            .client_token
+            .as_ref()
+            .is_some_and(|token| token.chars().count() > MAX_CLIENT_TOKEN_CHARS)
+        {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "clientToken accepts at most {MAX_CLIENT_TOKEN_CHARS} characters"
+            )));
+        }
+
+        // "A description for the policy. The description can be up to 1024 characters long"
+        // (`$Description`) — a published bound on a member the model declares as a plain
+        // `String`, so it is enforced here.
+        if input.description.as_ref().is_some_and(|description| {
+            description.chars().count() > MAX_FLEX_COST_ALLOCATION_POLICY_DESCRIPTION_CHARS
+        }) {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "The description can be up to \
+                 {MAX_FLEX_COST_ALLOCATION_POLICY_DESCRIPTION_CHARS} characters long"
+            )));
+        }
+
+        // "Specify the policy document that matches the resource type: NatFcaPolicyDocument for
+        // natgw, InstanceFcaPolicyDocument for ec2, or PcxFcaPolicyDocument for pcx"
+        // (`$NetworkResourceType`): which member carries this policy's document is a fact of the
+        // resource type, read in the one place this crate reads it. The modelled enum has
+        // already refused a word outside the catalog before this handler runs.
+        let document_member = flex_cost_allocation_policy_document_member(
+            &input.network_resource_type,
+        )
+        .ok_or_else(|| {
+            Scaffolded::invalid_parameter_value(format!(
+                "Invalid value '{}' for networkResourceType. Valid values: {}",
+                input.network_resource_type,
+                FLEX_COST_ALLOCATION_NETWORK_RESOURCE_TYPE_VALUES.join(" | ")
+            ))
+        })?;
+
+        // "Don't specify a policy document for a different resource type"
+        // (`$NetworkResourceType`): a document under any other member is two members that cannot
+        // hold together, so it is refused rather than accepted and discarded.
+        for (member, given) in [
+            (
+                NAT_FCA_POLICY_DOCUMENT_MEMBER,
+                input.nat_fca_policy_document.is_some(),
+            ),
+            (
+                INSTANCE_FCA_POLICY_DOCUMENT_MEMBER,
+                input.instance_fca_policy_document.is_some(),
+            ),
+            (
+                PCX_FCA_POLICY_DOCUMENT_MEMBER,
+                input.pcx_fca_policy_document.is_some(),
+            ),
+        ] {
+            if given && member != document_member {
+                return Err(Scaffolded::invalid_parameter_combination(format!(
+                    "{member} cannot be specified when NetworkResourceType is {}",
+                    input.network_resource_type
+                )));
+            }
+        }
+
+        // "The tags to assign to the policy" (`$TagSpecifications`), refused by the one helper
+        // every create in this crate bounds its tag payload with — the only resource type a
+        // create of this operation may tag is the policy it creates.
+        let tags = tags_from_specifications(
+            input.tag_specifications.as_deref(),
+            FLEX_COST_ALLOCATION_POLICY_RESOURCE,
+            Self::NAME,
+        )?;
+
+        // The policy as this request asks for it: what the document rules are read over, what a
+        // replayed `ClientToken` is compared against, and what the store is given below. Only
+        // the document of the named resource type can be set, every other one having been
+        // refused above.
+        let spec = FlexCostAllocationPolicySpec {
+            network_resource_type: input.network_resource_type.clone(),
+            nat_fca_policy_document: input.nat_fca_policy_document.clone(),
+            instance_fca_policy_document: input.instance_fca_policy_document.clone(),
+            pcx_fca_policy_document: input.pcx_fca_policy_document.clone(),
+            // "Specifies whether showback reporting is enabled for the policy. Default: true"
+            // (`$ShowBackEnabled`), filled in here so the stored policy states the setting it
+            // was created with rather than leaving a later reader to guess it.
+            show_back_enabled: input
+                .show_back_enabled
+                .unwrap_or(DEFAULT_FLEX_COST_ALLOCATION_SHOW_BACK_ENABLED),
+            description: input.description.clone(),
+            tags,
+        };
+
+        // "Provide this document when NetworkResourceType is <type>" (`$NatFcaPolicyDocument`,
+        // `$InstanceFcaPolicyDocument`, `$PcxFcaPolicyDocument`): a policy with no document
+        // allocates nothing at all, so the document the named type asks for is required.
+        let Some(document) = flex_cost_allocation_spec_document(&spec) else {
+            return Err(Scaffolded::missing_parameter(format!(
+                "The request must contain the parameter {document_member}"
+            )));
+        };
+        // Every rule the document's own members publish, read in the one place this crate
+        // reads them, so this create and every later writer of a policy document hold one
+        // document to one set of rules.
+        require_flex_cost_allocation_policy_document(document)?;
+
+        // The caller-chosen bytes this create would retain for the process's lifetime: the
+        // document, the description, the tags and the client token the token map keeps. A COUNT
+        // ceiling admits megabytes on its own, because the record holds strings the caller chose
+        // the length of, so both are asked below.
+        let payload_bytes =
+            flex_cost_allocation_policy_payload_bytes(&spec, input.client_token.as_deref());
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+
+        // Idempotency: one token names the one policy it created, so a replay reports that
+        // policy and creates nothing. Read here, answered below the DryRun check, because a
+        // replay stores nothing and so passes the ceilings a fresh create has to clear.
+        let replayed = input.client_token.as_deref().and_then(|token| {
+            store
+                .flex_cost_allocation_policy_client_tokens
+                .get(token)
+                .cloned()
+        });
+
+        // A token is only idempotent for the REQUEST it was first given with: replayed with a
+        // different request it names a policy the caller did not ask for, which EC2 refuses
+        // rather than answers. Checked before the DryRun flag, so a dry run of such a request is
+        // refused with this reason too.
+        if let Some(fca_policy_id) = replayed.as_deref() {
+            let stored = store
+                .flex_cost_allocation_policy(fca_policy_id)
+                .ok_or_else(|| {
+                    Scaffolded::internal_error(format!(
+                        "a client token names flex cost allocation policy '{fca_policy_id}', \
+                         which is not stored"
+                    ))
+                })?;
+            if !same_flex_cost_allocation_policy_request(&stored.view, &spec) {
+                return Err(idempotent_parameter_mismatch());
+            }
+        }
+
+        if replayed.is_none() {
+            // "You can have up to 100 policies per account in each Amazon Web Services Region"
+            // (this operation's own documentation) — the published quota, asked before the
+            // write.
+            if !store.has_flex_cost_allocation_policy_capacity() {
+                return Err(flex_cost_allocation_policy_limit_exceeded(
+                    store.flex_cost_allocation_policies.len(),
+                ));
+            }
+            if store.would_exceed_stored_bytes(payload_bytes) {
+                return Err(Scaffolded::request_limit_exceeded(
+                    stored_bytes_exhausted_message(store.stored_bytes(), payload_bytes),
+                ));
+            }
+        }
+
+        // DryRun sits AFTER every parameter has been validated and BEFORE the first write: the
+        // flag asks whether the request WOULD have worked, so one that would have been refused
+        // is refused with that reason instead, and one that would have succeeded leaves state
+        // untouched.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        let fca_policy_id = match replayed {
+            Some(fca_policy_id) => fca_policy_id,
+            None => {
+                // The store mints the id, builds the ARN, reads the creation instant off the
+                // clock and records the policy's first version, so this handler decides none of
+                // them twice.
+                let fca_policy_id = store.insert_flex_cost_allocation_policy(
+                    spec,
+                    &region,
+                    SystemTime::now(),
+                );
+                if let Some(token) = input.client_token.clone() {
+                    store
+                        .flex_cost_allocation_policy_client_tokens
+                        .insert(token, fca_policy_id.clone());
+                }
+                // The bytes this record and its token retain are charged against the store's
+                // budget at the insert, so no path can store them uncharged.
+                store.add_stored_bytes(payload_bytes);
+                fca_policy_id
+            }
+        };
+
+        // Read the answer back OUT of the store, so the caller is told exactly what a later
+        // reader of this policy will report rather than values held only in this stack frame.
+        store
+            .flex_cost_allocation_policy(&fca_policy_id)
+            .map(|stored| CreateNetworkingFlexCostAllocationPolicyOutput {
+                fca_policy_id: stored.view.fca_policy_id.clone(),
+                fca_policy_arn: stored.view.fca_policy_arn.clone(),
+                created_at: stored.view.policy_created_at,
+                expected_effective_at: stored.view.version_expected_effective_at,
+            })
+            .ok_or_else(|| {
+                Scaffolded::internal_error(format!(
+                    "the newly created flex cost allocation policy '{fca_policy_id}' could not be \
+                     read back"
+                ))
+            })
     }
 }

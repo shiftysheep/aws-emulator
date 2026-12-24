@@ -206,6 +206,8 @@ mod time_series_identity;
 mod time_series_refusals;
 mod workspace_records;
 mod gateway_refusals;
+mod attribute_defaults;
+pub use attribute_defaults::*;
 pub use gateway_refusals::*;
 
 pub use aggregate_types::*;
@@ -2640,11 +2642,12 @@ pub fn catalog_names<'a>(values: impl Iterator<Item = &'a str>) -> String {
 /// minting an id for every definition that did not supply one.
 ///
 /// Shared by every operation that takes property definitions, so one rule is
-/// enforced in one place. Two rules the shapes' own documentation states are
-/// enforced here: a property definition carries exactly ONE property type ("You
-/// can only specify one type in a property definition"), and a `STRUCT` property
-/// also carries `dataTypeSpec` ("This parameter is required on properties that
-/// have the STRUCT data type"). The `Err` carries the refusal message, which the
+/// enforced in one place. The rules [`check_property_shape`] states are enforced
+/// here: a property definition carries exactly ONE property type ("You can only
+/// specify one type in a property definition"), a `STRUCT` property also carries
+/// `dataTypeSpec` ("This parameter is required on properties that have the STRUCT
+/// data type"), and an `attribute`'s declared `defaultValue` reads as a value of
+/// the property's own `dataType`. The `Err` carries the refusal message, which the
 /// calling operation lifts into its own modelled `InvalidRequestException`.
 pub fn property_definitions_to_properties(
     definitions: &[AssetModelPropertyDefinition],
@@ -2821,14 +2824,16 @@ pub fn property_type_kind(property_type: &PropertyType) -> Option<&'static str> 
     found
 }
 
-/// The two rules the property shapes' own documentation states, checked wherever
-/// a model property arrives — as a definition on a create, or as a full
+/// The rules the property shapes' own documentation states, checked wherever a
+/// model property arrives — as a definition on a create, or as a full
 /// `AssetModelProperty` on `UpdateAssetModel`:
 ///
 /// * exactly ONE property type ("You can only specify one type in a property
-///   definition"), and
+///   definition"),
 /// * `dataTypeSpec` on a `STRUCT` ("This parameter is required on properties that
-///   have the STRUCT data type").
+///   have the STRUCT data type"), and
+/// * an `attribute`'s declared `defaultValue` read as a value of the property's
+///   own `dataType` ([`check_attribute_default`]).
 ///
 /// The `Err` carries the refusal message, which the calling operation lifts into
 /// its own modelled `InvalidRequestException`.
@@ -2858,6 +2863,7 @@ pub fn check_property_shape(
             "The property definition {name} has the STRUCT data type, so dataTypeSpec is required."
         ));
     }
+    check_attribute_default(name, data_type, property_type)?;
     Ok(())
 }
 
@@ -3235,69 +3241,6 @@ pub fn time_in_nanos(at: SystemTime) -> TimeInNanos {
         time_in_seconds: i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
         offset_in_nanos: i32::try_from(since_epoch.subsec_nanos()).ok(),
     }
-}
-
-/// The initial sample an asset property materialised from `definition` carries,
-/// or `None` when the definition declares none.
-///
-/// An `attribute` definition's `defaultValue` IS that property's value on every
-/// asset made from the model — "All assets that you create from the asset model
-/// contain this attribute value. You can update an attribute's value after you
-/// create an asset" (`smithy_query(query="doc", shape="Attribute",
-/// member="defaultValue")`) — so the property's series starts with that value at
-/// the instant the property was materialised, with the quality an ordinary
-/// reading carries ([`DEFAULT_QUALITY`]). A later write at a newer timestamp
-/// takes over as the property's current value, which is what "you can update an
-/// attribute's value" means.
-///
-/// `None` for every other property type (a measurement, transform or metric
-/// declares no default), for an attribute that declares no `defaultValue`, and
-/// for a default that does not read as the property's `PropertyDataType`: the
-/// declared text is then no value of that type, and nothing is invented for it.
-pub fn initial_property_sample(
-    definition: &AssetModelProperty,
-    at: SystemTime,
-) -> Option<AssetPropertyValue> {
-    let default = definition.r#type.attribute.as_ref()?.default_value.as_ref()?;
-    Some(AssetPropertyValue {
-        value: typed_variant(&definition.data_type, default)?,
-        timestamp: time_in_nanos(at),
-        quality: Some(DEFAULT_QUALITY.to_string()),
-    })
-}
-
-/// `text` read as the one `Variant` member the `PropertyDataType` `data_type`
-/// names, or `None` when it is no value of that type.
-///
-/// The pairing of data type to `Variant` member is the model's: the
-/// `PropertyDataType` values are STRING | INTEGER | DOUBLE | BOOLEAN | STRUCT |
-/// VIDEO | ANNOTATION | JSON (`smithy_query(query="shape",
-/// shape="PropertyDataType,Variant")`), of which only the first four have a
-/// `Variant` member to carry a scalar reading, so a default declared on any
-/// other type reads as no value at all.
-fn typed_variant(data_type: &str, text: &str) -> Option<Variant> {
-    let variant = match data_type {
-        "STRING" => Variant {
-            string_value: Some(text.to_string()),
-            ..Variant::default()
-        },
-        "INTEGER" => Variant {
-            integer_value: Some(text.parse().ok()?),
-            ..Variant::default()
-        },
-        // A non-finite reading (`inf`, `NaN`) parses as an `f64` but is no number
-        // the JSON wire can carry, so it is no value of this type either.
-        "DOUBLE" => Variant {
-            double_value: Some(text.parse().ok().filter(|value: &f64| value.is_finite())?),
-            ..Variant::default()
-        },
-        "BOOLEAN" => Variant {
-            boolean_value: Some(text.parse().ok()?),
-            ..Variant::default()
-        },
-        _ => return None,
-    };
-    Some(variant)
 }
 
 /// The opaque pagination token that resumes at the [`timestamp_key`] `resume` of

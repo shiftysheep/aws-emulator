@@ -334,6 +334,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_input(message.to_string()));
         }
 
+        // A build of this batch CHECKS OUT each secondary source into the directory its own
+        // `sourceIdentifier` names (`crate::state::secondary_sources_violation`, the rule
+        // `CreateProject` applies to the sources a project stores), so an override of them is
+        // refused here too.
+        if let Some(message) = input
+            .secondary_sources_override
+            .as_deref()
+            .and_then(crate::state::secondary_sources_violation)
+        {
+            return Err(invalid_input(message.to_string()));
+        }
+
         // Refused BEFORE the state lock is taken, for the same reason the environment
         // variable ceiling above is: a batch configuration the request carries is the
         // caller's alone and needs nothing out of the store to be judged. The window

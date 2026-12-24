@@ -232,8 +232,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The channel is resolved and this caller may read it, but WHETHER the
                 // channel holds a message this caller may see under that id is not
                 // disclosed: a `MessageId` it shows the caller no message for — one never
-                // persisted, one this emulator's retention cap dropped, or one addressed at
-                // TARGETS the caller is not among and did not send — is refused with the
+                // persisted, one this emulator's retention cap dropped, one addressed at
+                // TARGETS the caller is not among and did not send, or one a channel flow
+                // has not SENT to the channel's recipients — is refused with the
                 // service's one access refusal, the same answer every sibling message
                 // operation gives for the same id
                 // ([`crate::state::ABSENT_MESSAGE_REFUSAL`]). So a caller learns nothing

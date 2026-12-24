@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS an ECR Public repository is published at is an address this emulator is reached
-//! at, and it is the same for every principal that reads it — never one that moves with who
-//! asked.
+//! The ADDRESS an ECR Public repository is published at carries this gallery's own universal
+//! prefix over an address this emulator is reached at, and it is the same for every principal
+//! that reads it — never one that moves with who asked.
 //!
-//! The rule under test: `Repository$repositoryUri` is "The URI for the repository. You can
-//! use this URI for container image `push` and `pull` operations"
-//! (`smithy_query(query="shape", shape="Repository")`), so the value is one a client DIALS: it
-//! leads with the `host[:port]` of the endpoint this process reports for itself, followed by the
+//! The rule under test: `Registry$registryUri` is "The URI of a public registry. The URI contains
+//! a universal prefix and the registry alias" and `Repository$repositoryUri` is "The URI for the
+//! repository. You can use this URI for container image `push` and `pull` operations"
+//! (`smithy_query(query="shape", shape="Repository")`), so the value is one a client READS FOR
+//! ITS LABELS and DIALS: it leads with the fixed `public`.`ecr` labels over the zone and port of
+//! an address this process answers that registry API at, followed by the
 //! registry's alias and the repository's own name. Which PRINCIPAL asked reaches
 //! none of it, and neither does the Region its credential scope names, nor the owning account,
 //! which is published in `registryId` instead.
@@ -38,8 +40,9 @@
 //! is refused the create, the same inline policy is widened with the missing `Allow`, and the
 //! repository the identical call then makes is read back — by that principal, by the account's
 //! own credential, through the named read, the unfiltered page and the delete that echoes the
-//! record last. Every one of those answers has to carry an authority that is a bare `host[:port]`
-//! this emulator answers on rather than a registry NAME this service minted, with no account id,
+//! record last. Every one of those answers has to carry an authority that is the universal prefix
+//! over a domain this emulator answers on — a name the machine's own resolver answers with the
+//! interface the core binds its listeners on — with no account id,
 //! no `dkr` label and no Region label, followed by the registry's alias and the repository's own
 //! name — and
 //! `registryUri + "/" + repositoryName == repositoryUri` with `DescribeRegistries`. Asserting
@@ -47,6 +50,7 @@
 //! the test say "an address a client of this process can reach" rather than "the string this
 //! build happens to compose".
 
+use std::net::ToSocketAddrs;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -457,8 +461,8 @@ fn published_uri(case: &str, repository: &Value) -> String {
         .to_string()
 }
 
-/// Assert that `uri` is the value `name` is published at — the address this emulator is reached
-/// at, the registry's `alias`, then the repository's own name — and that nothing of
+/// Assert that `uri` is the value `name` is published at — the authority this gallery is
+/// published at, the registry's `alias`, then the repository's own name — and that nothing of
 /// WHO asked reached it.
 fn assert_published_uri(
     case: &str,
@@ -471,7 +475,7 @@ fn assert_published_uri(
     assert_eq!(
         uri,
         format!("{authority}/{alias}/{name}"),
-        "case {case:?}: expected the address this emulator serves the gallery's registry API on, \
+        "case {case:?}: expected the authority this gallery is published at, \
          the registry's alias and \
          the repository's own name, got {uri:?}"
     );
@@ -524,15 +528,19 @@ fn code_of(body: &Value) -> String {
         .to_string()
 }
 
-/// Assert `uri` keeps the SHAPE of the address an ECR Public repository is published at — a bare
-/// `host[:port]` this emulator answers on rather than a registry NAME this service minted,
-/// carrying no account id, no `dkr` label and no Region label, and `expected_path` after it.
+/// Assert `uri` keeps the SHAPE of the address an ECR Public repository is published at — this
+/// gallery's own universal prefix (the fixed `public`.`ecr` labels) over a non-empty domain whose
+/// own address is one this emulator answers on, carrying no account id, no `dkr` label and no
+/// Region label, and `expected_path` after it.
 ///
 /// Asserted as a shape rather than against the one authority this suite's emulator is served at,
-/// because which address answers follows where this process is served while the absences and the
-/// path do not: a name composed for the registry — the fixed `public`.`ecr` labels over a zone,
-/// as much as the private `<account>.dkr.ecr.<region>` form — is answered by no resolver on the
-/// machine a client runs on, whatever endpoint answered the call.
+/// because which address answers follows where this process is served while the labels, the
+/// absences and the path do not: `Registry$registryUri` "contains a universal prefix and the
+/// registry alias", and those two labels are what a client reads to tell a public registry's URI
+/// from a private `<account>.dkr.ecr.<region>` one. The domain they stand over is this
+/// emulator's, never the one AWS serves its own gallery in, and a resolver on the machine a
+/// client runs on answers it with the interface this emulator's listeners are bound on — which
+/// is what makes the value both readable and reachable.
 fn assert_public_registry_shape(case: &str, uri: &str, expected_path: &str) {
     let (authority, path) = uri
         .split_once('/')
@@ -543,13 +551,35 @@ fn assert_public_registry_shape(case: &str, uri: &str, expected_path: &str) {
         !authority.is_empty() && !authority.contains('@') && !authority.contains("//"),
         "case {case:?}: expected a bare registry authority, got {authority:?}"
     );
-    // Never a name this service minted for the registry: the fixed labels over a zone name a
-    // host nothing here answers on.
+    // The universal prefix a public registry's URI leads with, over a domain of at least one
+    // further non-empty label.
     assert!(
-        labels.len() <= GALLERY_PREFIX_LABELS.len()
-            || !(labels[0].eq_ignore_ascii_case(public) && labels[1].eq_ignore_ascii_case(ecr)),
-        "case {case:?}: expected an address this emulator answers on rather than the labels \
-         {public}.{ecr} over a domain, got {authority:?}"
+        labels.len() > GALLERY_PREFIX_LABELS.len()
+            && labels[0].eq_ignore_ascii_case(public)
+            && labels[1].eq_ignore_ascii_case(ecr)
+            && labels[GALLERY_PREFIX_LABELS.len()..]
+                .iter()
+                .all(|label| !label.is_empty()),
+        "case {case:?}: expected the universal prefix {public}.{ecr} over a non-empty domain, \
+         got {authority:?}"
+    );
+    // And the address those labels stand over is one this emulator answers on: the platform's
+    // own resolver — which this process has taught nothing — answers the host with the interface
+    // the core binds its listeners on, and the value carries the port a client then connects to.
+    let resolved: Vec<std::net::SocketAddr> = authority
+        .to_socket_addrs()
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: expected {authority:?} to resolve, it does not: {error}")
+        })
+        .collect();
+    assert!(
+        !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
+        "case {case:?}: expected {authority:?} to resolve to the interface this emulator's \
+         listeners are bound on, it resolved to {resolved:?}"
+    );
+    assert!(
+        resolved.iter().all(|address| address.port() > 0),
+        "case {case:?}: expected the port the registry API is answered on in {authority:?}"
     );
     // What a public registry's authority is NOT: the private registry's `dkr` label, a Region
     // label, the owning account — published in `registryId` instead — or a host AWS serves its

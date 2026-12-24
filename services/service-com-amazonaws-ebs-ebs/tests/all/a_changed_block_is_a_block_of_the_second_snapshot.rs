@@ -19,7 +19,8 @@
 //!
 //! The rows differ along what each side holds (an index only the first side holds, several of
 //! them, an index only the second holds, each side holding one the other does not, a first
-//! side holding nothing, a side holding the same bytes everywhere the other one does), along
+//! side holding a single block, a side holding the same bytes everywhere the other one does),
+//! along
 //! the block indexes and byte contents involved, and along the declared volume size — and the
 //! second test drives the same rule over a parent and the child that inherited from it, in
 //! both directions, so no row is the specification.
@@ -196,11 +197,16 @@ async fn every_index_the_two_snapshots_differ_at_is_reported_as_changed() {
             vec![4, 8],
         ),
         (
-            "a first side holding nothing",
+            // The least a side may hold and still be comparable at all: one block, at an
+            // index the other side holds nothing at, so every index either side holds is
+            // reported (a side holding NO block is refused instead, which
+            // `super::changed_blocks_between_snapshots::an_empty_snapshot_on_either_side_is_refused`
+            // asserts).
+            "a first side holding a single block the second does not hold",
             1,
-            Vec::new(),
+            vec![(1, 8)],
             vec![(0, 1), (3, 2)],
-            vec![0, 3],
+            vec![0, 1, 3],
         ),
         (
             "high indexes over a larger volume",

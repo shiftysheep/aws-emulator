@@ -120,22 +120,26 @@ fn members_stated_without_their_value(violations: &[Violation]) -> BTreeSet<Stri
 /// This service's wording for the violations the framework's walk found, or `None` when
 /// there is nothing to word.
 ///
-/// `lists` yields every collection the REQUEST carried, keyed by the member path the walk
+/// `lists` is every collection the REQUEST carried, keyed by the member path the walk
 /// reports that collection at and already rendered
 /// (`::service_common::validation::refusing_violations_with_rendered_collections_over`) — the
-/// value a clause stated at a collection member needs and no violation carries. It is a
-/// closure because it is only read for a violation that states a COLLECTION
-/// ([`needs_the_submitted_collection`]), so a refusal that has none never pays for it, and
-/// the request-less seam passes one that yields nothing.
+/// value a clause stated at a collection member needs and no violation carries. It is read
+/// only for a violation that states a COLLECTION ([`needs_the_submitted_collection`]), so a
+/// refusal that has none drops it, and the request-less seam passes none at all.
+///
+/// Taken by VALUE rather than behind a closure: the collections are already composed by the
+/// walk that found the violations, so there is nothing left to defer, and a generic
+/// parameter here would be one copy of this body per operation of this service in an
+/// emulator that links every operation of every service at once.
 pub(super) fn refusal(
     violations: &[Violation],
-    lists: impl FnOnce() -> HashMap<String, String>,
+    lists: HashMap<String, String>,
 ) -> Option<Refused> {
     if violations.is_empty() {
         return None;
     }
     let lists = if violations.iter().any(needs_the_submitted_collection) {
-        lists()
+        lists
     } else {
         HashMap::new()
     };

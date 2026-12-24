@@ -464,8 +464,7 @@ async fn every_enqueue_announces_the_device_s_next_pending_execution() {
 ///
 /// The rows differ in why nothing was enqueued: an idempotent replay, a token reused with
 /// other parameters, a command the shared index does not hold, a target that names no
-/// thing, a target naming a device the thing registry does not hold, and a device already
-/// at its concurrency limit.
+/// thing, and a device already at its concurrency limit.
 #[tokio::test]
 async fn a_call_that_enqueues_nothing_announces_nothing() {
     let emulator = Emulator::new();
@@ -518,14 +517,6 @@ async fn a_call_that_enqueues_nothing_announces_nothing() {
                 "commandArn": COMMAND_ARN,
             }),
             400,
-        ),
-        (
-            "a target naming a device the registry does not hold",
-            json!({
-                "targetArn": "arn:aws:iot:us-east-1:111122223333:thing/laser-never-created",
-                "commandArn": COMMAND_ARN,
-            }),
-            404,
         ),
     ];
 

@@ -5,14 +5,11 @@
 //!
 //! The rule under test: **the `FailureReason` a settled job reports is the
 //! sentence of the failure CLASS its `FailureCode` names, with the values the
-//! request named as its only variable parts — so a job whose role the account's
-//! IAM denies S3 Batch Operations reports its `AccessDenied` failure as the
-//! DENIAL that it is, naming the role the create named and the grant that role's
-//! trust policy is missing, and never as an assume that has simply not succeeded
-//! yet.** The distinction is the client's: a reason that reports the assume as
-//! outstanding invites the client to submit the job again, while this one tells
-//! it that the document IAM holds withholds the grant, so resubmitting the same
-//! job cannot run it. Sources: `JobDescriptor$FailureReasons` ("if the specified
+//! request named as its only variable parts — so a job whose role S3 Batch
+//! Operations could not assume reports its `AccessDenied` failure in that
+//! class's own words: the assume did not happen, the role the create named, and
+//! what that role's trust policy has to allow.** Sources: the recorded failure
+//! of such a job, `JobDescriptor$FailureReasons` ("if the specified
 //! job failed, this field contains information describing the failure") and
 //! `smithy_query(query="shape", shape="JobFailure")` for the two members and
 //! their lengths.
@@ -140,19 +137,23 @@ fn rows() -> Vec<Row> {
 }
 
 /// The reason the `AccessDenied` failure of the role `role_arn` reports: the
-/// denial and the role it is about, then the grant that role's trust policy is
-/// missing — which follows only while both fit inside the member's
+/// failure and the role it is about, then what that role's trust policy has to
+/// allow — which follows only while both fit inside the member's
 /// `@length(max: 256)`, since a role ARN may be far longer than the reason.
-fn expected_reason(role_arn: &str) -> String {
-    let denial = format!("{ASSUME_ROLE_FAILURE_TEXT} {role_arn}.");
+///
+/// `pub(crate)`: the suite that pins WHEN a job is stopped by its preparation
+/// ([`crate::batch_job_role_preparation`]) asserts the same sentence, so the
+/// whole text is written out once.
+pub(crate) fn expected_reason(role_arn: &str) -> String {
+    let named = format!("{ASSUME_ROLE_FAILURE_TEXT} {role_arn}");
     let explained = format!(
-        "{denial} Its trust policy must allow {BATCH_OPERATIONS_PRINCIPAL} to perform \
-         {ASSUME_ROLE}."
+        "{named}, Please ensure that a trust policy is attached to the role that allows \
+         {BATCH_OPERATIONS_PRINCIPAL} to assume the role"
     );
     if explained.chars().count() <= FAILURE_REASON_LENGTH_MAX {
         explained
     } else {
-        denial
+        named
     }
 }
 

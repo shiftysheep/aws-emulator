@@ -15,7 +15,7 @@
 
 use std::time::SystemTime;
 
-use crate::ops::types::{Threat, ThreatAnchorShape, ThreatEvidenceShape};
+use crate::ops::types::{Threat, ThreatAnchorShape, ThreatEvidenceShape, ThreatSummary};
 
 use super::timestamp;
 
@@ -148,6 +148,32 @@ impl ThreatRecord {
             updated_by: Some(self.updated_by.clone()),
             created_at: Some(timestamp(self.created_at)),
             updated_at: Some(timestamp(self.updated_at)),
+        }
+    }
+
+    /// This threat projected onto the [`ThreatSummary`] shape a listing of a job's threats
+    /// carries: the eleven members that shape declares
+    /// (`smithy_query(query="shape",shape="ThreatSummary")`), every one of them read off the
+    /// stored record.
+    ///
+    /// A summary is the SAME record [`Self::modelled`] projects, narrowed to the members the
+    /// summary shape declares, so a listing and a batch read of one threat can never
+    /// disagree about its id, the job that holds it, its title, its statement, its severity,
+    /// its status, its STRIDE categories, the actors that wrote it or its timestamps.
+    pub fn summary(&self) -> ThreatSummary {
+        let modelled = self.modelled();
+        ThreatSummary {
+            threat_id: modelled.threat_id,
+            threat_job_id: modelled.threat_job_id,
+            title: modelled.title,
+            statement: modelled.statement,
+            severity: modelled.severity,
+            status: modelled.status,
+            stride: modelled.stride,
+            created_by: modelled.created_by,
+            updated_by: modelled.updated_by,
+            created_at: modelled.created_at,
+            updated_at: modelled.updated_at,
         }
     }
 }

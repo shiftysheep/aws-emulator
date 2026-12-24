@@ -17,8 +17,9 @@ use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state
     AnswerRecord, ChoiceAnswerRecord,
 };
 
-/// A client over one emulator: one engine, one mounted service, so every request in a
-/// test observes the state the previous one wrote.
+/// A client over one emulator: one engine, the service under test and the AWS Organizations
+/// control plane it reads an organization from mounted on it, so every request in a test
+/// observes the state the previous one wrote.
 pub(crate) struct Client {
     router: MultiServiceRouter,
     engine: Arc<engine::InMemoryEngine>,
@@ -76,7 +77,66 @@ impl Client {
                 Arc::clone(&engine),
             ),
         );
+        // AWS Organizations is mounted beside the service under test because the
+        // ORGANIZATION the agent-organizational surface decides a caller's entitlement
+        // against is that service's own record, which this service reads over the in-process
+        // callback. Mounting the control plane establishes NO organization, exactly as the
+        // running emulator does: a suite that needs one creates it through that service's own
+        // `CreateOrganization` ([`Client::create_organization`]).
+        router.register_service(
+            service_com_amazonaws_organizations_awsorganizationsv20161128::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
         Self { router, engine }
+    }
+
+    /// Create the organization the calling account is the management account of, through AWS
+    /// Organizations' own writer — the record the agent-organizational surface reads. The
+    /// `organizationId` it answers is the one that surface's refusals name.
+    ///
+    /// Idempotent for a caller that already belongs to one: AWS Organizations refuses a
+    /// second create for the same account, so the organization it already holds is read back
+    /// instead.
+    pub(crate) async fn create_organization(&self) -> String {
+        let created = self
+            .organizations("CreateOrganization", &json!({ "FeatureSet": "ALL" }))
+            .await;
+        let answer = if created.status == 200 {
+            created
+        } else {
+            self.organizations("DescribeOrganization", &json!({})).await
+        };
+        assert_eq!(
+            answer.status, 200,
+            "case \"the caller's organization\": expected AWS Organizations to hold one, got \
+             {answer:?}"
+        );
+        answer
+            .body
+            .get("Organization")
+            .and_then(|organization| organization.get("Id"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("case \"the caller's organization\": expected an Id, got {answer:?}")
+            })
+            .to_string()
+    }
+
+    /// Dispatch one `awsJson1_1` request to the AWS Organizations control plane mounted
+    /// beside the service under test.
+    pub(crate) async fn organizations(&self, operation: &str, body: &Value) -> Answer {
+        self.send_signed_for(
+            "organizations",
+            &[(
+                "x-amz-target",
+                &format!("AWSOrganizationsV20161128.{operation}"),
+            )],
+            "POST",
+            "/",
+            Some(body.clone()),
+        )
+        .await
     }
 
     /// This emulator's service state for the Region this harness signs its requests in
@@ -269,19 +329,66 @@ impl Client {
         uri: &str,
         body: Option<Value>,
     ) -> Answer {
+        self.dispatch_signed(
+            "wellarchitected",
+            region,
+            "application/json",
+            headers,
+            method,
+            uri,
+            body,
+        )
+        .await
+    }
+
+    /// The same dispatch, signed for ANOTHER service mounted beside this one and carrying
+    /// that service's own content type — for the AWS Organizations control plane this
+    /// service reads an organization from.
+    async fn send_signed_for(
+        &self,
+        signing_name: &str,
+        headers: &[(&str, &str)],
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Answer {
+        self.dispatch_signed(
+            signing_name,
+            SIGNED_REGION,
+            "application/x-amz-json-1.1",
+            headers,
+            method,
+            uri,
+            body,
+        )
+        .await
+    }
+
+    /// Build one request and read its answer back.
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_signed(
+        &self,
+        signing_name: &str,
+        region: &str,
+        content_type: &str,
+        headers: &[(&str, &str)],
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Answer {
         let payload = body
             .map(|value| bytes::Bytes::from(serde_json::to_vec(&value).expect("serialize body")))
             .unwrap_or_default();
         let mut builder = http::Request::builder()
             .method(method)
             .uri(uri)
-            .header("content-type", "application/json")
+            .header("content-type", content_type)
             // The SigV4 credential scope is how the router resolves the service and how
             // the handler learns the request's Region.
             .header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{region}/wellarchitected/\
+                    "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{region}/{signing_name}/\
                      aws4_request, SignedHeaders=host, Signature=deadbeef"
                 ),
             );

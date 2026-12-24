@@ -113,7 +113,8 @@ async fn assert_each_refused(
 
 /// The whole invariant for one freshly mounted account: the refused requests of
 /// `refused` provision nothing, so the limit still stands at the rate the read
-/// published, asking for that rate is refused as no adjustment, the quota
+/// published, the apply of that rate is the account's first provisioning of the
+/// limit and is stored while its repeat is refused as no adjustment, the quota
 /// refusal behind it leaves the rate in force alone, and a rate the account's
 /// headroom reaches is still stored.
 async fn assert_refusals_provision_nothing(
@@ -137,12 +138,20 @@ async fn assert_refusals_provision_nothing(
     assert_each_refused(router, case, category, refused, &published).await;
 
     // The apply a reconciler makes: ask for exactly the rate the read published.
-    // The refusals above provisioned nothing, so the limit still stands exactly
-    // there — and a request for the rate a limit stands at adjusts nothing, so it
-    // is refused with the limit publishing exactly what it published.
-    assert_refused_as_no_op(
+    // The refusals above provisioned nothing, so the account still holds no rate
+    // of its own — the apply is therefore its first provisioning of the limit and
+    // is stored, and the apply after it repeats a rate the account now holds and
+    // is refused, with the limit publishing exactly what it published.
+    assert_stored(
         router,
         &format!("{case} (the apply of the published rate)"),
+        category,
+        current,
+    )
+    .await;
+    assert_refused_as_no_op(
+        router,
+        &format!("{case} (the apply repeated)"),
         category,
         current,
         &published,
@@ -246,8 +255,9 @@ async fn a_refused_request_provisions_nothing_so_the_limit_still_stands_where_it
 async fn a_granted_increase_does_not_change_what_a_refused_request_leaves_behind() {
     // The same invariant on a range a granted Service Quotas increase opened,
     // where the refused rates sit past the RAISED ceiling and below the included
-    // rate: the apply of the published rate still adjusts nothing and the rate
-    // above it is still stored, whatever headroom the account has.
+    // rate: the apply of the published rate is still stored once and refused after
+    // that, and the rate above it is still stored, whatever headroom the account
+    // has.
     for category in cognito_idp::state::API_CATEGORIES {
         let included = category.free_rate;
         let ceiling = included + GRANTED_INCREASE;

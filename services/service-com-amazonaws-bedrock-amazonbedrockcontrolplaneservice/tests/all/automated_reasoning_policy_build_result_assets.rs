@@ -21,8 +21,11 @@
 //!    publishes none.
 //! 3. **One scenario set, two reads**: the `POLICY_SCENARIOS` asset lists exactly the scenarios
 //!    `GetAutomatedReasoningPolicyNextScenario` walks one at a time.
-//! 4. **Only a COMPLETED build has published anything**: a build the clock has not yet carried
-//!    through its progression, and one a cancel stopped, answer no asset at all.
+//! 4. **Only a COMPLETED build has published anything**: over every status a stored build
+//!    workflow can be read in, a build the clock has not yet carried through its progression and
+//!    one that wound down without completing refuse every asset type as the status violation they
+//!    are, naming the status that refused the read, while the same build left COMPLETED serves
+//!    its asset.
 //! 5. **An asset is addressed by the policy AND the workflow**: an ARN naming no policy of this
 //!    account, an id nothing started, and one policy's workflow id under another policy are each
 //!    refused with this service's wording for the half that is missing.
@@ -39,6 +42,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 use sha2::{Digest, Sha256};
 
 use crate::support::{age_build_workflow, emulator, label, Emulator, Reply, ACCOUNT, REGION};
@@ -70,15 +74,39 @@ const NO_ASSETS_MESSAGE: &str = "No assets found";
 /// is refused with, which is the member's own requirement: `assetId` "is required when retrieving
 /// SOURCE_DOCUMENT assets".
 const ASSET_ID_REQUIRED_MESSAGE: &str =
-    "assetId is required when retrieving SOURCE_DOCUMENT assets.";
+    "Invalid request. assetId must be specified for SOURCE_DOCUMENT asset type.";
+
+/// The `ValidationException` message a read of a result asset of a build whose own status has
+/// published none is refused with: the status the build is in, the `assetType` the request named
+/// and the pair the request addressed.
+fn status_refusal_message(
+    status: &str,
+    asset_type: &str,
+    policy_arn: &str,
+    build_workflow_id: &str,
+) -> String {
+    format!(
+        "Workflow execution status {status} does not allow retrieving asset {asset_type}. \
+         Policy: {policy_arn}, execution ID: {build_workflow_id}"
+    )
+}
 
 /// The `ResourceNotFoundException` message a request addressing an Automated Reasoning policy
 /// this account holds none of is answered with.
 const POLICY_NOT_FOUND_MESSAGE: &str = "Policy does not exist";
 
-/// The `ResourceNotFoundException` message a request addressed BY a `buildWorkflowId` this policy
-/// holds no workflow under is answered with.
-const WORKFLOW_NOT_FOUND_MESSAGE: &str = "Build WorkflowExecution not found";
+/// The `ResourceNotFoundException` message THIS operation answers when the policy it
+/// addressed holds no workflow under the `buildWorkflowId` it carried: the read of a build's
+/// RESULT ASSETS names both halves of what it looked under — the policy addressed and the
+/// execution id requested — where an operation addressed BY the workflow itself (its read,
+/// its cancel, its delete) answers a sentence with no variable part at all
+/// (`tests/all/refusal_message_fidelity.rs`).
+fn workflow_not_found_message(policy_arn: &str, build_workflow_id: &str) -> String {
+    format!(
+        "Workflow execution not found for policy {policy_arn} and execution ID \
+         {build_workflow_id}"
+    )
+}
 
 /// A `buildWorkflowId` nothing has minted that is still one the member's pattern admits
 /// (`^[a-f0-9]{8}-?[a-f0-9]{4}-?4[a-f0-9]{3}-?[89ab][a-f0-9]{3}-?[a-f0-9]{12}$`), so a request
@@ -357,6 +385,46 @@ fn asset_of(
         "case {case:?}: the asset must be reported under {member:?}, got {assets:?}"
     );
     asset.unwrap_or(Value::Null)
+}
+
+/// Assert `reply` is the modelled 400 `ValidationException` this service answers with `message`.
+fn assert_validation(case: &str, reply: &Reply, message: &str) {
+    assert_eq!(
+        reply.status, 400,
+        "case {case:?}: the read must answer 400, got {} {:?}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        reply.error.as_deref(),
+        Some("ValidationException"),
+        "case {case:?}: the refusal must be ValidationException, got {:?}",
+        reply.error
+    );
+    assert_eq!(
+        reply.text("message"),
+        message,
+        "case {case:?}: the refusal must carry this service's wording, got {:?}",
+        reply.get("message")
+    );
+}
+
+/// Hold the stored build workflow `(policy_arn, build_workflow_id)` names in `status`, with
+/// every transition the clock still owed it dropped
+/// ([`bedrock::state::AutomatedReasoningPolicyBuildWorkflowRecord::forget_owed_transitions`]),
+/// so the status a row tests is the status every read of it finds however long the run takes —
+/// no sleep and no dependence on how fast the host is.
+fn hold_in_status(emu: &Emulator, policy_arn: &str, build_workflow_id: &str, status: &'static str) {
+    let state = bedrock::state::service_state(&*emu.engine)
+        .expect("the shared engine carries this service's store");
+    let mut store = state.lock();
+    let record = store
+        .automated_reasoning_policy_build_workflows
+        .get_mut(&(policy_arn.to_string(), build_workflow_id.to_string()))
+        .unwrap_or_else(|| {
+            panic!("the store must hold the build workflow {build_workflow_id} of {policy_arn}")
+        });
+    record.forget_owed_transitions();
+    record.status = status;
 }
 
 /// Assert `reply` is the `ResourceNotFoundException` this service answers with `message`.
@@ -722,74 +790,74 @@ async fn the_scenario_asset_is_the_set_the_next_scenario_read_walks() {
 #[tokio::test]
 async fn only_a_completed_build_has_published_an_asset() {
     let emu = emulator();
-    // A build the clock has carried nowhere yet, one part of the way through its progression,
-    // and one a cancel stopped: none of them has run, so none has published an asset.
-    let scheduled_arn = policy(&emu, "scheduled policy", Some(definition(four_rules()))).await;
-    let scheduled = start(
-        &emu,
-        &scheduled_arn,
-        "IMPORT_POLICY",
-        source_for("IMPORT_POLICY"),
-    )
-    .await;
+    // Every status a stored build workflow can be read in other than the one that serves assets
+    // (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildWorkflowStatus")`): the
+    // one a start leaves, the three a working build passes through, the one a cancel records,
+    // and the two a build winds down into. Each row is a build that ran on a definition, so the
+    // only thing that keeps it from publishing one is the status it is held in.
+    let rows: &[(&str, &'static str)] = &[
+        (
+            "a build nothing has carried yet",
+            bedrock::state::BUILD_WORKFLOW_STATUS_SCHEDULED,
+        ),
+        (
+            "a build reading its sources",
+            bedrock::state::BUILD_WORKFLOW_STATUS_PREPROCESSING,
+        ),
+        (
+            "a build generating rules",
+            bedrock::state::BUILD_WORKFLOW_STATUS_BUILDING,
+        ),
+        (
+            "a build checking what it built",
+            bedrock::state::BUILD_WORKFLOW_STATUS_TESTING,
+        ),
+        (
+            "a cancellation still winding down",
+            bedrock::state::BUILD_WORKFLOW_STATUS_CANCEL_REQUESTED,
+        ),
+        (
+            "a build a cancel stopped",
+            bedrock::state::BUILD_WORKFLOW_STATUS_CANCELLED,
+        ),
+        (
+            "a build that wound down failed",
+            bedrock::state::BUILD_WORKFLOW_STATUS_FAILED,
+        ),
+    ];
 
-    let midway_arn = policy(&emu, "midway policy", Some(definition(four_rules()))).await;
-    let midway = start(&emu, &midway_arn, "IMPORT_POLICY", source_for("IMPORT_POLICY")).await;
-    age_build_workflow(&emu, &midway_arn, &midway, Duration::from_secs(4));
-
-    let cancelled_arn = policy(&emu, "cancelled policy", Some(definition(four_rules()))).await;
-    let cancelled = start(
-        &emu,
-        &cancelled_arn,
-        "IMPORT_POLICY",
-        source_for("IMPORT_POLICY"),
-    )
-    .await;
-    let stopped = emu
-        .call(
-            "POST",
-            &format!(
-                "/automated-reasoning-policies/{}/build-workflows/{cancelled}/cancel",
-                label(&cancelled_arn)
-            ),
-            None,
+    for (index, (case, status)) in rows.iter().enumerate() {
+        // One policy per row: a policy a workflow is still building admits no second start.
+        let policy_arn = policy(
+            &emu,
+            &format!("status policy {index}"),
+            Some(definition(four_rules())),
         )
         .await;
-    assert_eq!(
-        stopped.status, 202,
-        "CancelAutomatedReasoningPolicyBuildWorkflow must answer 202, got {} {:?}",
-        stopped.status, stopped.body
-    );
-    age_build_workflow(&emu, &cancelled_arn, &cancelled, WHOLE_BUILD);
+        let id = start(&emu, &policy_arn, "IMPORT_POLICY", source_for("IMPORT_POLICY")).await;
+        hold_in_status(&emu, &policy_arn, &id, status);
 
-    let rows: Vec<(&str, &str, &str)> = vec![
-        ("a build nothing has carried yet", &scheduled_arn, &scheduled),
-        ("a build part of the way through", &midway_arn, &midway),
-        ("a build a cancel stopped", &cancelled_arn, &cancelled),
-    ];
-    for (case, policy_arn, build_workflow_id) in rows {
         for asset_type in ASSET_TYPES {
-            if *asset_type == "SOURCE_DOCUMENT" {
-                // A SOURCE_DOCUMENT read is refused for the `assetId` it names before it is
-                // refused for the asset, so it is read with an id no document carries.
-                let read = result_assets(
-                    &emu,
-                    policy_arn,
-                    build_workflow_id,
-                    asset_type,
-                    Some(UNMINTED_WORKFLOW_ID),
-                )
-                .await;
-                assert_not_found(case, &read, NO_ASSETS_MESSAGE);
-                continue;
-            }
-            let read = result_assets(&emu, policy_arn, build_workflow_id, asset_type, None).await;
-            assert_not_found(case, &read, NO_ASSETS_MESSAGE);
+            // Every asset type is refused the same way, since it is the build's STATUS rather
+            // than the asset asked for that refuses the read. A SOURCE_DOCUMENT read names an
+            // `assetId`, so the row is not answered for the member it left out instead.
+            let selector = (*asset_type == "SOURCE_DOCUMENT").then_some(UNMINTED_WORKFLOW_ID);
+            let read = result_assets(&emu, &policy_arn, &id, asset_type, selector).await;
+            assert_validation(
+                case,
+                &read,
+                &status_refusal_message(status, asset_type, &policy_arn, &id),
+            );
         }
+
+        // The incomplete request is still answered for the member it left out: a SOURCE_DOCUMENT
+        // read naming no `assetId` is refused for that member whatever status the build is in.
+        let unaddressed = result_assets(&emu, &policy_arn, &id, "SOURCE_DOCUMENT", None).await;
+        assert_validation(case, &unaddressed, ASSET_ID_REQUIRED_MESSAGE);
     }
 
     // The build that DID run publishes its definition, so the rows above were refused for the
-    // assets they addressed and not because the operation refuses everything.
+    // status they were held in and not because the operation refuses everything.
     let (built_arn, built_id) = built(&emu, "built policy", "IMPORT_POLICY", four_rules()).await;
     let read = result_assets(&emu, &built_arn, &built_id, "POLICY_DEFINITION", None).await;
     asset_of("a completed build", &read, &built_arn, &built_id, "policyDefinition");
@@ -805,24 +873,24 @@ async fn an_asset_is_addressed_by_the_policy_and_the_workflow() {
     let absent_arn =
         format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:automated-reasoning-policy/zzzzzzzzzzzz");
 
-    let rows: Vec<(&str, &str, &str, &str)> = vec![
+    let rows: Vec<(&str, &str, &str, String)> = vec![
         (
             "an ARN naming no policy",
             &absent_arn,
             &id,
-            POLICY_NOT_FOUND_MESSAGE,
+            POLICY_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "an id nothing started",
             &policy_arn,
             UNMINTED_WORKFLOW_ID,
-            WORKFLOW_NOT_FOUND_MESSAGE,
+            workflow_not_found_message(&policy_arn, UNMINTED_WORKFLOW_ID),
         ),
         (
             "another policy's workflow id",
             &other_arn,
             &id,
-            WORKFLOW_NOT_FOUND_MESSAGE,
+            workflow_not_found_message(&other_arn, &id),
         ),
     ];
     for (case, addressed_arn, build_workflow_id, message) in rows {
@@ -834,7 +902,7 @@ async fn an_asset_is_addressed_by_the_policy_and_the_workflow() {
             None,
         )
         .await;
-        assert_not_found(case, &read, message);
+        assert_not_found(case, &read, &message);
     }
 }
 

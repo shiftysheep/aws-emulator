@@ -7,10 +7,10 @@
 //! `@pattern` or the `@length` its modelled type declares — it RESOLVES the value it was given
 //! against the glossaries and terms this account holds and answers the operation's own outcome:
 //! the reads and the writes that address a record it holds nothing for answer the modelled
-//! `EntityNotFoundException` (HTTP 400) carrying that surface's miss document, and the deletes
+//! `EntityNotFoundException` (HTTP 400) carrying that surface's miss sentence, and the deletes
 //! and the listing, which model no miss at all, answer the modelled success — a 200 with an
 //! empty body, or an empty page. The identifier appears in a refusal only as the one variable
-//! part of the miss document, taken from the request exactly as sent.
+//! part of the miss sentence, taken from the request exactly as sent.
 //!
 //! The modelled constraints this suite sends values outside are `GlossaryId` and
 //! `GlossaryTermId`: `@length(1..36)`, `@pattern("^[a-z0-9]+$")`
@@ -64,16 +64,16 @@ fn identifiers() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The miss document the surface words a GLOSSARY it holds nothing for with: the sentence
-/// inside the JSON object this surface carries a refusal in, with the identifier from the
-/// request as its one variable part.
+/// The sentence the surface words a miss of a GLOSSARY it holds nothing for with, which is
+/// the whole `Message` of that refusal, with the identifier from the request as its one
+/// variable part.
 fn glossary_miss(identifier: &str) -> String {
-    json!({ "Message": format!("Business glossary {identifier} not found.") }).to_string()
+    format!("Business glossary {identifier} not found.")
 }
 
 /// The same for a glossary TERM.
 fn term_miss(identifier: &str) -> String {
-    json!({ "Message": format!("Business glossary term {identifier} not found.") }).to_string()
+    format!("Business glossary term {identifier} not found.")
 }
 
 /// Assert that `operation` answered the modelled miss for `identifier`, carrying `expected` as

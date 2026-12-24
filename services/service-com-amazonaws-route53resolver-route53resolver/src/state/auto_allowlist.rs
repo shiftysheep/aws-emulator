@@ -414,6 +414,11 @@ pub fn auto_allowlist_domain_status(
 pub struct AutoAllowlistListCreate<'a> {
     pub firewall_rule_group_id: &'a str,
     pub firewall_threat_protection_id: &'a str,
+    /// The `CreatorRequestId` the request that created the rule carried, which
+    /// is the token the managed list reports as its own: `CreatorRequestId` is
+    /// "a unique string defined by YOU to identify the request", so what it
+    /// states is the caller's token for the request this list came out of.
+    pub creator_request_id: &'a str,
     /// The rule's `Name`, which the managed list's own name is built from
     /// ([`auto_allowlist_list_name`]).
     pub rule_name: &'a str,
@@ -511,10 +516,11 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
             id: id.clone(),
             arn,
             name: auto_allowlist_list_name(request.rule_name),
-            // The list is DNS Firewall's own, created for the rule rather than by
-            // a request of the account, so what identifies the request that made
-            // it is the rule it belongs to.
-            creator_request_id: request.firewall_threat_protection_id.to_string(),
+            // `CreatorRequestId` is "a unique string defined by you to identify
+            // the request", so it echoes the caller's token for the request this
+            // list came out of — the create of the rule it belongs to — and is
+            // never an id the service minted.
+            creator_request_id: request.creator_request_id.to_string(),
             domains: imported.clone(),
             status: if importing {
                 FIREWALL_DOMAIN_LIST_STATUS_IMPORTING.to_string()

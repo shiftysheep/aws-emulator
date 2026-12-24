@@ -250,10 +250,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "You can't specify both this parameter and the ResourceTypeFilters /
         // TagFilters parameter … and any of the pagination parameters
         // (ResourcesPerPage, TagsPerPage, PaginationToken) in the same request.
-        // If you do, you get an Invalid Parameter exception." Each prohibited
-        // member has its OWN sentence, because the message is the only part of
-        // the refusal that says which combination the request sent — and a
-        // request carrying several of them earns one answer, naming the first
+        // If you do, you get an Invalid Parameter exception." The message is the
+        // only part of the refusal that says which combination the request sent,
+        // so it names the member — or, where the service words the prohibition by
+        // the CONCEPT the member carries (filters, a page size), that concept —
+        // and a request carrying several of them earns one answer, for the first
         // member the documented prohibition lists.
         if !arn_list.is_empty() {
             let refused = if !type_filters.is_empty() {
@@ -262,12 +263,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ))
             } else if !tag_filters.is_empty() {
                 Some(crate::state::FILTERS_WITH_RESOURCE_LIST_MESSAGE.to_string())
-            } else if input.resources_per_page.is_some() {
-                Some(crate::state::member_with_resource_list_message(
-                    "ResourcesPerPage",
-                ))
-            } else if input.tags_per_page.is_some() {
-                Some(crate::state::member_with_resource_list_message("TagsPerPage"))
+            } else if input.resources_per_page.is_some() || input.tags_per_page.is_some() {
+                Some(crate::state::PAGE_SIZE_WITH_RESOURCE_LIST_MESSAGE.to_string())
             } else if !token.is_empty() {
                 Some(crate::state::member_with_resource_list_message(
                     "PaginationToken",
@@ -406,12 +403,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // What the owning services themselves hold tags for, read BEFORE this
-        // service's own store is locked, so the two are never locked in two
-        // orders.
-        let owned = crate::state::owners::tagged_resources(&*self.engine, &region);
-
-        let Some(state) = crate::state::service_state(&*self.engine) else {
+        // Every resource this API reports for the Region: the owning services'
+        // own tag sets, this store's own entries, and the previously tagged
+        // resources their owner still holds. Read through the one projection the
+        // three reporting reads share, which locks no two stores at once.
+        let Some(reported) = crate::state::reported_resources(&*self.engine, &region) else {
             return Err(GetResourcesErrorModeled::InternalServiceException(
                 InternalServiceException {
                     message: Some("the tagging store is unavailable".to_string()),
@@ -419,12 +415,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let state = state.lock();
 
         // An ARN in `ResourceARNList` that nothing ever tagged "doesn't generate
         // an error; it simply isn't included in the response".
-        let selected: Vec<(String, crate::state::ResourceEntry)> = state
-            .resources_in_region(owned, &region)
+        let selected: Vec<(String, crate::state::ResourceEntry)> = reported
             .into_iter()
             .filter(|entry| arn_list.is_empty() || arn_list.iter().any(|arn| arn == &entry.arn))
             .filter(|entry| entry.matches_resource_type_filters(type_filters))

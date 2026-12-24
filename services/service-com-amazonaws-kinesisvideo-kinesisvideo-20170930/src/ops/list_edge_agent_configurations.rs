@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // region's index is sorted by name, so the token resolves against the live key
         // set rather than against a snapshot: a configuration deleted between pages
         // simply is not there.
-        let mut matching = store
+        let matching = store
             .region(&region)
             .streams
             .values()
@@ -211,18 +211,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .then(|| edge_agent_configuration(stream, edge))
             });
 
-        let page: Vec<ListEdgeAgentConfigurationsEdgeConfig> =
-            matching.by_ref().take(page_size).collect();
-        // The token is emitted only when a configuration is actually left over, so the
-        // last page carries none.
-        let next_token = matching.next().and_then(|_| {
-            page.last()
-                .and_then(|last| last.stream_name.as_deref())
-                .map(|name| PAGE_TOKENS.encode(name))
-        });
+        // The page and its token, taken under the ONE truncation rule every listing of
+        // this service shares ([`crate::state::PageTokenCodec::page`]): the token is
+        // emitted only when a configuration is actually left over, so the last page
+        // carries none. This listing's resume key is the reported `StreamName`.
+        let crate::state::Page { items, next_token } = PAGE_TOKENS.page(
+            matching,
+            page_size,
+            |config: &ListEdgeAgentConfigurationsEdgeConfig| config.stream_name.as_deref(),
+        );
 
         Ok(Report::of(ListEdgeAgentConfigurationsOutput {
-            edge_configs: Some(page),
+            edge_configs: Some(items),
             // Absent on the last page, where it reaches the wire as JSON `null` (see
             // [`Report`]) rather than as a missing key.
             next_token,

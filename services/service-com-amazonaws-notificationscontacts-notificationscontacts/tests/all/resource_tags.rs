@@ -29,6 +29,13 @@ use crate::email_contacts::{
 #[path = "resource_tags/shared_tagging_vocabulary.rs"]
 mod shared_tagging_vocabulary;
 
+/// The same refusal read from the OTHER side: against the shared class itself rather than
+/// against this crate's exported constants, so the status that class carries is seen to be
+/// the status the plane answers. A child module for the same reason, and pointed into
+/// `tests/all/resource_tags/` by the same `#[path]`.
+#[path = "resource_tags/tag_plane_status_is_the_shared_reading.rs"]
+mod tag_plane_status_is_the_shared_reading;
+
 /// The most pairs a `TagMap` may carry, from
 /// `smithy_query(query="shape",shape="TagMap")` (`len 0..200`).
 pub(crate) const MAX_TAGS: usize = 200;

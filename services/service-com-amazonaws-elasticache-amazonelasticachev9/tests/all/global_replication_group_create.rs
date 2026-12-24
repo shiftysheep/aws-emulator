@@ -18,6 +18,8 @@
 //! is what decides the prefix the stored id carries. The axis of the third is
 //! the way a create is refused.
 
+use service_com_amazonaws_elasticache_amazonelasticachev9::state;
+
 use crate::harness::{hold_pending_changes, params, Emulator, Reply, PAST_TRANSITION, REGION};
 
 /// One create / round-trip row: a primary replication group, and the Global
@@ -37,6 +39,10 @@ struct Case {
     /// and the suffix, lowercased.
     stored_id: &'static str,
     engine: &'static str,
+    /// What the datastore reports for `EngineVersion`: the RELEASE behind the version its
+    /// primary was created on, which is the same string the primary's member cache clusters
+    /// publish for themselves; see
+    /// [`crate::global_datastore_engine_version_is_the_primarys`].
     engine_version: &'static str,
     cache_node_type: &'static str,
     cluster_enabled: &'static str,
@@ -197,7 +203,7 @@ async fn a_created_global_datastore_is_read_back_from_persisted_state() {
             description: Some("the single-shard datastore"),
             stored_id: "ldgnf-single-shard-ds",
             engine: "redis",
-            engine_version: "7.0",
+            engine_version: state::patch_release("redis", "7.0"),
             cache_node_type: "cache.t3.micro",
             cluster_enabled: "false",
             slots: &["0-16383"],
@@ -225,7 +231,7 @@ async fn a_created_global_datastore_is_read_back_from_persisted_state() {
             description: None,
             stored_id: "ldgnf-mixed-case-ds",
             engine: "valkey",
-            engine_version: "8.0",
+            engine_version: state::patch_release("valkey", "8.0"),
             cache_node_type: "cache.m7g.large",
             cluster_enabled: "true",
             slots: &["0-5461", "5462-10922", "10923-16383"],
@@ -251,7 +257,7 @@ async fn a_created_global_datastore_is_read_back_from_persisted_state() {
             description: Some("the encrypted datastore"),
             stored_id: "ldgnf-encrypted-ds",
             engine: "redis",
-            engine_version: "7.1",
+            engine_version: state::patch_release("redis", "7.1"),
             cache_node_type: "cache.r7g.large",
             cluster_enabled: "false",
             slots: &["0-16383"],
@@ -275,7 +281,7 @@ async fn a_created_global_datastore_is_read_back_from_persisted_state() {
             description: None,
             stored_id: "ldgnf-a-suffix-of-exactly-thirty-four-ch",
             engine: "redis",
-            engine_version: "6.2",
+            engine_version: state::patch_release("redis", "6.2"),
             cache_node_type: "cache.t4g.medium",
             cluster_enabled: "false",
             slots: &["0-16383"],

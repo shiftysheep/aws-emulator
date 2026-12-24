@@ -82,6 +82,7 @@ async fn data_source(
         "name": name,
         "projectIdentifier": project,
         "type": source_type,
+        "environmentIdentifier": crate::data_sources::DEFAULT_ENVIRONMENT,
     });
     if let Some(configuration) = configuration {
         body.as_object_mut()

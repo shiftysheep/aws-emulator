@@ -24,9 +24,10 @@
 //! `entityRevision` is resolved against the STORED entity: a request that pins none
 //! records the revision the entity is at, and one that pins a revision the entity does
 //! not have names no stored resource (the rule `GetAsset` applies to its `revision`).
-//! Only an ASSET can be resolved today — a data product is a resource no store holds
-//! (`CreateDataProduct` is a scaffold) — so `entityType=DATA_PRODUCT` answers with the
-//! operation's own `ResourceNotFoundException` rather than inventing an entity.
+//! Only an ASSET is published through this handler — the catalog record of a data product
+//! is not served here yet, though `CreateDataProduct` now stores one — so
+//! `entityType=DATA_PRODUCT` answers with the operation's own `ResourceNotFoundException`
+//! rather than inventing an entity.
 //!
 //! ## Shape of an operation
 //!
@@ -265,9 +266,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The entity the change set is about. Only an ASSET has a stored record: a data
-        // product is created by `CreateDataProduct`, still a scaffold, so no data
-        // product is in the store and none can be found.
+        // The entity the change set is about. This handler publishes an ASSET: a data
+        // product is stored (`CreateDataProduct`) but the catalog record of one is not
+        // served here yet, so a `DATA_PRODUCT` change set finds no entity to publish.
         let entity = match entity_type {
             ENTITY_TYPE_ASSET => domain.assets.get(&input.entity_identifier),
             _ => None,

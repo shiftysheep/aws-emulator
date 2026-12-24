@@ -4,51 +4,69 @@
 //! programme AWS publishes a document for — an assessment, an FAQ, a certificate.
 //!
 //! This class lives in its own file beside [`super::accessibility_reports`] for the same
-//! reason that one does: the two classes of the catalog are shaped differently, a programme
-//! publishing one document of its own while the accessibility-conformance class publishes
-//! one per evaluated product. The catalog's third class, the reports AWS serves only once
-//! the term governing them has been accepted, is seeded in [`super::nda_reports`]; the rows
-//! below and the accessibility-conformance ones are published for everyone, so they carry
-//! `AcceptanceType$PASSTHROUGH`, as the recorded entries for their ids do — except the
-//! certification whose recorded entry reports the OTHER value, which carries that instead:
-//! the acceptance type is published with the document, so it is read off the entry for the
-//! row's id rather than off the file the row is seeded in.
+//! reason that one does: the two are shaped differently, a programme publishing one document
+//! of its own while the accessibility-conformance class publishes one per evaluated product.
+//! Neither file is keyed on the ACCEPTANCE its rows carry: that member is published with the
+//! document, so each row below carries the value the record for its own key fixes — most of
+//! them `AcceptanceType$PASSTHROUGH`, published for everyone, and the certification whose
+//! recorded entry reports the other value carrying `EXPLICIT` instead. The row whose
+//! recorded entry discloses that click-through value outright is seeded in
+//! [`super::nda_reports`].
 //!
 //! # What may be in the catalog
 //!
 //! AWS Artifact has no `CreateReport`, so no caller brings a report into being and nothing
 //! in a request decides what the catalog holds: every entry is a document AWS itself
-//! publishes, under the `ReportId` AWS assigned it. A row is therefore seeded only for a
-//! report whose PUBLISHED IDENTITY is known — the id AWS publishes it under, together with
-//! the title, description and reporting periods published for that id — because an entry
-//! keyed by anything else is a report AWS does not publish: a client that lists the catalog
-//! and then names such an id to `GetReportMetadata`, `GetTermForReport` or `GetReport` is
-//! handed a document the service it emulates has never served. An id that merely satisfies
-//! `ReportId`'s `^report-[a-zA-Z0-9]{16}$` is not a published identity, and a title written
-//! about a programme is not the title AWS publishes.
+//! publishes, under the `ReportId` AWS assigned it. What ADMITS a row is therefore a
+//! recording of the live listing KEYING an entry by that id: a key
+//! `arn:aws:artifact:<region>::report/<reportId>:<version>` is the publisher's own statement
+//! that a report exists under that id, at that many published versions. An id that merely
+//! satisfies `ReportId`'s `^report-[a-zA-Z0-9]{16}$` is no such statement, and a row keyed by
+//! one is a report AWS does not publish: a client that lists the catalog and then names it to
+//! `GetReportMetadata`, `GetTermForReport` or `GetReport` is handed a document the service
+//! this emulates has never served.
 //!
-//! Which reports those are is not something the model states (it fixes the shape of an
-//! entry, never the catalog's content), so the rows below are the ones a recording of a
-//! live `ListReports` discloses for this class: `report-073F0fUCdVVNKJrF`,
-//! `report-5eevElBv6MyRmQsD`, `report-6tWXUYrEgWzLlxAR` and `report-CKWRe4CwVxUEA8yg`, each
-//! carrying the id, title and description AWS publishes it under.
+//! # What a member carries
 //!
-//! What a member CARRIES is the published value for the report its row names, reproduced:
-//! where a recording discloses the publisher's own text for a member, that text is
-//! transcribed into the row, because a sentence written about the document in its place is
-//! prose the publisher never published and a client that shows it to an auditor shows text
-//! AWS never wrote. A member no recording has disclosed is marked INFERRED on the row it is
-//! on, and a later reading of the published record decides it. A row joins this class as a recording discloses the
-//! published identity behind one of the listing's keys — that is the ONLY thing that admits
-//! one — which is why the class grows rather than being written out once. The reports of the accessibility-conformance class the same recording discloses
-//! are seeded in [`super::accessibility_reports`], the class that recording reports them
-//! in, and the ids it discloses for the class published under an accepted term are seeded in
+//! Membership is one thing and a MEMBER's value is another, so provenance is stated PER
+//! MEMBER, on the row that carries it:
+//!
+//! * TRANSCRIBED — a record discloses the publisher's own value for the member, so that value
+//!   is reproduced, character for character. A record discloses it in two ways: by carrying
+//!   it, and by reporting the value this catalog served as disagreeing with it, which for a
+//!   member whose target is an enum of exactly two values fixes the published one as the
+//!   other value (`smithy_query(query="shape",shape="AcceptanceType")`) — and, the other way
+//!   round, by reporting no divergence on a member that already agrees.
+//! * INFERRED — no record has disclosed the member. The row then states what the class
+//!   publishes — the kind of document, the reporting cycle it runs on — and MARKS the member
+//!   inferred, so nothing here presents it as published text: a title written about a
+//!   programme is NOT the title AWS publishes, which is why it is labelled rather than
+//!   presented as one, and a later reading of the published record rewrites it. A member
+//!   guessed until a recorded body matched would be a value no publisher published either, so
+//!   nothing is guessed.
+//!
+//! A sentence written about the document in place of a DISCLOSED one would be prose the
+//! publisher never published, and a client that shows it to an auditor shows text AWS never
+//! wrote — so a disclosed member is never paraphrased, and an inferred one never claims to be
+//! disclosed.
+//!
+//! Which reports this class holds is not something the model states (it fixes the shape of an
+//! entry, never the catalog's content), so the rows below are the ones a recording of a live
+//! `ListReports` keys for this class: `report-073F0fUCdVVNKJrF`,
+//! `report-5eevElBv6MyRmQsD`, `report-6tWXUYrEgWzLlxAR`, `report-ACMviMe3x6fbaA9b`,
+//! `report-CKWRe4CwVxUEA8yg`, `report-Cd8YrsCXl2dESBcz` and `report-Ci1od57vfDdFobb2` — the
+//! last three with an identity that is INFERRED throughout, as their row comments state, and
+//! an acceptance class and category their record fixes. The class grows as a recording keys a
+//! further entry rather than being written out once. The reports of the
+//! accessibility-conformance class the same recording keys are seeded in
+//! [`super::accessibility_reports`], the class that recording reports them in, and the row
+//! whose entry discloses the click-through acceptance outright is seeded in
 //! [`super::nda_reports`].
 //!
 //! The catalog is therefore smaller than AWS's own, and that is the point: what it holds is
-//! published reports and nothing else, so every entry `ListReports` enumerates resolves to a
-//! report that really is published, and an id outside it is refused rather than answered
-//! with an invented document.
+//! reports the publisher's own record keys and nothing else, so every entry `ListReports`
+//! enumerates resolves to a report that really is published, and an id outside it is refused
+//! rather than answered with an invented document.
 
 use super::*;
 
@@ -67,7 +85,7 @@ use ::service_common::date_time_json::FractionalSeconds;
 /// a report is published under, the publication cycle its periods run on (the annual
 /// November one, the mid-year one a guide applies from, and the anniversary one a
 /// certification is granted on), and how many versions it
-/// publishes (two, three, seven and ten) — a
+/// publishes (one, two, three, seven and ten) — a
 /// published title carries punctuation that `ShortStringAttribute`'s `@pattern` (a bound on
 /// what a REQUEST may send) does not admit, and a response reports the title as published.
 pub(super) const SEED: &[SeedReport] = &[
@@ -130,7 +148,7 @@ pub(super) const SEED: &[SeedReport] = &[
         description: "Independent compliance assessment against the United Arab Emirates \
                       (UAE) Information Assurance Regulation (IAR).",
         series: "UAE TDRA IAR",
-        category: "Certifications and Attestations",
+        category: CERTIFICATIONS_CATEGORY,
         // `PASSTHROUGH`, as the recorded catalog entry for this report carries it: no
         // click-through acceptance of its term is required of a downloader.
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
@@ -325,6 +343,64 @@ pub(super) const SEED: &[SeedReport] = &[
         ],
     },
     SeedReport {
+        // Id and published version count TRANSCRIBED from the recorded catalog key
+        // `report-ACMviMe3x6fbaA9b:3`, and the ACCEPTANCE below is read off the record too: a
+        // replay of that listing reports this entry's `acceptanceType` as disagreeing with
+        // the click-through value the catalog served for it, and `AcceptanceType` is an enum
+        // of exactly two values (`smithy_query(query="shape",shape="AcceptanceType")`), so
+        // the value published under this key is the other one — the document is served
+        // without a click-through acceptance of its term, which is why the row is seeded in
+        // this class rather than in [`super::nda_reports`]. The `category` below is read off
+        // the same record from the other side: the replay reports no divergence on that
+        // member of this entry.
+        id: "report-ACMviMe3x6fbaA9b",
+        // INFERRED, not transcribed, and reported by the replay as disagreeing with the
+        // record, which discloses none of these members: the title, series, description and
+        // the instants the versions cover. They state what this class publishes — the
+        // examination report of a certification programme, on the annual reporting cycle the
+        // rows above carry — and a later reading of the published record rewrites the row in
+        // full; a member guessed to match a recorded body would be a value no publisher
+        // published either.
+        name: "AWS SOC 1 Type 2 Report",
+        description: "Independent service auditor's examination report on the AWS control \
+                      environment relevant to a customer's internal control over financial \
+                      reporting, covering the suitability of the design and the operating \
+                      effectiveness of those controls over the reporting period.",
+        series: "SOC 1",
+        category: CERTIFICATIONS_CATEGORY,
+        acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
+        document_object: "AWS-SOC-1-Type-2-Report.pdf",
+        term_object: "AWS-SOC-1-Type-2-Report-Term.txt",
+        // INFERRED: the recording discloses no period text for this id, so the width is the
+        // second resolution the rest of this class carries.
+        period_fraction: FractionalSeconds::Canonical,
+        // INFERRED: the annual November cycle, the last three of it for the three versions
+        // the recorded key reports, each published once the examined period has elapsed.
+        versions: &[
+            SeedVersion {
+                version: 1,
+                period_start: T2022NOV,
+                period_end: T2023OCT31,
+                published_at: T2023OCT31,
+                sequence_number: 1,
+            },
+            SeedVersion {
+                version: 2,
+                period_start: T2023NOV,
+                period_end: T2024OCT31,
+                published_at: T2024OCT31,
+                sequence_number: 2,
+            },
+            SeedVersion {
+                version: 3,
+                period_start: T2024NOV,
+                period_end: T2025OCT31,
+                published_at: T2025OCT31,
+                sequence_number: 3,
+            },
+        ],
+    },
+    SeedReport {
         // Id, title, series, category, acceptance type and published reporting-period start
         // TRANSCRIBED from the recorded catalog entry keyed
         // `arn:aws:artifact:us-east-1::report/report-CKWRe4CwVxUEA8yg:2`, which discloses
@@ -386,5 +462,69 @@ pub(super) const SEED: &[SeedReport] = &[
                 sequence_number: 2,
             },
         ],
+    },
+    SeedReport {
+        // Id and published version count TRANSCRIBED from the recorded catalog key
+        // `report-Cd8YrsCXl2dESBcz:2`; its `acceptanceType` and `category` are read off that
+        // record the same way the `report-ACMviMe3x6fbaA9b` row's are, so this row is of the
+        // class published for everyone rather than of [`super::nda_reports`].
+        id: "report-Cd8YrsCXl2dESBcz",
+        // INFERRED, as on that row, and reported by the replay as disagreeing with the
+        // record: the title, series, description and the instants the versions cover.
+        name: "AWS SOC 2 Type 2 Security, Availability, and Confidentiality Report",
+        description: "Independent service auditor's examination report on the AWS control \
+                      environment against the Trust Services criteria for security, \
+                      availability and confidentiality, covering the suitability of the \
+                      design and the operating effectiveness of those controls over the \
+                      reporting period.",
+        series: "SOC 2",
+        category: CERTIFICATIONS_CATEGORY,
+        acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
+        document_object: "AWS-SOC-2-Type-2-Report.pdf",
+        term_object: "AWS-SOC-2-Type-2-Report-Term.txt",
+        period_fraction: FractionalSeconds::Canonical,
+        versions: &[
+            SeedVersion {
+                version: 1,
+                period_start: T2023NOV,
+                period_end: T2024OCT31,
+                published_at: T2024OCT31,
+                sequence_number: 1,
+            },
+            SeedVersion {
+                version: 2,
+                period_start: T2024NOV,
+                period_end: T2025OCT31,
+                published_at: T2025OCT31,
+                sequence_number: 2,
+            },
+        ],
+    },
+    SeedReport {
+        // Id and published version count TRANSCRIBED from the recorded catalog key
+        // `report-Ci1od57vfDdFobb2:1`; its `acceptanceType` and `category` are read off that
+        // record the same way the two rows above are, so this row too is of the class
+        // published for everyone.
+        id: "report-Ci1od57vfDdFobb2",
+        // INFERRED, as above, and reported by the replay as disagreeing with the record: the
+        // title, series, description and the instants the one version covers.
+        name: "AWS PCI DSS Attestation of Compliance (AOC) and Responsibility Summary",
+        description: "Attestation of Compliance issued by a qualified security assessor for \
+                      the AWS services in scope of the Payment Card Industry Data Security \
+                      Standard, with the summary of which requirements are the \
+                      responsibility of AWS and which remain the customer's.",
+        series: "PCI DSS",
+        category: CERTIFICATIONS_CATEGORY,
+        acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
+        document_object: "AWS-PCI-DSS-Attestation-of-Compliance.pdf",
+        term_object: "AWS-PCI-DSS-Attestation-of-Compliance-Term.txt",
+        period_fraction: FractionalSeconds::Canonical,
+        versions: &[SeedVersion {
+            version: 1,
+            period_start: T2024NOV,
+            period_end: T2025OCT31,
+            published_at: T2025OCT31,
+            sequence_number: 1,
+        }],
     },
 ];

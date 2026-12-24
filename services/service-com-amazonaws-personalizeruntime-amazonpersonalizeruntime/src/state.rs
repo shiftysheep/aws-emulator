@@ -1501,6 +1501,23 @@ pub fn register_filter_active_at<Eng: Send + Sync + 'static>(
     Ok(true)
 }
 
+/// Withdraw the filter registered under `arn` — the other half of [`register_filter`],
+/// for the control plane that deletes a filter.
+///
+/// Returns `true` when a registration was withdrawn, and `false` without touching anything
+/// when `arn` is registered as no filter at all or when `engine` does not carry this
+/// service's state. The entry is REMOVED rather than marked, so an inference request naming
+/// it is refused exactly as one naming a filter that was never registered
+/// ([`Denied::unresolvable`]) and no later recommendation is filtered by an expression the
+/// control plane no longer holds.
+pub fn deregister_filter<Eng: Send + Sync + 'static>(engine: &Eng, arn: &str) -> bool {
+    let Some(state) = service_state(engine) else {
+        return false;
+    };
+    let mut guard = state.lock();
+    guard.filters.remove(arn).is_some()
+}
+
 /// The registered campaign under `arn`, cloned — the read side of the seam, for an
 /// emulator-internal caller that wants to see what it registered.
 pub fn campaign<Eng: Send + Sync + 'static>(engine: &Eng, arn: &str) -> Option<Campaign> {

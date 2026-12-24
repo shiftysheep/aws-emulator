@@ -307,9 +307,11 @@ fn is_own_data_plane_address(value: &str) -> bool {
     (literal || !value.contains('.')) && (literal || !value.contains(':'))
 }
 
-/// [`is_own_data_plane_address`] for an endpoint member in front of a SECOND socket of the same
-/// plane, whose own port no `Port` member of the envelope carries — a DB cluster's read path: the
-/// address this emulator answers it at, with that socket's port behind it.
+/// [`is_own_data_plane_address`] for an endpoint member that carries the PORT of the socket its
+/// own path is answered on, which is every member in front of a plane this emulator serves on
+/// listeners of its own — a DB cluster's write and read paths, whose one `Port` member reports
+/// the port the cluster's engine is CONFIGURED on: the address this emulator answers the path at,
+/// with that socket's port behind it.
 fn is_own_data_plane_authority(value: &str) -> bool {
     let (host, port) = match value.starts_with('[') {
         true => match value.rsplit_once("]:") {
@@ -1093,20 +1095,21 @@ fn output_cases() -> Vec<OutputCase> {
                     // the endpoint members Amazon RDS publishes — and so the stack's outputs
                     // carry — are the ADDRESS that plane is answered at: a client resolves and
                     // dials exactly what the control plane published, so what is published has
-                    // to be an address this process is reached at. (That the endpoint ANSWERS
-                    // there is pinned in the RDS crate's own
+                    // to be an address this process is reached at, carrying the port of the
+                    // socket that path is answered on where the cluster's own `Port` does not
+                    // name it. (That the endpoint ANSWERS there is pinned in the RDS crate's own
                     // `cluster_endpoint_is_an_own_address` suite.)
                     "ClusterEndpoint",
                     Expected::Form {
                         described: "the address the cluster's own data plane is answered at",
-                        check: |value| is_own_data_plane_address(value),
+                        check: |value| is_own_data_plane_authority(value),
                     },
                 ),
                 (
                     // The cluster's READ path is a SECOND socket of its own over the same
-                    // volume; the model carries ONE `Port` for the pair, and it names the write
-                    // path's socket, so this member is that same address with the read path's
-                    // own port behind it.
+                    // volume; the model carries ONE `Port` for the pair and it reports the port
+                    // the cluster's engine is CONFIGURED on, so each member is that same address
+                    // with its own socket's port behind it.
                     "ClusterReaderEndpoint",
                     Expected::Form {
                         described: "the authority the cluster's read path is answered at",
@@ -1114,11 +1117,11 @@ fn output_cases() -> Vec<OutputCase> {
                     },
                 ),
                 (
-                    // And the port that listener was assigned, which is the port the cluster
-                    // publishes beside that host.
+                    // And the port the cluster's engine is configured on, which it publishes
+                    // beside those addresses.
                     "ClusterPort",
                     Expected::Form {
-                        described: "the port that engine listener was assigned",
+                        described: "the port the cluster's engine is configured on",
                         check: |value| value.parse::<u16>().is_ok_and(|port| port > 0),
                     },
                 ),

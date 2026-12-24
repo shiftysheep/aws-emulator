@@ -63,8 +63,12 @@ const ADDED_DATABASE_NAME: &str = "TNT1";
 
 /// One call that acts on the SAP system an application's registration established, and what
 /// its request carries.
+///
+/// `pub(crate)` so the suite about what those calls answer while the registration they name is
+/// still UNDER WAY (`tests/all/registration_precondition_order.rs`) drives the same three
+/// operations through the same definitions, rather than spelling a second set of them.
 #[derive(Debug, Clone, Copy)]
-enum Call {
+pub(crate) enum Call {
     /// `StartApplicationRefresh`, which re-runs the application's discovery.
     Refresh,
     /// `StartConfigurationChecks` with `ConfigurationCheckIds` absent, which asks for the
@@ -81,7 +85,7 @@ enum Call {
 impl Call {
     /// The route this call is made on (`smithy_query(query="operation", operation="...")`:
     /// each operation's `@http` uri).
-    fn path(self) -> &'static str {
+    pub(crate) fn path(self) -> &'static str {
         match self {
             Self::Refresh => "/start-application-refresh",
             Self::EveryConfigurationCheck | Self::OneConfigurationCheck => {
@@ -92,7 +96,7 @@ impl Call {
     }
 
     /// The request body this call makes against `application_id`.
-    fn body(self, application_id: &str) -> Value {
+    pub(crate) fn body(self, application_id: &str) -> Value {
         let mut body = json!({"ApplicationId": application_id});
         match self {
             Self::Refresh | Self::EveryConfigurationCheck => {}
@@ -125,7 +129,7 @@ impl Call {
     /// (`smithy_query(query="operation", operation="...")`: `StartApplicationRefresh$`
     /// `OperationId`, `StartConfigurationChecks$ConfigurationCheckOperations`,
     /// `UpdateApplicationSettings$OperationIds`) — which a refused one hands back none of.
-    fn started_member(self) -> &'static str {
+    pub(crate) fn started_member(self) -> &'static str {
         match self {
             Self::Refresh => "OperationId",
             Self::EveryConfigurationCheck | Self::OneConfigurationCheck => {
@@ -209,7 +213,7 @@ const ROWS: &[Row] = &[
 /// supplies the SID, instance number and credentials that type requires); an ABAP
 /// registration carries what ITS type requires
 /// (`service_com_amazonaws_ssmsap_ssmsap::state::CONDITIONALLY_REQUIRED_MEMBERS`).
-fn registration_of(application_id: &str, application_type: &str, instance: &str) -> Value {
+pub(crate) fn registration_of(application_id: &str, application_type: &str, instance: &str) -> Value {
     if application_type == HANA_APPLICATION_TYPE {
         return registration(application_id, instance, &[]);
     }
@@ -219,7 +223,10 @@ fn registration_of(application_id: &str, application_type: &str, instance: &str)
 }
 
 /// Register `application_id` of `application_type` on `instance`, with no wait.
-async fn register(
+///
+/// `pub(crate)` for the same reason [`Call`] is: the suite about the window a registration is
+/// still under way in files its registrations through THIS helper.
+pub(crate) async fn register(
     emulator: &WithEc2,
     case: &str,
     application_id: &str,

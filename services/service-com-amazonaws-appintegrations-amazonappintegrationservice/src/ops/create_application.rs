@@ -21,10 +21,13 @@
 //!
 //! An `AuthConfig` whose members do not travel together as the model documents is
 //! refused the same way, by the rule `UpdateApplication` applies too
-//! ([`crate::state::auth_config_problem`]), before anything is written — and before the
-//! stored state this request would collide with is read, which is the order
+//! ([`crate::state::application_auth_problem`]), before anything is written — and before
+//! the stored state this request would collide with is read, which is the order
 //! `UpdateApplication` keeps as well: a request that is invalid in itself is invalid
-//! whatever else is stored, so its refusal names the member the caller has to fix.
+//! whatever else is stored, so its refusal names the member the caller has to fix. The
+//! same shared rule covers the sentence keyed to the application's TYPE: an application
+//! of a type that must authenticate to its endpoint is never persisted without an
+//! authentication type.
 //!
 //! ## Shape of an operation
 //!
@@ -215,20 +218,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // Which members an authentication setting may carry is checked before anything is
-        // written, so a configuration the model forbids leaves no application behind and
-        // no later read reports one. The same shared rule the update applies
-        // ([`crate::state::auth_config_problem`]), reported as the modelled
-        // `InvalidRequestException` naming the member and the constraint it broke.
+        // The type this application is STORED with: the one the request names, or the one
+        // the service assigns an application of this kind when it names none. It is
+        // resolved here rather than at the write below because the rule just under it is
+        // keyed to that type.
+        let application_type = input
+            .application_type
+            .unwrap_or_else(|| crate::state::assigned_application_type(input.is_service).to_string());
+
+        // Which members an authentication setting may carry, and whether this
+        // application's type can be stored without an authentication type at all, are
+        // checked before anything is written, so a configuration the model forbids leaves
+        // no application behind and no later read reports one. The same shared rule the
+        // update applies ([`crate::state::application_auth_problem`]), judged on the pair
+        // this create would persist and reported as the modelled `InvalidRequestException`
+        // naming the member and the constraint it broke.
         //
         // It judges the REQUEST rather than the stored resources, so — exactly as the
         // update orders the two — it runs before any refusal grounded in the state this
         // request would collide with: a request that is invalid in itself is invalid
         // whatever else is stored, and the caller is told the member it has to fix.
-        if let Some(problem) = input
-            .auth_config
-            .as_ref()
-            .and_then(crate::state::auth_config_problem)
+        if let Some(problem) =
+            crate::state::application_auth_problem(&application_type, input.auth_config.as_ref())
         {
             return Err(CreateApplicationErrorModeled::InvalidRequestException(
                 InvalidRequestException {
@@ -243,13 +254,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A retry carrying the `ClientToken` of an application this service already
         // created answers with the id and ARN it minted then: an @idempotencyToken
         // makes the call repeatable, so it neither creates a second resource nor
-        // fails as a duplicate.
+        // fails as a duplicate. The replay is SCOPED to the resource the request
+        // addresses — an application is identified by its (`Namespace`, `Name`) pair,
+        // the same pair whose collision is refused below — so a token that minted an
+        // application under another pair is not a retry of this request and is refused
+        // rather than answered with a resource the caller did not ask about.
         if let Some(token) = input.client_token.as_deref() {
             if let Some(existing) = state
                 .application_idempotency
                 .get(token)
                 .and_then(|id| state.applications.get(id))
             {
+                if existing.namespace != input.namespace || existing.name != input.name {
+                    return Err(CreateApplicationErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(crate::state::client_token_minted_other_resource(
+                                crate::state::APPLICATION_RESOURCE,
+                                &[
+                                    (crate::state::NAMESPACE_MEMBER, &input.namespace),
+                                    (crate::state::NAME_MEMBER, &input.name),
+                                ],
+                            )),
+                        },
+                    )
+                    .into());
+                }
                 return Ok(CreateApplicationOutput {
                     arn: Some(existing.arn.clone()),
                     id: Some(existing.id.clone()),
@@ -321,11 +350,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The members this service fills in when the request names none: a
             // collection the caller left unset is stored EMPTY and the iframe
             // configuration as the empty structure (both above), and the application
-            // type as the one the service assigns an application of this kind — so
-            // every one of them is a stored value a read reports, not an absence.
-            application_type: input
-                .application_type
-                .unwrap_or_else(|| crate::state::assigned_application_type(input.is_service).to_string()),
+            // type as the one the service assigns an application of this kind (resolved
+            // above) — so every one of them is a stored value a read reports, not an
+            // absence.
+            application_type,
             auth_config: input.auth_config,
             client_token: input.client_token.clone(),
             created_time: now,

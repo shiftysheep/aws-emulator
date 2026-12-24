@@ -36,12 +36,14 @@ mod certificate_consumers;
 mod certificate_holder;
 mod network_placement;
 mod published_dns_name;
+mod tags;
 
 pub use certificate_associations::*;
 pub use certificate_consumers::*;
 pub use certificate_holder::*;
 pub use network_placement::*;
 pub use published_dns_name::*;
+pub use tags::*;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -525,8 +527,9 @@ pub struct Proxy {
     /// The proxy's attributes, by key, for `GetProxyAttributes` and
     /// `UpdateProxyAttributes` to read and write when they are written.
     pub attributes: BTreeMap<String, String>,
-    /// The proxy's tags, by key, for the tagging operations to read and write when they are
-    /// written. Removed with the proxy by [`ComAmazonawsElbproxyElbproxyState::delete_proxy`].
+    /// The proxy's tags, by key: what a create stored and `TagResource` writes, and what
+    /// `ListTagsForResource` reports — reached through `tags`. Removed with the proxy by
+    /// [`ComAmazonawsElbproxyElbproxyState::delete_proxy`].
     pub tags: BTreeMap<String, String>,
     /// The certificates associated with this proxy, by certificate ARN, as
     /// `AssociateCertificate` stored them (`certificate_associations`). Removed with the

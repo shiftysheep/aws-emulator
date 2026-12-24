@@ -22,8 +22,12 @@ mod devops_agent;
 use devops_agent::*;
 /// The AWS HealthImaging row, carried in a file of its own for the same reason.
 mod health_imaging;
+/// The Amazon CodeGuru Profiler row, carried in a file of its own for the same reason.
+mod codeguru_profiler;
 /// The two Amazon Kinesis Data Streams rows, carried in a file of their own for the same reason.
 mod kinesis_streams;
+/// The Amazon MQ broker row, carried in a file of its own for the same reason.
+mod mq_resources;
 // That type's own name and the forms its identity is built on, beside the arm that provisions
 // the data store.
 use crate::state::provisioner::health_imaging_datastores;
@@ -3609,13 +3613,13 @@ pub(crate) fn return_values(
         // policy and the scope an `AWS::NetworkSecurityManager::*` declares. "Ref returns the
         // ARN" of the entity — each type's primary identifier, and the `…Identifier` every
         // call of that service on one takes (its ARN member carries the model's own
-        // `resourceIdentifier`) — and `Fn::GetAtt` reads that ARN and the id inside it
-        // ([`NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES`] and its siblings). That service MINTS
-        // the id: each create takes no identifier for the entity and answers the `…Id` it
-        // assigned (`^[a-z0-9]{1,64}$`) with the ARN built around it, so the two values here
-        // are STAND-INS of the forms its own model fixes, which `super::provisioning`
-        // re-points at what the create really answered
-        // ([`super::provisioner::Provisioner::NetworkSecurityManagerEntity`]).
+        // `resourceIdentifier`) — and `Fn::GetAtt` reads that ARN, the id inside it and the
+        // entity's own status ([`NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES`] and its siblings).
+        // That service ASSIGNS all three: each create takes no identifier for the entity and
+        // answers the `…Id` it assigned (`^[a-z0-9]{1,64}$`) with the ARN built around it, and
+        // only it can state the entity's status, so the values here are STAND-INS of the forms
+        // its own model fixes, which `super::provisioning` re-points at what the create really
+        // answered ([`super::provisioner::Provisioner::NetworkSecurityManagerEntity`]).
         NETWORK_SECURITY_MANAGER_RULE
         | NETWORK_SECURITY_MANAGER_TEMPLATE
         | NETWORK_SECURITY_MANAGER_POLICY
@@ -3637,11 +3641,8 @@ pub(crate) fn return_values(
                 // The RULE, which is the fourth of the four types this arm serves.
                 _ => (NETWORK_SECURITY_MANAGER_RULE_PATH, "RuleArn", "RuleId"),
             };
-            let id = service_assigned_label(
-                resource_type,
-                name,
-                NETWORK_SECURITY_MANAGER_ID_DIGITS,
-            );
+            let id =
+                service_assigned_label(resource_type, name, NETWORK_SECURITY_MANAGER_ID_DIGITS);
             let arn = ::emulator_server::emulator_arn(
                 NETWORK_SECURITY_MANAGER_ARN_NAMESPACE,
                 region,
@@ -3649,6 +3650,8 @@ pub(crate) fn return_values(
             );
             attributes.insert(arn_attribute.to_string(), arn.clone());
             attributes.insert(id_attribute.to_string(), id);
+            let status = NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE;
+            attributes.insert(status.to_string(), service_assigned_document(name, status));
             (arn, attributes)
         }
         // Recycle Bin's own control plane: the retention rule an `AWS::Rbin::Rule` declares.
@@ -3972,6 +3975,7 @@ pub(crate) fn return_values(
             );
             (name.to_string(), attributes)
         }
+        appflow_connectors::APPFLOW_CONNECTOR => appflow_connectors::row(region, name, attributes),
         // Amazon AppIntegrations' own control plane: the data integration an
         // `AWS::AppIntegrations::DataIntegration` declares. "Ref returns the DataIntegration Id"
         // — the type's primary identifier — and `Fn::GetAtt` reads the ARN built around that id
@@ -4635,29 +4639,11 @@ pub(crate) fn return_values(
             );
             (name.to_string(), attributes)
         }
-        // "Ref returns the Amazon MQ broker ID"; Fn::GetAtt: Arn ("the broker's ARN").
-        // Amazon MQ MINTS that id — `CreateBroker` takes a broker NAME and answers with the
-        // `brokerId` it generated — so a declaration reports an identifier of Amazon MQ's
-        // own shape (`b-` followed by 128 bits in the 8-4-4-4-12 grouping its broker ids
-        // carry) rather than CloudFormation's `<stack>-<logical id>-<unique id>` name, with
-        // the broker ARN built from it the way Amazon MQ builds one
-        // (`broker:<name>:<broker id>`). This is also the type `super::provisioning` creates
-        // in Amazon MQ itself, which reports the id IT minted and the ARN it built back as
-        // the resource's identity — and THOSE, not the ones computed here, are what the
-        // stack reports for a broker Amazon MQ created, which is what
-        // [`identity_is_service_assigned`] names this type for.
-        MQ_BROKER => {
-            let id = format!("{MQ_BROKER_ID_PREFIX}{}", generated_uuid(resource_type, name));
-            attributes.insert(
-                "Arn".to_string(),
-                ::emulator_server::emulator_arn(
-                    MQ_ARN_NAMESPACE,
-                    region,
-                    &format!("broker:{name}:{id}"),
-                ),
-            );
-            (id, attributes)
-        }
+        // "Ref returns the Amazon MQ broker ID", and Fn::GetAtt reads the nine values the type
+        // publishes ([`MQ_BROKER_ATTRIBUTES`]) — every one of them Amazon MQ's own, which is why
+        // the row lives beside this file ([`mq_resources`]) and why
+        // [`identity_is_service_assigned`] names this type.
+        MQ_BROKER => mq_resources::broker_return_values(region, name, resource_type, attributes),
         // "Ref returns the Amazon MQ configuration ID"; Fn::GetAtt: Arn, Id, Revision.
         // Amazon MQ MINTS the id — `CreateConfiguration` takes a configuration NAME and
         // answers with the `Id` it generated and the `Arn` it built around it
@@ -4989,6 +4975,9 @@ pub(crate) fn return_values(
                 other, properties, region, name, scope, budget, attributes,
             )
         }
+        // "Ref returns the profiling group name"; its one attribute is the ARN that service
+        // identifies the group by ([`codeguru_profiler`]).
+        CODEGURUPROFILER_PROFILING_GROUP => codeguru_profiler::row(region, name, attributes),
         _ => (name.to_string(), attributes),
     }
 }

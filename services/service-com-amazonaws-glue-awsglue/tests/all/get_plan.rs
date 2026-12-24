@@ -505,8 +505,8 @@ fn rows() -> Vec<Row> {
                  transformationContext = \"applymapping1\")",
                 "val datasink2 = glueContext.getSinkWithFormat(connectionType = \"s3\", \
                  options = JsonOptions(\"\"\"{\"path\": \
-                 \"s3://bucket/orders_out/\"}\"\"\"), format = \"csv\", \
-                 transformationContext = \"datasink2\").writeDynamicFrame(applymapping1)",
+                 \"s3://bucket/orders_out/\"}\"\"\"), transformationContext = \"datasink2\", \
+                 format = \"csv\").writeDynamicFrame(applymapping1)",
             ],
         },
     ]

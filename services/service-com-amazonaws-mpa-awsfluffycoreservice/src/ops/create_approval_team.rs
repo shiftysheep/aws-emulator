@@ -488,6 +488,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A freshly created team has asked its approvers for nothing beyond their
             // invitations: no change and no deletion is waiting on their approval.
             pending_deletion: None,
+            // Nothing has prevented this team's removal: none has been asked for.
+            deletion_blocking_services: Vec::new(),
             pending_update: None,
             tags: input
                 .tags

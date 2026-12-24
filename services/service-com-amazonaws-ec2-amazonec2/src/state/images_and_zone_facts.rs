@@ -1506,7 +1506,7 @@ pub fn invalid_ami_id_malformed_expecting_ami<E>(image_id: &str) -> Scaffolded<E
 ///
 /// `not_found` is the NOT-FOUND sentence the asking operation answers, because EC2's
 /// per-operation validators do not agree about how they word that code (see
-/// [`image_id_not_found_for_deprecation`] beside [`invalid_ami_id_not_found`]) — which is the
+/// [`image_id_not_found_for_image_change`] beside [`invalid_ami_id_not_found`]) — which is the
 /// only thing the operations sharing this rule differ in.
 pub fn require_own_image_by<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
@@ -2916,6 +2916,10 @@ pub fn published_image_specs() -> Vec<ImageSpec> {
     // that cannot hardcode an Ubuntu AMI id resolves one through
     // ([`super::published_ubuntu_server_specs`]).
     specs.extend(super::published_ubuntu_server_specs());
+    // The Debian cloud builds the Debian project publishes, each under the parameter of its
+    // own `/aws/service/debian/release/` hierarchy — the hierarchy a client that cannot
+    // hardcode a Debian AMI id resolves one through ([`super::published_debian_specs`]).
+    specs.extend(super::published_debian_specs());
     specs.extend(pcs_sample_image_specs());
     // The images a service publishes a METADATA hierarchy about rather than a bare alias.
     specs.extend(super::published_image_metadata_specs());

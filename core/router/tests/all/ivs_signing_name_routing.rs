@@ -19,6 +19,18 @@
 //! forms of a path-label ARN (percent-encoded and raw), an ARN neither model knows, and
 //! a `Host` that agrees with, disagrees with, or says nothing about the target — because
 //! on a signed request the credential scope, not the host, resolves the key.
+//!
+//! The two tables below are the whole of this suite: the claim table, which names the ONE
+//! service that claims each `ivs`-signed request (every tagging ARN among its rows), and the
+//! dispatch table, which drives those requests through the assembled router so the answer is
+//! the owning service's own rather than either of the router's refusals. What each service
+//! then ANSWERS is its own crate's business and is pinned there — a channel's create and
+//! read round trip in
+//! `services/service-com-amazonaws-ivs-amazoninteractivevideoservice/tests/all/channel_lifecycle.rs`,
+//! a stage's in
+//! `services/service-com-amazonaws-ivsrealtime-amazoninteractivevideoservicerealtime/tests/all/stages.rs`
+//! — so this suite keeps no second copy of it. Its one integration-test target links every
+//! service crate of this workspace, and its compiled code has to stay inside the link budget.
 
 use std::sync::Arc;
 
@@ -582,17 +594,12 @@ async fn every_ivs_signed_request_is_dispatched_instead_of_refused_as_ambiguous(
              service that owns {uri}, got {status} {code:?} ({parsed})"
         );
     }
-}
 
-#[tokio::test]
-async fn tagging_requests_on_the_shared_path_reach_a_service() {
-    let router = router_with_both_services();
-
-    // One ARN per endpoint, plus one ARN neither model knows. Every tagging operation of
-    // both services is still scaffolded, so the ANSWER cannot say which one served the
-    // request — what this row asserts is that a service did: neither of the router's own
-    // refusals may appear.
-    let arns = [
+    // The shared `/tags/{resourceArn}` space, driven through the same router: each ARN is a
+    // row of the claim table above, and what this adds is that the request is SERVED —
+    // neither of the router's own refusals may appear. Every tagging operation of both
+    // services is still scaffolded, so the answer cannot say which one served it.
+    for (case, arn) in [
         (
             "a channel, owned by the ivs endpoint",
             "arn:aws:ivs:us-east-1:000000000000:channel/abcdef123456",
@@ -605,9 +612,7 @@ async fn tagging_requests_on_the_shared_path_reach_a_service() {
             "an ARN neither model knows",
             "arn:aws:ivs:us-east-1:000000000000:unknown-thing/x1",
         ),
-    ];
-
-    for (case, arn) in arns {
+    ] {
         let uri = format!("/tags/{}", label(arn));
         let (status, code, parsed) = call(&router, "GET", &uri, Value::Null).await;
         assert!(
@@ -616,45 +621,4 @@ async fn tagging_requests_on_the_shared_path_reach_a_service() {
              services sharing the `ivs` signing name, got HTTP {status} {code:?} ({parsed})"
         );
     }
-}
-
-#[tokio::test]
-async fn a_channel_created_through_the_shared_endpoint_reads_back() {
-    let router = router_with_both_services();
-
-    let (status, code, created) = call(
-        &router,
-        "POST",
-        "/CreateChannel",
-        json!({"name": "round-trip", "type": "ADVANCED_HD"}),
-    )
-    .await;
-    assert_eq!(
-        (status, code.as_str()),
-        (200, ""),
-        "case \"CreateChannel\": expected HTTP 200, got {status} {code:?} ({created})"
-    );
-    let arn = created["channel"]["arn"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    assert!(
-        arn.starts_with("arn:aws:ivs:us-east-1:000000000000:channel/"),
-        "case \"CreateChannel\": expected a modelled ChannelArn, got {arn:?}"
-    );
-
-    let (status, code, fetched) =
-        call(&router, "POST", "/GetChannel", json!({"arn": arn.clone()})).await;
-    assert_eq!(
-        (status, code.as_str()),
-        (200, ""),
-        "case \"GetChannel after CreateChannel\": expected HTTP 200, got {status} {code:?} \
-         ({fetched})"
-    );
-    assert_eq!(
-        fetched["channel"], created["channel"],
-        "case \"GetChannel after CreateChannel\": the channel read back must be the channel \
-         created, got {} for {}",
-        fetched["channel"], created["channel"]
-    );
 }

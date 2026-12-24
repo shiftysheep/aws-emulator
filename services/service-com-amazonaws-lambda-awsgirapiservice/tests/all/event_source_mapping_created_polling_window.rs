@@ -5,17 +5,20 @@
 //!
 //! The rule under test: a create is ACCEPTED rather than applied (202), so what it answers is
 //! the mapping being stood up — the transitional `Creating` where it has a poller to stand
-//! up — and the CLOCK then settles the mapping into the state its `Enabled` setting
+//! up, or a place in a stream to take up — and the CLOCK then settles the mapping into the state
+//! its `Enabled` setting
 //! asks for: "when true, the event source mapping is active. When false, Lambda pauses
 //! polling and invocation. Default: True", so an active mapping ends `Enabled` while a paused
-//! one has no poller to stand up and is created `Disabled` already, on the read-back and in
+//! one on a source that holds no reading position has nothing to stand up and is created
+//! `Disabled` already, on the read-back and in
 //! the listing as much as on the record. A
 //! mapping that has left that window takes a change, exactly as one still inside it does.
 //!
 //! The rows span what the rule generalises over: HOW the polling setting is stated
 //! (omitted, `true`, `false`) crossed with WHICH event source the mapping polls (a queue,
 //! both shard sources and an MSK cluster) — the mapping's own source decides its defaults
-//! and its poller, and may not decide the state its create answers.
+//! and its poller, and decides the state a PAUSED create answers through the reading position
+//! such a source has.
 //!
 //! Every row drives real HTTP requests through the router, over the ONE mapping harness
 //! this test binary has ([`crate::event_source_mappings`]), and reads each mapping back
@@ -135,7 +138,7 @@ async fn a_create_answers_the_transitional_state_and_the_clock_brings_the_termin
         );
         // The expectation is read off the one statement of the rule these suites share,
         // rather than off the answer being checked.
-        let expected = created_state(&row.extras);
+        let expected = created_state(Some(row.event_source), &row.extras);
         assert_eq!(
             settled_state(&row.extras),
             row.settles_into,
@@ -228,9 +231,9 @@ async fn a_mapping_created_paused_settles_into_disabled_in_every_reader() {
             create_mapping(&router, &create_request(function, Some(source), &extras)).await;
         assert_eq!(
             (answered.status, answered.string("State")),
-            (202, Some(created_state(&extras).to_string())),
+            (202, Some(created_state(Some(source), &extras).to_string())),
             "case {case:?}: a create asked to be paused is accepted and answers {}, got {} {}",
-            created_state(&extras),
+            created_state(Some(source), &extras),
             answered.status,
             answered.text()
         );

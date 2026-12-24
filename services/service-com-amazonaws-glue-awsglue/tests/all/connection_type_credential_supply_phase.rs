@@ -308,6 +308,12 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
                 "case {case:?}: {key} is required of the {AUTHORIZATION_CODE} grant alone, got \
                  {descriptor}"
             );
+        }
+        // Of those four, the ADDRESS the user is sent to is the one that leg cannot be made
+        // without, so it is required beside the condition naming the grant; the code, the
+        // scopes and the prompt are stated within the exchange rather than of every create.
+        for key in ["AuthorizationCode", "Scope", "Prompt"] {
+            let descriptor = &oauth2[key];
             assert_eq!(
                 descriptor.get("Required").and_then(Value::as_bool),
                 Some(false),
@@ -315,6 +321,13 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
                  {descriptor}"
             );
         }
+        let endpoint = &oauth2["AuthorizationCodeUrl"];
+        assert_eq!(
+            endpoint.get("Required").and_then(Value::as_bool),
+            Some(true),
+            "case {case:?}: the address the user is sent to is due of every create that makes \
+             that exchange, got {endpoint}"
+        );
 
         // A property every create of the type states carries no condition at all.
         let grant = &oauth2["OAuth2GrantType"];
@@ -378,9 +391,9 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
         let published_endpoints = !token_url["AllowedValues"].is_null();
         assert_eq!(
             token_url.get("Required").and_then(Value::as_bool),
-            Some(!published_endpoints),
-            "case {case:?}: the token URL has to be stated only where the connector publishes \
-             no address of its own, got {token_url}"
+            Some(true),
+            "case {case:?}: the token URL is due of every create that obtains a token, whoever \
+             writes the address, got {token_url}"
         );
         if published_endpoints {
             // An address the connector publishes is one the caller reads; one it publishes

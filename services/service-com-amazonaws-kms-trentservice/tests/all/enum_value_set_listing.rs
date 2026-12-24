@@ -108,11 +108,12 @@ const WRAPPING_ALGORITHM_LISTING: &[&str] = &[
 
 /// The listing a refusal of a signing or verifying call's message type states:
 /// `MessageType` as the model declares it (`smithy_query(query="shape",
-/// shape="MessageType")`), which is neither sorted nor the table order of its values.
+/// shape="MessageType")`), which is neither sorted nor the table order of its values, without
+/// the one value the published set lags the shape by.
 ///
 /// Read by `super::message_type_value_set_order` too, which is about the ORDER this one
 /// listing is stated in, so the values are written once.
-pub(crate) const MESSAGE_TYPE_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU", "PRE_HASH"];
+pub(crate) const MESSAGE_TYPE_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU"];
 
 /// One row: a request carrying one value outside an enumerated member's set, and the whole
 /// message the refusal states.

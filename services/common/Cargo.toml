@@ -362,6 +362,12 @@ tokio-rustls = "0.26"
 # that handshake sends: the maintained PEM reader this tree already reads certificate
 # material with, rather than a hand-written framing reader.
 rustls-pemfile = "2"
+# `tls_client_fingerprint`: the CLIENT HELLO a viewer opened its handshake with, read by the
+# maintained TLS parser rather than by walking the record's bytes here — the JA3 and JA4
+# fingerprints a web ACL inspects are computed from the fields that message carries (the
+# offered versions, cipher suites, extensions, groups and point formats), and reading them
+# is parsing the TLS handshake protocol.
+tls-parser = "0.12"
 # `h264_mp4`: the MP4 file an H.264 byte stream is written into, and the track a
 # stored file's samples are read out of — through the maintained ISO base media
 # implementation this workspace already reads and writes those containers with,

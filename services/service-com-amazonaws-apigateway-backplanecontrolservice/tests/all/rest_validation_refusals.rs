@@ -66,15 +66,14 @@ fn exceeds_maximum() -> String {
 /// spelled out here rather than imported for the reason given on [`MIN_VALUE_CHARS`].
 const AWS_URI_WITHOUT_PATH_OR_ACTION: &str = "AWS ARN for integration must contain path or action";
 
-/// The message a call that has to find the METHOD earns when the addressed `httpMethod`
-/// names none of the resource's methods: the calls whose own target IS the method, and the
-/// two that write the method's integration slot.
+/// The message every call addressed at or THROUGH a method the resource holds none of earns
+/// when the addressed `httpMethod` names none of the resource's methods: the method is the
+/// first link of the address that does not resolve.
 const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
-/// The message a call addressed at the method's INTEGRATION earns when none stands at the
-/// addressed verb: the integration is the record such a call has to find, so it is reported
-/// whether the method stands with an EMPTY slot or the verb names no method at all — see
-/// [`NO_SUCH_METHOD`] for the calls that report the method instead.
+/// The message a call addressed below a method that STANDS earns when that method's
+/// integration slot is empty — see [`NO_SUCH_METHOD`] for the verb that names no method at
+/// all.
 const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The sentence a `stageName` outside its alphabet is refused with: fixed text naming the
@@ -205,12 +204,10 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
 
     // The rule is the method IDENTIFIER's, not one operation's: every call that resolves a
     // method addressed by its `httpMethod` label resolves it the same way, and a verb that
-    // names no method of the resource leaves nothing standing under it — so each call is
-    // refused with the record IT has to find: the method itself for the calls whose target
-    // IS the method and for the two that write the method's integration slot, and the
-    // integration for the calls that reach THROUGH the method for it or for one of its
-    // responses. One row per such call, each sent with a spelling the resource holds no
-    // method under.
+    // names no method of the resource leaves the METHOD link of the address missing — so
+    // every such call, the ones whose target IS the method and the ones reaching THROUGH it
+    // for its integration or one of that integration's responses, is refused with the method.
+    // One row per such call, each sent with a spelling the resource holds no method under.
     let unresolved: Vec<(&str, &str, String, &str)> = vec![
         (
             "PutIntegration",
@@ -222,7 +219,7 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
             "GetIntegration",
             "GET",
             format!("/restapis/{api}/resources/{resource}/methods/get/integration"),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "DeleteIntegration",
@@ -236,7 +233,7 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
             format!(
                 "/restapis/{api}/resources/{resource}/methods/get/integration/responses/200"
             ),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "PutMethodResponse",

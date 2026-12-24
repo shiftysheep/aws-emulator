@@ -23,10 +23,11 @@
 //!
 //! # What the table below generalises over
 //!
-//! One row per independent input along the axes the rule spans: the OPERATION (all ten the
-//! catalogue names, over GET, PUT and DELETE), the MEMBER reaching it (`nextToken`,
+//! One row per independent input along the axes the rule spans: the OPERATION (all eleven the
+//! catalogue names, over GET, POST, PUT and DELETE), the MEMBER reaching it (`nextToken`,
 //! `policyArn`, `promptRouterArn`, `nameContains`, `sortBy`, `statusEquals`,
-//! `storageDestination`), the BINDING carrying it (a URI path label, a query parameter and a
+//! `storageDestination`, `lastUpdatedDefinitionHash`), the BINDING carrying it (a URI path
+//! label, a query parameter and a
 //! top-level body member), and the CONSTRAINT CLASS the value breaks (a `@length` maximum, a
 //! `@pattern` and an enum's value set) — several operations crossed against more than one of
 //! them, so no row's answer can be read off its member or its class alone.
@@ -58,6 +59,27 @@ const JOB_NAME_MAX_LENGTH: usize = 63;
 /// both ends, so the expression the whole value must match is the model's own without them
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyArn")`).
 const POLICY_ARN_EXPRESSION: &str = r"arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:automated-reasoning-policy/[a-z0-9]{12}(:([1-9][0-9]{0,11}))?";
+
+/// `AutomatedReasoningPolicyHash`'s `@pattern` as a requirement QUOTES it, the shape
+/// `CreateAutomatedReasoningPolicyVersion$lastUpdatedDefinitionHash` reaches
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyHash")`: `@length(min: 128,
+/// max: 128)`, `@pattern ^[0-9a-z]{128}$`).
+const DEFINITION_HASH_EXPRESSION: &str = r"[0-9a-z]{128}";
+
+/// The length that shape declares, both as its minimum and as its maximum.
+const DEFINITION_HASH_LENGTH: usize = 128;
+
+/// A `lastUpdatedDefinitionHash` the shape's own form admits, for the row whose subject is
+/// another member of the same operation.
+fn definition_hash() -> String {
+    "a".repeat(DEFINITION_HASH_LENGTH)
+}
+
+/// A value of that shape's LENGTH whose characters its expression does not admit, so a
+/// request carrying it breaks the `@pattern` alone.
+fn definition_hash_outside_its_pattern() -> String {
+    "A".repeat(DEFINITION_HASH_LENGTH)
+}
 
 /// A well-formed `AutomatedReasoningPolicyArn` of this endpoint, for the rows whose subject is
 /// another member of the same operation.
@@ -308,6 +330,38 @@ fn rows() -> Vec<Row> {
             member: "promptRouterArn",
             requirement: max_length(PROMPT_ROUTER_ARN_MAX_LENGTH),
             carried: padded_prompt_router_arn(PROMPT_ROUTER_ARN_MAX_LENGTH + 1),
+        },
+        // ---- CreateAutomatedReasoningPolicyVersion -----------------------------------
+        Row {
+            // `query="operation"`, `CreateAutomatedReasoningPolicyVersion`: `policyArn` is the
+            // `@httpLabel` over `AutomatedReasoningPolicyArn`, and the required body member
+            // `lastUpdatedDefinitionHash` is well formed here, so the label is the only fault.
+            case: "CreateAutomatedReasoningPolicyVersion policyArn outside its pattern",
+            method: "POST",
+            path: format!(
+                "/automated-reasoning-policies/{}/versions",
+                label(&versioned)
+            ),
+            body: Some(json!({ "lastUpdatedDefinitionHash": definition_hash() })),
+            member: "policyArn",
+            requirement: pattern(POLICY_ARN_EXPRESSION),
+            carried: versioned.clone(),
+        },
+        Row {
+            // The same operation over a BODY member: the hash is of the shape's own length and
+            // outside its expression, on a policy ARN the label's form admits.
+            case: "CreateAutomatedReasoningPolicyVersion definition hash outside its pattern",
+            method: "POST",
+            path: format!(
+                "/automated-reasoning-policies/{}/versions",
+                label(&policy_arn())
+            ),
+            body: Some(json!({
+                "lastUpdatedDefinitionHash": definition_hash_outside_its_pattern(),
+            })),
+            member: "lastUpdatedDefinitionHash",
+            requirement: pattern(DEFINITION_HASH_EXPRESSION),
+            carried: definition_hash_outside_its_pattern(),
         },
         // ---- PutProjectDataRetentionStorage ------------------------------------------
         Row {

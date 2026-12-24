@@ -49,7 +49,16 @@ pub struct StaticPolicyDefinition {
     pub statement: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.verifiedpermissions#TemplateLinkedPolicyDefinition")]
+// `skip_validation = ["policyTemplateId"]`: the member lives inside the request's
+// payload, and the API describes a payload member with the LENGTH the value had and
+// the member's whole declared range — neither of which the pre-handler walk can
+// state, and that walk's answer carries no `fieldList` either. It is judged where
+// this operation reads the definition's payload
+// (`crate::ops::check_template_linked_policy_template_id`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.verifiedpermissions#TemplateLinkedPolicyDefinition",
+    skip_validation = ["policyTemplateId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct TemplateLinkedPolicyDefinition {
     pub policy_template_id: String,

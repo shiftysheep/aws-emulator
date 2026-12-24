@@ -175,18 +175,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // email update operations: this operation reads a member account from
         // the management or delegated administrator account, and the model's own
         // `AccountId` documentation states that the management account can't
-        // specify its own `AccountId`. The member is required here, so it
-        // always names an account — and a named account goes through the one
-        // composition of the account-target rule
-        // (`state::ComAmazonawsAccountAccountState::target_account`), which
-        // refuses the caller's own and an account this emulator holds no record
-        // of alike. A REPORTING operation: the store is read, never written, so
-        // no record is created here and a later caller sees exactly what this
-        // one saw.
+        // specify its own `AccountId`. The member is OPTIONAL, and left out the
+        // call "returns the primary email address of the calling account" —
+        // which that same documentation admits only "when the caller is the
+        // management account of an organization that has multi-party approval
+        // enabled", so both halves of the rule are decided in the one place that
+        // states it (`state::ComAmazonawsAccountAccountState::protected_target_account_id`),
+        // before anything about the account's own resources is looked at. A
+        // REPORTING operation: the store is read, never written, so no record is
+        // created here and a later caller sees exactly what this one saw.
         let now = ::std::time::SystemTime::now();
         let store = state.lock();
+        let account_id = store
+            .protected_target_account_id(input.account_id.as_deref(), now)
+            .map_err(GetPrimaryEmailErrorModeled::AccessDeniedException)?;
         let account = store
-            .target_account(Some(&input.account_id))
+            .accessible_account(&account_id)
             .map_err(GetPrimaryEmailErrorModeled::AccessDeniedException)?;
 
         // Every account record carries a primary email address, so there is

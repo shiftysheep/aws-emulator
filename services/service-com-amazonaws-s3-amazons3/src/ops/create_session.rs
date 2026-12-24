@@ -336,7 +336,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // A session carries no CUSTOMER-provided key: `CreateSession` binds no SSE-C
                 // member at all (`smithy_query(query="operation",operation="CreateSession")`).
                 ..crate::state::ObjectEncryption::default()
-            };
+            }
+            // An S3 Bucket Key asked for beside no algorithm at all qualifies nothing this
+            // request named, so it is not part of what the session asked for
+            // ([`crate::state::ObjectEncryption::ignoring_an_unqualified_bucket_key`]) and the
+            // session inherits the bucket's default encryption as one naming no member does —
+            // the reading the three writes that bind the same members give it.
+            .ignoring_an_unqualified_bucket_key();
             if requested.names_no_member() {
                 bucket.default_object_encryption()
             } else {

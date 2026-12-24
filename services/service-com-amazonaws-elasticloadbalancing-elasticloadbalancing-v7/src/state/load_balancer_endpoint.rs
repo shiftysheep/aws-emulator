@@ -95,6 +95,11 @@ pub struct LoadBalancerEndpoint {
     /// The socket of its own this load balancer was given. Never read: it is held because
     /// dropping it closes the port.
     _listener: Option<::emulator_server::ResourceListener>,
+    /// The record that this SERVICE answers at the addresses published above
+    /// ([`::service_common::published_data_planes`]). Never read: it is held because dropping
+    /// it withdraws the record, so a load balancer that has been deleted leaves no address
+    /// recorded as one this service answers at.
+    _announced: Vec<::service_common::published_data_planes::AnnouncedPlane>,
 }
 
 impl ::std::fmt::Debug for LoadBalancerEndpoint {
@@ -254,12 +259,65 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
         Some(listener) => published_address_of(listener, ctx.parts(), &published_name, &zone),
         None => published_name.clone(),
     };
+    // WHOSE resource answers at those addresses, recorded where every reader of that question
+    // looks ([`announce_published_addresses`]).
+    let _announced = announce_published_addresses(engine, &published_address, &dialled_authority);
     LoadBalancerEndpoint {
         published_address,
         published_name,
         dialled_authority,
         _listener: listener,
+        _announced,
     }
+}
+
+/// The SigV4 signing name of this service, which is what a reader of a published address reads
+/// back as the service answering there.
+///
+/// It is the service's own `sigv4Name`, shared with the Application/Network surface, because an
+/// address this load balancer answers at is an Elastic Load Balancing address whichever surface
+/// created the load balancer — a Route 53 alias naming it is held against the one hosted zone
+/// Elastic Load Balancing publishes per Region, not against one of the two APIs.
+const SERVICE_SIGNING_NAME: &str = "elasticloadbalancing";
+
+/// Record that THIS service answers at the addresses a load balancer was just published at, for
+/// as long as the records are held.
+///
+/// Nobody can read a service off an address
+/// (`::service_common::data_plane_addressing::names_a_service` answers `false` for every one of
+/// them), so the service that opened the listener records it
+/// ([`::service_common::published_data_planes`]) and whatever has to decide WHOSE resource
+/// answers there reads it back — a Route 53 alias target naming this load balancer's published
+/// address among them, which is held against the service whose resources the target zone holds.
+///
+/// BOTH spellings are recorded: the value the control plane published — the one a client that
+/// was handed it dials — and the address the core says the socket answers at, which differ only
+/// under a bind that names no address. Nothing is recorded on an engine that vends no register,
+/// or for a load balancer this emulator could open no socket for.
+fn announce_published_addresses<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    published_address: &str,
+    dialled_authority: &Option<String>,
+) -> Vec<::service_common::published_data_planes::AnnouncedPlane> {
+    let Some(planes) = ::service_common::published_data_planes::PublishedPlanes::of(engine) else {
+        return Vec::new();
+    };
+    let mut addresses: Vec<String> = Vec::new();
+    for address in ::std::iter::once(published_address.to_string())
+        .chain(dialled_authority.clone())
+        .filter(|address| !address.is_empty())
+    {
+        if !addresses
+            .iter()
+            .any(|held| held.eq_ignore_ascii_case(&address))
+        {
+            addresses.push(address);
+        }
+    }
+    addresses
+        .iter()
+        .map(|address| planes.announcing(address, SERVICE_SIGNING_NAME))
+        .collect()
 }
 
 /// What a load balancer publishes as its `DNSName` for the socket `listener` it was given:

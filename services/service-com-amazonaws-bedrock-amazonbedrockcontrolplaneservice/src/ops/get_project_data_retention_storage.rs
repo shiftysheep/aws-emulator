@@ -5,11 +5,14 @@
 //! same projection the write that stored it reported
 //! ([`crate::state::data_retention_storage_view`]), and changes nothing.
 //!
-//! The three cases the model gives ONE answer — "Returns ResourceNotFoundException when the
-//! project does not exist, is not owned by the calling account, or has no configuration" —
-//! are answered as that one refusal here. An ARCHIVED project still reports its record: the
-//! delete of the same family documents that "you can read the archived project's stored
-//! configuration until Amazon Bedrock purges the project".
+//! The three cases the model gives ONE error class and ONE status — "Returns
+//! ResourceNotFoundException when the project does not exist, is not owned by the calling
+//! account, or has no configuration" — are not one missing resource: a project
+//! this account does not hold is reported absent as the project it is, while a project that
+//! resolves and holds no record for the provider asked about reports the CONFIGURATION
+//! absent ([`crate::state::RETENTION_STORAGE_CONFIGURATION_NOT_FOUND`]). An ARCHIVED project
+//! still reports its record: the delete of the same family documents that "you can read the
+//! archived project's stored configuration until Amazon Bedrock purges the project".
 //!
 //! ---
 //!
@@ -164,21 +167,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // "Returns ResourceNotFoundException when the project does not exist, is not owned by
-        // the calling account, or has no configuration": one answer for the three, so the
-        // project and the record it holds for this provider are resolved together. The read
-        // reports the record and changes nothing.
-        let record = store
-            .project_arn_of(&input.project_identifier, &region)
-            .and_then(|project_arn| {
-                let record =
-                    store.project_data_retention_storage(&project_arn, &input.model_provider)?;
-                Some((project_arn, record))
-            });
-        let Some((project_arn, record)) = record else {
+        // the calling account, or has no configuration": one error class and one status for
+        // the three, but not one missing resource — so the project is resolved FIRST, and only
+        // a project that does not resolve is the project reported absent. The read reports the
+        // record and changes nothing.
+        let Some(project_arn) = store.project_arn_of(&input.project_identifier, &region) else {
             return Err(
                 GetProjectDataRetentionStorageErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::data_retention_storage_not_found_message()),
+                        message: Some(crate::state::project_not_found_message()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The project resolved, so what the request asked for and this store does not hold is
+        // the CONFIGURATION, and that is the resource reported absent — whatever left the
+        // project unconfigured for this provider.
+        let Some(record) = store.project_data_retention_storage(&project_arn, &input.model_provider)
+        else {
+            return Err(
+                GetProjectDataRetentionStorageErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(
+                            crate::state::RETENTION_STORAGE_CONFIGURATION_NOT_FOUND.to_string(),
+                        ),
                     },
                 )
                 .into(),

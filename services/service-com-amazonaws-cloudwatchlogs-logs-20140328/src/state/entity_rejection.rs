@@ -22,9 +22,11 @@
 //!   the identity of the entity", which identify nothing: an attribute of one is a COORDINATE
 //!   its producer states about itself, named the way the guide that member links to names them
 //!   — one of the names that guide publishes, or a producer's own in the same namespaced form
-//!   ([`names_an_attribute`]) — so a word that names no coordinate of anything is not an
-//!   attribute of an entity, while what is STATED under a name that does is the producer's own
-//!   text, held to the length its shape declares and to nothing else.
+//!   ([`reads_as_an_attribute`]) — so a word that names no coordinate of anything is not an
+//!   attribute of an entity, and neither is a coordinate the SERVICE itself defines the values
+//!   of ([`PublishedAttribute::values`]) stated as something outside them, while what is
+//!   stated under every other name that names an attribute is the producer's own text, held to
+//!   the length its shape declares and to nothing else.
 //!
 //! The SIZE of the whole entity is read before any of it ([`MAX_ENTITY_BYTES`]): an entity
 //! that spends more than that on its two maps together is too large to read, whatever it
@@ -87,8 +89,10 @@ const INVALID_TYPE_VALUE: &str = "InvalidTypeValue";
 /// The error type for an entity that leaves out an attribute its own type is identified by.
 const MISSING_REQUIRED_FIELDS: &str = "MissingRequiredFields";
 
-/// The error type for an entity whose `attributes` carry a name that names no attribute of an
-/// entity at all ([`names_an_attribute`]).
+/// The error type for an entity whose `attributes` carry an entry that cannot be read as an
+/// additional attribute of an entity ([`reads_as_an_attribute`]): a name that names no
+/// attribute at all, or a coordinate the service defines the values of stated as something
+/// outside them.
 const INVALID_ATTRIBUTES: &str = "InvalidAttributes";
 
 /// The error type for an entity that is too large to be read at all
@@ -118,32 +122,87 @@ const MAX_ENTITY_BYTES: usize = 512;
 ///
 /// The guide's own names are the ones a producer does not have to NAMESPACE: two of them are a
 /// bare word (`Host`, `PlatformType`), and every other attribute name is read by its FORM
-/// instead ([`names_an_attribute`]). So this list is what admits those two rather than a closed
-/// set of everything an entity may carry.
+/// instead ([`names_a_producers_own_coordinate`]). So this list is what admits those two rather
+/// than a closed set of everything an entity may carry.
 ///
-/// The NAME is the whole of it: an attribute "not used to specify the identity of the entity"
-/// states what the producer observed of itself under that name, so its VALUE is text held to
-/// the `@length` its shape declares (`EntityAttributesValue`, 1..512) and to nothing else —
-/// a name whose documented values are a list of examples still reads an entity that states
-/// another, the way a free-text name does. RECORDED: an entity filling the whole map the
-/// member admits is read, and the response carries no `rejectedEntityInfo` at all.
-const ATTRIBUTE_CATALOGUE: [&str; 16] = [
-    "AWS.Application",
-    "AWS.Application.ARN",
-    "AWS.ServiceNameSource",
-    "EC2.AutoScalingGroup",
-    "EC2.InstanceId",
-    "EKS.Cluster",
-    "Host",
-    "K8s.Cluster",
-    "K8s.Namespace",
-    "K8s.Node",
-    "K8s.Pod",
-    "K8s.Workload",
-    "PlatformType",
-    "Telemetry.Agent",
-    "Telemetry.SDK",
-    "Telemetry.Source",
+/// Most of the names state what the PRODUCER observed of itself — the cluster it runs in, the
+/// host it runs on, the version of the agent that sent the telemetry — so what is stated under
+/// one of those is the producer's own text, held to the `@length` its shape declares
+/// (`EntityAttributesValue`, 1..512) and to nothing else ([`VALUE_STATED_BY_THE_PRODUCER`]).
+/// RECORDED: an entity filling the whole map the member admits with such coordinates is read,
+/// and the response carries no `rejectedEntityInfo` at all.
+///
+/// A name whose coordinate the SERVICE defines carries the values it defines beside it
+/// ([`PublishedAttribute::values`]).
+const ATTRIBUTE_CATALOGUE: [PublishedAttribute; 16] = [
+    PublishedAttribute::stated("AWS.Application"),
+    PublishedAttribute::stated("AWS.Application.ARN"),
+    PublishedAttribute::stated("AWS.ServiceNameSource"),
+    PublishedAttribute::stated("EC2.AutoScalingGroup"),
+    PublishedAttribute::stated("EC2.InstanceId"),
+    PublishedAttribute::stated("EKS.Cluster"),
+    PublishedAttribute::stated("Host"),
+    PublishedAttribute::stated("K8s.Cluster"),
+    PublishedAttribute::stated("K8s.Namespace"),
+    PublishedAttribute::stated("K8s.Node"),
+    PublishedAttribute::stated("K8s.Pod"),
+    PublishedAttribute::stated("K8s.Workload"),
+    PublishedAttribute::drawn_from("PlatformType", PLATFORM_TYPES),
+    PublishedAttribute::stated("Telemetry.Agent"),
+    PublishedAttribute::stated("Telemetry.SDK"),
+    PublishedAttribute::stated("Telemetry.Source"),
+];
+
+/// What ONE of the attribute names the guide publishes admits: the name, and the values the
+/// coordinate it states is drawn from.
+#[derive(Debug)]
+struct PublishedAttribute {
+    /// The attribute name, as the guide's table publishes it ([`ATTRIBUTE_CATALOGUE`]).
+    name: &'static str,
+    /// The values this coordinate is drawn FROM, where it is one the SERVICE defines rather
+    /// than one the producer observed of itself: an entity that states anything else under
+    /// this name states a coordinate of nothing, so it is no more readable than one named by a
+    /// word that names no coordinate at all. [`VALUE_STATED_BY_THE_PRODUCER`] (empty) is the
+    /// name whose value is the producer's own text, read whatever it says.
+    values: &'static [&'static str],
+}
+
+impl PublishedAttribute {
+    /// A published name whose value is the producer's own text
+    /// ([`VALUE_STATED_BY_THE_PRODUCER`]).
+    const fn stated(name: &'static str) -> Self {
+        Self {
+            name,
+            values: VALUE_STATED_BY_THE_PRODUCER,
+        }
+    }
+
+    /// A published name whose coordinate is drawn from the values `values`.
+    const fn drawn_from(name: &'static str, values: &'static [&'static str]) -> Self {
+        Self { name, values }
+    }
+}
+
+/// The values of an attribute whose coordinate the PRODUCER states of itself: none the service
+/// knows, so the text it carries is read whatever it says
+/// ([`PublishedAttribute::values`]).
+const VALUE_STATED_BY_THE_PRODUCER: &[&str] = &[];
+
+/// The platforms an entity can run ON, which `PlatformType` states: the compute platforms of
+/// the guide's own table for that name (the three container and instance platforms of AWS, its
+/// serverless one, Kubernetes anywhere else, and the platform of a producer that is on none of
+/// them), the one coordinate of the table whose values the SERVICE defines rather than the
+/// producer.
+///
+/// RECORDED: an entity whose `PlatformType` states a word outside them is answered
+/// `InvalidAttributes`, while the same entity stating one of them is read.
+const PLATFORM_TYPES: &[&str] = &[
+    "AWS::EC2",
+    "AWS::ECS",
+    "AWS::EKS",
+    "AWS::Lambda",
+    "Generic",
+    "K8s",
 ];
 
 /// The separator between the segments of a NAMESPACED attribute name: every attribute name the
@@ -152,19 +211,23 @@ const ATTRIBUTE_CATALOGUE: [&str; 16] = [
 /// `Telemetry.Source`) — and that is the form a producer names an attribute of its own by.
 const ATTRIBUTE_NAMESPACE_SEPARATOR: char = '.';
 
-/// Whether `name` names an additional attribute of an entity at all: one of the names the guide
-/// publishes ([`ATTRIBUTE_CATALOGUE`]), or a name in the NAMESPACED form those names take — a
-/// producer's namespace and the coordinate it states, each segment carrying text.
+/// The entry of the guide's table `name` names, for a name it publishes
+/// ([`ATTRIBUTE_CATALOGUE`]).
+fn published_attribute(name: &str) -> Option<&'static PublishedAttribute> {
+    ATTRIBUTE_CATALOGUE
+        .iter()
+        .find(|attribute| attribute.name == name)
+}
+
+/// Whether `name` is a name in the NAMESPACED form the guide's own names take — a producer's
+/// namespace and the coordinate it states, each segment carrying text.
 ///
 /// RECORDED, both halves: an entity whose attributes map is at the count the member admits and
 /// names namespaced coordinates the guide's own table does not carry is READ, and the response
 /// says nothing about its entity — so the names are not a closed set; while a bare one-character
 /// name is answered `InvalidAttributes` — so a word that names no coordinate of anything is no
 /// attribute name either.
-fn names_an_attribute(name: &str) -> bool {
-    if ATTRIBUTE_CATALOGUE.contains(&name) {
-        return true;
-    }
+fn names_a_producers_own_coordinate(name: &str) -> bool {
     name.contains(ATTRIBUTE_NAMESPACE_SEPARATOR)
         && name
             .split(ATTRIBUTE_NAMESPACE_SEPARATOR)
@@ -252,15 +315,29 @@ fn entity_bytes(entity: &Entity) -> usize {
 }
 
 /// Whether `attributes` carries an entry that cannot be read as an additional attribute of an
-/// entity: a name that names no attribute at all ([`names_an_attribute`]). What is stated under
-/// such a name is the producer's own text, and is read whatever it says.
+/// entity ([`reads_as_an_attribute`]).
 fn states_unreadable_attribute(attributes: Option<&HashMap<String, String>>) -> bool {
     let Some(attributes) = attributes else {
         return false;
     };
     attributes
-        .keys()
-        .any(|name| !names_an_attribute(name.as_str()))
+        .iter()
+        .any(|(name, value)| !reads_as_an_attribute(name.as_str(), value.as_str()))
+}
+
+/// Whether the entry `name` = `value` reads as an additional attribute of an entity: its name
+/// names an attribute at all ([`ATTRIBUTE_CATALOGUE`],
+/// [`names_a_producers_own_coordinate`]), and — where the coordinate that name
+/// states is one the SERVICE defines the values of ([`PublishedAttribute::values`]) — its value
+/// is one of them. Under every other name that names an attribute, what is stated is the
+/// producer's own text, and is read whatever it says.
+fn reads_as_an_attribute(name: &str, value: &str) -> bool {
+    match published_attribute(name) {
+        Some(attribute) => {
+            attribute.values.is_empty() || attribute.values.contains(&value)
+        }
+        None => names_a_producers_own_coordinate(name),
+    }
 }
 
 /// Whether `attributes` states nothing under `attribute`: an attribute present with no text
@@ -488,15 +565,16 @@ mod tests {
     }
 
     /// RULE: an additional attribute is read by its NAME — one the guide publishes, or a
-    /// producer's own in the same namespaced form — and what it states under that name is the
-    /// producer's own text, read whatever it says; a word that names no coordinate of anything
-    /// is no attribute of an entity at all.
+    /// producer's own in the same namespaced form — and what it states under a name whose
+    /// coordinate the producer observes of itself is the producer's own text, read whatever it
+    /// says; a word that names no coordinate of anything is no attribute of an entity at all.
     ///
-    /// Every published name is given several values: one the guide documents for it, one
-    /// documented for ANOTHER name, and text no guide documents at all — none of which is a
-    /// reading of the entity. The namespaced form is walked over a producer's own names, and
-    /// the names that are no attribute name are refused at both ends of the length their shape
-    /// admits (`EntityAttributesKey`, `@length` 1..256) and one past it.
+    /// Every published name whose value is the producer's own is given several values: one the
+    /// guide documents for it, one documented for ANOTHER name, and text no guide documents at
+    /// all — none of which is a reading of the entity. The namespaced form is walked over a
+    /// producer's own names, and the names that are no attribute name are refused at both ends
+    /// of the length their shape admits (`EntityAttributesKey`, `@length` 1..256) and one past
+    /// it.
     #[test]
     fn an_additional_attribute_is_read_by_the_name_it_states() {
         let with_attributes = |attributes: Attributes| Entity {
@@ -529,7 +607,10 @@ mod tests {
         ];
         let named: Vec<&str> = ATTRIBUTE_CATALOGUE
             .iter()
-            .copied()
+            // The coordinates a producer states of ITSELF, whose text is read whatever it
+            // says; the ones the service defines the values of are walked by the test below.
+            .filter(|attribute| attribute.values.is_empty())
+            .map(|attribute| attribute.name)
             // A producer's own namespaced coordinates, which the guide's table does not carry:
             // one segment past the guide's forms, a deeper namespace, and a short one.
             .chain([
@@ -576,8 +657,9 @@ mod tests {
         for count in 0..=10usize {
             let filled: Attributes = ATTRIBUTE_CATALOGUE
                 .iter()
+                .filter(|attribute| attribute.values.is_empty())
                 .take(count)
-                .map(|name| ((*name).to_string(), format!("value-{count}")))
+                .map(|attribute| (attribute.name.to_string(), format!("value-{count}")))
                 .collect();
             let case = format!("{count} attributes, the count the map admits");
             let actual = rejection_of(filled);
@@ -585,6 +667,78 @@ mod tests {
                 actual, None,
                 "case {case:?}: expected no rejection, got {actual:?}"
             );
+        }
+    }
+
+    /// RULE: an additional attribute whose coordinate the SERVICE defines the values of is read
+    /// only when it states one of them; anything else under that name states a coordinate of
+    /// nothing, so the entity is rejected for its attributes.
+    ///
+    /// The table walks EVERY name of the catalogue that is drawn from a value set, over every
+    /// value of its set (each read) and over values outside it: a value of another coordinate of
+    /// the same table, the same value in another case and another form, a value the shape admits
+    /// but no catalogue carries, and text a producer chose \u2014 none of which the service can read.
+    #[test]
+    fn an_attribute_drawn_from_a_value_set_is_read_only_inside_it() {
+        let with_attribute = |name: &str, value: &str| Entity {
+            key_attributes: Some(
+                [
+                    ("Type".to_string(), "Service".to_string()),
+                    ("Name".to_string(), "orders".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            attributes: Some(
+                [(name.to_string(), value.to_string())]
+                    .into_iter()
+                    .collect(),
+            ),
+        };
+        let drawn_from: Vec<&PublishedAttribute> = ATTRIBUTE_CATALOGUE
+            .iter()
+            .filter(|attribute| !attribute.values.is_empty())
+            .collect();
+        assert!(
+            !drawn_from.is_empty(),
+            "the catalogue carries at least one coordinate the service defines the values of"
+        );
+        for attribute in drawn_from {
+            // Every value the coordinate is drawn from is read.
+            for value in attribute.values {
+                let case = format!("{}={value:?}, a value of its own set", attribute.name);
+                let actual =
+                    rejection(Some(&with_attribute(attribute.name, value))).map(|info| info.error_type);
+                assert_eq!(
+                    actual, None,
+                    "case {case:?}: expected no rejection, got {actual:?}"
+                );
+            }
+            // Nothing outside it is. The first row is a value of ANOTHER coordinate of the
+            // table, the next two the same value in another case and another form, then a
+            // value the shape admits that no catalogue carries, and text a producer chose.
+            let inside = attribute.values.first().copied().unwrap_or_default();
+            let outside: Vec<String> = ["UserConfiguration".to_string()]
+                .into_iter()
+                .chain([
+                    inside.to_lowercase(),
+                    inside.replace("::", "."),
+                    "NotAPlatform".to_string(),
+                    "a value a producer chose".to_string(),
+                    "0".to_string(),
+                ])
+                .filter(|value| !attribute.values.contains(&value.as_str()))
+                .collect();
+            for value in outside {
+                let case = format!("{}={value:?}, a value outside its set", attribute.name);
+                let actual = rejection(Some(&with_attribute(attribute.name, &value)))
+                    .map(|info| info.error_type);
+                assert_eq!(
+                    actual.as_deref(),
+                    Some(INVALID_ATTRIBUTES),
+                    "case {case:?}: expected the rejection {INVALID_ATTRIBUTES:?}, got {actual:?}"
+                );
+            }
         }
     }
 

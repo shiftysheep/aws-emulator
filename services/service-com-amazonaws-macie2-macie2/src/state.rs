@@ -357,6 +357,15 @@ pub const MAX_MEMBERS: usize = 10_000;
 /// sent for it yet. An entry of the modelled `RelationshipStatus` enum.
 pub const MEMBER_CREATED_RELATIONSHIP_STATUS: &str = "Created";
 
+/// The `RelationshipStatus` a member account carries once `DisassociateMember`
+/// has ended the membership: the administrator account no longer administers
+/// the account, while the association RECORD is still there — which is what
+/// makes `DeleteMember`, the operation that deletes the association, a
+/// different call. An entry of the modelled `RelationshipStatus` enum, and one
+/// of those [`CURRENT_MEMBER_RELATIONSHIP_STATUSES`] does not name, so the
+/// account is no longer reported as a current member.
+pub const MEMBER_REMOVED_RELATIONSHIP_STATUS: &str = "Removed";
+
 /// The `RelationshipStatus` values under which an account IS a current member
 /// of its administrator account — the membership has been established and is
 /// still live — which is what a read reporting "only current member accounts"

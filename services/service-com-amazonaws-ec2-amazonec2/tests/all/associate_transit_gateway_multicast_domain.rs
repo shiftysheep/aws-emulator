@@ -399,7 +399,7 @@ async fn associating_subnets_persists_one_association_per_subnet_named() {
             case,
             &router,
             "DescribeTransitGatewayMulticastDomains",
-            &[param("TransitGatewayMulticastDomainId.1", &seeded.domain_id)],
+            &[param("TransitGatewayMulticastDomainIds.1", &seeded.domain_id)],
         )
         .await;
         assert_eq!(

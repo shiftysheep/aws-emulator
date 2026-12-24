@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds or overwrites the tags the addressed resource carries, written into the ONE tag set
+//! [`crate::state`] reads: whichever of this service's entity types the ARN resolves to, the
+//! pairs this call carries are in the next `ListTagsForResource` map, beside the ones the
+//! resource already held. An ARN no stored entity answers to is the modelled 404
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -149,20 +145,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(TagResourceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the resource store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        let Some(tags) = store.tags_of_resource_mut(&input.resource_arn) else {
+            // Nothing of this service answers to that ARN, which is the modelled 404, worded
+            // the way the tag plane's own write half words a miss.
+            return Err(TagResourceErrorModeled::ResourceNotFoundException(
+                crate::state::tag_write_resource_not_found(&input.resource_arn),
+            )
+            .into());
+        };
+
+        // Only a key the resource does not already carry grows the set: this call "adds or
+        // overwrites", so re-tagging a key it holds replaces that value and leaves the count
+        // alone. A set larger than a `TagMap` may be is refused rather than stored.
+        let added = input
+            .tags
+            .keys()
+            .filter(|key| !tags.contains_key(*key))
+            .count();
+        if tags.len().saturating_add(added) > crate::state::MAX_RESOURCE_TAGS {
+            return Err(
+                TagResourceErrorModeled::ValidationException(crate::state::too_many_tags()).into(),
+            );
+        }
+
+        // The write lands on the record's own `tags` — the field `tags_of_resource` reads — so
+        // a tag added here is in the next read's map. Nothing else of the resource moves:
+        // tagging is not a modification of the entity itself, so its version, its `updateToken`
+        // and its `updatedAt` stay as the last create or update left them.
+        for (key, value) in input.tags {
+            tags.insert(key, value);
+        }
+
+        Ok(TagResourceOutput {})
     }
 }

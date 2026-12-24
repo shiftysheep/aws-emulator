@@ -38,6 +38,9 @@ pub(super) const SURFACE: Surface = Surface {
     // The modelled refusal of all three operations, which is what says there is no tag set left
     // to reconcile.
     not_found: "ResourceNotFoundException",
+    // AWS AppConfig's own `TagResource` refuses the reserved namespace to every caller, so the
+    // records CloudFormation keeps of its own accord are not sent to be refused.
+    provenance_tags_travel: false,
 };
 
 /// Bring the tags of the AppConfig resource `resource_arn` names to the set this deployment

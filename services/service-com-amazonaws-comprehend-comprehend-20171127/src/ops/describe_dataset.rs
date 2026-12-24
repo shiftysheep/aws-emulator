@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDataset
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDataset`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDataset::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Resolves the dataset the request's `DatasetArn` names in the records
+//! `CreateDataset` persisted and reports it back through the ONE projection every
+//! dataset report shares ([`crate::state::Dataset::dataset_properties`]).
+//!
+//! A pure report: it writes nothing a caller can tell apart from the clock's own work
+//! — the only thing it materialises is the status change each record was already owed
+//! at the instant of the call
+//! ([`crate::state::ComAmazonawsComprehendComprehend20171127State::settle_datasets`]),
+//! so two callers an instant apart see the same dataset.
 //!
 //! ## Shape of an operation
 //!
@@ -74,6 +75,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use std::time::SystemTime;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -146,18 +149,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDataset` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDatasetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDataset"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeDatasetErrorModeled::InternalServerException(InternalServerException {
+                message: Some("The service store is unavailable. Retry your request.".to_string()),
+            })
+        })?;
+
+        // The ARN is checked against the region serving this request BEFORE the
+        // lookup, exactly as `ops::describe_flywheel` does with the flywheel's own ARN:
+        // the modelled `ComprehendDatasetArn` pattern admits ANY region token, so an ARN
+        // naming another region is the ARN being wrong rather than this store holding no
+        // such dataset, and the two mean opposite things to a caller.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) = crate::state::invalid_arn_region_message(&input.dataset_arn, &region)
+        {
+            return Err(DescribeDatasetErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    reason: None,
+                    detail: None,
+                },
+            )
+            .into());
+        }
+
+        let now = SystemTime::now();
+        let mut store = state.lock();
+        // Reporting, not mutating: the sweeps only materialise the changes the clock
+        // already owed at `now`, which were due whether or not anybody called — the
+        // dataset's own status, and the removal of a flywheel whose deletion has come
+        // due, which takes its datasets with it.
+        store.settle_flywheels(now);
+        store.settle_datasets(now);
+
+        // The refusal states only that this service holds no such resource: its
+        // sentence is the one [`crate::state::RESOURCE_NOT_FOUND_MESSAGE`] states for
+        // every operation that resolves a resource by ARN, so the ARN the caller sent is
+        // not echoed back into it.
+        let dataset = store.datasets.get(&input.dataset_arn).ok_or_else(|| {
+            DescribeDatasetErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+            })
+        })?;
+
+        Ok(DescribeDatasetOutput {
+            dataset_properties: Some(dataset.dataset_properties()),
+        })
     }
 }

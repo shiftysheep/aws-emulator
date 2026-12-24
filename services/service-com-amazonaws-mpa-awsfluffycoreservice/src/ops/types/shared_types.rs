@@ -61,11 +61,12 @@ pub struct ApprovalTeamRequestApprover {
     pub primary_identity_source_arn: String,
 }
 
-// `skip_validation = ["PolicyArn"]`: `PolicyReference$PolicyArn` targets
-// `QualifiedPolicyArn`, whose `@pattern` is this service's policy-version reference
-// grammar. A reference outside it is the malformed-ARN class the operation that takes the
-// list raises as the modelled `ValidationException`, ahead of the attach gate that decides
-// whether the catalog holds it (`crate::state::addressed_arn`).
+// `skip_validation = [\"PolicyArn\"]`: `PolicyReference$PolicyArn` targets
+// `QualifiedPolicyArn`, whose `@pattern` is this service's qualified policy-reference
+// grammar. A value outside it is the malformed-ARN class the operation raises as the
+// modelled `ValidationException` (`crate::state::addressed_arn`), so that a reference the
+// pattern admits reaches the attach gate and one it does not is answered the sentence this
+// service words the class with.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.mpa#PolicyReference",
     skip_validation = ["PolicyArn"]
@@ -107,7 +108,7 @@ pub const APPROVAL_TEAM_STATUS_VALUES: &[&str] = &["ACTIVE", "DELETING", "INACTI
 
 
 /// The values `ApprovalTeamStatusCode` accepts on the wire.
-pub const APPROVAL_TEAM_STATUS_CODE_VALUES: &[&str] = &["DELETE_FAILED_APPROVAL", "DELETE_FAILED_VALIDATION", "DELETE_PENDING_APPROVAL", "FAILED_ACTIVATION", "FAILED_VALIDATION", "PENDING_ACTIVATION", "UPDATE_FAILED_ACTIVATION", "UPDATE_FAILED_APPROVAL", "UPDATE_FAILED_VALIDATION", "UPDATE_PENDING_ACTIVATION", "UPDATE_PENDING_APPROVAL", "VALIDATING"];
+pub const APPROVAL_TEAM_STATUS_CODE_VALUES: &[&str] = &["DELETE_FAILED_APPROVAL", "DELETE_FAILED_VALIDATION", "DELETE_PENDING_APPROVAL", "DELETE_PENDING_LOCKING", "FAILED_ACTIVATION", "FAILED_VALIDATION", "PENDING_ACTIVATION", "UPDATE_FAILED_ACTIVATION", "UPDATE_FAILED_APPROVAL", "UPDATE_FAILED_VALIDATION", "UPDATE_PENDING_ACTIVATION", "UPDATE_PENDING_APPROVAL", "VALIDATING"];
 
 
 /// The values `ApproverLastActivity` accepts on the wire.

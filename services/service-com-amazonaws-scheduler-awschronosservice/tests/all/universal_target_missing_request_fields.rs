@@ -25,6 +25,10 @@
 //! it, so a payload written in the invoked model's spelling carries none of the members
 //! it meant to state. The last rows are the payloads the service SERVES, which is what
 //! makes the rest falsifiable.
+//!
+//! The rule is about the REQUEST the target names and not about where the schedule is
+//! filed, so the last test drives the same table in a group a client created, where a
+//! refused write stores nothing either and leaves the name it asked for free.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -41,6 +45,10 @@ const UPDATED_EXPRESSION: &str = "rate(2 hours)";
 /// The configuration a tag call addresses, and the queue a send names: the resources the
 /// payloads below are requests about.
 const CONFIGURATION: &str = "arn:aws:mq:eu-west-2:000000000000:configuration:c-1";
+
+/// A schedule group a client creates, so the rule is driven somewhere other than the group
+/// a write naming none lands in.
+const CREATED_GROUP: &str = "missing-fields-tenant";
 
 /// The universal target naming `service`'s `operation`.
 fn universal_target(service: &str, operation: &str) -> String {
@@ -86,9 +94,11 @@ struct Row {
 /// service's own model, read through `smithy_query(query="shape")` —
 /// `services/service-com-amazonaws-mq-mq/smithy-model/com-amazonaws-mq-mq.json`,
 /// `services/service-com-amazonaws-sqs-amazonsqs/smithy-model/
-/// com-amazonaws-sqs-amazonsqs.json` and
+/// com-amazonaws-sqs-amazonsqs.json`,
 /// `services/service-com-amazonaws-securityagent-securityagent/smithy-model/
-/// com-amazonaws-securityagent-securityagent.json`.
+/// com-amazonaws-securityagent-securityagent.json` and
+/// `services/service-com-amazonaws-dynamodb-dynamodb-20120810/smithy-model/
+/// com-amazonaws-dynamodb-dynamodb-20120810.json`.
 const ROWS: &[Row] = &[
     Row {
         // `CreateTags` is `POST /v1/tags/{ResourceArn}`: the member that addresses the
@@ -157,6 +167,23 @@ const ROWS: &[Row] = &[
         missing: &["MessageBody"],
     },
     Row {
+        // A third service, whose protocol gives its members no URI binding at all: every
+        // member of this request forms its body, and the two it requires are reported in the
+        // order the single statement of those members holds them, which is alphabetical.
+        case: "an item write carrying neither of the two members it owes",
+        service: "dynamodb",
+        operation: "putItem",
+        input: r#"{"ReturnValues":"NONE"}"#,
+        missing: &["Item", "TableName"],
+    },
+    Row {
+        case: "an item write carrying one of the two members it owes",
+        service: "dynamodb",
+        operation: "putItem",
+        input: r#"{"TableName":"orders"}"#,
+        missing: &["Item"],
+    },
+    Row {
         case: "an agent-space membership carrying one of the four members it owes",
         service: "securityagent",
         operation: "createMembership",
@@ -214,6 +241,13 @@ const ROWS: &[Row] = &[
         missing: &[],
     },
     Row {
+        case: "an item write carrying both members it owes",
+        service: "dynamodb",
+        operation: "putItem",
+        input: r#"{"TableName":"orders","Item":{"id":{"S":"o-1"}}}"#,
+        missing: &[],
+    },
+    Row {
         // An operation whose required members this tree holds no list for: nothing is
         // claimed about its payload, so the write is served.
         case: "an operation nothing is claimed about",
@@ -224,10 +258,16 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// The payload a tag write of `CONFIGURATION` is really made from: the one request document
+/// this suite's served writes hand their target, stated once.
+fn tag_write_payload() -> String {
+    format!(r#"{{"ResourceArn":"{CONFIGURATION}","Tags":{{"owner":"platform"}}}}"#)
+}
+
 /// The schedule every row's UPDATE is attempted against: a universal target the service
 /// serves, carrying the request its own call is made from.
 async fn seeded(router: &MultiServiceRouter, name: &str) -> String {
-    let input = format!(r#"{{"ResourceArn":"{CONFIGURATION}","Tags":{{"owner":"platform"}}}}"#);
+    let input = tag_write_payload();
     let (status, answer) = call(
         router,
         "POST",
@@ -402,6 +442,86 @@ async fn a_universal_target_whose_input_omits_a_required_member_is_refused_on_up
                 EXPRESSION.to_string()
             ),
             "case {case:?}: a refused update leaves the stored schedule alone, got {read}"
+        );
+    }
+}
+
+/// The payload is the request the named operation is invoked with, which is no fact of the
+/// group the schedule is filed under: every refused row earns the same sentence in a group
+/// a client created, stores nothing there, and leaves the name it asked for free — so the
+/// corrected write re-sent under that very name is stored and reads back as itself.
+#[tokio::test]
+async fn the_same_payload_earns_the_same_refusal_in_a_created_schedule_group() {
+    let router = scheduler_router();
+    let (status, created) = call(
+        &router,
+        "POST",
+        &format!("/schedule-groups/{CREATED_GROUP}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateScheduleGroup {CREATED_GROUP} must succeed, got {status} {created}"
+    );
+    // The payload the corrected write states: a request the operation it names really
+    // could be made from, so what the retry proves is that the name was free.
+    let corrected = tag_write_payload();
+
+    for (index, row) in ROWS
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !row.missing.is_empty())
+    {
+        let case = row.case;
+        let name = format!("grouped-{index}");
+        let arn = universal_target(row.service, row.operation);
+        let mut write = body(&arn, row.input, EXPRESSION);
+        write["GroupName"] = serde_json::json!(CREATED_GROUP);
+        let (status, answer) =
+            call(&router, "POST", &format!("/schedules/{name}"), Some(write)).await;
+        let expected = missing_fields(row.missing);
+        assert_eq!(
+            (
+                status,
+                error_code(&answer).as_str(),
+                error_message(&answer).as_str()
+            ),
+            (400, "ValidationException", expected.as_str()),
+            "case {case:?}: expected the same refusal in {CREATED_GROUP}, got {status} {answer}"
+        );
+
+        let read_uri = format!("/schedules/{name}?groupName={CREATED_GROUP}");
+        let (read_status, read) = call(&router, "GET", &read_uri, None).await;
+        assert_eq!(
+            (
+                read_status,
+                error_code(&read).as_str(),
+                error_message(&read).as_str()
+            ),
+            (
+                404,
+                "ResourceNotFoundException",
+                format!("Schedule {name} does not exist.").as_str()
+            ),
+            "case {case:?}: a refused create persists nothing in {CREATED_GROUP}, got \
+             {read_status} {read}"
+        );
+
+        let mut retry = body(&universal_target("mq", "createTags"), &corrected, EXPRESSION);
+        retry["GroupName"] = serde_json::json!(CREATED_GROUP);
+        let (status, accepted) =
+            call(&router, "POST", &format!("/schedules/{name}"), Some(retry)).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the corrected write under the same name must be stored, got \
+             {status} {accepted}"
+        );
+        let (read_status, read) = call(&router, "GET", &read_uri, None).await;
+        assert_eq!(
+            (read_status, target_member(&read, "Input")),
+            (200, corrected.clone()),
+            "case {case:?}: the corrected schedule must round-trip, got {read_status} {read}"
         );
     }
 }

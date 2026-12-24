@@ -19,8 +19,9 @@
 //!   the split still where it was, and the clock moves the split to the share the request
 //!   asked for; a cutover carries all read traffic to the cluster it cuts over to; and a
 //!   retention action ends the retention period and with it the upgrade;
-//! * exactly one of the three option blocks is managed per request, and a domain with no
-//!   such upgrade in progress has nothing for the call to manage.
+//! * one option block is managed per request — the retention PERIOD riding with the cutover
+//!   onto the cloned cluster it is the period of — and a domain with no such upgrade in
+//!   progress has nothing for the call to manage.
 //!
 //! A case that waits for the clock polls for the CONDITION
 //! ([`super::domain_lifecycle::poll_until`]) rather than sleeping for the span, so the same
@@ -63,6 +64,28 @@ const COMPLETED: &str = "Completed";
 const ROLLBACK_TO_PRIMARY_CLUSTER: &str = "RollbackToPrimaryCluster";
 /// See [`ROLLBACK_TO_PRIMARY_CLUSTER`].
 const DELETE_PRIMARY_CLUSTER: &str = "DeletePrimaryCluster";
+
+/// The whole sentence a request that names none of the three option blocks is refused
+/// with — fixed text with no variable part, spelled out here so the wording is the
+/// expectation.
+const NO_OPTION: &str =
+    "One of TrafficSplitOptions, CutoverOptions or RetentionOptions must be provided.";
+
+/// The whole sentence a request that names no manageable combination of the three option
+/// blocks is refused with — fixed text with no variable part, spelled out here so the
+/// wording is the expectation.
+const ONE_OPTION: &str =
+    "Specify exactly one of TrafficSplitOptions, CutoverOptions, or RetentionOptions";
+
+/// The whole sentence a traffic shift asked for beside a cutover is refused with — fixed
+/// text naming the two input members, with no variable part.
+const SHIFT_WITH_CUTOVER: &str =
+    "TrafficSplitOptions and CutoverOptions cannot be provided together.";
+
+/// The whole sentence a request carrying `RetentionInHours` outside a cutover onto the
+/// cloned cluster is refused with: fixed text naming the input member the request carries.
+const RETENTION_NEEDS_CLONE_CUTOVER: &str =
+    "RetentionInHours is only valid when cutting over to the cloned cluster";
 
 /// The engine version every domain of this suite is created on, and the one it is upgraded
 /// to: a target `GetCompatibleVersions` offers for that source.
@@ -468,9 +491,10 @@ async fn a_cutover_carries_the_read_traffic_and_schedules_the_retention_action()
     );
 }
 
-/// RULE: `UpdateClone` manages exactly one of the three option blocks per request, on a
-/// domain that HAS a cloned blue/green upgrade in progress — and each refusal is the class
-/// for what is wrong: the request itself, or the domain it was addressed to.
+/// RULE: `UpdateClone` manages one option block per request — the retention PERIOD riding
+/// with the cutover onto the cloned cluster it is the period of, and valid in no other
+/// request — on a domain that HAS a cloned blue/green upgrade in progress; and each refusal
+/// is the class for what is wrong: the request itself, or the domain it was addressed to.
 #[tokio::test]
 async fn update_clone_refuses_what_it_cannot_manage() {
     let emulator = Emulator::new();
@@ -481,9 +505,9 @@ async fn update_clone_refuses_what_it_cannot_manage() {
         "Strategy": SHIFT_READ_TRAFFIC_PERCENT,
         "CloneReadTrafficPercent": 10,
     });
-    // (case, the body, the status, the code)
-    let rows: Vec<(&str, Value, u16, &str)> = vec![
-        ("no option at all", json!({}), 400, VALIDATION),
+    // (case, the body, the status, the code, the message)
+    let rows: Vec<(&str, Value, u16, &str, &str)> = vec![
+        ("no option at all", json!({}), 400, VALIDATION, NO_OPTION),
         (
             "a traffic shift and a cutover",
             json!({
@@ -492,28 +516,70 @@ async fn update_clone_refuses_what_it_cannot_manage() {
             }),
             400,
             VALIDATION,
+            SHIFT_WITH_CUTOVER,
         ),
         (
-            "a cutover and a retention period",
+            "a cutover and a retention action",
             json!({
-                "CutoverOptions": { "Target": PRIMARY_CLUSTER },
-                "RetentionOptions": { "RetentionInHours": 2 },
+                "CutoverOptions": { "Target": CLONED_CLUSTER },
+                "RetentionOptions": { "RetentionAction": DELETE_PRIMARY_CLUSTER },
             }),
             400,
             VALIDATION,
+            ONE_OPTION,
         ),
         (
             "all three",
             json!({
                 "TrafficSplitOptions": traffic,
                 "CutoverOptions": { "Target": CLONED_CLUSTER },
+                "RetentionOptions": { "RetentionInHours": 2 },
+            }),
+            400,
+            VALIDATION,
+            SHIFT_WITH_CUTOVER,
+        ),
+        (
+            "a traffic shift and a retention action",
+            json!({
+                "TrafficSplitOptions": traffic,
                 "RetentionOptions": { "RetentionAction": DELETE_PRIMARY_CLUSTER },
             }),
             400,
             VALIDATION,
+            ONE_OPTION,
+        ),
+        // The period outside the cutover it belongs to: on its own, beside the cutover back
+        // to the primary cluster, and beside a traffic shift.
+        (
+            "a retention period on its own",
+            json!({ "RetentionOptions": { "RetentionInHours": 2 } }),
+            400,
+            VALIDATION,
+            RETENTION_NEEDS_CLONE_CUTOVER,
+        ),
+        (
+            "a cutover back to the primary cluster and a retention period",
+            json!({
+                "CutoverOptions": { "Target": PRIMARY_CLUSTER },
+                "RetentionOptions": { "RetentionInHours": 2 },
+            }),
+            400,
+            VALIDATION,
+            RETENTION_NEEDS_CLONE_CUTOVER,
+        ),
+        (
+            "a traffic shift and a retention period",
+            json!({
+                "TrafficSplitOptions": traffic,
+                "RetentionOptions": { "RetentionInHours": 1 },
+            }),
+            400,
+            VALIDATION,
+            RETENTION_NEEDS_CLONE_CUTOVER,
         ),
     ];
-    for (case, body, status, code) in rows {
+    for (case, body, status, code, message) in rows {
         let answer = update_clone(&emulator, managed, body).await;
         assert_eq!(
             (answer.status, error_code(&answer).as_str()),
@@ -524,13 +590,44 @@ async fn update_clone_refuses_what_it_cannot_manage() {
         );
         assert_eq!(
             answer.body["message"].as_str(),
-            Some(
-                "Specify exactly one of TrafficSplitOptions, CutoverOptions, or RetentionOptions"
-            ),
-            "case UpdateClone({case}): got {:?}",
+            Some(message),
+            "case UpdateClone({case}): expected {message:?}, got {:?}",
             answer.body
         );
     }
+
+    // The period named WITH the cutover onto the cloned cluster is the one pairing the
+    // service takes, and it is the period the upgrade then holds.
+    let paired = update_clone(
+        &emulator,
+        managed,
+        json!({
+            "CutoverOptions": { "Target": CLONED_CLUSTER },
+            "RetentionOptions": { "RetentionInHours": 3 },
+        }),
+    )
+    .await;
+    assert_eq!(
+        (
+            paired.status,
+            paired.body["CutoverOptions"]["Target"].as_str(),
+            paired.body["RetentionOptions"]["RetentionInHours"].as_i64(),
+        ),
+        (200, Some(CLONED_CLUSTER), Some(3)),
+        "case UpdateClone(a cutover carrying the period it is the period of): expected the \
+         cutover and the period reported back, got {} with {:?}",
+        paired.status,
+        paired.body
+    );
+    let change_id = paired.body["ChangeId"].as_str().unwrap_or_default().to_string();
+    let recorded = progress(&emulator, managed, &change_id).await;
+    assert_eq!(
+        recorded["ClonedBlueGreenUpgradeDetails"]["RetentionInHours"].as_i64(),
+        Some(3),
+        "case UpdateClone(a cutover carrying the period it is the period of): expected the \
+         stored upgrade to hold that period, got {:?}",
+        recorded["ClonedBlueGreenUpgradeDetails"]
+    );
 
     // A domain this account holds none of is a missing resource; a domain that holds no such
     // upgrade — never upgraded, or upgraded without the strategy — is the generic envelope,

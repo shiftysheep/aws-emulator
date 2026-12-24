@@ -11,11 +11,15 @@
 //! `GatewayRouteStatusList` 7, `GatewayClusterAssociationStatusList` 3, each `@uniqueItems`),
 //! select exactly what the distinct statuses in them select, and the listing is served.
 //!
-//! What the filter NAMES is held to the statuses the resource is ever in, by every listing of
-//! this surface alike: a value outside the listing's own enum names no status the resource is
-//! ever in, so it is refused as the client action it is (`ClientException` with `Invalid status
-//! filter value: <value>`), while a published status no resource is in selects none of them and
-//! the listing answers HTTP 200 with its own member present and empty.
+//! What the filter NAMES is held to the statuses the resource is ever in: a value outside the
+//! listing's own enum names no status the resource is ever in, so it is refused as the client
+//! action it is (`ClientException` with `Invalid status filter value: <value>`), while a
+//! published status no resource is in selects none of them and the listing answers HTTP 200
+//! with its own member present and empty. The gateway-cluster association listing refuses such
+//! a value only when the filter names NO status it reports: an entry naming none puts nothing
+//! in the set of statuses to report, so a filter carrying one BESIDE published statuses is
+//! served and filtered by those — recorded behaviour of that listing, against the sibling
+//! listings, which hold every entry of their own filters to their own enums.
 //!
 //! And for the listing whose filter is a single value (`ListTaskDefinitionFamilies$status`,
 //! `TaskDefinitionFamilyStatus`: ACTIVE, INACTIVE, ALL): the value is read WITHOUT REGARD TO
@@ -239,17 +243,37 @@ async fn a_gateway_listings_status_filter_refuses_a_status_its_resource_is_never
         over_the_maximum.push(siblings_own);
         over_the_maximum.push("RETIRED");
         let row = format!("{operation}: past the maximum, with a status it never reports");
-        let (code, message) =
-            refusal(&router, operation, filter(&over_the_maximum), &row).await;
-        assert_eq!(
-            (code.as_str(), message.as_str()),
-            (
-                CLIENT_EXCEPTION,
-                format!("Invalid status filter value: {siblings_own}").as_str()
-            ),
-            "case {row:?}: expected the first value outside the set to be named, got {code} \
-             with {message:?}"
-        );
+        if operation == "ListGatewayClusterAssociations" {
+            // The association listing reads such a filter as the SET of statuses to report: the
+            // two entries naming none of them add nothing to it, so the filter still names every
+            // published status and the listing is SERVED, selecting exactly what those statuses
+            // select — the one ACTIVE association this account holds.
+            assert_eq!(
+                selected(
+                    &router,
+                    operation,
+                    "gatewayClusterAssociations",
+                    filter(&over_the_maximum),
+                    &row,
+                )
+                .await,
+                1,
+                "case {row:?}: expected the published statuses in {over_the_maximum:?} to still \
+                 select the association"
+            );
+        } else {
+            let (code, message) =
+                refusal(&router, operation, filter(&over_the_maximum), &row).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (
+                    CLIENT_EXCEPTION,
+                    format!("Invalid status filter value: {siblings_own}").as_str()
+                ),
+                "case {row:?}: expected the first value outside the set to be named, got {code} \
+                 with {message:?}"
+            );
+        }
     }
 }
 
@@ -306,17 +330,45 @@ async fn the_association_listing_selects_by_the_statuses_its_filter_names() {
         );
     }
 
-    // And a filter that mixes a published status with a value the association's own enum does not
-    // publish is refused for that value, whatever it would have selected: the FIRST such value is
-    // what the sentence names.
-    let row = "a published status beside one the enum does not publish";
-    let (code, message) = refusal(
-        &router,
-        operation,
-        filter(&["ACTIVE", "DELETED", "RETIRED"]),
-        row,
-    )
-    .await;
+    // And a filter that mixes published statuses with values the association's own enum does not
+    // publish is SERVED and selects what the published ones select: an entry naming no status the
+    // association is ever in names nothing to report, so it drops out of the set the filter names
+    // rather than refusing a filter that still names statuses. The rows differ along WHERE such an
+    // entry sits and HOW MANY of them there are; the last names only values that are no status,
+    // which is the filter that names nothing to report and is refused for the first of them.
+    for (row, statuses, expected) in [
+        (
+            "a published status beside ones the enum does not publish",
+            vec!["ACTIVE", "DELETED", "RETIRED"],
+            1,
+        ),
+        (
+            "an unpublished value ahead of the status the association is in",
+            vec!["DELETED", "ACTIVE"],
+            1,
+        ),
+        (
+            "unpublished values around a published status the association is not in",
+            vec!["DELETED", "DISASSOCIATING", "RETIRED"],
+            0,
+        ),
+    ] {
+        let body = ok(&router, operation, filter(&statuses), row).await;
+        assert!(
+            body[member].is_array(),
+            "case {row:?}: expected {member} to be present whatever the filter selected, got \
+             {body}"
+        );
+        assert_eq!(
+            list(&body, member, row).len(),
+            expected,
+            "case {row:?}: expected the filter {statuses:?} to select {expected} association(s), \
+             got {body}"
+        );
+    }
+
+    let row = "a filter naming no status the association is ever in";
+    let (code, message) = refusal(&router, operation, filter(&["DELETED", "RETIRED"]), row).await;
     assert_eq!(
         (code.as_str(), message.as_str()),
         (CLIENT_EXCEPTION, "Invalid status filter value: DELETED"),

@@ -35,13 +35,18 @@ pub use file_system_data::*;
 mod nfs_data_plane;
 pub use nfs_data_plane::*;
 
+/// The endpoints a MOUNT SESSION hands a client, and the addresses behind them.
+mod mount_sessions;
+pub use mount_sessions::*;
+
 /// The network a mount target is placed in, as the service that owns subnets reports it.
 /// Re-exported by name for the same reason as the module above: a handler reaches it beside
 /// the rest of this module.
 mod ec2_subnets;
 pub use ec2_subnets::{
-    assignable_ipv4, assignable_ipv6, ipv4_assignable, ipv6_assignable, resolve_subnet,
-    unknown_security_group, SubnetPlacement,
+    assignable_ipv4, assignable_ipv6, ipv4_assignable, ipv6_assignable,
+    resolve_availability_zones, resolve_subnet, unknown_security_group, AvailabilityZonePlacement,
+    SubnetPlacement,
 };
 
 /// The security groups on a mount target's network interface: how many of them one interface
@@ -473,6 +478,12 @@ pub struct FileSystem {
     /// record and goes away with it; empty means the file system has none, which
     /// DescribeLifecycleConfiguration reports as "an empty array in the response".
     pub lifecycle_policies: Vec<LifecyclePolicy>,
+    /// The endpoints Amazon EFS serves this file system at for a MOUNT SESSION, one per
+    /// Availability Zone it is served in, minted by the first session that reported that
+    /// zone's endpoint and kept from then on; see [`mount_sessions`]. Empty until a mount
+    /// session has been created for it. They live on the record, so the addresses a session
+    /// handed out stop answering with the file system itself.
+    pub session_endpoints: Vec<SessionEndpoint>,
 }
 
 impl FileSystem {
@@ -818,6 +829,9 @@ pub struct ComAmazonawsEfsMagnolioapiserviceV20150201State {
     file_system_data: BTreeMap<String, MountedFileSystem>,
     /// Drives [`Self::mint_hex`]; see there for why it is not a plain counter.
     next_id_seed: u64,
+    /// Drives the addresses a mount session's endpoints are served at; see
+    /// [`mount_sessions`].
+    next_session_endpoint: u32,
     /// Drives [`Self::next_ordinal`].
     next_ordinal: u64,
 }

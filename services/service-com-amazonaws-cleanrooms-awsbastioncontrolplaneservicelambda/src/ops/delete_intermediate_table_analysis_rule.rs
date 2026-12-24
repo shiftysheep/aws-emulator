@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteIntermediateTableAnalysisRule
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteIntermediateTableAnalysisRule`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteIntermediateTableAnalysisRule::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -150,20 +141,142 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteIntermediateTableAnalysisRule` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteIntermediateTableAnalysisRuleErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteIntermediateTableAnalysisRule"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                DeleteIntermediateTableAnalysisRuleErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let caller = st::caller_account_id();
+        let mut store = state.lock();
+
+        // The rule is addressed under the table, which is addressed under the membership that
+        // holds it, so an unknown membership reaches no table and no rule at all.
+        let Some(membership) = store.memberships.get(&input.membership_identifier).cloned() else {
+            return Err(
+                DeleteIntermediateTableAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(
+                            &input.membership_identifier,
+                            caller,
+                        ),
+                        resource_id: input.membership_identifier,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A membership belongs to the ONE account that joined the collaboration with it, and a
+        // caller reaches only its own: a membership another account holds names nothing here, and
+        // the refusal says no more than the one an id nothing was minted for gets.
+        if store.membership_owner(&membership.id) != Some(caller) {
+            return Err(
+                DeleteIntermediateTableAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(
+                            &input.membership_identifier,
+                            caller,
+                        ),
+                        resource_id: input.membership_identifier,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "Only the intermediate table owner can call this operation", and an intermediate table
+        // "is owned by the member with the CAN_QUERY ability" — the same ability the table's own
+        // create and delete are judged by.
+        let owns_tables = store
+            .collaborations
+            .get(&membership.collaboration_id)
+            .and_then(|record| record.grant_for(caller))
+            .is_some_and(|grant| {
+                grant
+                    .member_abilities
+                    .iter()
+                    .any(|ability| ability == st::ABILITY_CAN_QUERY)
+            });
+        if !owns_tables {
+            return Err(
+                DeleteIntermediateTableAnalysisRuleErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(st::authorization_denied_message(
+                            Self::NAME,
+                            &membership.arn,
+                        )),
+                        reason: Some(
+                            st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A table of another membership holds no rule reachable through this one, so the pair is
+        // resolved against the table this membership holds and nothing else, and a table the
+        // membership does not hold is reported as the missing table — the same miss, in the same
+        // words, the read and the update of this slice report.
+        let Some(table_id) = store
+            .intermediate_table_in(
+                &input.membership_identifier,
+                &input.intermediate_table_identifier,
+            )
+            .map(|table| table.id.clone())
+        else {
+            return Err(
+                DeleteIntermediateTableAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::intermediate_table_not_found_message(
+                            &input.intermediate_table_identifier,
+                            &input.membership_identifier,
+                        ),
+                        resource_id: input.intermediate_table_identifier,
+                        resource_type: st::RESOURCE_TYPE_INTERMEDIATE_TABLE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A table holding no rule of this type and a rule an earlier delete already removed are
+        // one answer: the rule the pair names does not exist. The model's `ResourceType` catalog
+        // names no analysis rule, so the required `resourceType` reports the intermediate table
+        // that would own it. The type leaves the table's `analysisRuleTypes` with the rule, so a
+        // following read of the table no longer reports it.
+        let removed = store.remove_intermediate_table_analysis_rule(
+            &table_id,
+            &input.analysis_rule_type,
+            st::now(),
+        );
+        match removed {
+            Some(_) => Ok(DeleteIntermediateTableAnalysisRuleOutput {}),
+            None => Err(
+                DeleteIntermediateTableAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::no_such_intermediate_table_analysis_rule_message(
+                            &input.intermediate_table_identifier,
+                            &input.analysis_rule_type,
+                        ),
+                        resource_id: input.intermediate_table_identifier,
+                        resource_type: st::RESOURCE_TYPE_INTERMEDIATE_TABLE.to_string(),
+                    },
+                )
+                .into(),
+            ),
+        }
     }
 }

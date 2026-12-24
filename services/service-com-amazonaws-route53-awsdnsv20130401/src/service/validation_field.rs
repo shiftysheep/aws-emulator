@@ -6,21 +6,28 @@
 //! value, which for a top-level member is that member's name in lowerCamel
 //! (`aws_smithy_schema_server::constraints::path::member`) — `id` for `DeleteHostedZone`'s
 //! label, `collectionId` for `ListCidrLocations`'. Route 53 states a clause about a member
-//! that ADDRESSES a resource at the validation field its own request validator declares for
-//! the IDENTIFIER TYPE the member targets instead: `resourceId` for a member targeting
-//! `ResourceId`, `TrafficPolicyId` or `TrafficPolicyInstanceId`, `queryLoggingConfigId` for
-//! one targeting `QueryLoggingConfigId`, and `id` for the CIDR collection's `UUID`
+//! that ADDRESSES one of the resources its own request validator publishes an id field for —
+//! a hosted zone, a reusable delegation set, a traffic policy, a traffic policy instance, a
+//! query logging config or a CIDR collection — at that field instead: `resourceId`,
+//! `queryLoggingConfigId` or `id` by the IDENTIFIER TYPE the member targets
 //! (`smithy_query(query="shape",shape="ResourceId,TrafficPolicyId,\
-//! TrafficPolicyInstanceId,QueryLoggingConfigId,UUID")`). The token is a property of the
-//! TYPE, so every member targeting it is stated alike — in any operation, and whether the
-//! value arrived in a path label or in the query string — and it is NOT the lowerCamel of
-//! the member, of the shape, or of anything else the message carries: a client that maps
-//! the token back to an input field has to read the one the service publishes.
+//! TrafficPolicyInstanceId,QueryLoggingConfigId,UUID")`). For those members the token is
+//! NOT the lowerCamel of the member, of the shape, or of anything else the message carries:
+//! a client that maps the token back to an input field has to read the one the service
+//! publishes, and one published field covers several member names — in any operation, and
+//! whether the value arrived in a path label or in the query string.
 //!
-//! A listing's CONTINUATION POSITION is not such a member. A marker says where the next page
-//! resumes rather than which resource the request acts on, so a clause about one is stated at
-//! the marker's own name — the path the framework walked to it — however the identifier type
-//! it happens to be spelled in is reported elsewhere.
+//! Every OTHER member is stated at its own name, the path the framework walked to it, which
+//! already is the field the API spells. Two classes of member this API carries are such
+//! members even though the model spells them in one of the identifier types above:
+//!
+//! * a member naming a CHANGE — the change batch a history read addresses
+//!   (`GetHostedZoneChangeBatch$ChangeId`) and the change a status read resolves
+//!   (`GetChange$Id`) — which is spelled in `ResourceId` like a hosted zone id but is no id
+//!   of a resource this validator publishes a field for, so its clause names the member the
+//!   value arrived in and nothing else tells a caller WHICH of two path labels was wrong;
+//! * a listing's CONTINUATION POSITION, which says where the next page resumes rather than
+//!   which resource the request acts on.
 //!
 //! Which identifier type each member targets is the MODEL's
 //! ([`IDENTIFIER_MEMBERS`], read off
@@ -56,13 +63,14 @@ const TRAFFIC_POLICY_INSTANCE_ID: &str = "TrafficPolicyInstanceId";
 const QUERY_LOGGING_CONFIG_ID: &str = "QueryLoggingConfigId";
 const CIDR_COLLECTION_UUID: &str = "UUID";
 
-/// The validation field token Route 53 states a clause about each identifier TYPE at.
+/// The validation field token Route 53 states a clause about each identifier TYPE at, for a
+/// member that addresses a resource of that type ([`IDENTIFIER_MEMBERS`]).
 ///
 /// Reference data about the type, not something derivable from the model: `ResourceId` and
 /// the two traffic-policy ids are all reported as one resource id, where the query-logging
 /// config's id and the CIDR collection's UUID are reported under their own tokens. A type
-/// with no row here — a health check's id, a health check source's id, a change id — keeps
-/// the path the framework walked to it, which already is the field the API spells.
+/// with no row here — a health check's id, a health check source's id — keeps the path the
+/// framework walked to it, which already is the field the API spells.
 const IDENTIFIER_FIELDS: &[(&str, &str)] = &[
     (RESOURCE_ID, "resourceId"),
     (TRAFFIC_POLICY_ID, "resourceId"),
@@ -78,9 +86,11 @@ const IDENTIFIER_FIELDS: &[(&str, &str)] = &[
 /// The member path is the member's name as a clause spells it (lowerCamel), and the type is
 /// the shape that member targets, both read off the model
 /// (`smithy_query(query="operation",operation="<operation>")`). The list is the model's
-/// answer to "which members address a resource", so an operation whose input declares none —
-/// every operation addressed by a health check's id, a health check source's id, a change
-/// id, a name or a page marker of another type — is absent, and so is a member that is a
+/// answer to "which members address a resource this validator publishes an id field for", so
+/// an operation whose input declares none — every operation addressed by a health check's id,
+/// a health check source's id, a CHANGE id (`GetChange$Id`,
+/// `GetHostedZoneChangeBatch$ChangeId`), a name or a page marker of another type — is absent,
+/// and so is a member that is a
 /// listing's CONTINUATION POSITION (`ListTrafficPolicies$TrafficPolicyIdMarker`,
 /// `ListTrafficPolicyInstances$HostedZoneIdMarker`,
 /// `ListTrafficPolicyInstancesByPolicy$HostedZoneIdMarker`,
@@ -135,10 +145,7 @@ const IDENTIFIER_MEMBERS: &[(&str, &[(&str, &str)])] = &[
     ("EnableHostedZoneDNSSEC", &[("hostedZoneId", RESOURCE_ID)]),
     ("GetDNSSEC", &[("hostedZoneId", RESOURCE_ID)]),
     ("GetHostedZone", &[("id", RESOURCE_ID)]),
-    (
-        "GetHostedZoneChangeBatch",
-        &[("hostedZoneId", RESOURCE_ID), ("changeId", RESOURCE_ID)],
-    ),
+    ("GetHostedZoneChangeBatch", &[("hostedZoneId", RESOURCE_ID)]),
     ("GetHostedZoneLimit", &[("hostedZoneId", RESOURCE_ID)]),
     ("GetQueryLoggingConfig", &[("id", QUERY_LOGGING_CONFIG_ID)]),
     ("GetReusableDelegationSet", &[("id", RESOURCE_ID)]),
@@ -308,9 +315,9 @@ mod tests {
         }
     }
 
-    /// The field token follows the identifier TYPE: two members of two operations targeting
-    /// one type are stated at one field, and two types reached through the SAME member name
-    /// are stated at their own.
+    /// A member that ADDRESSES one of the resources this validator publishes an id field for
+    /// is stated at that field: two such members of two operations are stated at one field,
+    /// and two types reached through the SAME member name are stated at their own.
     ///
     /// The rows differ along what the rule generalises over: the type, the member name, the
     /// binding the value arrived in, and whether the token happens to equal the member's own
@@ -320,6 +327,12 @@ mod tests {
         // (case, operation, the member path the walk states, the field it is stated at)
         let rows: &[(&str, &str, &str, &str)] = &[
             ("a hosted zone id as a label", "GetDNSSEC", "hostedZoneId", "resourceId"),
+            (
+                "the zone a history read addresses, beside the change it names",
+                "GetHostedZoneChangeBatch",
+                "hostedZoneId",
+                "resourceId",
+            ),
             ("a hosted zone id as the id label", "DeleteHostedZone", "id", "resourceId"),
             (
                 "a hosted zone id in the query string",
@@ -390,12 +403,15 @@ mod tests {
         }
     }
 
-    /// A member that is no identifier of this model, a listing's continuation position, an
-    /// operation that declares none, and a refusal with no operation in scope all keep the
-    /// framework's own path.
+    /// A member that addresses no resource this validator publishes an id field for — a
+    /// health check's own id, a CHANGE, a listing's continuation position — an operation that
+    /// declares none, and a refusal with no operation in scope all keep the framework's own
+    /// path.
     ///
-    /// The marker rows differ along what the rule generalises over: the identifier type the
-    /// marker is spelled in, whether its name ends in `Marker`, and the operation it resumes.
+    /// The rows differ along what the rule generalises over: the identifier type the member
+    /// is spelled in (a change id and a marker are `ResourceId`, like a hosted zone id),
+    /// whether its name ends in `Marker`, whether it is a path label or a query parameter,
+    /// and the operation it belongs to.
     #[tokio::test]
     async fn everything_else_keeps_the_frameworks_path() {
         // (case, the operation in scope, the member path the walk states)
@@ -422,6 +438,12 @@ mod tests {
                 Some("ListHostedZoneChangeBatches"),
                 "startAfterChangeId",
             ),
+            (
+                "the change a history read addresses, beside the zone it is read from",
+                Some("GetHostedZoneChangeBatch"),
+                "changeId",
+            ),
+            ("the change a status read addresses", Some("GetChange"), "id"),
             (
                 "a hosted zone id a listing resumes at",
                 Some("ListHostedZonesByName"),

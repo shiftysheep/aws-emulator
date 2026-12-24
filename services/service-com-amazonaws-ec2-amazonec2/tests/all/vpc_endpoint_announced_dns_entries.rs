@@ -1,30 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The HOST an interface VPC endpoint ANNOUNCES in its DNS entries, driven end to end over the
+//! The DNS NAMES an interface VPC endpoint reports in its DNS entries, driven end to end over the
 //! wire the service speaks (`ec2Query`, an `application/x-www-form-urlencoded` POST answered
 //! with XML; README.md / OPERATIONS.md "Wire protocol").
 //!
 //! RULE: `DnsEntry$DnsName` is "the DNS name"
-//! (`smithy_query(query="shape",shape="DnsEntry")`) of an entry a client RESOLVES and then
-//! DIALS — it feeds it to a resolver, writes it in a `Host` header, uses it as a TLS server
-//! name and stores it as the target of a record beside the `hostedZoneId` it was handed with
-//! it — so every entry of an endpoint announces the HOST THIS EMULATOR IS REACHED AT, and never
-//! a host Amazon Web Services publishes an endpoint at nor a name composed under the address a
-//! caller reaches this process at. The ENTRY COMPOSITION Amazon Web Services reports is kept:
-//! one regional entry, one per subnet the endpoint is placed in, and one per private DNS name
-//! the endpoint's hosted zones answer — the service's default public DNS name on each domain it
-//! answers it, which is NOT the pair its FIPS endpoint answers on.
+//! (`smithy_query(query="shape",shape="DnsEntry")`) of an entry a client RESOLVES — it feeds it
+//! to a resolver, writes it in a `Host` header, uses it as a TLS server name and stores it as the
+//! target of a record beside the `hostedZoneId` it was handed with it — so every entry of an
+//! interface endpoint is a DNS HOST NAME and never an address. An endpoint reports, in this
+//! order: ONE endpoint-wide regional name made of the endpoint's own id, a per-endpoint
+//! discriminator and the domain the service's endpoint names sit in
+//! (`<service labels>.<region>.vpce.<partition suffix>`, the host form of the endpoint service's
+//! label); ONE name per Availability Zone it is served in, which is that same name with the zone
+//! appended to its first label; and, when private DNS is on, ONE entry per name the endpoint
+//! service publishes (`ServiceDetail$PrivateDnsNames`), carried exactly as the catalogue
+//! publishes it, that being the name the endpoint's private hosted zone answers inside the VPC.
 //!
 //! The rows differ along what the rule generalises over: which endpoint service (a one-label
 //! service name, a dotted one whose host form reverses it, one of the `api.aws` name family,
 //! one that publishes no private DNS name at all), how many subnets the endpoint is placed in,
-//! whether private DNS was asked for, and — in the second test — which address the caller
-//! reached this emulator at, which is the only thing that moves the announced host.
+//! and whether private DNS was asked for. The second test adds the invariant that the names are
+//! the ENDPOINT's and the SERVICE's own, so the address a caller happens to reach this emulator
+//! at moves none of them.
 //!
 //! What the siblings cover: `create_vpc_endpoint.rs` pins the order and the hosted zones of the
 //! entries, `endpoint_service_fips_private_dns_names.rs` the names the CATALOGUE publishes for a
 //! service, and `vpc_endpoint_private_dns_domains.rs` the one-hosted-zone-per-VPC-per-service
-//! rule. This suite is about the HOST each entry announces and the number of entries.
+//! rule. This suite is about the NAME each entry carries and the number of entries.
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -38,12 +41,14 @@ const REGION: &str = "us-west-2";
 /// The Availability Zones the subnets below are created in, in the order they are used.
 const ZONES: [&str; 2] = ["us-west-2a", "us-west-2b"];
 
-/// The host an emulator served on NO port at all announces: the host of the base
-/// `smithy_server_runtime::UNSERVED_URL_BASE` names, which is what
-/// `smithy_server_runtime::OperationContext::endpoint` reports for a service mounted in a
-/// process that opened no listener — the case every in-process suite runs in. RFC 2606 reserves
-/// the `.invalid` TLD against resolution, so even this host leads no caller out of this process.
-const UNSERVED_HOST: &str = "emulator.invalid";
+/// The DNS label Amazon Web Services publishes the PrivateLink endpoint names of a Region under,
+/// between the Region's own label and the DNS suffix of its partition — so an endpoint name of
+/// the commercial partition ends in `.vpce.amazonaws.com`
+/// (`ec2::state::private_link_dns_domain`).
+const PRIVATE_LINK_DOMAIN: &str = "vpce.amazonaws.com";
+
+/// How many characters the per-endpoint discriminator of an endpoint-specific name carries.
+const DISCRIMINATOR_CHARS: usize = 8;
 
 /// One `action` call carrying `params`, as its HTTP status and XML body.
 async fn call(router: &MultiServiceRouter, action: &str, params: &[Param]) -> (u16, String) {
@@ -194,21 +199,27 @@ fn interface_params(built: &Network, service_name: &str, subnets: usize) -> Vec<
 }
 
 /// One row of the composition table.
+#[derive(Clone, Copy)]
 struct Row {
     case: &'static str,
     /// The endpoint service the endpoint is created to.
     service_name: &'static str,
+    /// The host form of that service's label — its dotted components in reverse order, a service
+    /// name being the reverse-domain spelling of the host its service answers on — which is the
+    /// label the endpoint's own names sit under.
+    service_labels: &'static str,
     /// How many subnets it is placed in, which is how many zonal entries it carries.
     subnets: usize,
-    /// How many of the service's names the endpoint's private hosted zones answer: its default
-    /// public DNS name on each domain that service answers it — two for a service named under
-    /// `amazonaws.com` (that name and its dual-stack `api.aws` sibling), one for a service whose
-    /// own name is already under `api.aws`, and none for a service that publishes no default
-    /// public name at all. Written out here rather than derived, so the suite pins the number of
-    /// entries and not the code that builds them; the names the CATALOGUE publishes for the same
-    /// services, which carry the FIPS endpoint's pair beside these, are asserted against this
-    /// number below.
-    intercepted: usize,
+    /// The names the endpoint's private hosted zones answer, in the order the endpoint reports
+    /// an entry per name: the service's default public DNS name on each domain that service
+    /// answers it — two for a service named under `amazonaws.com` (that name and its dual-stack
+    /// `api.aws` sibling), one for a service whose own name is already under `api.aws`, and none
+    /// for a service that publishes no default public name at all. Written out here rather than
+    /// derived, so the suite pins the names and not the code that builds them; that they are a
+    /// subset of what `DescribeVpcEndpointServices` reports for the same service
+    /// (`ServiceDetail$PrivateDnsNames`, which carries the FIPS endpoint's names beside these) is
+    /// asserted below.
+    intercepted: &'static [&'static str],
 }
 
 /// The rows: a one-label service name, a dotted one whose host form reverses it, one of the
@@ -220,31 +231,39 @@ const ROWS: [Row; 4] = [
     Row {
         case: "a one-label service name in one subnet",
         service_name: "com.amazonaws.us-west-2.ssm",
+        service_labels: "ssm",
         subnets: 1,
-        intercepted: 2,
+        intercepted: &["ssm.us-west-2.amazonaws.com", "ssm.us-west-2.api.aws"],
     },
     Row {
         case: "a dotted service name in two subnets",
         service_name: "com.amazonaws.us-west-2.ecr.dkr",
+        service_labels: "dkr.ecr",
         subnets: 2,
-        intercepted: 2,
+        intercepted: &[
+            "dkr.ecr.us-west-2.amazonaws.com",
+            "dkr.ecr.us-west-2.api.aws",
+        ],
     },
     Row {
         case: "a service of the api.aws name family in one subnet",
         service_name: "api.aws.us-west-2.cassandra-streams",
+        service_labels: "cassandra-streams",
         subnets: 1,
-        intercepted: 1,
+        intercepted: &["cassandra-streams.us-west-2.api.aws"],
     },
     Row {
         case: "a service that publishes no private DNS name, in two subnets",
         service_name: "com.amazonaws.us-west-2.iot.data",
+        service_labels: "data.iot",
         subnets: 2,
-        intercepted: 0,
+        intercepted: &[],
     },
 ];
 
-/// The names `DescribeVpcEndpointServices` reports as assigned to `service_name` — the names
-/// the SERVICE publishes, which is what each announced entry must NOT be.
+/// The names `DescribeVpcEndpointServices` reports as assigned to `service_name`
+/// (`ServiceDetail$PrivateDnsNames`) — the names the SERVICE publishes, which is what the
+/// endpoint's private hosted zones answer.
 async fn published_names(
     case: &str,
     router: &MultiServiceRouter,
@@ -263,12 +282,59 @@ async fn published_names(
         .collect()
 }
 
-/// RULE: every entry of an interface endpoint announces the host this emulator is reached at —
-/// on the create and on the describe that reads the record back — while the number of entries
-/// stays the one Amazon Web Services reports: one regional, one per subnet, one per name the
-/// endpoint's private hosted zones answer.
+/// The per-endpoint discriminator read out of `name`, the endpoint-wide REGIONAL name of
+/// `endpoint_id` under `labels`: the first label is the endpoint's id, a `-` and that
+/// discriminator, and the rest of the name is the domain the service's endpoint names sit in.
+fn discriminator_of(case: &str, endpoint_id: &str, labels: &str, name: &str) -> String {
+    let suffix = format!(".{labels}.{REGION}.{PRIVATE_LINK_DOMAIN}");
+    let first_label = name.strip_suffix(&suffix).unwrap_or_else(|| {
+        panic!("case {case:?}: expected the regional name {name:?} to end in {suffix:?}")
+    });
+    let discriminator = first_label
+        .strip_prefix(&format!("{endpoint_id}-"))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the regional name {name:?} to open with the endpoint id \
+                 {endpoint_id:?}"
+            )
+        });
+    assert!(
+        discriminator.len() == DISCRIMINATOR_CHARS
+            && discriminator
+                .chars()
+                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
+        "case {case:?}: expected a {DISCRIMINATOR_CHARS}-character discriminator in the regional \
+         name {name:?}, got {discriminator:?}"
+    );
+    discriminator.to_string()
+}
+
+/// Every entry the endpoint `endpoint_id` of `row` must report, in the order AWS reports them —
+/// read against the regional entry the emulator answered, since the discriminator in it is minted
+/// per endpoint and is not itself the requirement.
+fn expected_names(case: &str, row: &Row, endpoint_id: &str, announced: &[String]) -> Vec<String> {
+    let regional = announced
+        .first()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a regional entry, got {announced:?}"));
+    let discriminator = discriminator_of(case, endpoint_id, row.service_labels, regional);
+    let name_of = |zone: Option<&str>| {
+        format!(
+            "{endpoint_id}-{discriminator}{zone}.{labels}.{REGION}.{PRIVATE_LINK_DOMAIN}",
+            zone = zone.map(|zone| format!("-{zone}")).unwrap_or_default(),
+            labels = row.service_labels,
+        )
+    };
+    ::std::iter::once(name_of(None))
+        .chain(ZONES.iter().take(row.subnets).map(|zone| name_of(Some(zone))))
+        .chain(row.intercepted.iter().map(|name| (*name).to_string()))
+        .collect()
+}
+
+/// RULE: an interface endpoint reports its own regional name, one name per zone it is served in
+/// and one per name the service publishes — on the create and on the describe that reads the
+/// record back — each of them a DNS host name rather than an address.
 #[tokio::test]
-async fn every_announced_dns_entry_names_the_host_this_emulator_is_reached_at() {
+async fn every_dns_entry_is_a_name_of_the_endpoint_or_of_its_service() {
     let router = super::ec2_query::emulator().0;
 
     for (index, row) in ROWS.iter().enumerate() {
@@ -285,46 +351,48 @@ async fn every_announced_dns_entry_names_the_host_this_emulator_is_reached_at() 
         let announced = dns_names(case, &created);
 
         // The composition: one regional entry, one per subnet, one per intercepted name.
-        let expected_entries = row.subnets + 1 + row.intercepted;
+        let expected = expected_names(case, row, &endpoint_id, &announced);
         assert_eq!(
-            announced.len(),
-            expected_entries,
-            "case {case:?}: expected {expected_entries} DNS entries, got {announced:?}"
+            announced, expected,
+            "case {case:?}: expected the endpoint's regional name, one name per zone and one per \
+             name the service publishes, got {announced:?}"
         );
-        // Every one of them announces the host this emulator is reached at, which for a
-        // service mounted in this process is the host of its unserved base.
+        // Every one of them is a DNS host name: several labels, nothing but the characters a DNS
+        // label takes, and never an address literal a resolver would have nothing to do with.
         for name in &announced {
-            assert_eq!(
-                name, UNSERVED_HOST,
-                "case {case:?}: expected every entry to announce the host this emulator is \
-                 reached at ({UNSERVED_HOST:?}), got {announced:?}"
+            assert!(
+                name.split('.').count() > 2
+                    && name.split('.').all(|label| !label.is_empty()
+                        && label.chars().all(|character| character.is_ascii_lowercase()
+                            || character.is_ascii_digit()
+                            || character == '-')),
+                "case {case:?}: expected a DNS host name, got {name:?} among {announced:?}"
             );
             assert!(
-                !service_common::data_plane_addressing::addresses_an_aws_endpoint(name),
-                "case {case:?}: no entry may announce a host AWS publishes an endpoint at, got \
-                 {name:?}"
+                name.parse::<::std::net::IpAddr>().is_err(),
+                "case {case:?}: an entry may not be an address literal, got {name:?}"
             );
         }
 
-        // The names the SERVICE publishes are the catalogue's, and none of them is announced as
-        // an address: the catalogue publishes the FIPS endpoint's pair beside the names an
-        // endpoint intercepts, so there are more of them than there are service entries here.
+        // The names the SERVICE publishes are the catalogue's, and the ones this endpoint
+        // intercepts are among them: the catalogue publishes the FIPS endpoint's names beside
+        // them, so there are at least as many of them as there are service entries here.
         let published = published_names(case, &router, row.service_name).await;
-        for name in &published {
+        for name in row.intercepted {
             assert!(
-                !announced.contains(name),
-                "case {case:?}: the published name {name:?} is the service's own host and must \
-                 not be announced as an address, got {announced:?}"
+                published.iter().any(|reported| reported == name),
+                "case {case:?}: expected the catalogue to publish the name {name:?} the endpoint \
+                 answers on, got {published:?}"
             );
         }
         assert!(
-            published.len() >= row.intercepted,
+            published.len() >= row.intercepted.len(),
             "case {case:?}: expected the catalogue to publish at least the {} name(s) the \
              endpoint intercepts, got {published:?}",
-            row.intercepted
+            row.intercepted.len()
         );
 
-        // The hosted zones are what still tells the entries apart: one zone of the endpoint's
+        // The hosted zones say which entries are the endpoint's own: one zone of the endpoint's
         // own answers its regional and zonal entries, and each intercepted name is reported as
         // not published yet while the endpoint is still being provisioned.
         let zones = hosted_zone_ids(case, &created);
@@ -350,7 +418,7 @@ async fn every_announced_dns_entry_names_the_host_this_emulator_is_reached_at() 
         );
 
         // The describe reports the record the create answered rather than a set assembled per
-        // reply, so the read path announces the same hosts.
+        // reply, so the read path reports the same names.
         let described = ok(
             case,
             &router,
@@ -366,91 +434,100 @@ async fn every_announced_dns_entry_names_the_host_this_emulator_is_reached_at() 
     }
 }
 
-/// RULE: the announced host follows the address the CALLER reached this emulator at — a host
-/// and nothing else, with no port and no name composed under it — and falls back to the address
-/// this process is served at for a caller that addressed one of AWS's own hosts.
+/// RULE: the names are the ENDPOINT's and the SERVICE's own, so the address the CALLER reached
+/// this emulator at moves none of them — a create answered through one front end and a describe
+/// read through another report one set of names.
 #[tokio::test]
-async fn the_announced_host_is_the_address_the_caller_reached() {
+async fn the_reported_names_do_not_follow_the_address_the_caller_reached() {
     let router = super::ec2_query::emulator().0;
 
-    // (case, the address a front end states the client dialled, the host every entry announces)
-    let rows: [(&str, &str, &str); 6] = [
-        ("a loopback literal with a port", "127.0.0.1:9297", "127.0.0.1"),
-        ("the loopback name with a port", "localhost:39355", "localhost"),
-        ("the loopback name with no port", "localhost", "localhost"),
-        ("a bracketed IPv6 literal", "[::1]:9297", "[::1]"),
-        ("a routable address", "198.51.100.7:8443", "198.51.100.7"),
-        // A caller that resolves AWS's own hostnames reached no endpoint of this emulator, so
-        // the address this process is served at is announced in its place.
-        (
-            "a host of AWS's own",
-            "ec2.us-west-2.amazonaws.com",
-            UNSERVED_HOST,
-        ),
+    // (case, the address a front end states the client dialled)
+    let rows: [(&str, &str); 6] = [
+        ("a loopback literal with a port", "127.0.0.1:9297"),
+        ("the loopback name with a port", "localhost:39355"),
+        ("the loopback name with no port", "localhost"),
+        ("a bracketed IPv6 literal", "[::1]:9297"),
+        ("a routable address", "198.51.100.7:8443"),
+        // A caller that resolves AWS's own hostnames reached no endpoint of this emulator.
+        ("a host of AWS's own", "ec2.us-west-2.amazonaws.com"),
     ];
-    for (index, (row, reached, expected)) in rows.into_iter().enumerate() {
+    let row = &ROWS[0];
+    for (index, (case, reached)) in rows.into_iter().enumerate() {
         // One network per row, each with a range of its own: a VPC holds one private hosted
         // zone per endpoint service, so no row's endpoint can take the domain another's holds.
-        let built = network(row, &router, 170 + u8::try_from(index).unwrap_or_default()).await;
+        let built = network(case, &router, 170 + u8::try_from(index).unwrap_or_default()).await;
         let created = ok_reached_at(
-            row,
+            case,
             &router,
             reached,
             "CreateVpcEndpoint",
-            &interface_params(&built, "com.amazonaws.us-west-2.ssm", 1),
+            &interface_params(&built, row.service_name, row.subnets),
         )
         .await;
-        let announced = dns_names(row, &created);
+        let endpoint_id = member(case, &created, "vpcEndpointId");
+        let announced = dns_names(case, &created);
+        let expected = expected_names(case, row, &endpoint_id, &announced);
         assert_eq!(
-            announced.len(),
-            4,
-            "case {row:?}: expected one regional entry, one zonal entry and the two names the \
-             endpoint intercepts, got {announced:?}"
+            announced, expected,
+            "case {case:?}: expected the endpoint's own names for a caller that reached \
+             {reached:?}, got {announced:?}"
         );
         for name in &announced {
-            assert_eq!(
-                name, expected,
-                "case {row:?}: expected every entry to announce {expected:?} for a caller that \
-                 reached {reached:?}, got {announced:?}"
+            let host = reached.rsplit_once(':').map_or(reached, |(host, _)| host);
+            assert!(
+                name != host && !name.ends_with(&format!(".{host}")),
+                "case {case:?}: no entry may be the address {reached:?} the caller reached or a \
+                 name composed under it, got {announced:?}"
             );
         }
+        // The read path answers the same names however it is reached.
+        let described = ok_reached_at(
+            case,
+            &router,
+            "198.51.100.9:8443",
+            "DescribeVpcEndpoints",
+            &indexed("VpcEndpointId", &[endpoint_id.as_str()]),
+        )
+        .await;
+        assert_eq!(
+            dns_names(case, &described),
+            announced,
+            "case {case:?}: the describe must report the same names however it is reached, got \
+             {described}"
+        );
     }
 }
 
 /// RULE: an endpoint created WITHOUT a private hosted zone intercepts no name of the service at
-/// all, so it carries only its own entries — and turning private DNS off again takes those
-/// entries away, whatever host they announce.
+/// all, so it carries only its own regional and zonal names — and turning private DNS off again
+/// takes the service's names away.
 #[tokio::test]
 async fn an_endpoint_without_private_dns_carries_only_its_own_entries() {
     let router = super::ec2_query::emulator().0;
     let case = "private DNS off";
     let built = network(case, &router, 180).await;
+    let row = &ROWS[0];
 
-    let mut params = interface_params(&built, "com.amazonaws.us-west-2.ssm", 2);
+    let mut params = interface_params(&built, row.service_name, 2);
     params.push(param("PrivateDnsEnabled", "false"));
     let created = ok(case, &router, "CreateVpcEndpoint", &params).await;
     let endpoint_id = member(case, &created, "vpcEndpointId");
     let announced = dns_names(case, &created);
+    let own = Row { subnets: 2, intercepted: &[], ..*row };
     assert_eq!(
-        announced.len(),
-        3,
-        "case {case:?}: expected the regional entry and one per subnet, got {announced:?}"
+        announced,
+        expected_names(case, &own, &endpoint_id, &announced),
+        "case {case:?}: expected the regional name and one per subnet, got {announced:?}"
     );
-    for name in &announced {
-        assert_eq!(
-            name, UNSERVED_HOST,
-            "case {case:?}: expected every entry to announce {UNSERVED_HOST:?}, got {announced:?}"
-        );
-    }
 
     // Turning it on adds one entry per intercepted name, and turning it off takes them away
-    // again: the rebuilt entries announce the same host either way.
-    for (row, asked, expected_entries) in [
-        ("private DNS turned on", "true", 5),
-        ("private DNS turned off", "false", 3),
+    // again: the endpoint's own names are the same either way.
+    for (step, asked, intercepted) in [
+        ("private DNS turned on", "true", row.intercepted),
+        ("private DNS turned off", "false", &[] as &[&str]),
     ] {
         ok(
-            row,
+            step,
             &router,
             "ModifyVpcEndpoint",
             &[
@@ -460,24 +537,19 @@ async fn an_endpoint_without_private_dns_carries_only_its_own_entries() {
         )
         .await;
         let described = ok(
-            row,
+            step,
             &router,
             "DescribeVpcEndpoints",
             &indexed("VpcEndpointId", &[endpoint_id.as_str()]),
         )
         .await;
-        let announced = dns_names(row, &described);
+        let announced = dns_names(step, &described);
+        let expected = Row { subnets: 2, intercepted, ..*row };
         assert_eq!(
-            announced.len(),
-            expected_entries,
-            "case {row:?}: expected {expected_entries} entries, got {announced:?}"
+            announced,
+            expected_names(step, &expected, &endpoint_id, &announced),
+            "case {step:?}: expected the endpoint's own names and one per intercepted name, got \
+             {announced:?}"
         );
-        for name in &announced {
-            assert_eq!(
-                name, UNSERVED_HOST,
-                "case {row:?}: expected every rebuilt entry to announce {UNSERVED_HOST:?}, got \
-                 {announced:?}"
-            );
-        }
     }
 }

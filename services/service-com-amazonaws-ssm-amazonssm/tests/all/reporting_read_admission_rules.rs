@@ -238,11 +238,16 @@ async fn a_sub_type_schema_read_names_a_parent_type() {
     }
 }
 
+/// One row of the deregister table: the case, the `BaselineId` it names, and the refusal that
+/// reference carries — the error code and the message, or `None` where the call is served.
+type DeregisterRow = (&'static str, String, Option<(&'static str, &'static str)>);
+
 /// RULE 3: a deregister acts ON a baseline, so a `BaselineId` this endpoint holds no baseline
 /// under is refused — the pairing it named is not one that could be taken away — while a
 /// baseline it does hold is served, whether or not the group was registered with it.
 ///
-/// The rows differ along the form the reference takes and whether a baseline stands behind it.
+/// The rows differ along the form the reference takes, whether a baseline stands behind it, and
+/// whether the value could name one at all.
 #[tokio::test]
 async fn a_deregister_names_a_baseline_this_endpoint_holds() {
     let router = router();
@@ -265,12 +270,16 @@ async fn a_deregister_names_a_baseline_this_endpoint_holds() {
         .unwrap_or_else(|| panic!("a create reports a BaselineId, got {created}"))
         .to_string();
 
-    // (case, the reference the deregister names, whether it is served)
-    let rows: Vec<(&str, String, bool)> = vec![
+    // (case, the reference the deregister names, the refusal it carries — `None` where it is
+    // served). The rows span the two refusals this operation words: a reference whose id part
+    // is no id Patch Manager mints cannot be authorized against a baseline ARN at all, which is
+    // stated about the value's FORM, while every reference of a form a baseline IS named by
+    // that no baseline stands behind carries the modelled invalid-id error.
+    let rows: Vec<DeregisterRow> = vec![
         (
             "an id of the published form nothing is held under",
             "pb-0123456789abcdef0".to_string(),
-            false,
+            Some(("InvalidResourceId", "")),
         ),
         (
             "the ARN of an id nothing is held under",
@@ -278,27 +287,46 @@ async fn a_deregister_names_a_baseline_this_endpoint_holds() {
                 "arn:aws:ssm:us-west-2:{}:patchbaseline/pb-0123456789abcdef0",
                 engine::emulator_account_id()
             ),
-            false,
+            Some(("InvalidResourceId", "")),
         ),
-        ("the id of a baseline this endpoint holds", held.clone(), true),
+        (
+            "the ARN of a baseline at another Region's endpoint",
+            format!(
+                "arn:aws:ssm:eu-central-1:{}:patchbaseline/{held}",
+                engine::emulator_account_id()
+            ),
+            Some(("InvalidResourceId", "")),
+        ),
+        (
+            "an ARN whose resource is no baseline id",
+            format!(
+                "arn:aws:ssm:us-west-2:{}:patchbaseline/not-a-baseline-id",
+                engine::emulator_account_id()
+            ),
+            Some((
+                "AccessDeniedException",
+                "One or more request parameters are invalid. Invalid ARN.",
+            )),
+        ),
+        ("the id of a baseline this endpoint holds", held.clone(), None),
         (
             "the ARN of that baseline",
             format!(
                 "arn:aws:ssm:us-west-2:{}:patchbaseline/{held}",
                 engine::emulator_account_id()
             ),
-            true,
+            None,
         ),
     ];
 
-    for (case, reference, served) in rows {
+    for (case, reference, refused) in rows {
         let (status, response) = call(
             &router,
             "DeregisterPatchBaselineForPatchGroup",
             &json!({ "BaselineId": reference, "PatchGroup": "a group" }),
         )
         .await;
-        if served {
+        let Some((code, message)) = refused else {
             assert_eq!(
                 status, 200,
                 "case {case:?}: the deregister is served, got {status} {response}"
@@ -309,21 +337,21 @@ async fn a_deregister_names_a_baseline_this_endpoint_holds() {
                 "case {case:?}: the deregister reports the group it was asked about, got \
                  {response}"
             );
-        } else {
-            let expected = "One or more request parameters are invalid. Invalid ARN.";
-            assert_eq!(
-                (status, error_code(&response), error_message(&response)),
-                (
-                    400,
-                    "AccessDeniedException".to_string(),
-                    expected.to_string()
-                ),
-                "case {case:?}: expected 400 {expected:?}, got {status} {response}"
-            );
-            assert!(
-                response["BaselineId"].is_null(),
-                "case {case:?}: a refusal reports no pairing, got {response}"
-            );
-        }
+            continue;
+        };
+        // This operation's model declares no not-found error and does declare the one for an id
+        // that isn't valid, so a reference no baseline stands behind carries
+        // `InvalidResourceId` — a shape with no member at all, so the body is the error code
+        // alone. RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+        // `ssm-deregister-patch-group-baseline-id-charset-edge` step `task#5`).
+        assert_eq!(
+            (status, error_code(&response), error_message(&response)),
+            (400, code.to_string(), message.to_string()),
+            "case {case:?}: expected 400 {code} {message:?}, got {status} {response}"
+        );
+        assert!(
+            response["BaselineId"].is_null(),
+            "case {case:?}: a refusal reports no pairing, got {response}"
+        );
     }
 }

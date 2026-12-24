@@ -57,6 +57,10 @@ pub mod modelled_refusals;
 /// the expressions whose TEXT no engine of this tree compiles.
 pub mod modelled_patterns;
 
+/// The one modelled value set this service does NOT apply on the wire: the schema type a
+/// listing filters by.
+pub mod unapplied_schema_type_set;
+
 /// The `com-amazonaws-cleanrooms-awsbastioncontrolplaneservicelambda` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

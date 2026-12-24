@@ -93,6 +93,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The crate's one home for the refusal this handler answers when the
+/// identifier names nothing in the store, worded from the stored entry's own
+/// noun.
+use crate::state::{missing_resource, RecommendationEntry};
+
 /// The stored recommendation, as the modelled `Recommendation`, with its `name`
 /// and `description` in the language the request asked for (`None` when it named
 /// none).
@@ -281,12 +286,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(entry) = state.recommendations.get(&input.recommendation_identifier) else {
             return Err(GetRecommendationErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: format!(
-                        "no recommendation with the identifier {}",
-                        input.recommendation_identifier
-                    ),
-                },
+                missing_resource::<RecommendationEntry>(&input.recommendation_identifier),
             )
             .into());
         };

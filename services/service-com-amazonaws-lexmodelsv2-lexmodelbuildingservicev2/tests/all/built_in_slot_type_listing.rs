@@ -10,10 +10,11 @@
 //! The rules under test, each asserted over a TABLE of inputs rather than one case:
 //!
 //! * the listing of a locale holds exactly the built-in slot types Amazon Lex publishes for
-//!   that locale, each reported under the signature it is published as, and the response
-//!   names the locale it listed;
-//! * the listing is ordered by signature in the direction the request sorts in, bounded by
-//!   the modelled page size, and `nextToken` resumes the same total order;
+//!   that locale, each reported under the signature it is published as AND with the
+//!   description published beside it, and the response names the locale it listed;
+//! * the listing serves the catalogue in the order Amazon Lex publishes it in, reversed
+//!   where the request sorts the other way, bounded by the modelled page size, and
+//!   `nextToken` resumes the same total order;
 //! * a locale, sort attribute, sort order or token this operation does not accept is refused
 //!   with the modelled `ValidationException`.
 
@@ -48,6 +49,33 @@ fn listed_signatures(response: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The signature and description of each entry of a listing, in the order the response put
+/// them.
+fn listed_entries(response: &Value) -> Vec<(String, Value)> {
+    member(response, "builtInSlotTypeSummaries")
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    (
+                        text(entry, "slotTypeSignature"),
+                        member(entry, "description"),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The signatures Amazon Lex publishes for `locale_id`, in the published order.
+fn published_signatures(locale_id: &str) -> Vec<String> {
+    state::built_in_slot_types_in_locale(locale_id)
+        .into_iter()
+        .map(|built_in| built_in.signature.to_string())
+        .collect()
+}
+
 /// RULE: the built-ins of a locale are the ones Amazon Lex publishes for that locale, so a
 /// signature published for one locale alone is in that locale's listing and in no other's.
 #[tokio::test]
@@ -71,14 +99,20 @@ async fn a_locale_lists_the_built_ins_published_for_it() {
             "case {locale_id:?}: expected the listed locale reported back, got {body}"
         );
 
-        let expected: Vec<String> = state::built_in_slot_types_in_locale(locale_id)
+        let expected: Vec<(String, Value)> = state::built_in_slot_types_in_locale(locale_id)
             .into_iter()
-            .map(str::to_string)
+            .map(|built_in| {
+                (
+                    built_in.signature.to_string(),
+                    json!(built_in.description),
+                )
+            })
             .collect();
         assert_eq!(
-            listed_signatures(&body),
+            listed_entries(&body),
             expected,
-            "case {locale_id:?}: expected the built-ins published for the locale, got {body}"
+            "case {locale_id:?}: expected the built-ins published for the locale, each with its \
+             published description, got {body}"
         );
 
         // Every published signature is reported, and nothing else is: a signature bound to
@@ -95,16 +129,13 @@ async fn a_locale_lists_the_built_ins_published_for_it() {
     }
 }
 
-/// RULE: the listing is ordered by signature in the direction the request asks for, and a
-/// request that asks for no order is served the ascending one.
+/// RULE: the listing serves the published catalogue in the direction the request asks for,
+/// and a request that asks for no direction is served the published order itself.
 #[tokio::test]
 async fn the_listing_is_ordered_by_signature() {
     let router = emulator();
     let locale_id = "en_US";
-    let ascending: Vec<String> = state::built_in_slot_types_in_locale(locale_id)
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let ascending: Vec<String> = published_signatures(locale_id);
     let mut descending = ascending.clone();
     descending.reverse();
 
@@ -143,10 +174,7 @@ async fn the_listing_is_ordered_by_signature() {
 async fn a_page_is_bounded_and_a_token_resumes_the_order() {
     let router = emulator();
     let locale_id = "en_GB";
-    let ascending: Vec<String> = state::built_in_slot_types_in_locale(locale_id)
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+    let ascending: Vec<String> = published_signatures(locale_id);
     let mut descending = ascending.clone();
     descending.reverse();
 
@@ -214,6 +242,78 @@ async fn a_page_is_bounded_and_a_token_resumes_the_order() {
             order[resume_at..].to_vec(),
             "case {case:?}: expected the order resumed at {:?}, got {response}",
             order[resume_at]
+        );
+    }
+}
+
+/// RULE: a built-in slot type is a PUBLISHED catalogue entry — every summary carries the
+/// description published with the signature, and the listing serves the catalogue in its
+/// published order rather than one this emulator derived by sorting its own signature set.
+#[tokio::test]
+async fn every_summary_carries_its_published_description_in_catalogue_order() {
+    let router = emulator();
+
+    // Rows differ in the LOCALE listed and in the entry checked inside it: the locale a
+    // locale-bound signature is published for, one it is not, and locales of other scripts.
+    // Each named entry comes from the published catalogue
+    // (`state::BUILT_IN_SLOT_TYPES`), and the ones checked here are entries the
+    // issue's traces do not cite.
+    let rows: [(&str, &str, &str); 5] = [
+        ("a postal code in the locale publishing it", "en_GB", "AMAZON.UKPostalCode"),
+        ("a duration in a locale it is published for", "en_US", "AMAZON.Duration"),
+        ("a street name in a non-English locale", "ja_JP", "AMAZON.StreetName"),
+        ("a percentage in the first supported locale", "ar_AE", "AMAZON.Percentage"),
+        ("a last name in the last supported locale", "zh_CN", "AMAZON.LastName"),
+    ];
+
+    for (case, locale_id, signature) in rows {
+        let (status, body) = list(&router, locale_id, json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} {body}"
+        );
+
+        let listed = listed_entries(&body);
+        let published = state::built_in_slot_types_in_locale(locale_id);
+
+        // The whole page is the published catalogue of the locale, entry for entry: the
+        // signature AND the description Amazon Lex publishes beside it.
+        let expected: Vec<(String, Value)> = published
+            .iter()
+            .map(|built_in| {
+                (
+                    built_in.signature.to_string(),
+                    json!(built_in.description),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected the published catalogue entry for entry, got {body}"
+        );
+
+        // The one entry this row names is at the position the catalogue publishes it at,
+        // with its published description.
+        let at = published
+            .iter()
+            .position(|built_in| built_in.signature == signature)
+            .unwrap_or_else(|| panic!("case {case:?}: {signature} is a published signature"));
+        let description = published[at].description;
+        assert_eq!(
+            listed.get(at).cloned(),
+            Some((signature.to_string(), json!(description))),
+            "case {case:?}: expected {signature} with {description:?} at position {at}, got {body}"
+        );
+
+        // The page is NOT the emulator's own ordering of the signatures: the published
+        // order is the catalogue's, which sorting the signatures does not reproduce.
+        let mut sorted: Vec<String> = listed.iter().map(|(signature, _)| signature.clone()).collect();
+        sorted.sort();
+        assert_ne!(
+            listed_signatures(&body),
+            sorted,
+            "case {case:?}: expected the published catalogue order rather than a sorted one, got \
+             {body}"
         );
     }
 }

@@ -548,10 +548,19 @@ pub(super) const EVENTS_ECS_PARAMETER_MEMBERS: &[&str] = &[
 /// A rule whose TARGETS could not be installed is not a created resource either, so the
 /// rule this call just made is removed before that refusal is reported: nothing is left
 /// behind under a name the stack does not record.
+///
+/// The rule is created carrying the tags CloudFormation gives it — the declaration's own
+/// `Tags` beside the stack-level ones ([`tags_of`]) — through `PutRule`'s own `Tags`
+/// member, "the list of key-value pairs to associate with the rule". That member applies
+/// to the rule the call CREATES and to no rule that already exists ("if you are updating
+/// an existing rule, any tags you specify in the PutRule operation are ignored"), which is
+/// why the in-place update sends none and the set a rule is to end up carrying is
+/// reconciled through that service's own tagging calls instead ([`retag_rule`]).
 pub(super) async fn put_rule(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
+    propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     if describe_rule(ctx, region, resource).await?.is_some() {
         return Err(already_in_use(resource));
@@ -561,6 +570,7 @@ pub(super) async fn put_rule(
         region,
         &resource.physical_resource_id,
         &resource.properties,
+        &tags_of(&resource.properties, propagated),
     )
     .await?;
     if let Err(refusal) = install_targets(
@@ -606,7 +616,10 @@ pub(super) async fn update_rule(
         return Ok(None);
     }
     let name = &resource.physical_resource_id;
-    let reported = put_rule_configuration(ctx, region, name, declared).await?;
+    // No tag travels with the put: "if you are updating an existing rule, any tags you
+    // specify in the PutRule operation are ignored", so the set the rule is to end up
+    // carrying is reconciled through that service's own tagging calls ([`retag_rule`]).
+    let reported = put_rule_configuration(ctx, region, name, declared, &[]).await?;
     let installed = installed_target_ids(ctx, region, name, declared).await?;
     let retained: Vec<String> = declared_targets(declared)
         .iter()
@@ -626,13 +639,14 @@ pub(super) async fn update_rule(
 /// CloudFormation decides — the call behind both this type's create and its update, so the
 /// two cannot send a different request for the same declaration.
 ///
-/// No tag is sent: the type publishes no `Tags` property, so CloudFormation propagates
-/// none to a rule, exactly as it propagates none to an `AWS::WAFRegional::IPSet`.
+/// `tags` are the ones the call is to associate with a rule it CREATES, and are empty for
+/// the update, which that member cannot carry a change through (see [`put_rule`]).
 pub(super) async fn put_rule_configuration(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     name: &str,
     properties: &Value,
+    tags: &[(String, String)],
 ) -> Result<Created, Refusal> {
     let mut request = Map::new();
     if let Some(declared) = properties.as_object() {
@@ -648,12 +662,81 @@ pub(super) async fn put_rule_configuration(
         request.insert("EventPattern".to_string(), Value::String(pattern));
     }
     request.insert("Name".to_string(), Value::String(name.to_string()));
+    // `PutRule$Tags` is "the list of key-value pairs to associate with the rule": a rule
+    // with no tag at all carries the member absent rather than an empty list.
+    if !tags.is_empty() {
+        request.insert("Tags".to_string(), tags_as_list(tags, UPPER_CASED_TAG));
+    }
     let reported = call_events(ctx, region, "PutRule", &Value::Object(request)).await?;
     let mut attributes = BTreeMap::new();
     if let Some(arn) = reported.get("RuleArn").and_then(Value::as_str) {
         attributes.insert("Arn".to_string(), arn.to_string());
     }
     Ok(Created::attributes(attributes))
+}
+
+/// Bring the tags of the rule a resource record names to the ones this deployment gives it,
+/// through EventBridge's own `TagResource` and `UntagResource`.
+///
+/// The set is the declaration's own `Tags` beside the ones CloudFormation propagates
+/// ([`tags_of`]) — the same set the CREATE applied through `PutRule`'s own tag member — so a
+/// key outside it is one this deployment no longer gives the rule and is removed, and one in
+/// it with another value is re-valued. Where the two already agree nothing is called at all,
+/// which is what makes this safe to ask on every deployment.
+///
+/// Those calls address a rule by its ARN, which is the handle EventBridge minted rather than
+/// one rebuilt here, so it is read off the rule itself ([`describe_rule`]). A rule that
+/// service no longer holds has no tags to reconcile.
+pub(super) async fn retag_rule(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+) -> Result<(), Refusal> {
+    let Some(arn) = describe_rule(ctx, region, resource)
+        .await?
+        .as_ref()
+        .and_then(|rule| rule.get("Arn"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+    else {
+        return Ok(());
+    };
+    // That service answers its tag read as the same `[{Key, Value}]` list a declaration's
+    // `Tags` property is written as, so one reader serves both sides.
+    let held = declared_tags(&events_resource_tags(ctx, region, &arn).await?);
+    let (added, removed) = tag_delta(&held, &tags_of(declared, propagated));
+    if !added.is_empty() {
+        let request = serde_json::json!({
+            EVENTS_TAG_RESOURCE_MEMBER: arn,
+            "Tags": tags_as_list(&added, UPPER_CASED_TAG),
+        });
+        call_events(ctx, region, "TagResource", &request).await?;
+    }
+    if !removed.is_empty() {
+        let request = serde_json::json!({
+            EVENTS_TAG_RESOURCE_MEMBER: arn,
+            "TagKeys": tag_keys_as_list(&removed),
+        });
+        call_events(ctx, region, "UntagResource", &request).await?;
+    }
+    Ok(())
+}
+
+/// The member EventBridge's three tagging calls address a resource by
+/// (`smithy_query(operation="TagResource,UntagResource,ListTagsForResource")`): the ARN of
+/// the rule or the bus, spelled with the acronym in capitals.
+const EVENTS_TAG_RESOURCE_MEMBER: &str = "ResourceARN";
+
+/// The tags EventBridge holds on the resource `arn` names, as that service answers them.
+async fn events_resource_tags(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    arn: &str,
+) -> Result<Value, Refusal> {
+    let request = serde_json::json!({ EVENTS_TAG_RESOURCE_MEMBER: arn });
+    call_events(ctx, region, "ListTagsForResource", &request).await
 }
 
 /// Install the targets a declaration names on the rule `name`, through EventBridge's own

@@ -45,6 +45,9 @@ aws-sdk-sns = { version = "1", default-features = false }
 aws-sdk-eventbridge = { version = "1", default-features = false }
 aws-sdk-lambda = { version = "1", default-features = false }
 aws-sdk-sfn = { version = "1", default-features = false }
+# The AWS Batch surface a pipe whose target is a job queue delivers through: `SubmitJob` with
+# the job its `BatchJobParameters` describe, one job per event of the batch.
+aws-sdk-batch = { version = "1", default-features = false }
 # The DynamoDB Streams surface a stream-sourced pipe reads its records through:
 # `DescribeStream` for the stream's shards, `GetShardIterator` for the position
 # `StartingPosition` names, and `GetRecords` for the changes themselves.

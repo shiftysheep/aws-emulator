@@ -26,7 +26,7 @@
 //! helpers are `cluster_lifecycle`'s: no suite grows its own client.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    eks_service_linked_role_arn, CONNECTED_CLUSTER_REFUSAL_MESSAGE, LIST_INCLUDE_ALL,
+    CONNECTED_CLUSTER_REFUSAL_MESSAGE, LIST_INCLUDE_ALL,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1281,10 +1281,10 @@ async fn deleting_one_entry_takes_its_policies_and_leaves_the_others() {
                 .collect()
         })
         .unwrap_or_default();
-    let mut expected = vec![survivor.clone(), eks_service_linked_role_arn()];
+    let mut expected = vec![survivor.clone()];
     expected.sort();
     assert_eq!(
         entries, expected,
-        "expected the surviving entry and the service's own to be listed, got {entries:?}"
+        "expected the surviving entry to be listed, got {entries:?}"
     );
 }

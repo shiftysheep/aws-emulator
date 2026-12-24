@@ -35,7 +35,7 @@ fn served_authority() -> String {
 /// path, under the scheme the model admits — for every shape of start request.
 #[tokio::test]
 async fn the_published_address_is_this_emulators_own_endpoint_and_the_sessions_own_path() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let cases: &[(&str, &[&str])] = &[
         ("no scopes", &[]),
         ("one scope", &["openid"]),
@@ -115,7 +115,7 @@ async fn the_published_address_is_this_emulators_own_endpoint_and_the_sessions_o
 /// carrying no credential reaches no part of this service, and changes nothing.
 #[tokio::test]
 async fn this_emulator_serves_nothing_at_the_published_address() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let started = broker
         .start_session(&json!({
             "credentialProviderArn": consent_provider(),

@@ -21,10 +21,6 @@ use serde_json::{json, Value};
 
 use crate::domain_profile_lifecycle::{error_code, error_message, Emulator};
 
-/// The acknowledgement a completed delete answers with. Written out here rather than taken
-/// from the handler's own constant, so a change to the wording has to be made in both
-/// places deliberately.
-const DELETE_ACKNOWLEDGEMENT: &str = "Deleted";
 
 /// The sentence a READ of a segment definition the domain does not hold is refused with:
 /// the fixed text that surface words it in, whose one variable part is the name the request
@@ -189,9 +185,9 @@ async fn a_deleted_definition_is_absent_from_every_later_read() {
             "case {case:?}: expected DeleteSegmentDefinition 200, got {status} {body:?}"
         );
         assert_eq!(
-            body.get("Message").and_then(Value::as_str),
-            Some(DELETE_ACKNOWLEDGEMENT),
-            "case {case:?}: expected the fixed delete acknowledgement, got {body:?}"
+            body.get("Message"),
+            Some(&Value::Null),
+            "case {case:?}: expected a success wording no message, got {body:?}"
         );
 
         // The read of the deleted definition is the absent resource the request addressed.

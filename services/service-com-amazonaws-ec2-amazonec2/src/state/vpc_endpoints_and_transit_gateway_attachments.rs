@@ -1014,6 +1014,44 @@ pub fn value_is_in_id_space(prefix: &str, value: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'z'))
 }
 
+/// Whether `value` is a value of the kind `prefix` names in EC2's own id ALPHABET at a width
+/// this service never PRINTS: `<prefix>-` and a non-empty run of lowercase hexadecimal digits,
+/// in neither [`SHORT_RESOURCE_ID_DIGITS`] nor [`LONG_RESOURCE_ID_DIGITS`] of them — the
+/// clipped `sg-0a1b2c3` a caller sends when it cuts an id it was given, and the value one
+/// digit too long it sends when it pastes one.
+///
+/// Such a value carries NO IDENTIFIER to decode: EC2's long id form is an obfuscated
+/// identifier of ONE fixed width ([`ComAmazonawsEc2Amazonec2State::id_was_issued`]), so a
+/// value at any other width has nothing for the service to unobfuscate and is simply LOOKED
+/// UP — and, nothing being held under it, reported as the resource that does not exist, rather
+/// than refused as a value that is no id at all.
+///
+/// Between [`prefixed_id_is_well_formed`], which asks about the two PUBLISHED widths, and
+/// [`value_is_in_id_space`], which asks only about the space a value belongs to: this is the
+/// question about a value at no published width that neither of those separates from a value
+/// outside the alphabet (a name, an id of another kind, upper-case digits). WHICH kinds and
+/// operations take this reading is a fact recorded with each of them, exactly as it is for the
+/// readings beside it — [`crate::state::instance_id_is_abbreviated`] and
+/// [`crate::state::security_group_id_is_abbreviated`] are the two that ask it, each citing the
+/// recording that shows EC2 looking such a value up. `prefix` carries no trailing separator,
+/// the way every other reader of this module takes it.
+pub fn value_is_abbreviated(prefix: &str, value: &str) -> bool {
+    let Some(digits) = value
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_prefix('-'))
+    else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && !matches!(
+            digits.len(),
+            SHORT_RESOURCE_ID_DIGITS | LONG_RESOURCE_ID_DIGITS
+        )
+}
+
 /// The most characters of a refused resource id that [`invalid_id_message`] repeats back.
 ///
 /// The message names the value the REQUEST sent, and a resource id member is a bare string

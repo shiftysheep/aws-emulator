@@ -620,8 +620,11 @@ pub fn interpreter_programs(
 /// Each mount of the session names what was mounted, exactly as the command that made it wrote
 /// it ([`::service_common::posix_shell_volume::MountFacts::source`]), so the data plane that
 /// served that mount resolves the FILE SYSTEM back from the same name it answered the mount
-/// at — and a mount it answers for none of (another data plane's, a local device) is left to
-/// the machine's own storage. The handle each one carries is the shared tree, never a copy.
+/// at — under the same admission, which is why the options that mount was made with are handed
+/// over with the name: an export that served its mount against a credential hands its files to
+/// this second reader against the same one. A mount it answers for none of (another data
+/// plane's, a local device) is left to the machine's own storage. The handle each one carries
+/// is the shared tree, never a copy.
 fn mounted_file_systems(
     exports: Option<
         &::service_com_amazonaws_efs_magnolioapiservice_v20150201::state::NfsClient,
@@ -638,7 +641,7 @@ fn mounted_file_systems(
         else {
             continue;
         };
-        let Some(exported) = exports.exported_file_system(&server) else {
+        let Some(exported) = exports.exported_file_system(&server, Some(&facts.options)) else {
             continue;
         };
         mounted.push(

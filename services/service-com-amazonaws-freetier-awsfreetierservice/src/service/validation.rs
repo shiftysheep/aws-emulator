@@ -144,10 +144,13 @@ pub(crate) const LARGEST_QUOTED_VALUE_BYTES: usize = LARGEST_MESSAGE_BYTES;
 /// path the walk reports that list at and already rendered
 /// (`service_common::validation::submitted_lists`). It is a closure because it is only
 /// needed for rule 4 — a clause stated at a list member states the whole list — so a
-/// refusal that has no element violation never walks the request again.
+/// refusal that has no element violation never walks the request again. Taken as a
+/// REFERENCE to a trait object rather than as a generic parameter: an emulator links every
+/// operation of every service at once, so a generic here would be one copy of this body, and
+/// of everything it calls, per operation of this service.
 pub(super) fn refusal(
     violations: &[Violation],
-    lists: impl FnOnce() -> HashMap<String, String>,
+    lists: &dyn Fn() -> HashMap<String, String>,
 ) -> Option<Refused> {
     if violations.is_empty() {
         return None;
@@ -984,7 +987,7 @@ mod tests {
         ];
 
         for (case, violations, lists, expected) in rows {
-            let actual = refusal(&violations, || lists.clone());
+            let actual = refusal(&violations, &|| lists.clone());
             let message = actual.as_ref().map(|refused| refused.message.as_str());
             assert_eq!(
                 message,
@@ -1089,7 +1092,7 @@ mod tests {
         ];
 
         for (case, broken, expected) in rows {
-            let actual = refusal(std::slice::from_ref(&broken), HashMap::new);
+            let actual = refusal(std::slice::from_ref(&broken), &HashMap::new);
             let message = actual.as_ref().map(|refused| refused.message.as_str());
             assert_eq!(
                 message,
@@ -1102,7 +1105,7 @@ mod tests {
     /// Nothing to word is `None`, so the framework's own answer stands.
     #[test]
     fn no_violation_is_no_wording() {
-        let actual = refusal(&[], HashMap::new);
+        let actual = refusal(&[], &HashMap::new);
         assert!(
             actual.is_none(),
             "case no violations: expected no wording, got {actual:?}"
@@ -1140,7 +1143,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let stated = refusal(&violations, HashMap::new)
+            let stated = refusal(&violations, &HashMap::new)
                 .unwrap_or_else(|| panic!("case {count} violations: expected a wording"));
             let marker = format!("... [{} bytes]", submitted.len());
             if quoted_whole {

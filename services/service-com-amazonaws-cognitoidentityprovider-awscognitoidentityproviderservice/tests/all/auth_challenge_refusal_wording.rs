@@ -6,16 +6,17 @@
 //!
 //! The rules under test, each one a class of refusal rather than one request:
 //!
-//! 1. **A value naming a first authentication factor is judged against the
-//!    service's own catalog first.** "Available challenges are `PASSWORD`,
-//!    `PASSWORD_SRP`, `EMAIL_OTP`, `SMS_OTP`, and `WEB_AUTHN`"
+//! 1. **A value naming a challenge is judged against the service's own catalog
+//!    first.** "Available challenges are `PASSWORD`, `PASSWORD_SRP`, `EMAIL_OTP`,
+//!    `SMS_OTP`, and `WEB_AUTHN`"
 //!    (`smithy_query(query="doc",shape="RespondToAuthChallengeRequest",member="ChallengeResponses")`),
 //!    so a `SELECT_CHALLENGE` answer or a `PREFERRED_CHALLENGE` naming something
-//!    else is an invalid parameter whose sentence LISTS that catalog, while a
-//!    value that IS one of them and is not offered for this pool and user is
-//!    refused as the unavailable challenge it is when a response SELECTS it — and
-//!    is merely dropped, for the choice between the available factors, when a
-//!    sign-in names it as its PREFERENCE.
+//!    outside the catalog it is judged against is an invalid parameter whose
+//!    sentence LISTS that catalog — the SERVICE's, which no pool's configuration
+//!    narrows — while a value that IS in it and is not offered for this pool and
+//!    user is refused as the unavailable challenge it is when a response SELECTS
+//!    it, and is merely dropped, for the choice between the available factors,
+//!    when a sign-in names it as its PREFERENCE.
 //! 2. **A challenge belongs to the flow that serves it.** The choice-based
 //!    challenges are the ones `ALLOW_USER_AUTH` enables
 //!    (`CreateUserPoolClient.ExplicitAuthFlows`), so a response naming one of
@@ -60,41 +61,28 @@ const PREFERRED_UNSUPPORTED: &str =
     "The preferred challenge must be one of the supported challenges. \
      [PASSWORD, PASSWORD_SRP, SMS_OTP, EMAIL_OTP, WEB_AUTHN]";
 
-/// The challenges a pool whose `AllowedFirstAuthFactors` are `factors` supports
-/// as a first authentication factor, in the order the refusal lists them: the
-/// service's catalog order — "available challenges are PASSWORD, PASSWORD_SRP,
-/// EMAIL_OTP, SMS_OTP, and WEB_AUTHN"
-/// (`smithy_query(query="doc",shape="RespondToAuthChallengeRequest",member="ChallengeResponses")`,
-/// listed by the preferred-challenge refusal in the order recorded for it) —
-/// filtered to the challenges those factors are presented through. The password
-/// factor is presented through two of them.
-fn supported_challenges(factors: &[&str]) -> Vec<&'static str> {
-    const CATALOG: [&str; 5] = [
-        "PASSWORD",
-        "PASSWORD_SRP",
-        "SMS_OTP",
-        "EMAIL_OTP",
-        "WEB_AUTHN",
-    ];
-    CATALOG
-        .iter()
-        .copied()
-        .filter(|challenge| {
-            factors.iter().any(|factor| match *factor {
-                "PASSWORD" => matches!(*challenge, "PASSWORD" | "PASSWORD_SRP"),
-                other => other == *challenge,
-            })
-        })
-        .collect()
-}
+/// The challenges the SERVICE supports as a `SELECT_CHALLENGE` answer, in the
+/// order the refusal lists them: the first-factor challenges and the software
+/// token, which "can only be used as an MFA factor"
+/// (`smithy_query(query="doc",shape="AuthFactorType")` for the factor, listed by
+/// `ChallengeNameType` as a challenge) and is selectable without being a first
+/// factor. Fixed for every pool: no `AllowedFirstAuthFactors` narrows it.
+const SELECTABLE_ANSWERS: [&str; 6] = [
+    "PASSWORD",
+    "PASSWORD_SRP",
+    "SMS_OTP",
+    "EMAIL_OTP",
+    "WEB_AUTHN",
+    "SOFTWARE_TOKEN_MFA",
+];
 
 /// The sentence a `SELECT_CHALLENGE` answer naming no challenge of the catalog
-/// earns, for a pool whose `AllowedFirstAuthFactors` are `factors`: the one
-/// variable part is what THAT pool supports as a first authentication factor.
-fn selected_unsupported(factors: &[&str]) -> String {
+/// earns: the service's own set of selectable answers, listed, with nothing of the
+/// request and nothing of the pool in it.
+fn selected_unsupported() -> String {
     format!(
         "The selected challenge must be one of the supported challenges. [{}]",
-        supported_challenges(factors).join(", ")
+        SELECTABLE_ANSWERS.join(", ")
     )
 }
 
@@ -261,10 +249,10 @@ enum Refusal {
 
 /// The rows span what the rule generalises over: a value that names no challenge
 /// of this service at all, one that names a challenge of another stage of the
-/// sign-in, one that names an MFA-only factor, the catalog's own challenges that
-/// a password-only pool does not admit, and — the control — the two such a pool
-/// does admit, including the secure-remote-password one the issue that reported
-/// this class never cited.
+/// sign-in, a factor that is selectable but is only ever a second one, the
+/// catalog's own challenges that a password-only pool does not admit, and — the
+/// control — the two such a pool does admit, including the secure-remote-password
+/// one the issue that reported this class never cited.
 const SELECTION_ROWS: &[SelectionRow] = &[
     SelectionRow {
         case: "a value that names no challenge of this service",
@@ -279,10 +267,16 @@ const SELECTION_ROWS: &[SelectionRow] = &[
         refusal: Some(Refusal::Unsupported),
     },
     SelectionRow {
-        case: "a factor that is only ever a second one",
-        answer: "SOFTWARE_TOKEN_MFA",
+        case: "the text-message second factor, which no selection names",
+        answer: "SMS_MFA",
         entries: || json!({}),
         refusal: Some(Refusal::Unsupported),
+    },
+    SelectionRow {
+        case: "a factor that is selectable and is only ever a second one",
+        answer: "SOFTWARE_TOKEN_MFA",
+        entries: || json!({}),
+        refusal: Some(Refusal::Unavailable),
     },
     SelectionRow {
         case: "the email one-time password, which this pool does not admit",
@@ -313,11 +307,11 @@ const SELECTION_ROWS: &[SelectionRow] = &[
 #[tokio::test]
 async fn a_selection_is_judged_against_the_catalog_before_the_pools_own_factors() {
     let emulator = emulator();
-    // Three pools, so the sentence's one variable part is shown to follow the
-    // pool's own `AllowedFirstAuthFactors` rather than a catalog fixed for every
-    // pool: one admits the password factor alone, one admits three, and one
-    // lists the text-message factor the emulator cannot DELIVER for — a factor
-    // the pool supports either way, so the list reports it.
+    // Three pools, so the sentence is shown to carry the SERVICE's own catalog
+    // rather than anything read off the pool: one admits the password factor
+    // alone, one admits three, and one lists the text-message factor the emulator
+    // cannot DELIVER for — and every one of them is refused with the same
+    // sentence.
     let pools: [(&str, &[&str]); 3] = [
         ("selection-wording-pool", &["PASSWORD"]),
         (
@@ -332,8 +326,7 @@ async fn a_selection_is_judged_against_the_catalog_before_the_pools_own_factors(
 
     for (pool_name, factors) in pools {
         let fixture = choice_fixture(&emulator, pool_name, factors).await;
-        let unsupported = selected_unsupported(factors);
-        let supported = supported_challenges(factors);
+        let unsupported = selected_unsupported();
         for row in SELECTION_ROWS {
             let case = format!("{} on {pool_name}", row.case);
             let case = case.as_str();
@@ -376,7 +369,7 @@ async fn a_selection_is_judged_against_the_catalog_before_the_pools_own_factors(
             );
             assert!(
                 !error_message(&payload).contains(row.answer)
-                    || supported.contains(&row.answer),
+                    || SELECTABLE_ANSWERS.contains(&row.answer),
                 "case {case:?}: the sentence quotes no value from the request, got {:?}",
                 error_message(&payload)
             );

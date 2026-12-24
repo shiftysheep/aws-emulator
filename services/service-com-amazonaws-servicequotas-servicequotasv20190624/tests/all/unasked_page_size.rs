@@ -162,10 +162,10 @@ async fn rows(client: &Client) -> Vec<Row> {
     // A service the catalog lists but publishes no quotas for: the empty set is a
     // whole set too, and it is the last page.
     rows.push(Row {
-        case: "ListAWSDefaultServiceQuotas kinesisanalytics, a service with no seeded quotas"
+        case: "ListAWSDefaultServiceQuotas assurance, a service with no seeded quotas"
             .to_string(),
         operation: "ListAWSDefaultServiceQuotas",
-        body: json!({"ServiceCode": "kinesisanalytics"}),
+        body: json!({"ServiceCode": "assurance"}),
         items: "Quotas",
     });
 

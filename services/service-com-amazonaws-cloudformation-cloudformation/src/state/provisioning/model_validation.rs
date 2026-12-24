@@ -59,6 +59,14 @@
 //! breaks at once ([`text_reason`]). A property no row of any of them names is left where that
 //! value is read, as the rest of this stage's partiality is.
 //!
+//! A published SET is stated by a type's schema in one of two shapes, and which one it is decides
+//! what the validator SAYS about a value outside it: as a constraint on the property itself
+//! ([`ENUMERATED_PROPERTIES`], reported as that one failed keyword), or as one SUBSCHEMA of a
+//! composition beside the one that gives the value its type ([`COMPOSED_SET_PROPERTIES`],
+//! reported as a composition the value matched only one subschema of, with the failed keyword as
+//! the cause under it — [`composed_enum_reason`]). Membership is the same question in both, and
+//! is asked once ([`first_property_outside`]).
+//!
 //! Both of those questions are asked a second time, of other types, by the PRE-DEPLOYMENT
 //! stage ([`crate::state::property_validation`]), which refuses the OPERATION rather than
 //! failing the resource. The two stages carry their own disjoint catalogues for that reason:
@@ -560,6 +568,40 @@ pub(super) const ENUMERATED_PROPERTIES: &[ConstrainedProperty] = &[
 /// document the provider validated, which is the resource's own property document.
 const ROOT: &str = "#";
 
+/// The properties whose published value SET its type's schema states as one SUBSCHEMA of a
+/// COMPOSITION rather than as a constraint on the property itself.
+///
+/// The rows are the same shape, and judged by the same [`ConstrainedProperty::admits`], as
+/// [`ENUMERATED_PROPERTIES`] above; what differs is only how the schema STATES the set, and so
+/// what the validator reports for a value outside it — a composition nothing matched
+/// ([`composed_enum_reason`]) rather than one failed keyword. The two catalogues are therefore
+/// disjoint in the same way, and which of them a property belongs in is read off the recorded
+/// diagnostic of that type rather than chosen.
+///
+/// `AWS::CodeGuruProfiler::ProfilingGroup$ComputePlatform` is the case: the compute platform a
+/// group profiles is one of the two values Amazon CodeGuru Profiler enumerates
+/// (`smithy_query(query="shape", shape="ComputePlatform")` is `Default | AWSLambda`), and any
+/// other value names no group that service could make. It is THIS stage that judges it: a stack
+/// declaring one is ADMITTED and the group's own resource is what fails, with the validator's
+/// account of the composition the schema states the set inside.
+///
+/// The OWNING service holds the same set for the platform a group may carry at all (its own
+/// `COMPUTE_PLATFORM_VALUES` check in `CreateProfilingGroup`, in
+/// `services/service-com-amazonaws-codeguruprofiler-codeguruprofiler/src/ops/create_profiling_group.rs`);
+/// the set is restated here because nothing of that crate's state is reachable from this one and
+/// the two word the refusal differently — the schema validator's sentence here, that service's
+/// own there — and each doc names the other so they cannot drift silently.
+pub(super) const COMPOSED_SET_PROPERTIES: &[ConstrainedProperty] = &[ConstrainedProperty {
+    resource_type: crate::state::template::CODEGURUPROFILER_PROFILING_GROUP,
+    property: crate::state::provisioner::codeguruprofiler_profiling_groups::COMPUTE_PLATFORM_PROPERTY,
+    admitted: &["Default", "AWSLambda"],
+}];
+
+/// How many subschemas such a composition is between: the one that gives the value its TYPE and
+/// the one that ENUMERATES the values it may be, so a value of the right type that is not one of
+/// them matches exactly one of the two.
+const COMPOSED_SUBSCHEMAS: usize = 2;
+
 /// One property whose value its type's schema holds between published BOUNDS.
 ///
 /// A row carries the two keywords a JSON schema states a numeric range with, each `None` where
@@ -635,6 +677,46 @@ pub(super) const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         property: "SamplingRate",
         minimum: Some(1.0),
         maximum: Some(100.0),
+    },
+    // `AWS::KMS::Key$PendingWindowInDays` is the waiting period AWS KMS counts down before it
+    // deletes the key, and that service publishes the range of the member the property is carried
+    // onto: "This value is optional. If you include a value, it must be between 7 and 30,
+    // inclusive"
+    // (`smithy_query(query="doc",shape="ScheduleKeyDeletionRequest",member="PendingWindowInDays",
+    // model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`),
+    // which is the `minimum`/`maximum` pair that type's schema states for the property. The
+    // `@range(min: 1, max: 365)` on the `PendingWindowInDaysType` that member targets is wider,
+    // the shape being shared, which is why the documented window is the bound.
+    //
+    // The property is a member of NO call this type's arm makes to create the key — it travels
+    // only on the call that DELETES it — so nothing AWS KMS does could refuse an out-of-range
+    // declaration when the key is created: it is THIS stage that judges it, and the key's own
+    // resource is what fails, with the schema validator's sentence naming the keyword the number
+    // broke. The OWNING service reads the same published window for the value a deletion request
+    // may carry at all (its own `ScheduleKeyDeletion` handler, in
+    // `services/service-com-amazonaws-kms-trentservice/src/ops/schedule_key_deletion.rs`); the
+    // window is restated here because nothing of that crate's state is reachable from this one,
+    // and each doc names the other so the two cannot drift silently.
+    BoundedProperty {
+        resource_type: crate::state::template::KMS_KEY,
+        property: "PendingWindowInDays",
+        minimum: Some(7.0),
+        maximum: Some(30.0),
+    },
+    // ...and `RotationPeriodInDays`, how long that service leaves between two automatic rotations
+    // of the key's material, whose bounds are the ones AWS KMS states on the member it IS passed
+    // to: `EnableKeyRotation$RotationPeriodInDays` targets a `RotationPeriodInDaysType` with
+    // `@range(min: 90, max: 2560)`
+    // (`smithy_query(query="shape",shape="RotationPeriodInDaysType",
+    // model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`),
+    // which that type's schema states as the property's `minimum`/`maximum`. A declaration outside
+    // them is refused HERE rather than carried to that call, so the key the stack would have been
+    // left with is never created.
+    BoundedProperty {
+        resource_type: crate::state::template::KMS_KEY,
+        property: "RotationPeriodInDays",
+        minimum: Some(90.0),
+        maximum: Some(2560.0),
     },
 ];
 
@@ -786,6 +868,12 @@ pub(super) fn refusal(resource_type: &str, properties: &Value) -> Option<Refusal
             message: text_reason(&clauses),
         });
     }
+    if let Some(property) = property_outside_composed_set(resource_type, properties) {
+        return Some(Refusal {
+            code: MODEL_VALIDATION_CODE.to_string(),
+            message: composed_enum_reason(property),
+        });
+    }
     let outside = property_outside_published_set(resource_type, properties)?;
     Some(Refusal {
         code: MODEL_VALIDATION_CODE.to_string(),
@@ -844,7 +932,28 @@ fn property_outside_published_set(
     resource_type: &str,
     properties: &Value,
 ) -> Option<&'static str> {
-    ENUMERATED_PROPERTIES
+    first_property_outside(ENUMERATED_PROPERTIES, resource_type, properties)
+}
+
+/// The same question of the properties whose set its schema states as one subschema of a
+/// COMPOSITION ([`COMPOSED_SET_PROPERTIES`]): the membership rule is the one above, only the
+/// diagnostic differs.
+fn property_outside_composed_set(
+    resource_type: &str,
+    properties: &Value,
+) -> Option<&'static str> {
+    first_property_outside(COMPOSED_SET_PROPERTIES, resource_type, properties)
+}
+
+/// The first row of `catalogue` for `resource_type` whose property the document carries with a
+/// value the row does not admit — the ONE reading of a published value set in this stage, so the
+/// two catalogues above cannot come to judge membership differently.
+fn first_property_outside(
+    catalogue: &'static [ConstrainedProperty],
+    resource_type: &str,
+    properties: &Value,
+) -> Option<&'static str> {
+    catalogue
         .iter()
         .filter(|row| row.resource_type == resource_type)
         .find(|row| {
@@ -942,10 +1051,40 @@ fn one_of_subschemas_unsatisfied(
 /// repeating the location the choice was stated at — and its variable parts are the property's
 /// pointer and that count.
 pub(super) fn one_of_reason(property: &str, subschemas: usize) -> String {
+    composition_diagnostic(
+        property,
+        subschemas,
+        &format!(
+            "{ROOT}/{property}: {ROOT}: no subschema matched out of the total {subschemas} \
+             subschemas"
+        ),
+    )
+}
+
+/// How it reports a property whose declared value is outside a published value SET its type's
+/// schema states as one subschema of a COMPOSITION ([`COMPOSED_SET_PROPERTIES`]): the same
+/// account of a composition the value matched only one subschema of, with the failed `enum`
+/// keyword as the cause under it.
+pub(super) fn composed_enum_reason(property: &str) -> String {
+    composition_diagnostic(
+        property,
+        COMPOSED_SUBSCHEMAS,
+        &keyword_clause(property, ENUM_KEYWORD),
+    )
+}
+
+/// The validator's own envelope around a failure about a property its schema states as a
+/// COMPOSITION: the SUMMARY of how many of its subschemas the value matched, in the parentheses
+/// every such diagnostic opens with, and then the one CAUSE under it on a line of its own,
+/// followed by the location that cause was raised at.
+///
+/// The ONE wording of that envelope in this stage, so the two compositions above — a choice
+/// between forms of the property and a choice between its type and its published set — cannot
+/// come to word the same failure differently.
+fn composition_diagnostic(property: &str, subschemas: usize, cause: &str) -> String {
     format!(
         "Model validation failed ({ROOT}/{property}: {ROOT}: only 1 subschema matches out of \
-         {subschemas})\n{ROOT}/{property}: {ROOT}: no subschema matched out of the total \
-         {subschemas} subschemas ({ROOT}/{property})"
+         {subschemas})\n{cause} ({ROOT}/{property})"
     )
 }
 

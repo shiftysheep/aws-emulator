@@ -161,12 +161,12 @@ pub const ITEM_SIZE_EXCEEDED_MESSAGE: &str = "Item size has exceeded the maximum
 /// text naming neither the attribute that reached the depth nor the limit itself, with
 /// nothing of the request or of this emulator's own measurements interpolated into it.
 ///
-/// It is the WHOLE sentence on the surface that runs ONE statement, which states the quota
-/// and stops ([`stated_for_a_single_statement`]). Every surface that refuses the quota
-/// ABOUT AN ITEM's attributes follows it with `: ` and the clause that says what about the
+/// It is the WHOLE sentence of a call that runs ONE `INSERT`, which states the quota and
+/// stops ([`stated_for_a_single_statement`]). Every other refusal of the quota ABOUT AN
+/// ITEM's attributes follows it with `: ` and the clause that says what about the
 /// request nested too deeply ([`nesting_levels_exceeded_message`]): the item writers, the
-/// batched write, the transactional write and statement surfaces, and the batched statement
-/// surface reporting a slot.
+/// batched write, the transactional write and statement surfaces, the batched statement
+/// surface reporting a slot, and a single statement that applies a value to a STORED item.
 ///
 /// Stated here, beside the other quota sentences this store refuses with, rather than among
 /// the types rendered from the model: a wording is this emulator's own and a rendered file
@@ -1080,16 +1080,27 @@ pub fn statement_nesting_levels_exceeded() -> RequestError {
 }
 
 /// How the surface that runs ONE statement states a refusal about the nesting quota: the
-/// quota lead-in alone ([`NESTING_LEVELS_EXCEEDED_LEAD_IN`]), with the detail clause the
-/// surfaces that refuse it about an item name the over-nested input with dropped.
+/// quota lead-in alone ([`NESTING_LEVELS_EXCEEDED_LEAD_IN`]) for the statement that CARRIES
+/// the item it writes, and the whole sentence — lead-in, `: ` and the detail clause
+/// ([`nesting_levels_exceeded_message`]) — for every other statement.
 ///
-/// A single statement is refused as a whole: the call carries one statement, so there is no
-/// slot, action or entry for the refusal to attribute the depth to, and that surface states
-/// which quota was crossed and nothing further. The quota itself, and every other rule a
-/// value a statement carries is held to, are the same wherever the value arrives
-/// ([`check_statement_value`]); only this one sentence follows the surface, so it is
-/// restated here rather than threaded through every reader a statement reaches.
-pub fn stated_for_a_single_statement(error: RequestError) -> RequestError {
+/// The detail clause names the over-nested input as the attributes of an ITEM, and that is
+/// the sentence this service states for the quota everywhere (the item writers, the batched
+/// write, the transactional write, the batched statement surface and the transactional
+/// statement surface, an `INSERT` of its own among them). The ONE place it is dropped is a
+/// call carrying a single `INSERT`: the statement spells the item out itself, so the surface
+/// states which quota was crossed and nothing further. A statement that applies a value to a
+/// STORED item — an update, or a comparison against one — states the sentence whole, as every
+/// other surface does.
+///
+/// The quota itself, and every other rule a value a statement carries is held to, are the
+/// same wherever the value arrives ([`check_statement_value`]); only this one sentence
+/// follows the surface and the statement, so it is restated here rather than threaded through
+/// every reader a statement reaches.
+pub fn stated_for_a_single_statement(error: RequestError, statement: &str) -> RequestError {
+    if !partiql::statement_carries_the_item_it_writes(statement) {
+        return error;
+    }
     match error {
         RequestError::Validation(message) => {
             let detail = format!(": {NESTED_ITEM_ATTRIBUTES_CLAUSE}");
@@ -4212,6 +4223,13 @@ pub use bulk_operation_objects::*;
 /// Re-exported below, so every caller still names them `crate::state::…`.
 mod import_objects;
 pub use import_objects::*;
+
+/// Applying the records ONE bulk put read into the table it addresses: what each record comes
+/// to — written, failed to validate, or skipped for a condition it states — and how the
+/// operation counts it. Re-exported below, so every caller still names them
+/// `crate::state::…`.
+mod bulk_put_records;
+pub use bulk_put_records::*;
 
 /// The CloudWatch Logs side of an import: the log group its task reports what it could not
 /// import to, created where that service holds log groups. Re-exported below, so every

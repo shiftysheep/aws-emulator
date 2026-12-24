@@ -14,17 +14,21 @@
 //!    page's membership reproducible;
 //! 2. which schemas the AWS-managed registry publishes for one event source is
 //!    per-source published data: a source carries the event types published for it,
-//!    which is not the same set for every source.
+//!    which is not the same set for every source — and an event source whose namespace
+//!    EXTENDS another source's namespace is a source of its own, published with the
+//!    whole set of event types held for it, whose block follows the extended
+//!    namespace's whole block.
 //!
 //! Every case drives the real wire path, through the harness in
 //! `registry_schema_lifecycle.rs` — nothing here touches the state struct directly.
 
 use service_com_amazonaws_schemas_schemas::state::{
-    AWS_MANAGED_REGISTRY, CLOUD_TRAIL_EVENT_FAMILY,
+    AWS_MANAGED_REGISTRY, CLOUD_TRAIL_EVENT_FAMILY, MAX_PAGE_SIZE,
 };
 
 use crate::registry_schema_lifecycle::{
-    create_registry, schema_names, schema_uri, wait_for_keyword_index, walk, Emulator,
+    create_registry, in_collated_order, schema_names, schema_uri, wait_for_keyword_index, walk,
+    Emulator,
 };
 
 /// The listing of one registry's schemas.
@@ -565,4 +569,182 @@ async fn the_event_bridge_source_publishes_its_own_event_types() {
         published, expected,
         "the aws.events registry must publish exactly these event types"
     );
+}
+
+/// A family of event sources sharing the namespace one of them IS: the shorter
+/// namespace, and the namespaces that extend it.
+struct SiblingGroup {
+    /// The namespace every source of the family starts with — the shorter source's own
+    /// name, which is what a prefixed listing selects the whole family by.
+    prefix: &'static str,
+    /// The sources of the family, in the order a listing must serve their blocks.
+    sources: &'static [&'static str],
+}
+
+/// The families the sibling-group cases run over.
+///
+/// Source: `crate::state::AWS_EVENT_SOURCES`, the event sources the catalogue publishes
+/// CloudTrail-delivered schemas for, read for the sources whose namespace extends
+/// another's. Every source named here publishes that family and no event type of its
+/// own, so a family's entries are its sources crossed with
+/// [`CLOUD_TRAIL_EVENT_FAMILY`].
+///
+/// The rows differ along what the rule generalises over: how many sources share the
+/// namespace (two or three), what the extending namespace carries where the shorter one
+/// ends (a `-`, a letter, a digit), and whether the extension is a separated word or runs
+/// straight on. The `aws.waf` family is the one the issue cited; the rest it did not.
+const SIBLING_GROUPS: &[SiblingGroup] = &[
+    SiblingGroup {
+        prefix: "aws.waf",
+        sources: &["aws.waf", "aws.waf-regional", "aws.wafv2"],
+    },
+    SiblingGroup {
+        prefix: "aws.finspace",
+        sources: &["aws.finspace", "aws.finspace-api"],
+    },
+    SiblingGroup {
+        prefix: "aws.inspector",
+        sources: &["aws.inspector", "aws.inspector-scan", "aws.inspector2"],
+    },
+    SiblingGroup {
+        prefix: "aws.kafka",
+        sources: &["aws.kafka", "aws.kafka-cluster", "aws.kafkaconnect"],
+    },
+];
+
+/// Every entry the catalogue publishes for one family, in the order a listing must serve
+/// them: each source's block in turn, and within a block the event names in their own
+/// order.
+fn family_entries(group: &SiblingGroup) -> Vec<String> {
+    group
+        .sources
+        .iter()
+        .flat_map(|source| {
+            in_collated_order(
+                CLOUD_TRAIL_EVENT_FAMILY
+                    .iter()
+                    .map(|(_, event_name)| format!("{source}@{event_name}"))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// RULE: an event source whose namespace EXTENDS another source's namespace is published
+/// as a source of its own — carrying the whole set of event types the catalogue holds for
+/// it, each readable — and its block follows the extended namespace's whole block, so a
+/// listing over the shared namespace serves the families' blocks one after another
+/// instead of letting one source's entries stand where another's belong.
+#[tokio::test]
+async fn an_extended_namespace_is_published_as_a_source_of_its_own() {
+    let emulator = Emulator::new();
+
+    for group in SIBLING_GROUPS {
+        let expected = family_entries(group);
+        let listed = walk(
+            &emulator,
+            &format!(
+                "{}?schemaNamePrefix={}",
+                listing_uri(AWS_MANAGED_REGISTRY),
+                group.prefix
+            ),
+            None,
+            schema_names,
+        )
+        .await;
+        assert_eq!(
+            listed, expected,
+            "case {:?}: each source of the family must be published as its own block, in \
+             this order, got {listed:?}",
+            group.prefix
+        );
+
+        // Every name the listing reports stands behind a readable schema, so the
+        // membership is state rather than names nothing answers for.
+        for name in &listed {
+            let described = emulator
+                .call("GET", &schema_uri(AWS_MANAGED_REGISTRY, name), None)
+                .await;
+            assert_eq!(
+                described.status, 200,
+                "case {name:?}: expected 200 from DescribeSchema, got {} {:?}",
+                described.status, described.body
+            );
+            assert_eq!(
+                described.str_at("SchemaName"),
+                *name,
+                "case {name:?}: the read must answer the schema the listing named"
+            );
+        }
+    }
+}
+
+/// RULE (an invariant): `Limit`/`NextToken` page over that same order, and so does a walk
+/// of the WHOLE registry — a family's blocks are a contiguous run of the catalogue in that
+/// order, whatever the page size, so the window a page covers is decided by the
+/// catalogue's membership alone.
+#[tokio::test]
+async fn paging_the_catalogue_meets_each_family_as_one_run_in_that_order() {
+    let emulator = Emulator::new();
+
+    // The whole catalogue as a client pages it, once: a source missing from it, or one
+    // holding entries it publishes none of, would move every later entry of this walk.
+    let walked = walk(
+        &emulator,
+        &listing_uri(AWS_MANAGED_REGISTRY),
+        Some(MAX_PAGE_SIZE),
+        schema_names,
+    )
+    .await;
+
+    for group in SIBLING_GROUPS {
+        let expected = family_entries(group);
+        let first = walked
+            .iter()
+            .position(|name| *name == expected[0])
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the walk must hold {:?}",
+                    group.prefix, expected[0]
+                )
+            });
+        let run: Vec<String> = walked
+            .iter()
+            .skip(first)
+            .take(expected.len())
+            .cloned()
+            .collect();
+        assert_eq!(
+            run, expected,
+            "case {:?}: the family's blocks must be one contiguous run of the walk, got \
+             {run:?}",
+            group.prefix
+        );
+
+        // And the family taken on its own pages the same way, for page sizes that split a
+        // source's block, that are one block, that span two, and that take it whole.
+        let family_uri = format!(
+            "{}?schemaNamePrefix={}",
+            listing_uri(AWS_MANAGED_REGISTRY),
+            group.prefix
+        );
+        for limit in [1, CLOUD_TRAIL_EVENT_FAMILY.len(), 8, expected.len()] {
+            let paged = walk(&emulator, &family_uri, Some(limit), schema_names).await;
+            assert_eq!(
+                paged, expected,
+                "case {:?} limit={limit}: paging must walk the family exactly once, in \
+                 order, got {paged:?}",
+                group.prefix
+            );
+            let page = emulator
+                .call("GET", &format!("{family_uri}&limit={limit}"), None)
+                .await;
+            assert_eq!(
+                schema_names(&page),
+                expected[..limit.min(expected.len())].to_vec(),
+                "case {:?} limit={limit}: the first page is the first run of that order",
+                group.prefix
+            );
+        }
+    }
 }

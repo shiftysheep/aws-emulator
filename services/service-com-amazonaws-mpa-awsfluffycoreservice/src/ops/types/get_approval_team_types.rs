@@ -11,11 +11,11 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mpa-awsfluffycoreservice.json");
 
-// `skip_validation = ["Arn"]`: `Arn` targets `ApprovalTeamArn`, whose `@pattern` is this
-// service's approval-team ARN grammar. A value outside it is the malformed-ARN class the
-// operation raises as the modelled `ValidationException`, for the reason
-// `crate::state::addressed_arn` states; `skip_validation` drops this member's constraint
-// traits alone.
+// `skip_validation = ["Arn"]`: the same member and the same approval-team `@pattern` as
+// every other member that addresses a team, split the same way
+// (`crate::state::addressed_arn`) — the grammar violation is raised by the OPERATION, on
+// its modelled `ValidationException`, so the sentence reaches the caller under the
+// `Message` member the model declares.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.mpa#GetApprovalTeamRequest",
     skip_validation = ["Arn"]
@@ -43,6 +43,7 @@ pub struct GetApprovalTeamOutput {
     pub policies: Option<Vec<PolicyReference>>,
     pub last_update_time: Option<::aws_smithy_types::DateTime>,
     pub pending_update: Option<PendingUpdate>,
+    pub deletion_failure_details: Option<Vec<DeletionFailureDetail>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mpa#GetApprovalTeamResponseApprover")]
@@ -78,5 +79,11 @@ pub struct PendingUpdate {
     pub status_message: Option<String>,
     pub approvers: Option<Vec<GetApprovalTeamResponseApprover>>,
     pub update_initiation_time: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mpa#DeletionFailureDetail")]
+#[derive(Debug, Clone, Default)]
+pub struct DeletionFailureDetail {
+    pub service_name: Option<String>,
 }
 

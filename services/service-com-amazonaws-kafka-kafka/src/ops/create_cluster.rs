@@ -21,11 +21,7 @@
 //! record is written. That same answer says which Availability Zones the placement
 //! spans, and MSK gives each of them the same number of brokers, so a
 //! `NumberOfBrokerNodes` that is not a multiple of that count describes a layout the
-//! service could not build ([`crate::state::broker_count_zone_violation`]). That
-//! resolution is this handler's LAST refusal, though: every decision this service
-//! takes from the request and from its own registry — the name conflict included —
-//! is taken first, so a create MSK refuses on its own terms is never answered out of
-//! what another service reports.
+//! service could not build ([`crate::state::broker_count_zone_violation`]).
 //!
 //! `KafkaVersion` names the broker software the cluster runs, which is one of the
 //! versions this service still offers a NEW cluster of the broker category the
@@ -33,8 +29,10 @@
 //! ([`crate::state::create_kafka_version_violation`]), so a value outside that
 //! offering is a `BadRequestException` too — as is a
 //! `BrokerNodeGroupInfo$InstanceType` outside the broker types the service offers
-//! ([`crate::state::create_instance_type_violation`]); both are answered from the
-//! request alone, before the network it asks for is resolved.
+//! ([`crate::state::create_instance_type_violation`]); both are judged AFTER the
+//! broker node group's own placement has been admitted, because a create that is
+//! wrong about both the group and the software is recorded answered about the
+//! group.
 //!
 //! Authentication and authorization are NOT this handler's business: the emulator
 //! verifies every request signature centrally (see `AGENTS.md`), so the modelled
@@ -258,28 +256,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The Apache Kafka version is the broker software the cluster would run,
-        // so a version the service does not offer a new cluster of this broker
-        // category describes no cluster it would build — refused from the request
-        // alone, and BEFORE the subnets below are resolved, because a request that
-        // names a version MSK does not build on is answered about that version
-        // whatever its placement says.
-        if let Some(reason) = crate::state::create_kafka_version_violation(
-            &input.kafka_version,
-            &input.broker_node_group_info.instance_type,
-        ) {
-            return Err(bad_request(crate::state::KAFKA_VERSION_MEMBER, reason));
-        }
-
-        // The brokers run on hardware the service offers, so an instance type
-        // outside its catalogue names no broker this cluster could be built from.
-        // Answered from the request alone, like the version above.
-        if let Some(reason) =
-            crate::state::create_instance_type_violation(&input.broker_node_group_info.instance_type)
-        {
-            return Err(bad_request(crate::state::INSTANCE_TYPE_MEMBER, reason));
-        }
-
         // The client subnets place one broker interface per Availability Zone, so
         // the same subnet twice names no second zone: the list is refused as a
         // duplicate list, from the request alone, before it is resolved against
@@ -353,6 +329,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             crate::state::network::PlacementSubnets::Resolved(None)
             | crate::state::network::PlacementSubnets::Unknown => {}
+        }
+
+        // The Apache Kafka version is the broker software the cluster would run, so
+        // a version the service does not offer a new cluster of this broker category
+        // describes no cluster it would build. Judged AFTER the broker node group's
+        // own placement: a create that is wrong about both is recorded answered
+        // about the group it would place the brokers in, so the group the request
+        // carries is admitted before the software it asks to run on it.
+        if let Some(reason) = crate::state::create_kafka_version_violation(
+            &input.kafka_version,
+            &input.broker_node_group_info.instance_type,
+        ) {
+            return Err(bad_request(crate::state::KAFKA_VERSION_MEMBER, reason));
+        }
+
+        // The brokers run on hardware the service offers, so an instance type
+        // outside its catalogue names no broker this cluster could be built from.
+        // Answered beside the version above, the other half of the broker software
+        // and hardware pair the group states.
+        if let Some(reason) =
+            crate::state::create_instance_type_violation(&input.broker_node_group_info.instance_type)
+        {
+            return Err(bad_request(crate::state::INSTANCE_TYPE_MEMBER, reason));
         }
 
         // "The list of subnets to connect to in the client virtual private cloud

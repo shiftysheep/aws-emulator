@@ -63,7 +63,10 @@ async fn refusal(emulator: &Emulator, operation: &str, body: &Value) -> (u16, St
 /// the member against the `ConfigRuleName` shape).
 ///
 /// `StartRemediationExecution` is NOT among them: `remediation_execution` drives that one,
-/// against the same rule.
+/// against the same rule. Neither is `DeleteRemediationConfiguration`: like that one, it
+/// resolves the rule's REMEDIATION CONFIGURATION and answers a value it holds none for with
+/// the precondition the model documents, whatever characters the value is written with
+/// (`remediation_configuration_names_are_resolved_as_sent` drives it).
 fn requests_naming_a_rule(name: &str) -> Vec<(&'static str, Value)> {
     // The resource-key shape the remediation-exception operations take, with the member
     // names its own shape declares (`smithy_query(query="shape",
@@ -83,10 +86,6 @@ fn requests_naming_a_rule(name: &str) -> Vec<(&'static str, Value)> {
                     "OrderingTimestamp": 1_767_225_600,
                 },
             }),
-        ),
-        (
-            "DeleteRemediationConfiguration",
-            json!({ "ConfigRuleName": name }),
         ),
         (
             "PutRemediationExceptions",

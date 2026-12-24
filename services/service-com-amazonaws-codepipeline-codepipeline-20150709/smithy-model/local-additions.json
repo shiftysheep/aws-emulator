@@ -1,0 +1,78 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.codepipeline#FailureDetails": {
+      "type": "structure",
+      "members": {
+        "type": {
+          "target": "com.amazonaws.codepipeline#FailureType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "message": {
+          "target": "com.amazonaws.codepipeline#Message",
+          "traits": { "smithy.api#required": {} }
+        },
+        "externalExecutionId": {
+          "target": "com.amazonaws.codepipeline#ExecutionId"
+        }
+      }
+    },
+    "com.amazonaws.codepipeline#FailureType": {
+      "type": "enum",
+      "members": {
+        "JobFailed": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "JobFailed" }
+        },
+        "ConfigurationError": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ConfigurationError" }
+        },
+        "PermissionError": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PermissionError" }
+        },
+        "RevisionOutOfSync": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RevisionOutOfSync" }
+        },
+        "RevisionUnavailable": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RevisionUnavailable" }
+        },
+        "SystemUnavailable": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SystemUnavailable" }
+        },
+        "ReplicationFailed": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ReplicationFailed" }
+        },
+        "InternalError": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "InternalError" }
+        },
+        "CancelInternalError": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CancelInternalError" }
+        },
+        "CancelFailed": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CancelFailed" }
+        },
+        "CancelIgnored": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CancelIgnored" }
+        }
+      }
+    },
+    "com.amazonaws.codepipeline#Message": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 5000 } }
+    },
+    "com.amazonaws.codepipeline#ExecutionId": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 1500 } }
+    }
+  }
+}

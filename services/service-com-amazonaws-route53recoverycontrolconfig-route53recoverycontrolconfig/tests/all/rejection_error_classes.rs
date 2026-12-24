@@ -27,7 +27,11 @@
 //! * a well-formed ARN's resource path is a run of `<type>/<id>` pairs, and every reading
 //!   this service makes of that path — the kind gate, the ids a routing control's own
 //!   refusal names, the noun the tagging surface's not-found sentence states — reads the
-//!   same pairs.
+//!   same pairs;
+//! * that kind gate applies to every ARN member of this service that names one kind of
+//!   resource, the parent and the dependency a create REFERENCES included: an ARN naming
+//!   another kind is malformed input (`Malformed Arn <arn>`), and the create's
+//!   absent-resource sentence is reserved for an ARN of the kind the member admits.
 
 use std::time::Duration;
 
@@ -1446,5 +1450,308 @@ async fn a_resource_path_is_read_as_type_id_pairs_by_every_reader_of_it() {
         status, 200,
         "case a stored routing control ({control_arn}): expected ListTagsForResource 200, got \
          {status} {answer:?}"
+    );
+}
+
+/// The resources a create REFERENCES, every one of them stored, so a refusal in the table
+/// below is about the ONE member under test and not about the rest of the request.
+struct StoredTree {
+    cluster: String,
+    panel: String,
+    control: String,
+}
+
+/// One ARN member a create carries for a resource it REFERENCES: which operation and member
+/// it is, the resource path its kind gate admits, and the noun that create's own
+/// absent-resource sentence names the kind by.
+struct ReferencedMember {
+    member: &'static str,
+    kind: &'static str,
+    noun: &'static str,
+}
+
+/// Send the create that `member` belongs to, with `arn` in that member and every OTHER
+/// resource it references a stored one of `tree`.
+///
+/// The routes and the methods are the ones the model binds these creates to
+/// (`smithy_query(query="digest")`).
+async fn create_referencing(
+    router: &MultiServiceRouter,
+    member: &str,
+    arn: &str,
+    tree: &StoredTree,
+    name: &str,
+) -> (u16, Value) {
+    let assertion_config = json!({ "Inverted": false, "Threshold": 1, "Type": "ATLEAST" });
+    let gating_config = json!({ "Inverted": false, "Threshold": 1, "Type": "AND" });
+    match member {
+        "CreateControlPanel.ClusterArn" => {
+            let body = json!({ "ClusterArn": arn, "ControlPanelName": name });
+            call(router, "POST", "/controlpanel", Some(body)).await
+        }
+        "CreateRoutingControl.ClusterArn" => {
+            let body = json!({
+                "ClusterArn": arn,
+                "ControlPanelArn": tree.panel,
+                "RoutingControlName": name
+            });
+            call(router, "POST", "/routingcontrol", Some(body)).await
+        }
+        "CreateRoutingControl.ControlPanelArn" => {
+            let body = json!({
+                "ClusterArn": tree.cluster,
+                "ControlPanelArn": arn,
+                "RoutingControlName": name
+            });
+            call(router, "POST", "/routingcontrol", Some(body)).await
+        }
+        "CreateSafetyRule.AssertionRule.ControlPanelArn" => {
+            let body = json!({
+                "AssertionRule": {
+                    "AssertedControls": [tree.control],
+                    "ControlPanelArn": arn,
+                    "Name": name,
+                    "RuleConfig": assertion_config,
+                    "WaitPeriodMs": 5000
+                }
+            });
+            call(router, "POST", "/safetyrule", Some(body)).await
+        }
+        "CreateSafetyRule.AssertionRule.AssertedControls" => {
+            let body = json!({
+                "AssertionRule": {
+                    "AssertedControls": [arn],
+                    "ControlPanelArn": tree.panel,
+                    "Name": name,
+                    "RuleConfig": assertion_config,
+                    "WaitPeriodMs": 5000
+                }
+            });
+            call(router, "POST", "/safetyrule", Some(body)).await
+        }
+        "CreateSafetyRule.GatingRule.GatingControls" => {
+            let body = json!({
+                "GatingRule": {
+                    "ControlPanelArn": tree.panel,
+                    "GatingControls": [arn],
+                    "Name": name,
+                    "RuleConfig": gating_config,
+                    "TargetControls": [tree.control],
+                    "WaitPeriodMs": 5000
+                }
+            });
+            call(router, "POST", "/safetyrule", Some(body)).await
+        }
+        "CreateSafetyRule.GatingRule.TargetControls" => {
+            let body = json!({
+                "GatingRule": {
+                    "ControlPanelArn": tree.panel,
+                    "GatingControls": [tree.control],
+                    "Name": name,
+                    "RuleConfig": gating_config,
+                    "TargetControls": [arn],
+                    "WaitPeriodMs": 5000
+                }
+            });
+            call(router, "POST", "/safetyrule", Some(body)).await
+        }
+        other => panic!("case {other}: this suite builds no request for that member"),
+    }
+}
+
+/// RULE: every caller-supplied ARN member of this service names a resource of a particular
+/// KIND — the one an operation addresses, the resource a list is scoped by, and the parent
+/// or the dependency a create references alike — so an ARN whose resource path names
+/// another kind of resource is refused as malformed INPUT (`ValidationException` (400),
+/// `Malformed Arn <arn>`), ahead of any lookup; the absent-resource sentence a create
+/// states for a parent it cannot attach to is reserved for an ARN of the kind that member
+/// admits.
+///
+/// The rows span both dimensions the rule generalises over: every referencing ARN member
+/// the three creates carry — the two kinds of parent and the routing controls of both kinds
+/// of safety rule — against every way a resource path can fail to name the kind that member
+/// admits: each of the other three kinds this service mints, a type it mints none of, a
+/// type no id follows, an empty id segment, a path with a further pair appended, and
+/// another vendor's ARN carrying one of this service's paths. The row whose path IS the
+/// member's kind is the boundary: it stays the create's own absent-resource sentence.
+#[tokio::test]
+async fn a_create_refuses_a_referenced_arn_of_the_wrong_kind_as_input() {
+    let router = router();
+
+    // A whole stored tree, so a refusal is about the member under test and not about an
+    // empty store.
+    let cluster = create_cluster(&router, json!({ "ClusterName": "kind-gate" })).await;
+    let cluster_arn = cluster["ClusterArn"].as_str().unwrap_or_default().to_string();
+    let panel = create_control_panel(
+        &router,
+        json!({ "ClusterArn": cluster_arn, "ControlPanelName": "kind-gate-panel" }),
+    )
+    .await;
+    let panel_arn = panel["ControlPanelArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let control = create_routing_control(
+        &router,
+        json!({
+            "ClusterArn": cluster_arn,
+            "ControlPanelArn": panel_arn,
+            "RoutingControlName": "kind-gate-control"
+        }),
+    )
+    .await;
+    let control_arn = control["RoutingControlArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let tree = StoredTree {
+        cluster: cluster_arn.clone(),
+        panel: panel_arn.clone(),
+        control: control_arn.clone(),
+    };
+
+    // Ids that are never minted, so no row's ARN resolves to anything whatever its path.
+    let id = "00000000-0000-0000-0000-000000000000";
+    let other_id = "7f9ac0b2-4bd5-4e1d-9c3a-11b0e8a5d6f4";
+    let unstored_panel = format!("{ARN_PREFIX}controlpanel/{id}");
+
+    // (case, the value under test, the resource path's kind — empty for a path that names
+    // no kind any of these members admits)
+    let values: Vec<(&str, String, &str)> = vec![
+        ("a cluster path", format!("{ARN_PREFIX}cluster/{id}"), "cluster"),
+        ("a control panel path", unstored_panel.clone(), "controlpanel"),
+        (
+            "a routing control path",
+            format!("{unstored_panel}/routingcontrol/{other_id}"),
+            "routingcontrol",
+        ),
+        (
+            "a safety rule path",
+            format!("{unstored_panel}/safetyrule/{other_id}"),
+            "",
+        ),
+        (
+            "a type this service mints none of",
+            format!("{ARN_PREFIX}somethingelse/{id}"),
+            "",
+        ),
+        (
+            "a type no id follows",
+            format!("{unstored_panel}/routingcontrol"),
+            "",
+        ),
+        (
+            "an empty id segment",
+            format!("{ARN_PREFIX}controlpanel//routingcontrol/{other_id}"),
+            "",
+        ),
+        (
+            "a routing control path with a further pair appended",
+            format!("{unstored_panel}/routingcontrol/{other_id}/somethingelse/{id}"),
+            "",
+        ),
+        (
+            "another vendor's ARN carrying this service's cluster path",
+            format!("arn:aws:s3::000000000000:cluster/{id}"),
+            "",
+        ),
+    ];
+
+    // Every ARN member the creates carry for a resource they reference
+    // (`smithy_query(query="operation",operation="CreateControlPanel,CreateRoutingControl,
+    // CreateSafetyRule")`), with the kind of path each admits.
+    let members: &[ReferencedMember] = &[
+        ReferencedMember {
+            member: "CreateControlPanel.ClusterArn",
+            kind: "cluster",
+            noun: "Cluster",
+        },
+        ReferencedMember {
+            member: "CreateRoutingControl.ClusterArn",
+            kind: "cluster",
+            noun: "Cluster",
+        },
+        ReferencedMember {
+            member: "CreateRoutingControl.ControlPanelArn",
+            kind: "controlpanel",
+            noun: "Control Panel",
+        },
+        ReferencedMember {
+            member: "CreateSafetyRule.AssertionRule.ControlPanelArn",
+            kind: "controlpanel",
+            noun: "Control Panel",
+        },
+        ReferencedMember {
+            member: "CreateSafetyRule.AssertionRule.AssertedControls",
+            kind: "routingcontrol",
+            noun: "Routing Control",
+        },
+        ReferencedMember {
+            member: "CreateSafetyRule.GatingRule.GatingControls",
+            kind: "routingcontrol",
+            noun: "Routing Control",
+        },
+        ReferencedMember {
+            member: "CreateSafetyRule.GatingRule.TargetControls",
+            kind: "routingcontrol",
+            noun: "Routing Control",
+        },
+    ];
+
+    for member in members {
+        for (case, arn, kind) in &values {
+            // The one row whose path names the kind this member admits passes the kind gate
+            // and is answered by the lookup: the create's own absent-resource sentence.
+            let expected = if *kind == member.kind {
+                does_not_exist(member.noun, arn)
+            } else {
+                malformed_arn(arn)
+            };
+            let (status, answer) =
+                create_referencing(&router, member.member, arn, &tree, "kind-gate-created").await;
+            let actual = message(&answer);
+            assert_eq!(
+                (status, error_code(&answer).as_str(), actual.as_str()),
+                (400, "ValidationException", expected.as_str()),
+                "case {} with {case} ({arn}): expected 400 ValidationException {expected:?}, got \
+                 {status} {answer:?}",
+                member.member
+            );
+        }
+    }
+
+    // None of the refused requests stored anything, and the tree they ran against still
+    // serves every create whose references are stored resources of the kind each member
+    // admits.
+    let listed = listed_cluster_arns(&router).await;
+    assert_eq!(
+        listed,
+        vec![cluster_arn.clone()],
+        "case after the whole table: expected only the cluster created up front, got {listed:?}"
+    );
+    let second_panel = create_control_panel(
+        &router,
+        json!({ "ClusterArn": cluster_arn, "ControlPanelName": "kind-gate-panel-2" }),
+    )
+    .await;
+    assert_eq!(
+        second_panel["ClusterArn"],
+        json!(cluster_arn),
+        "case a create whose parent is a stored cluster: expected it attached to {cluster_arn}, \
+         got {second_panel:?}"
+    );
+    let (status, created) = create_referencing(
+        &router,
+        "CreateSafetyRule.AssertionRule.AssertedControls",
+        &control_arn,
+        &tree,
+        "kind-gate-rule",
+    )
+    .await;
+    assert_eq!(
+        (status, created["AssertionRule"]["ControlPanelArn"].as_str()),
+        (200, Some(panel_arn.as_str())),
+        "case a rule over a stored routing control ({control_arn}): expected CreateSafetyRule \
+         200 in {panel_arn}, got {status} {created:?}"
     );
 }

@@ -15,13 +15,13 @@
 //! names: a public key is
 //! issued its identifier under a namespace letter of the entity mint over a body of the issued
 //! width, so a value claiming a namespace of THAT mint a public key does not own is the identifier
-//! the route reports it cannot READ — and so is a value of the UUID mint, written as an identifier
-//! of one of the kinds that mint keys and of no form a public key is ever issued in. That answer
-//! does not change because
+//! the route reports it cannot READ — while a value of the UUID mint claims no namespace of the
+//! letter mint at all, so nothing about its form says a key could not have answered to it and it
+//! is the KEY STORE's to answer for: the key the account holds none under is the key reported
+//! ABSENT. That answer does not change because
 //! this account happens to hold a key group or a policy under the value, or stops holding it,
-//! since what rules a public key out is the form itself; what the store
-//! settles for these routes is whether a KEY answers to the value, never which resource of another
-//! mint does.
+//! since what the store settles for these routes is whether a KEY answers to the value, never
+//! which resource of another mint does.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -136,13 +136,14 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
     );
 }
 
-/// RULE: an identifier of the UUID mint submitted where a public key `Id` belongs was written as an
-/// identifier of one of the kinds that mint keys — a form no public key is ever issued — so it is
-/// the identifier the route reports it cannot READ, whatever record of that other mint the
-/// account holds under it, as is a value written as the ENTITY mint issues an identifier for
-/// another kind; a value written as a public key's OWN identifier is the key store's to answer for.
+/// RULE: an identifier of the UUID mint submitted where a public key `Id` belongs claims no
+/// namespace of the letter mint a public key is issued from, so it is the KEY STORE's to answer
+/// for — the key that is ABSENT, whatever record of that other mint the
+/// account holds under it — while a value written as the ENTITY mint issues an identifier for
+/// another kind stays the identifier the route cannot read; a value written as a public key's OWN
+/// identifier is the key store's to answer for too.
 #[tokio::test]
-async fn an_identifier_of_the_uuid_mint_is_the_identifier_the_route_cannot_read() {
+async fn an_identifier_of_the_uuid_mint_is_a_key_store_miss() {
     let router = emulator();
 
     // The one key the account holds: the positive control, and the record every refusal below must
@@ -271,22 +272,22 @@ async fn an_identifier_of_the_uuid_mint_is_the_identifier_the_route_cannot_read(
         (
             "a key group id this account really holds".to_string(),
             group_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a response headers policy id this account really holds".to_string(),
             headers_policy_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "an origin request policy id this account really holds".to_string(),
             origin_request_policy_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a UUID of that same mint's form nobody was ever issued".to_string(),
             "2b7f4a16-91c8-4d0e-9a35-61f0c2d4e8b7".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a value written as the entity mint issues another kind's identifier".to_string(),

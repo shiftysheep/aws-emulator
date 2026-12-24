@@ -852,6 +852,13 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         crate::state::provisioner::appflow_flows::APPFLOW_FLOW => {
             rules(256, Characters::AsGenerated)
         }
+        // Amazon AppFlow `RegisterConnector.connectorLabel`: `ConnectorLabel`, the same
+        // `@length(min: 0, max: 256)` and pattern `^[a-zA-Z0-9][\w!@#.-]+$` as the flow name
+        // above (that service's own Smithy model), so a generated name is already inside the set
+        // but may be longer than the bound.
+        crate::state::provisioner::appflow_connectors::APPFLOW_CONNECTOR => {
+            rules(256, Characters::AsGenerated)
+        }
         // Amazon AppIntegrations `CreateDataIntegration.Name`: `Name`,
         // `@length(min: 1, max: 255)` with pattern `^[a-zA-Z0-9\/\._\-]+$` (that service's own
         // Smithy model), which a generated name is already inside — letters, digits and the
@@ -1593,6 +1600,17 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
             Some("StatementName")
         }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
+        // Amazon AppFlow's `RegisterConnector` takes the connector's own label as its
+        // `connectorLabel` member — "the name of the connector[, which] is unique for each
+        // ConnectorRegistration in your Amazon Web Services account", the handle
+        // `DescribeConnector`, `UpdateConnectorRegistration` and `UnregisterConnector` each
+        // address a registration by — so `AWS::AppFlow::Connector` publishes `ConnectorLabel`,
+        // where the type's last segment is `Connector`: neither `ConnectorName` nor `Name` finds
+        // it, and a generated `<stack>-<logical id>-<unique id>` would name no connector the
+        // declaration asked for.
+        crate::state::provisioner::appflow_connectors::APPFLOW_CONNECTOR => {
+            Some(crate::state::provisioner::appflow_connectors::CONNECTOR_LABEL_PROPERTY)
+        }
         // Amazon ECR's `CreateRepositoryCreationTemplate` takes the namespace the template
         // applies to as its `prefix` member — the handle every call of that registry on a
         // template addresses it by, and the type's primary identifier — so

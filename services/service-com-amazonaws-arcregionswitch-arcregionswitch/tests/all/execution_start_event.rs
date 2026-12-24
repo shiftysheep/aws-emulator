@@ -80,7 +80,7 @@ const ROWS: &[Row] = &[
         steps: || vec![unperformable_step("Flip")],
         approve: false,
         terminal: &["failed"],
-        events: &[PENDING, STARTED, "executionFailed"],
+        events: &[PENDING, STARTED, "stepFailed", "executionFailed"],
     },
     Row {
         case: "a workflow that configures no execution block at all",

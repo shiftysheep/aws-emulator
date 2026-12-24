@@ -1021,10 +1021,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(environment) = environment {
             // An update that STATES the member replaces the variables the function holds
-            // with the ones it names: one naming no variable CLEARS them, leaving the
-            // function holding no environment variable at all, which is the same holding as
-            // a function no call ever configured an environment for — so every read of it
-            // reports no `Environment` member rather than an empty one.
+            // with the ones it names: one naming no variable CLEARS the environment, leaving
+            // the function holding none at all — the holding of a function whose create
+            // stated no `Environment` — so every read of it then reports no `Environment`
+            // member rather than an empty one. A create is read the other way, because it
+            // states the configuration the function is MADE with rather than changing the set
+            // a function holds (`crate::ops::create_function`).
             config.environment = (!environment.is_empty()).then_some(environment);
         }
         if let Some(layers) = layers {

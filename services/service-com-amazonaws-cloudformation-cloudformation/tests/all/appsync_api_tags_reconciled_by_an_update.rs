@@ -42,7 +42,11 @@ const NAMESPACE_NAME: &str = "default";
 
 /// One AWS AppSync call over the `restJson1` wire its model declares, on the URI that
 /// operation's own `@http` binding names, signed for `appsync` — that model's own `sigv4Name`.
-async fn appsync(
+///
+/// `pub(crate)` because the suite over the records CloudFormation keeps about a resource it
+/// provisioned reads the same surface ([`crate::appsync_stack_provenance_tags`]), and one
+/// dispatcher for that wire is what keeps the two from disagreeing about it.
+pub(crate) async fn appsync(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -79,7 +83,7 @@ async fn appsync(
 
 /// `appsync:ListTagsForResource(resourceArn)` as the map a client reads: the tags AppSync holds
 /// on the resource right now.
-async fn held_tags(
+pub(crate) async fn held_tags(
     router: &MultiServiceRouter,
     case: &str,
     arn: &str,
@@ -151,7 +155,7 @@ async fn reported_api(router: &MultiServiceRouter, case: &str, api_id: &str) -> 
 
 /// The stack's outputs, keyed by `OutputKey`: the answer carries one `OutputValue` per key, so
 /// the two parallel lists zip.
-fn outputs_of(case: &str, described: &str) -> BTreeMap<String, String> {
+pub(crate) fn outputs_of(case: &str, described: &str) -> BTreeMap<String, String> {
     let keys = xml_texts(described, "OutputKey");
     let values = xml_texts(described, "OutputValue");
     assert_eq!(
@@ -163,7 +167,7 @@ fn outputs_of(case: &str, described: &str) -> BTreeMap<String, String> {
 }
 
 /// One output's value, or a panic naming the case and what was there.
-fn output(outputs: &BTreeMap<String, String>, key: &str, case: &str) -> String {
+pub(crate) fn output(outputs: &BTreeMap<String, String>, key: &str, case: &str) -> String {
     outputs
         .get(key)
         .cloned()
@@ -171,7 +175,7 @@ fn output(outputs: &BTreeMap<String, String>, key: &str, case: &str) -> String {
 }
 
 /// A declared `Tags` property as the `[{Key, Value}]` list a template writes it in.
-fn declared_tags(tags: &[(&str, &str)]) -> Value {
+pub(crate) fn declared_tags(tags: &[(&str, &str)]) -> Value {
     Value::Array(
         tags.iter()
             .map(|(key, value)| json!({ "Key": key, "Value": value }))
@@ -181,7 +185,7 @@ fn declared_tags(tags: &[(&str, &str)]) -> Value {
 
 /// The `EventConfig` every Event API row declares: the one authorization provider and the
 /// connection, publish and subscribe modes that provider serves.
-fn event_config() -> Value {
+pub(crate) fn event_config() -> Value {
     json!({
         "AuthProviders": [{ "AuthType": "API_KEY" }],
         "ConnectionAuthModes": [{ "AuthType": "API_KEY" }],
@@ -191,22 +195,48 @@ fn event_config() -> Value {
 }
 
 /// The tag set a resource must end up carrying: the keys its declaration states, the keys the
-/// stack states that the declaration does not, and every key put on it out of band that neither
-/// states.
+/// stack states that the declaration does not, every key put on it out of band that neither
+/// states, and the three records CloudFormation keeps about a resource it provisioned.
 ///
-/// The three `aws:cloudformation:*` records CloudFormation keeps are not among them: that
-/// service's own `TagKey` rule refuses the reserved namespace to a caller, so no provisioning
-/// call carries one.
+/// Those three sit in the namespace AWS reserves, and that is why they are here: AWS AppSync
+/// refuses the namespace to a CALLER and admits it on the in-process provisioning path, so a
+/// resource this stack created carries them and a client can neither set nor remove one
+/// (`appsync_stack_provenance_tags.rs` is the suite over that rule). `stack_id` is the stack's
+/// own id as `DescribeStacks` reports it, and `logical_id` the resource's own in the template.
 fn expected_tags(
     declared: &[(&str, &str)],
     stack_tags: &[(&str, &str)],
     out_of_band: &[(&str, &str)],
+    logical_id: &str,
+    stack_id: &str,
 ) -> BTreeMap<String, String> {
     let mut expected: BTreeMap<String, String> = BTreeMap::new();
     for (key, value) in out_of_band.iter().chain(stack_tags).chain(declared) {
         expected.insert((*key).to_string(), (*value).to_string());
     }
+    expected.insert(
+        "aws:cloudformation:logical-id".to_string(),
+        logical_id.to_string(),
+    );
+    expected.insert(
+        "aws:cloudformation:stack-id".to_string(),
+        stack_id.to_string(),
+    );
+    expected.insert(
+        "aws:cloudformation:stack-name".to_string(),
+        stack_name_of(stack_id).to_string(),
+    );
     expected
+}
+
+/// The stack's NAME, read off the id it is published under: a stack ARN names it between the
+/// `stack/` segment and the unique suffix.
+fn stack_name_of(stack_id: &str) -> &str {
+    stack_id
+        .rsplit_once('/')
+        .map(|(head, _)| head)
+        .and_then(|head| head.rsplit_once('/'))
+        .map_or(stack_id, |(_, name)| name)
 }
 
 /// One row of the Event API table.
@@ -358,16 +388,29 @@ async fn an_in_place_update_reconciles_an_event_api_and_namespace_tag_set() {
         let api_id = output(&outputs, "ApiIdOut", case);
         let api_arn = output(&outputs, "ApiArnOut", case);
         let namespace_arn = output(&outputs, "NamespaceArnOut", case);
+        let stack_id = xml_text(&described, "StackId").unwrap_or_default();
 
         // What the CREATE left on each resource, which is the set the update has to move.
         let held = held_tags(&router, case, &api_arn).await;
-        let expected = expected_tags(row.api_tags_before, row.stack_tags_before, &[]);
+        let expected = expected_tags(
+            row.api_tags_before,
+            row.stack_tags_before,
+            &[],
+            API_LOGICAL_ID,
+            &stack_id,
+        );
         assert_eq!(
             held, expected,
             "case {case:?}: the created API ({api_arn:?}) must carry {expected:?}, got {held:?}"
         );
         let held = held_tags(&router, case, &namespace_arn).await;
-        let expected = expected_tags(row.namespace_tags_before, row.stack_tags_before, &[]);
+        let expected = expected_tags(
+            row.namespace_tags_before,
+            row.stack_tags_before,
+            &[],
+            NAMESPACE_LOGICAL_ID,
+            &stack_id,
+        );
         assert_eq!(
             held, expected,
             "case {case:?}: the created namespace ({namespace_arn:?}) must carry {expected:?}, \
@@ -426,6 +469,8 @@ async fn an_in_place_update_reconciles_an_event_api_and_namespace_tag_set() {
             row.api_tags_after,
             row.stack_tags_after,
             row.api_out_of_band,
+            API_LOGICAL_ID,
+            &stack_id,
         );
         assert_eq!(
             held, expected,
@@ -437,6 +482,8 @@ async fn an_in_place_update_reconciles_an_event_api_and_namespace_tag_set() {
             row.namespace_tags_after,
             row.stack_tags_after,
             row.namespace_out_of_band,
+            NAMESPACE_LOGICAL_ID,
+            &stack_id,
         );
         assert_eq!(
             held, expected,
@@ -527,9 +574,16 @@ async fn an_in_place_update_reconciles_a_graphql_api_tag_set() {
         );
         let outputs = outputs_of(case, &described);
         let api_arn = output(&outputs, "ApiArnOut", case);
+        let stack_id = xml_text(&described, "StackId").unwrap_or_default();
 
         let held = held_tags(&router, case, &api_arn).await;
-        let expected = expected_tags(row.tags_before, row.stack_tags, &[]);
+        let expected = expected_tags(
+            row.tags_before,
+            row.stack_tags,
+            &[],
+            GRAPHQL_LOGICAL_ID,
+            &stack_id,
+        );
         assert_eq!(
             held, expected,
             "case {case:?}: the created API ({api_arn:?}) must carry {expected:?}, got {held:?}"
@@ -563,7 +617,13 @@ async fn an_in_place_update_reconciles_a_graphql_api_tag_set() {
         // THE RULE, for the sibling type: the declared set is in force on the live API and the
         // key CloudFormation never applied is still there.
         let held = held_tags(&router, case, &api_arn).await;
-        let expected = expected_tags(row.tags_after, row.stack_tags, row.out_of_band);
+        let expected = expected_tags(
+            row.tags_after,
+            row.stack_tags,
+            row.out_of_band,
+            GRAPHQL_LOGICAL_ID,
+            &stack_id,
+        );
         assert_eq!(
             held, expected,
             "case {case:?}: after the update the API ({api_arn:?}) must carry {expected:?}, got \

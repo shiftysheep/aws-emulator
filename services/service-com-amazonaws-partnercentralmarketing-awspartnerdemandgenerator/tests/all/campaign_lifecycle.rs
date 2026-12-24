@@ -821,7 +821,7 @@ async fn the_state_a_read_reports_is_derived_from_end_on() {
 /// The store is reached directly rather than waiting for a day to pass: `EndOn` is the
 /// only input to the completed branch of `CampaignState`, so a campaign whose stored
 /// window closed yesterday is exactly what the clock would have left behind.
-fn close_run_window(emulator: &Emulator, campaign_id: &str) -> String {
+pub(crate) fn close_run_window(emulator: &Emulator, campaign_id: &str) -> String {
     let yesterday = utc_date_in(-1);
     let store =
         state::service_state(&*emulator.engine).expect("the service's store is mounted here");

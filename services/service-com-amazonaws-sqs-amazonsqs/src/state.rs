@@ -831,8 +831,12 @@ pub const LIST_QUEUES_MAX_RESULTS_RANGE: (i32, i32) = (1, 1_000);
 /// number of results to include in the response. Value range is 1 to 1000"
 /// (`ListDeadLetterSourceQueuesRequest$MaxResults`) — the same range `ListQueues`
 /// publishes for its own page size, so the two name ONE value rather than two that have
-/// to be kept equal. Refused rather than clamped, as every page size this service takes
-/// is.
+/// to be kept equal. A value outside it is refused rather than clamped, as every page size
+/// this service takes is.
+///
+/// ZERO is not a value outside it but a request that names no page size at all, which is
+/// served rather than refused ([`supplied_page_size`]); the upper end is also the page such
+/// a request is served here ([`LIST_DEAD_LETTER_SOURCE_QUEUES_DEFAULT_RESULTS`]).
 pub const LIST_DEAD_LETTER_SOURCE_QUEUES_MAX_RESULTS_RANGE: (i32, i32) =
     LIST_QUEUES_MAX_RESULTS_RANGE;
 
@@ -4312,7 +4316,7 @@ pub fn no_message_for_receipt_handle_message(receipt_handle: &str) -> String {
     invalid_parameter_message(
         receipt_handle,
         RECEIPT_HANDLE_PARAMETER,
-        "Message does not exist or is not available for visibility timeout change.",
+        NO_MESSAGE_FOR_VISIBILITY_CHANGE_REASON,
     )
 }
 
@@ -4478,9 +4482,12 @@ pub fn queue_name_refusal(name: &str, fifo: bool) -> Option<String> {
 }
 
 /// How this service refuses a call that would create, change or remove a tag in the
-/// reserved [`RESERVED_TAG_KEY_PREFIX`] namespace: those tags belong to the provider, so
-/// the refusal is about who the caller is rather than about the key's form, and it names
-/// neither the key nor the operation.
+/// reserved [`RESERVED_TAG_KEY_PREFIX`] namespace, SPELLED AS THE RESERVATION SPELLS IT:
+/// those tags belong to the provider, so the refusal is about who the caller is rather
+/// than about the key's form, and it names neither the key nor the operation.
+///
+/// A key that falls in the namespace only once case is ignored is refused for its FORM
+/// instead ([`malformed_system_tag_key_message`]).
 pub const SYSTEM_TAG_REFUSAL: &str = "Caller is an end user and not allowed to mutate system tags";
 
 /// Why a tag KEY a caller named is not one this service takes, as the text of the refusal
@@ -4489,11 +4496,13 @@ pub const SYSTEM_TAG_REFUSAL: &str = "Caller is an end user and not allowed to m
 /// The rule holds wherever a request NAMES a tag key — the `tags` of a create, the `Tags`
 /// of a `TagQueue`, the `TagKeys` of an `UntagQueue` — so all of them refuse the same key
 /// the same way: a key of 1 to [`MAX_TAG_KEY_LENGTH`] characters, and no key in the
-/// reserved [`RESERVED_TAG_KEY_PREFIX`] namespace, which only the provider writes.
+/// reserved [`RESERVED_TAG_KEY_PREFIX`] namespace, which only the provider writes — in the
+/// lower-case form the reservation names, a namespace closed to every caller
+/// ([`SYSTEM_TAG_REFUSAL`]), and in any other case a key whose FORM is wrong
+/// ([`malformed_system_tag_key_message`]).
 ///
-/// Each refusal STATES THE RULE and carries nothing of the request: the rejected key is
-/// not echoed back, and the bounds are the published ones rather than a measurement of
-/// what was supplied.
+/// A refusal of the key's LENGTH states the rule and carries nothing of the request: the
+/// bounds are the published ones rather than a measurement of what was supplied.
 pub fn tag_key_refusal(key: &str) -> Option<String> {
     let length = key.chars().count();
     if length == 0 || length > MAX_TAG_KEY_LENGTH {
@@ -4502,15 +4511,22 @@ pub fn tag_key_refusal(key: &str) -> Option<String> {
         ));
     }
     if is_reserved_tag_key(key) {
-        return Some(SYSTEM_TAG_REFUSAL.to_string());
+        // A key written in the reserved form names a provider tag, which a caller may not
+        // mutate whoever it is; one that reaches the namespace only when case is ignored is
+        // not written in that form at all, so what the caller has to fix is the KEY, and the
+        // refusal states the form a system tag key has and names the key that misses it.
+        return Some(match key.starts_with(RESERVED_TAG_KEY_PREFIX) {
+            true => SYSTEM_TAG_REFUSAL.to_string(),
+            false => malformed_system_tag_key_message(key),
+        });
     }
     None
 }
 
 /// Why a tag VALUE a caller supplied is not one this service takes, or `None` when the
 /// value is acceptable: a value carries up to [`MAX_TAG_VALUE_LENGTH`] characters and may
-/// be empty, so the rule the refusal states spans zero to that bound. Like
-/// [`tag_key_refusal`], it carries nothing of the request.
+/// be empty, so the rule the refusal states spans zero to that bound. Like a
+/// [`tag_key_refusal`] of a key's length, it carries nothing of the request.
 pub fn tag_value_refusal(value: &str) -> Option<String> {
     (value.chars().count() > MAX_TAG_VALUE_LENGTH).then(|| {
         format!("Tag values must be between 0 and {MAX_TAG_VALUE_LENGTH} characters in length.")

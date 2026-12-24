@@ -34,9 +34,14 @@ use super::harness::{ok, string_member, REGION};
 /// text with no part of the request in it.
 const IMPORTING_MESSAGE: &str = "Importing domains from provided file.";
 
-/// The sentence a list states once a write of its domains has landed, whether
-/// the write came from an update or from an import that went through.
+/// The sentence a list states once a write of its domains has landed through
+/// `UpdateFirewallDomains`.
 const CHANGED_MESSAGE: &str = "Finished domain list update";
+
+/// The sentence a list states once an import into it has gone through — the
+/// import step's own outcome, which is not the sentence an ordinary write of a
+/// list's domains leaves ([`CHANGED_MESSAGE`]).
+const IMPORTED_MESSAGE: &str = "Successfully imported the domain from provided file.";
 
 /// The sentence a list nobody has written since its create states.
 const CREATED_MESSAGE: &str = "Created Firewall Domain List";
@@ -79,12 +84,13 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 /// How long the poll loop waits before it looks at the list again.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// The sentence the step `status` states on a list whose domains a caller has
-/// written, for a request signed for `region` — the mapping every projection of
-/// a list has to agree with.
+/// The sentence the step `status` states on a list an IMPORT has moved, for a
+/// request signed for `region` — the mapping every projection of such a list has
+/// to agree with. A write through `UpdateFirewallDomains` reaches a step of its
+/// own ([`CHANGED_MESSAGE`]), which is not one an import leaves.
 fn sentence_for(status: &str, region: &str) -> String {
     match status {
-        "COMPLETE" => CHANGED_MESSAGE.to_string(),
+        "COMPLETE" => IMPORTED_MESSAGE.to_string(),
         "COMPLETE_IMPORT_FAILED" => download_failed(region),
         "IMPORTING" => IMPORTING_MESSAGE.to_string(),
         other => panic!("no import moves a list through {other:?}"),

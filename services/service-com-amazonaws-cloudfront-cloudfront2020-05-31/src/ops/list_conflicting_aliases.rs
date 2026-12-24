@@ -6,6 +6,13 @@
 //! alias a request asks about: the same name, and a wildcard alternate domain name on either side
 //! of the overlap. One page of them, read from the stored distributions.
 //!
+//! The conflicts are listed only for an alias this account has shown control of
+//! ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::alias_control_is_shown`]). What
+//! shows it is read from the store: the names the distributions of this account hold. A viewer
+//! certificate named by ARN belongs to another service, whose covered names this service holds no
+//! record of, so an alias a certificate covers while no distribution of this account holds it is
+//! refused here where the real service, reading that certificate, serves an empty list.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -175,6 +182,16 @@ fn conflict_position(conflict: &ConflictingAlias) -> (String, String) {
     )
 }
 
+/// The sentence CloudFront refuses a `ListConflictingAliases` for an alias the caller has shown
+/// no control of with — the one it states for an alternate domain name parameter it will not act
+/// on, naming the member the alias travels in a distribution configuration as (`CNAME`, the XML
+/// name of `AliasList`'s member).
+///
+/// Fixed service text: it states what was wrong with the parameter rather than which value
+/// carried it, so nothing the request supplied reaches the wire.
+const ALIAS_NOT_CONTROLLED_MESSAGE: &str =
+    "The parameter CNAME contains one or more parameters that are not valid.";
+
 /// The `ListConflictingAliases` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -236,16 +253,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // code this operation models — the identifier it cannot READ for a value outside the
         // alphabet CloudFront writes an entity identifier in, and the distribution that is ABSENT
         // for every other one ([`crate::state::unresolved_distribution_id`], the reading every
-        // operation addressed by a distribution identifier shares). Nothing of the distribution's
-        // own configuration is read beyond its existence: the certificate that has to cover the
-        // alias names an ACM or IAM certificate this service holds no record of, so no reading of
-        // the stored distribution settles whether it includes the alias asked about.
+        // operation addressed by a distribution identifier shares).
         if !store.distributions.contains_key(&input.distribution_id) {
             return Err(ListConflictingAliasesErrorModeled::NoSuchDistribution(
                 crate::state::unresolved_distribution_id(
                     crate::state::ADDRESSED_BY_DISTRIBUTION_ID,
                     &input.distribution_id,
                 ),
+            )
+            .into());
+        }
+
+        // "The ID of a standard distribution in your account that has an attached TLS certificate
+        // that includes the provided alias": the conflicts of an alias name the resources that
+        // hold it, so they are reported only to a caller that has shown the alias is its own to
+        // ask about ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::alias_control_is_shown`]).
+        // An alias no certificate this store can read covers, and that no association of this
+        // account overlaps, is the alternate domain name parameter this operation will not act
+        // on — the one argument error it models, rather than a page reporting nothing.
+        if !store.alias_control_is_shown(&input.distribution_id, &input.alias) {
+            return Err(ListConflictingAliasesErrorModeled::InvalidArgument(
+                InvalidArgument {
+                    message: Some(ALIAS_NOT_CONTROLLED_MESSAGE.to_string()),
+                },
             )
             .into());
         }

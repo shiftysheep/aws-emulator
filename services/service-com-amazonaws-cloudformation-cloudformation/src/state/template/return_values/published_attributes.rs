@@ -912,8 +912,8 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
             crate::state::provisioner::datazone_resources::DATAZONE_PROJECT_PROFILE_ATTRIBUTES
         }
         // Each AWS Network Security Manager entity publishes the ARN that service minted for
-        // it and the id inside that ARN, both of which these naming rules compute a stand-in
-        // for before the entity exists.
+        // it, the id inside that ARN and the entity's own status, the first two of which these
+        // naming rules compute a stand-in for before the entity exists.
         NETWORK_SECURITY_MANAGER_RULE => NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES,
         NETWORK_SECURITY_MANAGER_TEMPLATE => NETWORK_SECURITY_MANAGER_TEMPLATE_ATTRIBUTES,
         NETWORK_SECURITY_MANAGER_POLICY => NETWORK_SECURITY_MANAGER_POLICY_ATTRIBUTES,
@@ -927,6 +927,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // An Amazon Detective behavior graph publishes the one value its own "Return values"
         // section names: the ARN Detective drew for it, which is also what its `Ref` returns.
         DETECTIVE_GRAPH => DETECTIVE_GRAPH_ATTRIBUTES,
+        // An Amazon CodeGuru Profiler profiling group publishes the one value its own "Return
+        // values" section names: the ARN that service identifies the group by, beside the `Ref`
+        // that carries the group's own name.
+        CODEGURUPROFILER_PROFILING_GROUP => CODEGURUPROFILER_PROFILING_GROUP_ATTRIBUTES,
         // Each Security Hub V2 resource publishes what that service reports for it: the
         // subscription's ARN, the aggregator's ARN beside the Region it aggregates into, and
         // the rule's ARN and identifier beside the two instants of its own clock.
@@ -961,6 +965,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // the ARN that service minted for it, the catalogue living beside the arms that read it
         // off that service's own answer.
         appflow_flows::APPFLOW_FLOW => appflow_flows::FLOW_ATTRIBUTE_NAMES,
+        // The same service's registered CONNECTOR publishes the one value its own "Return values"
+        // section names: the ARN that service minted for the registration, the catalogue living
+        // beside the arms that read it off that service's own answer.
+        appflow_connectors::APPFLOW_CONNECTOR => appflow_connectors::CONNECTOR_ATTRIBUTE_NAMES,
         // An Amazon AppIntegrations data integration publishes the ARN that service built
         // around the id it minted and that id itself, the catalogue living beside the arms
         // that read both off that service's own answer.
@@ -1188,7 +1196,7 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // Amazon MSK holds the attached policy at. Its `Ref` is the cluster the policy is on,
         // which is the resource's identity rather than an attribute.
         MSK_CLUSTER_POLICY => &[MSK_CLUSTER_POLICY_CURRENT_VERSION],
-        MQ_BROKER => &["Arn"],
+        MQ_BROKER => MQ_BROKER_ATTRIBUTES,
         // An Amazon MQ configuration publishes the ARN and the id that service minted for it
         // beside the number of its LATEST revision.
         MQ_CONFIGURATION => &["Arn", "Id", MQ_CONFIGURATION_REVISION_ATTRIBUTE],

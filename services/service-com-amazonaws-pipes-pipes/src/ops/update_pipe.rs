@@ -9,7 +9,10 @@
 //! force until a request states another — and a value sent EMPTY — an `InputTemplate` that is
 //! the empty string, `FilterCriteria` carrying no pattern — clears the member rather than
 //! being stored.
-//! An unknown name is `NotFoundException` (404); a pipe already
+//! An unknown name is `NotFoundException` (404) — resolved BEFORE any member of the body is
+//! graded, so a name outside `PipeName`'s own form, which no stored pipe can carry, is
+//! reported absent whatever the body carries (see "A name this service resolves rather than
+//! grades" in [`crate::service`]); a pipe already
 //! mid-transition is `ConflictException` (409); `SourceParameters` the pipe's source
 //! cannot have, and a configuration the resources it names cannot hold (a `Target` naming a
 //! kind of resource that is not a pipe target, a parameters member that configures a kind of
@@ -232,6 +235,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The pipe the URI NAMES is resolved before any member of the body is graded: an
+        // update against a name the store holds no pipe for is reported ABSENT, whatever
+        // else the request carries, so a reconciler learns the resource is gone instead of
+        // being told its request is malformed. A read of the store only; the write below is
+        // what applies the update.
+        if !store.lock().pipes.contains_key(&input.name) {
+            return Err(UpdatePipeErrorModeled::NotFoundException(
+                crate::state::pipe_not_found(&crate::state::addressed_pipe_name(
+                    ctx.parts(),
+                    &input.name,
+                )),
+            )
+            .into());
+        }
+
         // `DesiredState` targets `RequestedPipeState`; the boundary validator refuses a
         // value outside that enum, and this re-states the same rule for any path that
         // reaches the handler with one, naming the member and its legal values. Absent,
@@ -295,7 +313,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle_due_transitions();
 
         let pipe = state.pipes.get_mut(&input.name).ok_or_else(|| {
-            UpdatePipeErrorModeled::NotFoundException(crate::state::pipe_not_found(&input.name))
+            UpdatePipeErrorModeled::NotFoundException(crate::state::pipe_not_found(
+                &crate::state::addressed_pipe_name(ctx.parts(), &input.name),
+            ))
         })?;
 
         // A pipe whose last call left it mid-transition is not reconfigurable: the move

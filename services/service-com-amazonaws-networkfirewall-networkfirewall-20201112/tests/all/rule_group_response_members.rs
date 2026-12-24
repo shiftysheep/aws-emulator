@@ -250,15 +250,14 @@ async fn every_rule_group_response_reports_the_key_in_both_members() {
     }
 }
 
-/// RULE: a delete answers from the record it REMOVED rather than echoing a
-/// request, so it reports that rule group's tag collection as a list — empty when
-/// the rule group carries none — while a create and an update report the `Tags`
-/// member as the resource holds it, absent when it holds none (RECORDED: the
-/// `DeleteRuleGroup` response for an untagged rule group carries `Tags: []`,
-/// where the create and the update responses for the same rule group carry no
-/// `Tags` member at all).
+/// RULE: a delete answers from the record it REMOVED and releases that rule
+/// group's tags with it, so it reports the tag collection as a list with no
+/// entries — while a create and an update report the `Tags` member as the
+/// resource holds it, absent when it holds none (RECORDED: the `DeleteRuleGroup`
+/// response for an untagged rule group carries `Tags: []`, where the create and
+/// the update responses for the same rule group carry no `Tags` member at all).
 #[tokio::test]
-async fn only_the_delete_reports_an_untagged_rule_group_s_tags_as_an_empty_list() {
+async fn only_the_delete_reports_a_rule_group_s_tags_as_an_empty_list() {
     let harness = Harness::new();
 
     for case in cases() {
@@ -295,9 +294,9 @@ async fn only_the_delete_reports_an_untagged_rule_group_s_tags_as_an_empty_list(
         let deleted = harness.ok("DeleteRuleGroup", &selector).await;
         assert_eq!(
             deleted["RuleGroupResponse"].get("Tags"),
-            Some(&json!(tags)),
-            "case {case:?}: expected the delete to report the removed rule group's tags as a \
-             list, got {deleted:?}"
+            Some(&json!([])),
+            "case {case:?}: expected the delete to report the removed rule group's tags \
+             released, got {deleted:?}"
         );
     }
 }

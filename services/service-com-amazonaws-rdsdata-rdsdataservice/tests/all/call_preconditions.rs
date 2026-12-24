@@ -167,6 +167,28 @@ impl Cloud {
         created
     }
 
+    /// A cluster of this emulator RUNNING `engine`, with its Data API endpoint on and a
+    /// writer serving it, and the members every statement call on it carries: the cluster,
+    /// the secret RDS minted for it and the database it was created with.
+    ///
+    /// The harness a suite uses where the ENGINE the cluster runs decides the answer — the
+    /// GRAMMAR a statement is read in among those answers — because which engine a cluster
+    /// runs is the RDS control plane's own fact and nothing else can say it.
+    pub(crate) async fn statements_on(
+        &self,
+        identifier: &str,
+        engine: &str,
+    ) -> impl Fn(Value) -> Value + use<> {
+        let (resource_arn, secret_arn) = self.create_cluster_running(identifier, engine, true).await;
+        move |members: Value| {
+            let mut members = members;
+            members["resourceArn"] = json!(resource_arn);
+            members["secretArn"] = json!(secret_arn);
+            members["database"] = json!(DATABASE);
+            members
+        }
+    }
+
     /// Create the cluster and NOTHING else — the position a freshly provisioned Aurora
     /// cluster is in before a writer is added to it.
     pub(crate) async fn create_cluster_without_a_writer(

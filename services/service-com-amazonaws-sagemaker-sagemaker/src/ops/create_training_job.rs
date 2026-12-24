@@ -464,6 +464,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // runs.
             let mut algorithm_image = None;
             if let Some(named) = specification.algorithm_name.as_deref() {
+                // The ARN FORM is held to the algorithm ARN's own grammar before the reference
+                // is resolved: `ArnOrName`'s own pattern admits an ARN of any resource type, so
+                // a value that clears it and names no algorithm ARN is refused as malformed
+                // input rather than reported as an algorithm the account does not hold
+                // (`crate::state::arn_or_name`).
+                if let Some(refusal) = crate::state::algorithm_arn_form_refusal(named) {
+                    return Err(refuse(refusal));
+                }
                 let key = crate::state::name_from_arn_or_name(named);
                 let Some(algorithm) = store.algorithms.get(key) else {
                     let algorithm_arn = crate::state::resource_arn(

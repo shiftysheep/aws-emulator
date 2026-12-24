@@ -101,8 +101,10 @@ use crate::ops::types::Target;
 ///
 /// Three seconds, the span this emulator gives a transition nobody documents — the same one
 /// a State Manager association's run is dispatched after
-/// ([`super::associations::ASSOCIATION_DISPATCH_DELAY`]) and a command's invocation completes
-/// after ([`super::commands::INVOCATION_COMPLETES_AFTER`]). The real service's figure is
+/// ([`super::associations::ASSOCIATION_DISPATCH_DELAY`]); a command's invocation is owed a
+/// SHORTER one ([`super::commands::INVOCATION_COMPLETES_AFTER`]), because a client crosses
+/// that span once per observation it makes inside a machine rather than once per resource.
+/// The real service's figure is
 /// whatever the tasks themselves take on the nodes they reach, which nothing documents and
 /// nothing here runs; what matters for a caller is that the span is never zero, so a caller
 /// polling right after a run opens still sees it `PENDING` and then `IN_PROGRESS` before it

@@ -354,16 +354,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // document "The token is not stored.", and neither appears on `App`.
         //
         // The app is stored with the ADDRESSES its announced domain resolves to beside it: the
-        // endpoint this emulator answered this create at, which is where this emulator serves
-        // that app's sites, read once here because the resolver that answers a name of the app
-        // is asked outside any request (`crate::state::published_names`).
+        // addresses of that app's own hosting EDGE, which carry the class a hosting edge is
+        // published at (`crate::state::hosting_edge_addresses`), read once here because the
+        // resolver that answers a name of the app is asked outside any request
+        // (`crate::state::published_names`).
         store.apps.insert(
             app.app_id.clone(),
             crate::state::AmplifyApp::created(
                 app.clone(),
                 kept_credentials,
                 header_rules,
-                crate::state::announced_hosting_addresses(ctx),
+                crate::state::hosting_edge_addresses(&app.app_id),
             ),
         );
 

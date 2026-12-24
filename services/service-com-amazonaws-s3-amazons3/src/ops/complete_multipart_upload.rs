@@ -498,6 +498,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             ));
         }
 
+        // And whether the parts list VALIDATES against the schema S3 publishes for this
+        // payload, judged from the bytes the request carried: a codec reads an element it does
+        // not know by ignoring it, so a list that misspells, misnests or invents one — or that
+        // names a single member of a part twice, or names another container of this API as its
+        // root — parses to a list missing what that element was meant to carry, and what S3
+        // answers such a document is that the document did not validate
+        // ([`crate::state::completed_upload_document_is_malformed`]), not that the part it
+        // parsed to cannot be found. Before the upload is addressed, for the reason the element
+        // check below is.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .filter(|document| !crate::service::wire::carries_no_document(document))
+            .is_some_and(crate::state::completed_upload_document_is_malformed)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
+        }
+
         // And what each `Part` of that list has to SPELL, judged before any of it is read
         // against the upload: "for each part in the list, you must provide the PartNumber
         // value and the ETag value that are returned after that part was uploaded" (this
@@ -611,10 +632,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // a READ of the finished object are decided by
         // ([`crate::state::customer_key_use_refusal`]). Judged before anything is stored,
         // so a completion under the wrong key assembles no object and takes no upload away.
+        //
+        // WHETHER this completion needs the SSE-C parameters at all, which is what decides what
+        // the caller is told when they are not the upload's own: "this parameter is required
+        // only when the object was created using a checksum algorithm or if your bucket policy
+        // requires the use of SSE-C" (`CompleteMultipartUploadRequest$SSECustomerAlgorithm`) —
+        // so an upload INITIATED under a checksum algorithm, and a list that states a part's
+        // own checksum, each make the parameters part of what this call needs: the checksums
+        // are of the parts' bytes, which are sealed under that key. Such a request is then
+        // refused as one S3 cannot carry out, with the sentence that states that reason
+        // (`crate::state::KeyUse::CompletionWithPartChecksums`), rather than reporting the key
+        // as a caller that may not read the object — which is what a completion that needs no
+        // checksum of any part is told.
+        let checksums_require_the_key = upload.checksum_algorithm.is_some()
+            || named_parts
+                .iter()
+                .any(|part| part_checksums(part).named_algorithm().is_some());
+        let key_use = match checksums_require_the_key {
+            true => crate::state::KeyUse::CompletionWithPartChecksums,
+            false => crate::state::KeyUse::Read,
+        };
         if let Some(refusal) = crate::state::customer_key_use_refusal(
             &upload.encryption,
             presented_key.as_ref(),
-            crate::state::KeyUse::Read,
+            key_use,
         ) {
             return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
         }
@@ -692,6 +733,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // in the order the list named them: the floor one part is exempt from is the LAST
         // one's, so the sizes are judged once the whole list has been walked.
         let mut part_sizes: Vec<(i32, &str, usize)> = Vec::with_capacity(named_parts.len());
+        // The refusal of the FIRST part the list named that this upload cannot resolve — a
+        // number it holds no part under, or a tag that is not that part's — noted rather than
+        // answered where the walk meets it, because the floor the parts it DID resolve are
+        // judged against is answered ahead of it (below).
+        let mut unresolved_part = None;
+        // One part's refusal for being under the floor: the code, the status and the fixed
+        // sentence, over the number and tag the list named it by and the two sizes the caller
+        // has to reconcile — the part's own and the floor it was judged against, which the
+        // message states neither of.
+        let entity_too_small = |number: i32, named_etag: &str, size: usize| {
+            crate::scaffolded::Scaffolded::unmodeled(
+                ENTITY_TOO_SMALL_CODE,
+                ENTITY_TOO_SMALL_STATUS,
+                ENTITY_TOO_SMALL_MESSAGE,
+            )
+            .naming_part_size(
+                number,
+                named_etag,
+                i64::try_from(size).unwrap_or(i64::MAX),
+                i64::try_from(crate::state::MIN_MULTIPART_PART_BYTES).unwrap_or(i64::MAX),
+            )
+        };
         for (position, named) in named_parts.iter().enumerate() {
             let number = named.part_number.unwrap_or_default();
             let named_etag = crate::state::etag_value(named.e_tag.as_deref().unwrap_or_default());
@@ -704,10 +767,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
                 .naming_part(&input.upload_id, number, named_etag)
             };
             let Some(held) = upload.part(number) else {
-                return Err(invalid_part());
+                unresolved_part = Some(invalid_part());
+                break;
             };
             if named_etag != crate::state::etag_value(&held.etag) {
-                return Err(invalid_part());
+                unresolved_part = Some(invalid_part());
+                break;
             }
             // Every checksum this list states for the part has to BE a digest before any of
             // them says anything about the bytes: a value that is not Base64 of the width the
@@ -799,6 +864,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             assembled.push(&held.body);
         }
 
+        // A part the list named that this upload cannot resolve is answered AFTER the floor the
+        // parts it DID resolve are judged against. Every part the walk reached stands AHEAD of
+        // the unresolved one in the list, so none of them is the last part — the one the floor
+        // exempts — and a part under the floor is what such a completion is refused for: a
+        // recorded completion naming a part below the floor and, behind it, a part the upload
+        // holds nothing for is answered about the FIRST, so a part it cannot resolve does not
+        // mask one the caller has to resize. Nothing is assembled or written for either.
+        if let Some(refusal) = unresolved_part {
+            if let Some((number, named_etag, size)) = part_sizes
+                .iter()
+                .find(|(_, _, size)| *size < crate::state::MIN_MULTIPART_PART_BYTES)
+            {
+                return Err(entity_too_small(*number, named_etag, *size));
+            }
+            return Err(refusal);
+        }
+
         // What the assembly comes to, against the size ONE stored object may be: every byte of
         // it is digested by the tag and the checksum below, and a read of the whole of it would
         // have to carry it, so the completion is refused here — before any of those bytes are
@@ -885,17 +967,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         for (position, (number, named_etag, size)) in part_sizes.iter().enumerate() {
             let last = position + 1 == part_sizes.len();
             if !last && *size < crate::state::MIN_MULTIPART_PART_BYTES {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    ENTITY_TOO_SMALL_CODE,
-                    ENTITY_TOO_SMALL_STATUS,
-                    ENTITY_TOO_SMALL_MESSAGE,
-                )
-                .naming_part_size(
-                    *number,
-                    named_etag,
-                    i64::try_from(*size).unwrap_or(i64::MAX),
-                    i64::try_from(crate::state::MIN_MULTIPART_PART_BYTES).unwrap_or(i64::MAX),
-                ));
+                return Err(entity_too_small(*number, named_etag, *size));
             }
         }
         // The object's bytes, its entity tag, its checksum and the record of how it was
@@ -994,6 +1066,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // for that below instead ([`crate::state::verify_declared_object_checksum`]): one
         // object carries one checksum, whichever kinds the members named.
         let declared = declared_checksums(&input);
+        // ONE object carries ONE checksum, so a completion stating SEVERAL whole-object
+        // checksums states more than the object it assembles has, whichever kinds the members
+        // named. That is a bad ARGUMENT of the request — recorded behaviour answers it with
+        // `InvalidArgument` (400) under [`INVALID_CHECKSUM_ARGUMENT_MESSAGE`], naming the
+        // `Checksum` argument and echoing the values as sent — which is the same refusal the
+        // parts list earns for stating several for one part (below). Before the comparisons
+        // below, which are each about ONE value, and before the write: such a completion stores
+        // no object and leaves the upload in progress with every part it held.
+        if declared.declared_count() > 1 {
+            let submitted: Vec<&str> = declared
+                .pairs()
+                .into_iter()
+                .filter_map(|(_, value)| value)
+                .collect();
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                CHECKSUM_ARGUMENT,
+                Some(&submitted.join(SUBMITTED_CHECKSUM_SEPARATOR)),
+                INVALID_CHECKSUM_ARGUMENT_MESSAGE,
+            ));
+        }
         if let Some((named, _)) = declared
             .named_algorithm()
             .filter(|_| declared.declared_count() == 1)
@@ -1296,6 +1388,21 @@ struct StatedPartDigest {
 /// FIXED text: it names neither the part, nor the member, nor the value, so what says which
 /// one the caller must fix is the `<ArgumentName>` / `<ArgumentValue>` pair beside it.
 const INVALID_PART_CHECKSUM_MESSAGE: &str = "Invalid Base64 or multiple checksums present in request";
+
+/// The `<Message>` S3 refuses a request stating SEVERAL whole-object checksums with: the same
+/// sentence the parts list earns for stating several for one part
+/// ([`INVALID_PART_CHECKSUM_MESSAGE`]), because it is the same fault about the same kind of
+/// value.
+const INVALID_CHECKSUM_ARGUMENT_MESSAGE: &str = INVALID_PART_CHECKSUM_MESSAGE;
+
+/// The request field such a refusal is reported against: the CHECKSUM of the object, named
+/// without an algorithm because the fault is about the checksum the request states rather than
+/// about one member — a request stating several names no single member to report.
+const CHECKSUM_ARGUMENT: &str = "Checksum";
+
+/// What separates the values in the `<ArgumentValue>` of that refusal: the checksums the request
+/// submitted, in the order the members are declared, as the request spelled them.
+const SUBMITTED_CHECKSUM_SEPARATOR: &str = ", ";
 
 /// The `<Message>` S3 refuses a completion that states, for one part, a well-formed digest
 /// that is not the digest of the bytes that part holds.

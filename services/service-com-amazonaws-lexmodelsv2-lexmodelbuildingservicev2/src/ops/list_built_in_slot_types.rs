@@ -3,12 +3,13 @@
 //! @op ListBuiltInSlotTypes
 //!
 //! Reads back the catalogue of built-in slot types Amazon Lex V2 publishes
-//! ([`crate::state::BUILT_IN_SLOT_TYPE_SIGNATURES`]), scoped to the language and locale the
-//! URI names: the listing of a locale holds exactly the signatures Amazon Lex publishes for
-//! that locale ([`crate::state::built_in_slot_types_in_locale`]), ordered by signature in the
-//! direction `sortBy` asks for and paged by `nextToken`. Nothing of this catalogue belongs to
-//! an account, so nothing is read out of or written to this service's store. This is the
-//! ONLY file to touch for this operation.
+//! ([`crate::state::BUILT_IN_SLOT_TYPES`]), scoped to the language and locale the
+//! URI names: the listing of a locale holds exactly the built-ins Amazon Lex publishes for
+//! that locale ([`crate::state::built_in_slot_types_in_locale`]), each reported with the
+//! description published beside its signature, in the order Amazon Lex publishes the
+//! catalogue in — reversed where `sortBy` asks for the descending direction — and paged by
+//! `nextToken`. Nothing of this catalogue belongs to an account, so nothing is read out of or
+//! written to this service's store. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -197,16 +198,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|size| *size > 0)
             .unwrap_or(crate::state::BUILT_INS_PAGE_SIZE);
 
-        // The catalogue is held in signature order, which is the ascending order the one
-        // modelled sort attribute names; a descending listing is that order reversed.
+        // The catalogue is held in the order Amazon Lex publishes it in, which is the order
+        // the listing serves ascending by the one modelled sort attribute; a descending
+        // listing is that order reversed.
         let mut page = crate::state::built_in_slot_types_in_locale(&input.locale_id);
         if descending {
             page.reverse();
         }
 
         // The cursor a `nextToken` carries is the signature of the first entry of the page
-        // it opens, so the remainder is resolved against the same total order whichever
-        // direction that order runs in.
+        // it opens, so the remainder is resolved against the same published order whichever
+        // direction that order runs in: the page resumes AT that entry, wherever the
+        // published order puts it.
         if let Some(token) = input.next_token.as_deref() {
             let Some(cursor) = crate::state::decode_page_token(token) else {
                 return Err(invalid(
@@ -215,13 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             let resume_at = page
                 .iter()
-                .position(|signature| {
-                    if descending {
-                        *signature <= cursor.as_str()
-                    } else {
-                        *signature >= cursor.as_str()
-                    }
-                })
+                .position(|built_in| built_in.signature == cursor.as_str())
                 .unwrap_or(page.len());
             page.drain(..resume_at);
         }
@@ -232,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let remainder = page.split_off(page_size);
             remainder
                 .first()
-                .map(|signature| crate::state::encode_page_token(signature))
+                .map(|built_in| crate::state::encode_page_token(built_in.signature))
         } else {
             None
         };
@@ -240,12 +237,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(ListBuiltInSlotTypesOutput {
             built_in_slot_type_summaries: Some(
                 page.into_iter()
-                    .map(|signature| BuiltInSlotTypeSummary {
-                        slot_type_signature: Some(signature.to_string()),
-                        // Amazon Lex publishes no description for a built-in slot type, so
-                        // the optional member is absent rather than carrying text this
-                        // emulator made up.
-                        description: None,
+                    .map(|built_in| BuiltInSlotTypeSummary {
+                        slot_type_signature: Some(built_in.signature.to_string()),
+                        // A built-in slot type is published WITH the sentence describing
+                        // what it recognizes, so the summary carries it beside the
+                        // signature rather than leaving the member out.
+                        description: Some(built_in.description.to_string()),
                     })
                     .collect(),
             ),

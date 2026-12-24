@@ -677,17 +677,25 @@ impl ResourceSetRecord {
     /// set, so a call that adds or removes a member changed the set and
     /// `LastUpdateTime` — the member every reader projects from
     /// [`Self::updated_at`] — moves to that instant, exactly as a rewrite of the
-    /// set's document moves it. A call that leaves the membership identical —
-    /// associating a URI the set already holds, removing one it does not, or
-    /// naming nothing at all — changed nothing, so the timestamp stays where it
-    /// is: the membership is a SET, not a log of calls. Answers whether the
-    /// membership changed.
+    /// set's document moves it. For the same reason the change also rotates
+    /// [`Self::update_token`]: the token "marks the state of the resource set
+    /// resource at the time of the request" and is what a conditional write is
+    /// judged against ("Firewall Manager uses the token to ensure that the
+    /// resource set hasn't changed since you last retrieved it" —
+    /// `ResourceSet$UpdateToken`), so a token handed out before this change has
+    /// to be stale afterwards, exactly as a rewrite of the document makes it
+    /// stale. A call that leaves the membership identical — associating a URI
+    /// the set already holds, removing one it does not, or naming nothing at all
+    /// — changed nothing, so neither the timestamp nor the token moves: the
+    /// membership is a SET, not a log of calls. Answers whether the membership
+    /// changed.
     pub fn set_resources(&mut self, resources: BTreeSet<String>, now: SystemTime) -> bool {
         if self.resources == resources {
             return false;
         }
         self.resources = resources;
         self.updated_at = now;
+        self.update_token = mint_identifier();
         true
     }
 
@@ -3252,7 +3260,8 @@ pub fn resource_set_batch_basis(
 
 /// Make `resources` the membership of the resource set `id` names, through the
 /// record's own single writer ([`ResourceSetRecord::set_resources`]), so the
-/// set's `LastUpdateTime` moves exactly when its membership changed.
+/// set's `LastUpdateTime` moves and its `UpdateToken` rotates exactly when its
+/// membership changed.
 ///
 /// The write half of [`resource_set_batch_basis`], single-homed for the same
 /// reason: a record the identifier resolved to is still there under the same

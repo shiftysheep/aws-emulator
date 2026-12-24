@@ -310,9 +310,14 @@ async fn an_execution_records_the_actions_it_starts() {
                 detail["startTime"].is_number() && detail["lastUpdateTime"].is_number(),
                 "case {case:?}: a record is timed, got {detail}"
             );
-            assert!(
-                detail["output"].is_null(),
-                "case {case:?}: nothing ran the action, so it reports no output, got {detail}"
+            // The output belongs to the record whatever the run has done so far: nothing
+            // ran the action, so what it has PRODUCED is nothing — empty collections —
+            // and it has no external result to state.
+            assert_eq!(
+                detail["output"],
+                json!({"outputArtifacts": [], "outputVariables": {}}),
+                "case {case:?}: an action that has produced nothing reports empty output \
+                 collections and no result, got {detail}"
             );
             let id = detail["actionExecutionId"]
                 .as_str()

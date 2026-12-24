@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this service's `restJson1` ERROR document reports a modelled exception's `Message`
-//! member, and how it renders a success that carries NO CONTENT.
+//! How this service's `restJson1` documents report a modelled `Message` member — in a REFUSAL
+//! and in the SUCCESS of an operation that words none — and how it renders a success that
+//! carries NO CONTENT.
 //!
-//! RULE: an error document this service answers CARRIES its error shape's `Message` member —
-//! the sentence the refusal words, or JSON `null` for a refusal that words none — so a caller
-//! can tell "this refusal states no message" apart from "the member was not reported". The
-//! two are different answers on the wire and different answers to an SDK: a JSON `null`
-//! reaches a client as a message that is absent (`None`), while a key the document never
-//! carried reaches it as the empty string the SDK substitutes for a key it did not find.
+//! RULE: a document this service answers CARRIES its shape's `Message` member — the sentence
+//! the answer words, or JSON `null` when it words none — so a caller can tell "this answer
+//! states no message" apart from "the member was not reported". The two are different answers
+//! on the wire and different answers to an SDK: a JSON `null` reaches a client as a message
+//! that is absent (`None`), while a key the document never carried reaches it as the empty
+//! string the SDK substitutes for a key it did not find. The rule holds for a REFUSAL, whose
+//! error shape words the reason, and for the SUCCESS of an operation whose response declares
+//! the member and whose completed call words nothing (`DeleteSegmentDefinition`, whose
+//! `Message` is "a message that indicates the delete request is done" and which this service
+//! leaves unset).
 //!
 //! Every exception this model declares carries exactly one optional member, `Message`
 //! (`smithy_query(query="shape", shape="ResourceNotFoundException,BadRequestException")`),
@@ -16,16 +21,16 @@
 //! the domain-scoped reads word an absent domain with a sentence naming it, while the
 //! domain-configuration update (`PUT /domains/{DomainName}`) refuses an unknown domain with
 //! the shape alone. The framework's generic serializer writes an absent optional member by
-//! writing NOTHING, which is right for a success body and drops the key out of an error
-//! document, so an operation that states no message could not be told from one whose message
-//! went missing.
+//! writing NOTHING, so a document that states no message could not be told from one whose
+//! message went missing.
 //!
 //! [`MessageReportedRestJson`] is the protocol `service.rs` hands the dispatch sequence
 //! through [`smithy_server_runtime::Service::override_protocol`], so EVERY modelled failure
-//! of EVERY operation is reported the same way and no handler, shape or error constructor
-//! mentions the rendering at all. Everything else — routing, request deserialization, success
-//! bodies, the status, `__type`, `x-amzn-errortype` and an error whose message IS worded — is
-//! the framework's own `restJson1` protocol, delegated to unchanged.
+//! of EVERY operation, and every success whose shape declares the member, is reported the same
+//! way and no handler, shape or error constructor mentions the rendering at all. Everything
+//! else — routing, request deserialization, the rest of a success body, the status, `__type`,
+//! `x-amzn-errortype` and a message that IS worded — is the framework's own `restJson1`
+//! protocol, delegated to unchanged.
 //!
 //! A refusal rendered before any handler ran (a value outside a modelled bound, an
 //! authentication failure) does not come through this seam, which is correct: that message is
@@ -63,13 +68,14 @@ const MESSAGE_MEMBER_NAMES: &[&str] = &["Message", "message"];
 /// The success status that states a response carries no content, and so carries no body.
 const NO_CONTENT: u16 = 204;
 
-/// The name of `error_schema`'s message member, or `None` for a shape that declares none.
+/// The name of `schema`'s message member, or `None` for a shape that declares none — the one
+/// member this seam reports, whether `schema` is an error shape or an operation's output.
 ///
 /// Only a plain string member of the BODY qualifies: a member bound to a header, to the
 /// query string or to the payload is not part of the JSON object this rule is about, and a
 /// `null` written for it would say something else entirely.
-fn message_member_name(error_schema: &Schema) -> Option<&'static str> {
-    error_schema.members().iter().copied().find_map(|member| {
+fn message_member_name(schema: &Schema) -> Option<&'static str> {
+    schema.members().iter().copied().find_map(|member| {
         let name = MESSAGE_MEMBER_NAMES
             .iter()
             .copied()
@@ -84,7 +90,7 @@ fn message_member_name(error_schema: &Schema) -> Option<&'static str> {
 
 /// `body` with `member` reported as JSON `null`, or `None` when there is nothing to report:
 /// the body is not a JSON object, or it already carries the member — whatever value the
-/// refusal worded, an empty string included, which is a WORDED message and not this case.
+/// answer worded, an empty string included, which is a WORDED message and not this case.
 fn reporting_null_message(body: &[u8], member: &str) -> Option<Vec<u8>> {
     let mut document: Value = serde_json::from_slice(body).ok()?;
     let object = document.as_object_mut()?;
@@ -93,6 +99,25 @@ fn reporting_null_message(body: &[u8], member: &str) -> Option<Vec<u8>> {
     }
     object.insert(member.to_string(), Value::Null);
     serde_json::to_vec(&document).ok()
+}
+
+/// `response` with its shape's message member reported as an explicit JSON null when the
+/// document the renderer wrote carries none (see the module docs). A shape that declares no
+/// such member, a document that already words one, and a body the renderer did not hold in
+/// memory are each left exactly as they were written.
+fn reporting_message(mut response: Response, schema: &Schema) -> Response {
+    let Some(member) = message_member_name(schema) else {
+        return response;
+    };
+    let Some(reported) = response
+        .body()
+        .bytes()
+        .and_then(|bytes| reporting_null_message(bytes, member))
+    else {
+        return response;
+    };
+    *response.body_mut() = SdkBody::from(reported);
+    response
 }
 
 /// This service's wire protocol: `restJson1` exactly as the model declares it, with an error
@@ -162,8 +187,12 @@ impl ServerProtocol for MessageReportedRestJson {
         // promises. Every other status keeps the body the framework wrote, byte for byte.
         if response.status().as_u16() == NO_CONTENT {
             *response.body_mut() = SdkBody::empty();
+            return Ok(response);
         }
-        Ok(response)
+        // A response that DECLARES a message member reports it either way, exactly as an
+        // error document does: the sentence the answer worded, or an explicit null for one
+        // that worded none.
+        Ok(reporting_message(response, output_schema))
     }
 
     fn serialize_error(
@@ -173,23 +202,12 @@ impl ServerProtocol for MessageReportedRestJson {
         error_code: &str,
         http_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
-        let mut response = self
+        let response = self
             .inner
             .serialize_error(error, error_schema, error_code, http_status)?;
-        // A shape with no message member has nothing to report, and a body the renderer did
-        // not hold in memory is left exactly as it wrote it.
-        let Some(member) = message_member_name(error_schema) else {
-            return Ok(response);
-        };
-        let Some(reported) = response
-            .body()
-            .bytes()
-            .and_then(|bytes| reporting_null_message(bytes, member))
-        else {
-            return Ok(response);
-        };
-        *response.body_mut() = SdkBody::from(reported);
-        Ok(response)
+        // The refusal's own half of the message rule: the sentence it worded, or an explicit
+        // null for one that worded none.
+        Ok(reporting_message(response, error_schema))
     }
 
     fn serialize_event_stream_message(
@@ -275,6 +293,73 @@ mod tests {
                 "case {case:?}: expected the body {:?}, got {:?}",
                 String::from_utf8_lossy(expected),
                 response.body().bytes().map(String::from_utf8_lossy)
+            );
+        }
+    }
+
+    /// RULE on the success half of the message rule: a response that DECLARES a message
+    /// member reports it either way — the sentence it worded, or an explicit null for an
+    /// answer that worded none — while an output that declares no such member keeps the body
+    /// the framework wrote.
+    #[test]
+    fn a_success_reports_its_message_member_as_null_when_it_words_none() {
+        use crate::ops::types::{
+            DeleteDomainOutput, DeleteSegmentDefinitionOutput, DELETE_DOMAIN_OUTPUT_SCHEMA,
+            DELETE_SEGMENT_DEFINITION_OUTPUT_SCHEMA,
+        };
+
+        let protocol = MessageReportedRestJson::new();
+        let unworded = DeleteSegmentDefinitionOutput { message: None };
+        let worded = DeleteSegmentDefinitionOutput {
+            message: Some("Deleted".to_string()),
+        };
+        let required = DeleteDomainOutput {
+            message: "Deleted".to_string(),
+        };
+        let tag = crate::ops::types::TagResourceOutput {};
+        // (case, the output, its schema, the value the member must read as)
+        let table: [(&str, &dyn SerializableStruct, &Schema, Option<Value>); 4] = [
+            (
+                "a success that words no message",
+                &unworded,
+                DELETE_SEGMENT_DEFINITION_OUTPUT_SCHEMA,
+                Some(Value::Null),
+            ),
+            (
+                "a success that words one",
+                &worded,
+                DELETE_SEGMENT_DEFINITION_OUTPUT_SCHEMA,
+                Some(Value::String("Deleted".to_string())),
+            ),
+            (
+                "a success whose message the model requires",
+                &required,
+                DELETE_DOMAIN_OUTPUT_SCHEMA,
+                Some(Value::String("Deleted".to_string())),
+            ),
+            (
+                "an output declaring no message member",
+                &tag,
+                crate::ops::types::TAG_RESOURCE_OUTPUT_SCHEMA,
+                None,
+            ),
+        ];
+
+        for (case, output, schema, expected) in table {
+            let response = protocol
+                .serialize_output(output, schema, "DeleteSegmentDefinition", 200)
+                .unwrap_or_else(|error| panic!("case {case:?}: expected a response ({error})"));
+            let bytes = response
+                .body()
+                .bytes()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a body"))
+                .to_vec();
+            let document: Value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|error| panic!("case {case:?}: not JSON ({error})"));
+            assert_eq!(
+                document.get("Message"),
+                expected.as_ref(),
+                "case {case:?}: expected the member to read as {expected:?}, got {document}"
             );
         }
     }

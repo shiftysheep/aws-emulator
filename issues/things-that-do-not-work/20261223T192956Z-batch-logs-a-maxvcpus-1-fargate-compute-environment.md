@@ -1,0 +1,42 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: batch__logs.batch-maxvcpus-cap-holds-second-job-runnable-then-runs-it batch__logs.batch-sequential-array-children-run-one-at-a-time-in-index-order
+Issue-Finder-Service: com.amazonaws.cloudwatchlogs#Logs_20140328
+Issue-Trace-Services: com.amazonaws.batch#AWSBatchV20160810 com.amazonaws.cloudwatchlogs#Logs_20140328
+Issue-Commit: 94d3e9c15310d6781a11ecbaf7ed12034e799c1b
+
+# batch__logs: a maxvCpus=1 Fargate compute environment never serialises two 1-vCPU jobs — no RUNNING window, no RUNNABLE hold, no ListJobs backlog and no per-job awslogs streams are ever observable
+
+> _Note: this issue was identified against the code base at commit `94d3e9c15310d6781a11ecbaf7ed12034e799c1b`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+SubmitJob
+
+## Description
+Cause 1 of 1: with a MANAGED/FARGATE compute environment capped at computeResources.maxvCpus=1 and a 1-vCPU job definition, the emulator never produces the placement sequence AWS Batch produces, and the whole scenario reaches no verdict — the check's process is killed at its 60s budget while it is still waiting for the first submitted job to reach RUNNING. Failing check: batch__logs.batch-maxvcpus-cap-holds-second-job-runnable-then-runs-it.
+
+AWS: Smithy (com.amazonaws.batch#AWSBatchV20160810) models SubmitJob POST /v1/submitjob (input jobName/jobQueue/jobDefinition required, containerOverrides optional; output jobArn/jobName/jobId), DescribeJobs POST /v1/describejobs and ListJobs POST /v1/listjobs (jobStatus: JobStatus enum; paginated on nextToken/jobSummaryList); all three model only ClientException (400) and ServerException (500). The model says nothing about scheduling, so the placement contract is recorded behavior only. Recorded behavior: an environment whose maxvCpus is 1 can hold exactly one 1-vCPU job at a time. The first submitted job walks SUBMITTED -> PENDING -> RUNNABLE -> STARTING -> RUNNING and stays RUNNING while its container works. While it holds the single vCPU, a second job submitted to the same queue is only ever read as SUBMITTED, PENDING or RUNNABLE — never STARTING/RUNNING, never FAILED — and it must actually reach RUNNABLE rather than stalling in SUBMITTED/PENDING, since "cannot be placed for want of capacity" is precisely what RUNNABLE means; ListJobs(jobQueue=<queue>, jobStatus="RUNNABLE") lists that held job's jobId. When the first container exits 0 the first job reaches SUCCEEDED with container.exitCode 0 and DescribeJobs reports container.logStreamName under the job definition's awslogs-stream-prefix (the prefix is taken from the registered definition; any concrete stream name in a recording is a generated value, not part of the contract). The held job is then placed on its own and also reaches SUCCEEDED, reporting a DIFFERENT logStreamName whose stream holds exactly the lines its own command echoed and nothing from the other job, and whose first event timestamp is not earlier than the first container's last event timestamp, because one vCPU cannot have run both containers at once.
+
+Emulator: none of that is observable. Replay reports `[mismatch] batch__logs.batch-maxvcpus-cap-holds-second-job-runnable-then-runs-it` with `Error: the check timed out: its process outlived its 60s budget and was killed`. No first-job RUNNING observation, no status timeline for the second job, no ListJobs RUNNABLE membership, no terminal statuses or exit codes, no per-job log streams and no event ordering were ever produced. Hypothesis: the first job never leaves SUBMITTED/RUNNABLE (it is never dispatched to RUNNING), so the check's bounded await loop consumes the whole budget before the first assertion can run.
+
+Why: a client cannot rely on Batch's central scheduling guarantee. Either a capped environment appears to over-commit (two jobs running at once, so a caller's concurrency and downstream-rate reasoning is wrong), or nothing ever runs and a caller polling DescribeJobs for a terminal status waits forever; CI/orchestration built on 'submit, wait for SUCCEEDED' simply hangs. The paired logging guarantee is lost too: a caller cannot tell which container wrote which stream, nor that the held job ran after — not alongside — the job that held capacity.
+
+Fix: the job scheduler/state machine behind SubmitJob, DescribeJobs and ListJobs — the vCPU accounting that gates placement on the compute environment's maxvCpus, the SUBMITTED/PENDING/RUNNABLE/STARTING/RUNNING/SUCCEEDED transitions with their startedAt/stoppedAt stamping and container.exitCode, the ListJobs jobStatus=RUNNABLE projection, and the per-attempt awslogs stream creation and event emission that must give each job its own stream under the definition's awslogs-stream-prefix.
+
+Traces: behavioral check batch__logs.batch-maxvcpus-cap-holds-second-job-runnable-then-runs-it (verdict mismatch; process killed at its 60s budget). The replay report does NOT mark this check as covered by any open issue. These open issues look similar but do not carry this check's replay key: 20261203T014434Z-batch-logs-the-maxvcpus-capacity-cap-scenario-reaches.md, 20261221T203115Z-batch-logs-the-maxvcpus-capacity-cap-scenario-still.md, 20261223T031010Z-batch-logs-the-maxvcpus-capacity-cap-never-serialises.md, 20261223T155548Z-batch-logs-a-maxvcpus-1-compute-environment-never.md and 20261223T171704Z-batch-logs-the-maxvcpus-1-placement-serialisation-scenario.md. Earlier issues 20261119T120645Z-batch-logs-queued-jobs-are-never-dispatched-a.md and 20261127T155721Z-batch-logs-batch-a-second-job-held-runnable-by-the.md are marked fixed, yet the sequence is still unobservable; this failure is a never-arriving state transition, not a refusal, so it is filed as a live divergence rather than a reopen.
+
+## Evidence
+Expected (AWS): job #1 reaches RUNNING and stays RUNNING for the whole observation window; during that window job #2 is read only in {SUBMITTED, PENDING, RUNNABLE} and is read as RUNNABLE at least once; ListJobs(jobQueue, jobStatus="RUNNABLE") contains job #2's jobId; job #1 then reaches SUCCEEDED with container.exitCode == 0 and a container.logStreamName under the definition's awslogs-stream-prefix; job #2 reaches SUCCEEDED with a DIFFERENT logStreamName whose events are exactly ["BEGIN=SECOND", "DONE=SECOND"]; timestamp(BEGIN=SECOND) >= timestamp(DONE=FIRST).
+
+Actual (emulator): no verdict at all. Replay line: `#### [mismatch] batch__logs.batch-maxvcpus-cap-holds-second-job-runnable-then-runs-it` / `Error: the check timed out: its process outlived its 60s budget and was killed`. None of the statuses, the RUNNABLE listing, the exit codes, the stream names, the stream contents or the event ordering were observed, because the body never got past waiting for job #1 to reach RUNNING.
+
+## Steps to Reproduce
+1. logs:CreateLogGroup; create an IAM role trusted by ecs-tasks.amazonaws.com allowing ecr:GetAuthorizationToken/BatchCheckLayerAvailability/GetDownloadUrlForLayer/BatchGetImage and logs:CreateLogStream/PutLogEvents.
+2. CreateComputeEnvironment (MANAGED, FARGATE) with computeResources.maxvCpus=1 over a VPC subnet/security group, and CreateJobQueue over it; poll both to VALID.
+3. RegisterJobDefinition (type=container, platformCapabilities FARGATE) with command ["sh","-c","echo BEGIN=$MARKER; sleep $HOLD; echo DONE=$MARKER"], resourceRequirements VCPU=1 / MEMORY=2048, executionRoleArn set, logConfiguration awslogs with awslogs-group=<group> and an awslogs-stream-prefix.
+4. SubmitJob #1 with containerOverrides.environment MARKER=FIRST, HOLD=<hold seconds>; poll DescribeJobs until status == RUNNING.
+5. SubmitJob #2 with containerOverrides.environment MARKER=SECOND, HOLD=1.
+6. While job #1 is RUNNING, poll DescribeJobs for both jobs: job #2 must only ever read SUBMITTED/PENDING/RUNNABLE and must read RUNNABLE at least once; ListJobs(jobQueue, jobStatus="RUNNABLE") must list job #2's jobId.
+7. Wait for job #1 terminal: SUCCEEDED, container.exitCode 0, container.logStreamName under the stream prefix; read its events and find "DONE=FIRST".
+8. Wait for job #2 terminal: SUCCEEDED with a different logStreamName holding exactly ["BEGIN=SECOND","DONE=SECOND"]; assert its BEGIN=SECOND event timestamp >= job #1's DONE=FIRST event timestamp.

@@ -33,9 +33,9 @@ use std::time::SystemTime;
 use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state as runtime;
 
 use crate::ops::types::{
-    Campaign, CampaignConfig, DataSource, DatasetImportJob, DatasetImportJobSummary, Filter, Recipe,
-    RecipeSummary, Solution, SolutionConfig, SolutionSummary, SolutionUpdateConfig,
-    SolutionUpdateSummary, SolutionVersion, SolutionVersionSummary, Tag,
+    Campaign, CampaignConfig, DataSource, DatasetImportJob, DatasetImportJobSummary, Filter,
+    FilterSummary, Recipe, RecipeSummary, Solution, SolutionConfig, SolutionSummary,
+    SolutionUpdateConfig, SolutionUpdateSummary, SolutionVersion, SolutionVersionSummary, Tag,
 };
 use crate::state::{
     active_at, creation_status, terminal_status, timestamp_of, STATUS_ACTIVE,
@@ -592,6 +592,43 @@ pub fn solution_version_arn(region: &str, solution_name: &str, version_id: &str)
     )
 }
 
+/// The `solution/` resource prefix a solution's and a solution version's ARN share.
+const SOLUTION_RESOURCE_PREFIX: &str = ":solution/";
+
+/// The ARN of the SOLUTION a solution version's ARN names: a version's ARN is its
+/// solution's with the version id appended ([`solution_version_arn`]), so dropping the
+/// version segment addresses the solution the version belongs to.
+///
+/// `None` when `arn` carries no version segment at all — an ARN that names a solution
+/// itself, or one that addresses another kind of resource entirely — so a caller can tell
+/// "this names a version of that solution" from "this names no version".
+pub fn solution_arn_of_version(arn: &str) -> Option<&str> {
+    let (prefix, identity) = arn.split_once(SOLUTION_RESOURCE_PREFIX)?;
+    let (solution_name, _version) = identity.split_once('/')?;
+    Some(&arn[..prefix.len() + SOLUTION_RESOURCE_PREFIX.len() + solution_name.len()])
+}
+
+/// Which resource a REFERENCE to a solution version that resolves to nothing names.
+///
+/// A resource built on a solution version (a campaign deploying it, a batch job reading
+/// from it) is resolved through the solution the version belongs to, so an ARN whose
+/// solution this store does not hold is reported as the missing SOLUTION — naming the kind
+/// of resource whose lookup failed, which is what lets a caller tell a solution it never
+/// created from a version id that solution never minted. Only an ARN whose solution IS
+/// held resolves as a missing version, worded Arn-generically the way a read of the version
+/// itself words it ([`crate::state::resource_not_found_message`]).
+pub fn missing_solution_version(
+    state: &crate::state::ComAmazonawsPersonalizeAmazonpersonalizeState,
+    arn: &str,
+) -> crate::state::MissingResource {
+    let solution_arn = solution_arn_of_version(arn).unwrap_or(arn);
+    if state.solutions.contains_key(solution_arn) {
+        crate::state::MissingResource::SolutionVersion
+    } else {
+        crate::state::MissingResource::Solution
+    }
+}
+
 /// The id of the `ordinal`-th solution version of one solution, for a create that named
 /// none: eight hexadecimal digits, so it is unique per solution and reproducible rather
 /// than per run.
@@ -1071,6 +1108,26 @@ pub fn filter_of(record: &FilterRecord) -> Filter {
         failure_reason: None,
         filter_expression: Some(record.filter_expression.clone()),
         status: Some(creation_status(record.active_at).to_string()),
+    }
+}
+
+/// The `FilterSummary` `ListFilters` returns for a stored record.
+///
+/// "A short summary of a filter's attributes" (`smithy_query(query="shape",
+/// shape="FilterSummary")`), so every member it carries reports exactly what the full
+/// [`filter_of`] reports for the same record — the summary is a projection of the filter,
+/// never a second account of it, and it carries no `filterExpression` because the shape
+/// declares none.
+pub fn filter_summary_of(record: &FilterRecord) -> FilterSummary {
+    let filter = filter_of(record);
+    FilterSummary {
+        name: filter.name,
+        filter_arn: filter.filter_arn,
+        creation_date_time: filter.creation_date_time,
+        last_updated_date_time: filter.last_updated_date_time,
+        dataset_group_arn: filter.dataset_group_arn,
+        failure_reason: filter.failure_reason,
+        status: filter.status,
     }
 }
 

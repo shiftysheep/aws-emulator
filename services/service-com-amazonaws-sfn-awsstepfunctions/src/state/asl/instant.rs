@@ -7,10 +7,12 @@
 //! Amazon States Language itself defines — the context object's `Execution.StartTime` and
 //! `State.EnteredTime`, which a definition reads through `$$` and which a diagnosis about
 //! a path that could not be resolved quotes WHOLE
-//! ([`super::CONTEXT_PATH_OPENING`]), and the dates a Map Run's `ResultWriter` manifest
-//! records for each child workflow execution. Those are strings a client compares, so the
-//! shape of one is part of what it reads, and it is stated here once rather than per call
-//! site.
+//! ([`super::CONTEXT_PATH_OPENING`]), the dates a Map Run's `ResultWriter` manifest
+//! records for each child workflow execution, and the timestamp members of the result an
+//! AWS SDK integration's call answers
+//! ([`crate::state::integration::in_instants`]). Those are strings a client compares, so
+//! the shape of one is part of what it reads, and it is stated here once rather than per
+//! call site.
 //!
 //! The rendering is the millisecond-precision ISO 8601 instant Step Functions writes:
 //! `<date>T<time>.<three digits>Z`. Its fraction is FIXED WIDTH, so the shape of the
@@ -28,7 +30,17 @@ use std::time::SystemTime;
 /// makes the shape of the string a function of the value, so one instant in ten is
 /// reported with two fraction digits and one in a thousand with none.
 pub(super) fn iso(time: SystemTime) -> String {
-    let millis = crate::state::epoch_millis(time);
+    iso_at_millis(crate::state::epoch_millis(time))
+}
+
+/// The instant `millis` milliseconds after the Unix epoch, in that same rendering.
+///
+/// The seam for a caller that already holds the instant as a figure of milliseconds
+/// rather than as a `SystemTime`: the timestamp members of an answer an integration's
+/// call came back with, which the wire carried as a number
+/// ([`crate::state::integration::in_instants`]). It is the SAME rendering, so one instant
+/// is written one way wherever this service writes one into a string.
+pub(crate) fn iso_at_millis(millis: i64) -> String {
     ::chrono::DateTime::<::chrono::Utc>::from_timestamp_millis(millis)
         .map(|instant| instant.format(INSTANT_FORMAT).to_string())
         // Every instant a walk holds is inside the calendar the maintained

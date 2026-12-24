@@ -257,31 +257,45 @@ under either of them.
 `ConnectionType`'s `ADYEN`, `AIRSHIP`, `AMPLITUDE`, `ANTHROPIC` and `APOLLO` members, the
 lakehouse and table-catalog members `DATABRICKS`, `DATABRICKSICEBERGRESTCATALOG`,
 `ICEBERGRESTCATALOG`, `REDSHIFT`, `SNOWFLAKE`, `SNOWFLAKEICEBERGRESTCATALOG`,
-`WORKDAYICEBERGRESTCATALOG` and `WORKDAYLDQ`, and the `ConnectionInput` restated around them
+`WORKDAYICEBERGRESTCATALOG` and `WORKDAYLDQ`, the federated-store members
+`HORTONWORKSHIVE`, `MSK`, `NEPTUNE` and `REDIS`, the ninety-five REST-integration members
+from `AMPLITUDE-EXPERIMENT` to `ZUORA`, and the `ConnectionInput` restated around them
 
 - **What AWS does**: `ConnectionInput$ConnectionType` admits the connector types the service
   currently offers, which is the set its own connection-type catalog publishes — a create naming
-  one of the connectors reached with a key or a token the vendor issues, or one of the lakehouse
-  and table-catalog connectors, is served, and a read of that type answers its published
-  configuration. The snapshot's enum was taken before those connectors were published, so it
-  declares 91 values and none of these thirteen. The names of the eight lakehouse and
+  one of the connectors reached with a key or a token the vendor issues, one of the lakehouse
+  and table-catalog connectors, one of the stores a federated catalog queries, or one of the
+  applications read over the provider's own REST API, is served, and a read of that type answers
+  its published configuration. The snapshot's enum was taken before those connectors were
+  published, so it declares 91 values and none of these. The names of the eight lakehouse and
   table-catalog connectors are the ones the sibling `com.amazonaws.datazone` model's
   `GlueConnectionType` enum (the Glue connection type a connection of that service is backed by)
-  and its `ConnectionType` enum carry.
+  and its `ConnectionType` enum carry. The names of the federated stores and of the REST
+  integrations are the ones the recorded connection-type walk reads and AWS answers a connector
+  catalog for. Two REST integrations carry a hyphen in the value they are named by
+  (`AMPLITUDE-EXPERIMENT`, `LEMON-SQUEEZY`), which an enum member name may not, so each is
+  declared under the member name that value spells with an underscore and carries the hyphenated
+  value as its `enumValue`.
 - **Where they are declared**: the overlay restates the enum with the snapshot's own values and
-  adds these thirteen, and restates `ConnectionInput` against the snapshot's own members, targets
+  adds these, and restates `ConnectionInput` against the snapshot's own members, targets
   and constraint traits so the member can target it. `shared_types.rs` names the overlay on
   `ConnectionInput`'s derive for that reason, and `CONNECTION_TYPE_VALUES` carries the same set.
 - **Where they are served**: `crate::state::CONNECTION_TYPE_CATALOG` holds a row per connector and
   `crate::state::CONNECTOR_PROFILES` its own published configuration — the base address its API is
-  reached at and the keys its credential map is keyed by — which is what both connection-type reads
-  answer and what `crate::state::unpublished_credential_keys` holds a create's inline credentials
-  to. The crate's tests keep the catalog and the value set one set
+  reached at, the keys its credential map is keyed by and the environments its connector is
+  configured in — which is what both connection-type reads answer and what
+  `crate::state::unpublished_credential_keys` holds a create's inline credentials to. A REST
+  integration's row is composed from its name alone
+  (`crate::state::published_rest_connectors`), because the catalog publishes such a connector by
+  the protocol it speaks. The crate's tests keep the catalog and the value set one set
   (`tests/all/connection_type_catalog.rs`),
   `tests/all/connection_type_vendor_keyed_connectors.rs` pins what a read of each of the
-  key-and-token connectors answers, and
+  key-and-token connectors answers,
   `tests/all/connection_type_lakehouse_connectors.rs` what a read of each lakehouse and
-  table-catalog connector answers.
+  table-catalog connector answers, and
+  `tests/all/connection_type_rest_integration_catalog.rs` what a read of a REST integration and
+  of a federated store answers, beside the refusal a name no connector is published under still
+  gets.
 
 ## After a model refresh
 

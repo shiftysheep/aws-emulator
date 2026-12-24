@@ -86,9 +86,9 @@ pub struct RunAJob {
     /// PascalCase, and empty for a job its identifier names on its own.
     pub names_job_with: &'static [&'static str],
     /// The members of the REPORTING call's response that carry an INSTANT, which the
-    /// task's result renders in the SDK's own date type — whole epoch milliseconds,
-    /// exactly as the STARTING call's response does
-    /// ([`EPOCH_MILLIS_MEMBERS`]). Empty for an integration whose report carries none
+    /// task's result renders in the form the client serving the call renders one in,
+    /// exactly as the STARTING call's response is rendered
+    /// ([`INSTANT_MEMBERS`]). Empty for an integration whose report carries none
     /// at its top level.
     pub instants_at: &'static [&'static str],
     /// The members of the job's own document the FAILURE cause does not carry, named

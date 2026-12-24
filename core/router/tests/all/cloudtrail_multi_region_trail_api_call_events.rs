@@ -16,7 +16,6 @@
 //! The sibling suites pin the same channel for a trail homed where the calls are served —
 //! `all/cloudtrail_dynamodb_api_call_events` spans the envelope fields a pattern may pin (its
 //! own row reaches into `requestParameters`) and the call classes published at all,
-//! `all/cloudtrail_api_call_events_for_the_documented_trail_setup` the documented wiring,
 //! `all/cloudtrail_api_call_events_on_a_started_emulator` the same channel on the started
 //! binary, and `all/cloudtrail_api_call_events_by_region` which Region's bus carries a call's
 //! event. What none of them drives is a call served OUTSIDE the trail's home Region reaching

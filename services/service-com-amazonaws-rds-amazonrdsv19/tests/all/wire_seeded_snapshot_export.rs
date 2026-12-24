@@ -20,7 +20,9 @@
 //! declares them with.
 
 use crate::db_instance_engine_endpoint::{available_instance, mysql_login, MySqlSession, Transport};
-use crate::db_instances::{call, expect_ok, wait_for_settle, REGION};
+use crate::db_instances::{call, expect_ok, text, REGION};
+use crate::lifecycle_poll_loops::poll_until;
+use crate::rds_s3_integration::settled_export;
 use crate::rds_s3_integration::{create_bucket, emulator, export_role_policy, kms, role, s3};
 use service_com_amazonaws_rds_amazonrdsv19::state as st;
 
@@ -137,7 +139,14 @@ async fn an_export_writes_the_tables_a_client_created_over_the_wire() {
         )
         .await,
     );
-    wait_for_settle();
+    let describe_snapshot = params!["DBSnapshotIdentifier" => SNAPSHOT];
+    poll_until(
+        "snapshot the source",
+        "the exported snapshot becoming available",
+        || call(&router, "DescribeDBSnapshots", &describe_snapshot),
+        |status, body| status == 200 && text(body, "Status") == st::SNAPSHOT_STATUS_AVAILABLE,
+    )
+    .await;
     create_bucket(&router, BUCKET, REGION).await;
     let key_id = kms(&router)
         .create_key()
@@ -171,7 +180,16 @@ async fn an_export_writes_the_tables_a_client_created_over_the_wire() {
         .await,
     );
 
-    // The objects the export wrote, read back through Amazon S3's own listing.
+    // The objects the export wrote, read back through Amazon S3's own listing once the task
+    // reports having stopped: the export writes them while it RUNS
+    // ([`crate::rds_s3_integration::settled_export`]).
+    let settled = settled_export(&router, "export the snapshot", TASK).await;
+    assert_eq!(
+        text(&settled, "Status"),
+        st::EXPORT_TASK_STATUS_COMPLETE,
+        "case \"export the snapshot\": an export that was performed stops at COMPLETE, got \
+         {settled}"
+    );
     let keys: Vec<String> = s3(&router)
         .list_objects_v2()
         .bucket(BUCKET)

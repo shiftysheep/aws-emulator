@@ -68,15 +68,17 @@ pub(crate) const DATA_TYPES: [&str; 5] = ["boolean", "float", "integer", "list",
 /// of its own in the same way, and the session character sets are settled per CONNECTION rather
 /// than by a value the published list pins.
 ///
-/// The graph engine's cluster list carries five such entries: its autoscaling configuration and
+/// The graph engine's cluster list carries four such entries: its autoscaling configuration and
 /// its lab-mode feature list are documents a caller writes and the engine runs without until
 /// one is written, the inference endpoint names a resource the engine has no default for, and
-/// the two caches are published as on or off per DB INSTANCE CLASS rather than at one value for
-/// the engine, so the published list pins no value for any of them. Every other
+/// its lookup cache is published as on or off per DB INSTANCE CLASS rather than at one value for
+/// the engine, so the published list pins no value for any of them — while its RESULT cache,
+/// which the DB-parameter list publishes, is recorded as the switch `0,1` with the engine's own
+/// `0`. Every other
 /// published parameter must report the value its engine runs with — or, where the managed
 /// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
 /// are the NAMED exceptions, not a licence to omit one.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [    "aurora_max_alter_table_log_entries",
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 18] = [    "aurora_max_alter_table_log_entries",
     "auto_increment_increment",
     "auto_increment_offset",
     "back_log",
@@ -94,7 +96,6 @@ pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [    "aurora_max_alter_table_l
     "neptune_lab_mode",
     "neptune_lookup_cache",
     "neptune_ml_endpoint",
-    "neptune_result_cache",
 ];
 
 /// The entries ONE release line of an engine publishes no value for, as `(family, name)`,

@@ -39,13 +39,16 @@ pub struct FunctionConfig {
     pub package_type: String,
     /// Exactly one architecture, per the model's `@length(min: 1, max: 1)`.
     pub architectures: Vec<String>,
-    /// The environment the configuration HOLDS: the variables it names, ordered so a read
-    /// reports them deterministically.
+    /// The environment the configuration HOLDS: `Some` of the variables it names — ordered so
+    /// a read reports them deterministically, and EMPTY for an environment that names none —
+    /// and `None` for a configuration that holds no environment at all.
     ///
-    /// `None` for a function that holds no environment variable — one no call ever stated an
-    /// `Environment` for, and one whose variables a call emptied, which are the same holding.
-    /// A set of no variable is no environment, so a write that leaves one stores `None` and
-    /// every read of it reports no `Environment` member at all.
+    /// The two are distinct holdings, and a read reports the `Environment` member for exactly
+    /// the first ([`FunctionRecord::configuration`]): a create states the whole configuration
+    /// of the function it makes, so an `Environment` it states is one the function holds
+    /// whatever its map names, while a function whose create stated no `Environment`, and one
+    /// an `UpdateFunctionConfiguration` left naming no variable, hold none
+    /// ([`crate::ops::update_function_configuration`] states that reading).
     pub environment: Option<BTreeMap<String, String>>,
     /// The layer versions this configuration holds, in the order the caller named
     /// them, each resolved against the layer the store holds.

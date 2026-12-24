@@ -4,7 +4,10 @@
 //! IMPLEMENTED: reads the persisted pipe record back and reports the pipe's configuration —
 //! every stored member, each configuration container present (empty where the pipe carries
 //! nothing under it) and the source's parameters carrying the batch size the pipe polls
-//! with. An unknown name is `NotFoundException` (404). This is the ONLY file to touch for
+//! with. An unknown name is `NotFoundException` (404) — including a name outside
+//! `PipeName`'s own form, which no stored pipe can carry and which is therefore reported
+//! absent rather than graded (see "A name this service resolves rather than grades" in
+//! [`crate::service`]). This is the ONLY file to touch for
 //! this operation.
 //!
 //! ## Shape of an operation
@@ -205,7 +208,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle_due_transitions();
 
         let pipe = state.pipes.get(&input.name).ok_or_else(|| {
-            DescribePipeErrorModeled::NotFoundException(crate::state::pipe_not_found(&input.name))
+            DescribePipeErrorModeled::NotFoundException(crate::state::pipe_not_found(
+                &crate::state::addressed_pipe_name(ctx.parts(), &input.name),
+            ))
         })?;
 
         Ok(DescribePipeOutput {

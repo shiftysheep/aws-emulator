@@ -204,13 +204,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             VolumeRecord, dry_run_operation, incorrect_state_of, instance_id_is_well_formed,
             invalid_attachment_not_found, invalid_volume_id_malformed,
-            invalid_volume_id_not_found, require_service_state,
-            unsupported_operation, volume_id_is_well_formed,
+            invalid_volume_id_not_found, request_region, require_service_state,
+            settle_attached_volume_key_grants, unsupported_operation, volume_id_is_well_formed,
         };
 
-        // A volume carries its own Availability Zone, so nothing here depends on the Region
-        // the request was signed for.
-        let _ = ctx;
+        // A volume carries its own Availability Zone, so nothing of the RESOURCE this call
+        // resolves depends on the Region the request was signed for. The Region is read all the
+        // same, because the authorization the detached attachment held is held by the KMS
+        // endpoint of the Region the call was made at.
+        let region = request_region(ctx.parts());
 
         if !volume_id_is_well_formed(&input.volume_id) {
             return Err(invalid_volume_id_malformed(&input.volume_id));
@@ -326,7 +328,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Read the answer back OUT of the store, so the caller is told what a later
         // `DescribeVolumes` will report rather than the request object.
-        record
+        let answered = record
             .attachments_at(now)
             .into_iter()
             .find(|held| VolumeRecord::attachment_key(held) == key)
@@ -354,6 +356,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "the attachment of volume '{}' could not be read back",
                     input.volume_id
                 ))
-            })
+            })?;
+
+        // The attachment this call takes down is on its way out, so the authorization the
+        // instance held to decrypt the volume goes back with it: a grant outlives nothing it
+        // was taken for ([`crate::state::settle_attached_volume_key_grants`]). Made with this
+        // store's guard given back: a lock of this store is never held while another service's
+        // store is reached.
+        drop(store);
+        settle_attached_volume_key_grants(&*self.engine, ctx.parts(), &region);
+
+        Ok(answered)
     }
 }

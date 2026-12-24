@@ -135,9 +135,12 @@ impl Member {
 }
 
 /// The whole `Message` of the refusal a value the delimiters enclose but the
-/// language does not admit is answered with, written out here so this suite pins
-/// the sentence a client reads.
-fn not_an_expression(path: &str) -> String {
+/// language does not admit is answered with, written out here so the suites pin
+/// the sentence a client reads in ONE place: its only variable part is the path
+/// of the member at fault, which is what
+/// `crate::configured_expression_member_paths` asserts across every member that
+/// carries such a value.
+pub(crate) fn not_an_expression(path: &str) -> String {
     format!(
         "{path} is not a valid JSONata expression. It must be wrapped in {{% %}} delimiters with \
          no surrounding whitespace and parse as JSONata."

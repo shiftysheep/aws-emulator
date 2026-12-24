@@ -566,6 +566,15 @@ pub struct ExportTaskRecord {
     pub iam_role_arn: String,
     /// `KmsKeyId`.
     pub kms_key_id: String,
+    /// Whether the export has WRITTEN its objects into the destination bucket yet.
+    ///
+    /// "The export process runs in the background", so the objects are produced by the export
+    /// as it runs rather than by the call that accepted it
+    /// ([`super::export_delivery`]): a task whose export has not reached the destination yet
+    /// carries `false`, and the write is what sets it ([`Self::record_objects_written`]). The
+    /// task's own `COMPLETE` waits on it, so "the export finished writing" is never reported
+    /// over a destination the export has not written to.
+    pub objects_written: bool,
     /// `Status`, one of [`EXPORT_TASK_STATUS_VALUES`].
     pub status: String,
     /// The status change the clock owes this record, if any.
@@ -604,11 +613,16 @@ impl ExportTaskRecord {
             match pending.change {
                 PendingChange::Status(status) => {
                     self.status = status;
-                    // An export that has STARTED writing is not finished: the clock owes it
-                    // the `COMPLETE` it ends in, one span after this step was due, so a
+                    // An export that has STARTED writing is not finished: it ends in the
+                    // `COMPLETE` the clock owes it one span after this step was due — so a
                     // caller polling the task walks the same STARTING → IN_PROGRESS →
-                    // COMPLETE progression the real service reports.
-                    if self.status == EXPORT_TASK_STATUS_IN_PROGRESS {
+                    // COMPLETE progression the real service reports — but only once the
+                    // export has really written its objects into the destination
+                    // ([`Self::record_objects_written`]). While they are still owed, the
+                    // task stays IN_PROGRESS and the write itself is what owes it
+                    // `COMPLETE`, so a task reported as finished writing is one whose
+                    // destination holds what it wrote.
+                    if self.status == EXPORT_TASK_STATUS_IN_PROGRESS && self.objects_written {
                         // The span of this step runs from the instant the task STARTED, not
                         // from the instant the step before it was due: a task whose first
                         // step was owed from the readiness of the source it reads (see
@@ -672,6 +686,38 @@ impl ExportTaskRecord {
         ));
     }
 
+    /// Record that the export has WRITTEN its objects into the destination bucket, which is
+    /// what lets the clock finish the task.
+    ///
+    /// "The export process runs in the background" and `COMPLETE` is the status an export
+    /// that "finished writing" reports, so the data landing is what owes the task that
+    /// status: it comes due one whole progression span after the call that started the
+    /// export ([`EXPORT_PROGRESSION_SPAN`]), whether the write landed before that instant or
+    /// after it, so a client polling the task reads `COMPLETE` no earlier than it would have
+    /// and never over a destination the export has not written to.
+    ///
+    /// A task that has STOPPED — cancelled, or failed — is left exactly as it stands: it owes
+    /// no further status, and "any data that has already been written to the S3 bucket isn't
+    /// removed", so what reached the destination stays there under the status the task
+    /// stopped in.
+    pub fn record_objects_written(&mut self) {
+        self.objects_written = true;
+        if self.is_terminal() || self.status == EXPORT_TASK_STATUS_CANCELING {
+            return;
+        }
+        // A task still reported as STARTING has its own IN_PROGRESS step owed first, and
+        // that step chains the `COMPLETE` this write has now made due ([`Self::settle`]), so
+        // the progression keeps its published order whichever of the two the reader reaches
+        // first.
+        if self.pending_status.is_none() {
+            self.pending_status = Some(PendingStatus::in_a_span_after(
+                self.started_at,
+                EXPORT_TASK_STATUS_COMPLETE,
+                EXPORT_PROGRESSION_SPAN,
+            ));
+        }
+    }
+
     /// End the task as `FAILED`, carrying `cause` — "the reason the export failed, if it
     /// failed" (`ExportTask$FailureCause`).
     ///
@@ -725,8 +771,13 @@ mod tests {
 
     /// One export task as `StartExportTask` records it: `STARTING`, with the clock owing it
     /// the rest of its progression.
-    fn started_task() -> ExportTaskRecord {
+    ///
+    /// `objects_written` is whether the export has already landed its objects in the
+    /// destination, which is what the task's `COMPLETE` waits on
+    /// ([`ExportTaskRecord::record_objects_written`]).
+    fn started_task(objects_written: bool) -> ExportTaskRecord {
         ExportTaskRecord {
+            objects_written,
             identifier: "task".to_string(),
             region: "us-west-2".to_string(),
             source_arn: "arn:aws:rds:us-west-2:000000000000:snapshot:source".to_string(),
@@ -756,44 +807,67 @@ mod tests {
     /// its steps came due while nobody was reading — so a caller polling at its own interval
     /// sees the terminal status the clock owed rather than one step per poll.
     ///
+    /// A step the clock owes is one thing and the WORK the export does is another: the task
+    /// is finished only once its objects have reached the destination, so the rows carry both
+    /// an export whose objects have landed and one whose have not.
+    ///
     /// The clock is driven here rather than waited on: each row settles a freshly started
     /// task at a chosen instant after its start.
     #[test]
     fn one_read_reports_every_step_the_clock_already_owed() {
         let span = EXPORT_STEP_SPAN;
-        // (case, how long after the start the ONE read comes, the status it reports, the
-        // progress it reports). The offsets sit between the due instants rather than on
-        // them, so no row depends on how fast the host runs.
-        let rows: [(&str, Duration, &str, i32); 4] = [
+        // (case, whether the export has written its objects, how long after the start the
+        // ONE read comes, the status it reports, the progress it reports). The offsets sit
+        // between the due instants rather than on them, so no row depends on how fast the
+        // host runs.
+        let rows: [(&str, bool, Duration, &str, i32); 6] = [
             (
                 "a read before the first step is due",
+                true,
                 Duration::ZERO,
                 EXPORT_TASK_STATUS_STARTING,
                 INITIAL_PERCENT_PROGRESS,
             ),
             (
                 "a read after the first step came due",
+                true,
                 span + span / 2,
                 EXPORT_TASK_STATUS_IN_PROGRESS,
                 INITIAL_PERCENT_PROGRESS,
             ),
             (
                 "a read after both steps came due",
+                true,
                 span * 2 + span / 2,
                 EXPORT_TASK_STATUS_COMPLETE,
                 COMPLETE_PERCENT_PROGRESS,
             ),
             (
                 "a read long after the whole progression",
+                true,
                 span * 100,
                 EXPORT_TASK_STATUS_COMPLETE,
                 COMPLETE_PERCENT_PROGRESS,
             ),
+            (
+                "a read after both steps of an export that has written nothing yet",
+                false,
+                span * 2 + span / 2,
+                EXPORT_TASK_STATUS_IN_PROGRESS,
+                INITIAL_PERCENT_PROGRESS,
+            ),
+            (
+                "a read long after the start of an export that has written nothing yet",
+                false,
+                span * 100,
+                EXPORT_TASK_STATUS_IN_PROGRESS,
+                INITIAL_PERCENT_PROGRESS,
+            ),
         ];
 
-        for (case, after, status, progress) in rows {
+        for (case, objects_written, after, status, progress) in rows {
             let started = Instant::now();
-            let mut task = started_task();
+            let mut task = started_task(objects_written);
             let gone = task.settle(started + after);
             assert!(
                 !gone,
@@ -816,6 +890,70 @@ mod tests {
                  status {} and end time {:?}",
                 task.status,
                 task.task_end_time
+            );
+        }
+    }
+
+    /// The write the export performs is what finishes the task — and only a task that is
+    /// still running: a cancellation already accepted, and a task that has stopped, stay as
+    /// they stand however late the data lands.
+    ///
+    /// One row per status a record can carry when its objects reach the destination; each
+    /// settles long after the whole progression was owed, so what the row reports is the
+    /// status the write left it owing rather than a span not yet elapsed.
+    #[test]
+    fn the_write_finishes_only_a_task_that_is_still_running() {
+        // (case, the status the task carries when the write lands, the status a read long
+        // after it reports).
+        let rows: [(&str, &str, &str); 5] = [
+            (
+                "an export still being set up",
+                EXPORT_TASK_STATUS_STARTING,
+                EXPORT_TASK_STATUS_COMPLETE,
+            ),
+            (
+                "an export reported as writing",
+                EXPORT_TASK_STATUS_IN_PROGRESS,
+                EXPORT_TASK_STATUS_COMPLETE,
+            ),
+            (
+                "an export whose cancellation was accepted",
+                EXPORT_TASK_STATUS_CANCELING,
+                EXPORT_TASK_STATUS_CANCELING,
+            ),
+            (
+                "an export a caller stopped",
+                EXPORT_TASK_STATUS_CANCELED,
+                EXPORT_TASK_STATUS_CANCELED,
+            ),
+            (
+                "an export that stopped on an error",
+                EXPORT_TASK_STATUS_FAILED,
+                EXPORT_TASK_STATUS_FAILED,
+            ),
+        ];
+
+        for (case, when_written, expected) in rows {
+            let started = Instant::now();
+            let mut task = started_task(false);
+            task.status = when_written.to_string();
+            // Only the status the row names is under test, so nothing else is owed: a task
+            // in one of these statuses either has its own step pending (STARTING) or has
+            // none left.
+            if when_written != EXPORT_TASK_STATUS_STARTING {
+                task.pending_status = None;
+            }
+            task.record_objects_written();
+            assert!(
+                task.objects_written,
+                "case {case:?}: the write is recorded whatever the task's status, got {}",
+                task.objects_written
+            );
+            task.settle(started + EXPORT_PROGRESSION_SPAN * 10);
+            assert_eq!(
+                task.status, expected,
+                "case {case:?}: expected {expected}, got {}",
+                task.status
             );
         }
     }

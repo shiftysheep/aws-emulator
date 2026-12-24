@@ -22,5 +22,13 @@ pub struct GetPrimaryEmailUpdateStatusInput {
 pub struct GetPrimaryEmailUpdateStatusOutput {
     pub status: String,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub mpa_status: Option<PrimaryEmailMpaStatus>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.account#PrimaryEmailMpaStatus")]
+#[derive(Debug, Clone, Default)]
+pub struct PrimaryEmailMpaStatus {
+    pub session_arn: Option<String>,
+    pub status: Option<String>,
 }
 

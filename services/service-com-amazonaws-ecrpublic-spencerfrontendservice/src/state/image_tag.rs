@@ -5,14 +5,21 @@
 //! `ImageTag` is modelled with a `@length(1..300)` and NO expression
 //! (`smithy_query(query="shape", shape="ImageTag")`), while the service itself admits a tag
 //! only from the character set an ECR image tag is composed of — upper- and lower-case
-//! letters, digits, and the separators `-`, `_` and `.` — and states a tag outside that set
-//! by naming the expression the set is written as, not by naming a modelled length bound
-//! the tag may well be inside.
+//! letters, digits, and the separators `-`, `_` and `.` — and states a tag built from any
+//! other character by naming the expression the set is written as.
 //!
 //! So the grammar lives HERE rather than per operation: every call that is handed a tag holds
 //! it to the one rule, and the rule is stated once however the tag arrived — as an entry of an
 //! identifier list, as the identifier a single-image call names, or as the tag a push applies.
 //! The rule is about the tag, not about the operation that carried it.
+//!
+//! What the grammar does NOT state is a tag the MODEL's own constraints already refuse for a
+//! reason the expression says nothing about: a tag PAST `@length(1..300)` is one the expression
+//! accepts, so the modelled clause — the modelled requirement, at the whole path the validating
+//! walk built to the member — is the one such a tag is answered with. The FLOOR is the
+//! expression's own business, because `+` matches no empty value either: an empty tag is
+//! refused by this grammar, at the tag parameter, wherever the request carried it
+//! (`crate::service`'s boundary seam states it from here).
 //!
 //! WHAT each operation answers with is its own, because the model gives them different
 //! channels for it:
@@ -52,8 +59,10 @@ pub const IMAGE_TAG_PARAMETER: &str = "imageTag";
 /// Whether `tag` is one [`IMAGE_TAG_EXPRESSION`] admits: one character or more, each of them
 /// a letter, a digit or one of the three separators.
 ///
-/// An EMPTY tag is admitted by neither — the expression requires a character — which is why
-/// a tag the model's own `@length` floor already refuses is still stated as this grammar.
+/// An EMPTY tag is admitted by neither the expression (whose `+` requires a character) nor the
+/// model's `@length` floor, and the EXPRESSION is what the service states it by: a tag that
+/// holds no character at all satisfies no expression, so the clause a caller is told names this
+/// one.
 #[must_use]
 pub fn admits(tag: &str) -> bool {
     !tag.is_empty()
@@ -75,10 +84,8 @@ pub fn tag_grammar_requirement() -> String {
 /// the tag member and the expression the tag had to satisfy, with the tag itself never
 /// quoted back — as every other clause this service renders.
 ///
-/// THE ONE place this clause is written: the operations that hold a tag to the grammar state
-/// it from here, and the refusal seam that restates a tag the framework's own walk reported
-/// (`crate::service`) renders the same requirement into the same template, so the two cannot
-/// word one rule two ways.
+/// THE ONE place this clause is written: every operation that holds a tag to the grammar
+/// states it from here, so no two of them can word one rule two ways.
 #[must_use]
 pub fn tag_grammar_message() -> String {
     format!(
@@ -98,28 +105,6 @@ pub fn tag_refusal(tag: &str) -> Option<String> {
 #[must_use]
 pub fn identifier_refusal(id: &ImageIdentifier) -> Option<String> {
     tag_refusal(id.image_tag.as_deref()?)
-}
-
-/// The grammar requirement for a tag the FRAMEWORK's own validating walk already refused for
-/// a modelled constraint, having submitted `submitted` — and `None` when the grammar is not
-/// what refused that tag, so the modelled constraint keeps its own clause.
-///
-/// The walk holds a tag to the model's `@length` alone, so the two tags it refuses are the
-/// EMPTY one and one past the modelled ceiling. The empty tag is outside this grammar as
-/// well, and the service's own check is what refused it; a long tag the grammar admits broke
-/// the modelled ceiling and nothing else, so that constraint states it.
-///
-/// A value the walk ELIDED is not the tag to judge: only a prefix of it is in hand, so the
-/// characters the rest holds are unknown and the modelled bound the walk reported is the one
-/// thing known to be broken. Telling an elision from a value that merely ends in those
-/// characters is the shared reading of that marker
-/// (`service_common::validation::named_byte_count`), so this and every other service agree
-/// about which is which.
-#[must_use]
-pub fn stated_grammar_requirement(submitted: Option<&str>) -> Option<String> {
-    let submitted = submitted
-        .filter(|value| ::service_common::validation::named_byte_count(value).is_none())?;
-    (!admits(submitted)).then(tag_grammar_requirement)
 }
 
 #[cfg(test)]
@@ -182,32 +167,35 @@ mod tests {
         }
     }
 
-    /// A tag the framework refused for a modelled bound is restated as the grammar only when
-    /// the tag in hand is outside it: an over-long tag the grammar admits keeps the modelled
-    /// clause the walk reported, and so does one the walk elided.
+    /// A tag the model's own `@length` admits is the grammar's to judge, and one outside that
+    /// length is not: the rows are the two bounds the model declares for `ImageTag`
+    /// (`smithy_query(query="shape", shape="ImageTag")`: `@length(1..300)`), one tag inside
+    /// them of each verdict, and one past each bound.
     #[test]
-    fn only_a_tag_outside_the_grammar_is_restated_as_the_grammar() {
-        let long_but_admitted = "t".repeat(301);
-        let elided_value = format!("{}... [4000 bytes]", "t".repeat(256));
-        // (case, the value the walk carried, whether the grammar is what refused it)
-        let rows: [(&str, Option<&str>, bool); 5] = [
-            ("the empty tag", Some(""), true),
-            ("a tag with a space", Some("two words"), true),
-            (
-                "an over-long tag the grammar admits",
-                Some(long_but_admitted.as_str()),
-                false,
-            ),
-            ("a tag the walk elided", Some(elided_value.as_str()), false),
-            ("a tag with no value at all", None, false),
+    fn the_grammar_judges_the_tags_the_modelled_length_admits() {
+        // (case, the tag, whether the modelled length admits it, whether the grammar does)
+        let at_ceiling = "t".repeat(300);
+        let past_ceiling = "t".repeat(301);
+        let rows: [(&str, &str, bool, bool); 5] = [
+            ("the empty tag, under the modelled floor", "", false, false),
+            ("a tag of one character, at the floor", "v", true, true),
+            ("a tag at the modelled ceiling", at_ceiling.as_str(), true, true),
+            ("a tag past the modelled ceiling", past_ceiling.as_str(), false, true),
+            ("a tag inside the length with a space", "two words", true, false),
         ];
-        for (case, submitted, states_grammar) in rows {
-            let stated = stated_grammar_requirement(submitted);
+        for (case, tag, inside_modelled_length, inside_grammar) in rows {
+            let length = tag.chars().count();
             assert_eq!(
-                stated.is_some(),
-                states_grammar,
-                "case {case:?}: expected the grammar to be stated = {states_grammar}, got \
-                 {stated:?}"
+                (1..=300).contains(&length),
+                inside_modelled_length,
+                "case {case:?}: expected the modelled length to admit = \
+                 {inside_modelled_length}, got a tag of {length} characters"
+            );
+            assert_eq!(
+                admits(tag),
+                inside_grammar,
+                "case {case:?}: expected the grammar to admit = {inside_grammar}, got {:?}",
+                admits(tag)
             );
         }
     }

@@ -93,6 +93,14 @@
 //! the model sources from Trusted Advisor Priority is reported through one of
 //! the two, so no projection of a recommendation carries its own rule for them.
 //!
+//! Both refusals this service words from the resource it was asked for live
+//! here for that same reason, beside the noun [`NamedResource`] declares once
+//! per kind of stored entry: [`missing_resource`] is the 404 every operation
+//! answers for an identifier the store holds no entry under, and
+//! [`lifecycle_update_conflict`] the 409 beside it. Each is stated once rather
+//! than once per handler, so two operations resolving the SAME identifier cannot
+//! answer differently for one absent recommendation.
+//!
 //! The two levels' READ of one stored [`ResourceEntry`] lives here for the same
 //! reason: [`resource_summary`] is the projection both resource lists report,
 //! [`organization_resource_summary`] is that projection with the two members the
@@ -141,6 +149,7 @@ use crate::ops::types::{
     AccessDeniedException, ConflictException, OrganizationRecommendationResourceSummary,
     RecommendationCostOptimizingAggregates, RecommendationPillarSpecificAggregates,
     RecommendationResourceSummary, RecommendationResourcesAggregates, RecommendationSummary,
+    ResourceNotFoundException,
 };
 
 /// The secret a paginated read of this service seals its cursors under,
@@ -728,6 +737,70 @@ pub struct OrganizationRecommendationEntry {
 }
 
 // ---------------------------------------------------------------------------
+// The resource noun, and the refusals worded from it
+// ---------------------------------------------------------------------------
+
+/// A kind of entry this store holds, under the noun this service names it by:
+/// the account-level [`RecommendationEntry`], the organization-level
+/// [`OrganizationRecommendationEntry`] and the [`ResourceEntry`] a
+/// recommendation's resources are held as.
+///
+/// The noun is declared ONCE per kind of stored entry, here, so every refusal
+/// this service words from the resource — [`missing_resource`]'s 404 and
+/// [`lifecycle_update_conflict`]'s 409 — words it from the ENTRY rather than
+/// once per operation: two operations resolving the same identifier cannot name
+/// one absent or inapplicable resource differently.
+pub trait NamedResource {
+    /// What this service calls a stored entry of this kind.
+    const RESOURCE_NOUN: &'static str;
+}
+
+impl NamedResource for RecommendationEntry {
+    const RESOURCE_NOUN: &'static str = "recommendation";
+}
+
+impl NamedResource for OrganizationRecommendationEntry {
+    const RESOURCE_NOUN: &'static str = "organization recommendation";
+}
+
+impl NamedResource for ResourceEntry {
+    const RESOURCE_NOUN: &'static str = "recommendation resource";
+}
+
+/// The sentence this service refuses an identifier with when the store holds no
+/// entry of `Entry`'s kind under it: the kind of resource that was asked for,
+/// named by [`NamedResource::RESOURCE_NOUN`], and the identifier it was asked
+/// for by.
+///
+/// Separate from [`missing_resource`] for the one refusal of this kind that is
+/// not a modelled exception shape but a code and a message per entry in a
+/// batch's error list (`BatchUpdateRecommendationResourceExclusion`), so that
+/// entry states the same sentence as the exception.
+pub fn missing_resource_message<Entry: NamedResource>(identifier: &str) -> String {
+    format!(
+        "no {} with the identifier {identifier}",
+        Entry::RESOURCE_NOUN
+    )
+}
+
+/// The refusal every operation of this service answers for an identifier that
+/// resolves to no stored entry: a `ResourceNotFoundException` (HTTP 404,
+/// "Exception that the requested resource has not been found"), worded by
+/// [`missing_resource_message`].
+///
+/// This is the ONE home for that decision's wording, as
+/// [`lifecycle_update_conflict`] is for the 409 beside it: every handler that
+/// resolves an identifier in the store refuses through it, so the handlers that
+/// resolve the SAME identifier — the single read, the listings and the lifecycle
+/// update of one recommendation — cannot drift apart on how this service names a
+/// resource it holds nothing for.
+pub fn missing_resource<Entry: NamedResource>(identifier: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: missing_resource_message::<Entry>(identifier),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The lifecycle write
 // ---------------------------------------------------------------------------
 
@@ -756,11 +829,7 @@ pub struct LifecycleMembers<'entry> {
 /// once — by [`lifecycle_update_conflict`] and [`apply_lifecycle_update`] —
 /// instead of once per operation, where the account-level and the
 /// organization-level lifecycle could drift apart on the same members.
-pub trait LifecycleWritable {
-    /// What this service calls the resource whose lifecycle is being moved, for
-    /// the refusal [`lifecycle_update_conflict`] builds.
-    const RESOURCE_NOUN: &'static str;
-
+pub trait LifecycleWritable: NamedResource {
     /// This entry's `RecommendationType`: the classification that decides
     /// whether a lifecycle update applies to it at all.
     fn recommendation_type(&self) -> &str;
@@ -773,8 +842,6 @@ pub trait LifecycleWritable {
 }
 
 impl LifecycleWritable for RecommendationEntry {
-    const RESOURCE_NOUN: &'static str = "recommendation";
-
     fn recommendation_type(&self) -> &str {
         &self.r#type
     }
@@ -795,8 +862,6 @@ impl LifecycleWritable for RecommendationEntry {
 }
 
 impl LifecycleWritable for OrganizationRecommendationEntry {
-    const RESOURCE_NOUN: &'static str = "organization recommendation";
-
     fn recommendation_type(&self) -> &str {
         &self.r#type
     }

@@ -110,12 +110,12 @@ async fn a_test_of_a_legacy_connection_kind_is_refused_as_unsupported() {
             "case inline {connection_type}: expected 400, got {status} with {body}"
         );
         assert!(
-            error_code(&body).contains("InvalidInputException"),
-            "case inline {connection_type}: expected InvalidInputException, got {body}"
+            error_code(&body).contains("ValidationException"),
+            "case inline {connection_type}: expected ValidationException, got {body}"
         );
         assert_eq!(
             error_message(&body),
-            messages::test_connection_type_not_supported(connection_type),
+            messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS,
             "case inline {connection_type}: expected the unsupported-type refusal, got {body}"
         );
     }
@@ -132,12 +132,12 @@ async fn a_test_of_a_legacy_connection_kind_is_refused_as_unsupported() {
             "case stored {connection_type}: expected 400, got {status} with {body}"
         );
         assert!(
-            error_code(&body).contains("InvalidInputException"),
-            "case stored {connection_type}: expected InvalidInputException, got {body}"
+            error_code(&body).contains("ValidationException"),
+            "case stored {connection_type}: expected ValidationException, got {body}"
         );
         assert_eq!(
             error_message(&body),
-            messages::test_connection_type_not_supported(connection_type),
+            messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS,
             "case stored {connection_type}: expected the unsupported-type refusal, got {body}"
         );
     }
@@ -221,7 +221,7 @@ async fn an_inline_definition_missing_its_credentials_is_the_modelled_input_refu
             // The two refusal SENTENCES are what a caller branches on, so they must differ.
             assert_ne!(
                 error_message(&body),
-                messages::test_connection_type_not_supported(connection_type),
+                messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS,
                 "case {connection_type} {case}: the field-level refusal must not carry the \
                  type-level sentence, got {body}"
             );

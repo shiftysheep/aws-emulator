@@ -586,9 +586,9 @@ async fn a_cancel_moves_only_the_run_it_names() {
 // ---------------------------------------------------------------------------
 
 /// A cancel of a run nothing minted is the operation's modelled `EntityNotFoundException`,
-/// naming the account and the id it was handed — whether that id is spelled the way a minted
-/// one is or not: the operation publishes no grammar of its own beyond the member's modelled
-/// constraints, so an id the member admits is an address like any other.
+/// naming the account and the id it was handed, when that id carries the spelling every minted
+/// one carries; an id WITHOUT that spelling names no run that could ever exist and is refused
+/// as a malformed request instead, which `tests/all/data_quality_run_id_grammar.rs` covers.
 ///
 /// The rows are how long the well-formed token is, and how an id departs from the spelling a
 /// mint uses.
@@ -623,14 +623,17 @@ async fn the_cancel_refuses_an_id_no_run_answers_to() {
     }
 
     for (case, run_id) in [
-        ("an id of no recognisable form", "not-a-run-id".to_string()),
         (
-            "the prefix in the wrong case",
-            "DQRUN-0123456789abcdef".to_string(),
+            "an id of no recognisable form",
+            format!("{DATA_QUALITY_RUN_ID_PREFIX}not-a-run-id"),
         ),
         (
-            "a bare token with no prefix",
-            "f".repeat(MINTED_TOKEN_WIDTH),
+            "the prefix carried twice",
+            format!("{DATA_QUALITY_RUN_ID_PREFIX}{DATA_QUALITY_RUN_ID_PREFIX}0123456789abcdef"),
+        ),
+        (
+            "a token of capitals",
+            format!("{DATA_QUALITY_RUN_ID_PREFIX}0123456789ABCDEF"),
         ),
     ] {
         let (status, body) = call(

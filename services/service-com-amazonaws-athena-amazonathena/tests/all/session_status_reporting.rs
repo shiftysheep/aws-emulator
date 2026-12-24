@@ -7,12 +7,12 @@
 //! record its start persisted — it echoes that record's `SessionId`, reports the
 //! `SessionState` the clock puts the record in, and reports the instants that state follows
 //! from (`StartDateTime` the start, `LastModifiedDateTime` the transition being observed,
-//! `IdleSinceDateTime` only while the session is idle, `EndDateTime` the instant the
-//! session ended and nothing while it has not ended, `StateChangeReason` the reason the state
-//! it is in follows from). It is a REPORTING operation, so reading a session changes nothing a
-//! later caller sees: repeated reads answer identically, and the status is the same projection
-//! `GetSession` and `ListSessions` report for that session at that instant. An id this
-//! account holds no session under is refused with HTTP 400 `InvalidRequestException`
+//! `IdleSinceDateTime` only while the session is idle, `EndDateTime` the instant the session
+//! ended and the epoch instant while it has not ended, `StateChangeReason` the reason the
+//! state it is in follows from). It is a REPORTING operation, so reading a session changes
+//! nothing a later caller sees: repeated reads answer identically, and the status is the same
+//! projection `GetSession` and `ListSessions` report for that session at that instant. An id
+//! this account holds no session under is refused with HTTP 400 `InvalidRequestException`
 //! carrying Athena's fixed sentence for that class, and a `SessionId` outside the modelled
 //! `@length` is refused as the broken input constraint it is.
 //!
@@ -165,6 +165,22 @@ fn assert_absent(case: &str, status: &Value, member: &str) {
     );
 }
 
+/// The epoch-seconds value `EndDateTime` carries for a session that has NOT ended: the epoch
+/// instant itself, which is what the member is served as while there is no end to date.
+const NOT_ENDED: f64 = 0.0;
+
+/// Assert the status reports `EndDateTime` as the instant a session without an end carries:
+/// the member is PRESENT for every session, so a reader never has to tell "not ended" apart
+/// from "no such member".
+fn assert_not_ended(case: &str, status: &Value) {
+    let reported = instant(case, status, "EndDateTime");
+    assert_eq!(
+        reported, NOT_ENDED,
+        "case {case:?}: a session that has not ended reports {NOT_ENDED} as its end, got \
+         {reported} in {status:?}"
+    );
+}
+
 /// One row of the start table: the same rule read back off sessions whose starts differ.
 struct SessionCase {
     case: &'static str,
@@ -238,7 +254,7 @@ async fn a_status_read_reports_the_state_the_clock_puts_the_session_in() {
         );
         // Not idle, and in a state the caller's own start asked for: a session still
         // acquiring its resources states that state as its reason, and it has not ended, so
-        // there is no end for it to report.
+        // the end it reports is the instant a session without an end carries.
         assert_absent(case, &creating, "IdleSinceDateTime");
         assert_eq!(
             creating["StateChangeReason"].as_str(),
@@ -246,7 +262,7 @@ async fn a_status_read_reports_the_state_the_clock_puts_the_session_in() {
             "case {case:?}: a session acquiring its resources states that state, got \
              {creating:?}"
         );
-        assert_absent(case, &creating, "EndDateTime");
+        assert_not_ended(case, &creating);
 
         let idle = settled_in(case, &router, &session_id, SESSION_STATE_IDLE).await;
         // A session able to accept a calculation states that as the reason for the state it
@@ -272,6 +288,8 @@ async fn a_status_read_reports_the_state_the_clock_puts_the_session_in() {
             started_at,
             "case {case:?}: the instant a session started never moves, got {idle:?}"
         );
+        // A running session has not ended either, and still reports the member.
+        assert_not_ended(case, &idle);
     }
 }
 
@@ -357,16 +375,16 @@ async fn a_status_read_follows_a_terminate_through_to_terminated() {
         "case {case:?}: a session whose teardown is still due reports TERMINATING, got \
          {terminating:?}"
     );
-    // A session shutting down is no longer idle, it has not ended yet — "TERMINATING - The
-    // session is in the process of shutting down" — so it reports no end, and it states that a
-    // caller asked for that shutdown.
+    // A session shutting down is no longer idle, and it has not ended yet — "TERMINATING - The
+    // session is in the process of shutting down" — so the end it reports is the instant a
+    // session without an end carries, and it states that a caller asked for that shutdown.
     assert_absent(case, &terminating, "IdleSinceDateTime");
     assert_eq!(
         terminating["StateChangeReason"].as_str(),
         Some(SESSION_TERMINATED_ON_REQUEST_REASON),
         "case {case:?}: a shutdown a caller asked for states that reason, got {terminating:?}"
     );
-    assert_absent(case, &terminating, "EndDateTime");
+    assert_not_ended(case, &terminating);
     let asked_at = instant(case, &terminating, "LastModifiedDateTime");
     assert!(
         asked_at >= idle_since,
@@ -376,6 +394,11 @@ async fn a_status_read_follows_a_terminate_through_to_terminated() {
 
     let terminated = settled_in(case, &router, &session_id, SESSION_STATE_TERMINATED).await;
     let ended_at = instant(case, &terminated, "EndDateTime");
+    assert!(
+        ended_at > NOT_ENDED,
+        "case {case:?}: an ended session reports the end it reached rather than {NOT_ENDED}, \
+         got {terminated:?}"
+    );
     assert!(
         ended_at >= asked_at,
         "case {case:?}: a session ends no earlier than its shutdown was asked for, got \
@@ -499,4 +522,155 @@ async fn a_status_read_refuses_an_id_no_session_is_held_under() {
         after, served,
         "case {case:?}: a refused read leaves the session it did not name alone, got {after:?}"
     );
+}
+
+/// The `SessionStatus` of `session_id` as every surface of this service that projects one
+/// reports it: the status read, the detailed read, and the workgroup's listing.
+async fn statuses_of(
+    case: &str,
+    router: &MultiServiceRouter,
+    session_id: &str,
+) -> Vec<(&'static str, Value)> {
+    let status = status_of(case, router, session_id).await;
+
+    let (code, read) = call(router, "GetSession", &json!({ "SessionId": session_id })).await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: GetSession must answer 200, got {code} with {read:?}"
+    );
+
+    // The workgroup's listing is asked for the state the read just reported, since an
+    // unfiltered listing reports only the sessions in an active state and a session shutting
+    // down is in none of them.
+    let (code, listed) = call(
+        router,
+        "ListSessions",
+        &json!({ "WorkGroup": SPARK_WORK_GROUP, "StateFilter": status["State"] }),
+    )
+    .await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: ListSessions must answer 200, got {code} with {listed:?}"
+    );
+    let empty = Vec::new();
+    let summary = listed["Sessions"]
+        .as_array()
+        .unwrap_or(&empty)
+        .iter()
+        .find(|session| session["SessionId"].as_str() == Some(session_id))
+        .cloned();
+
+    let mut surfaces = vec![
+        ("GetSessionStatus", status),
+        ("GetSession", read["Status"].clone()),
+    ];
+    // A listing the clock moved the session out of between the two calls reports no summary
+    // to read, and the rows either side of this one cover that surface.
+    if let Some(summary) = summary {
+        surfaces.push(("ListSessions", summary["Status"].clone()));
+    }
+    surfaces
+}
+
+/// Assert every surface reports `EndDateTime` for the session: the end a session that HAS
+/// ended reached, and the instant a session without one carries — never no member. Hands back
+/// which surfaces were asserted, so the caller can require each of them to have been read.
+async fn assert_every_surface_reports_the_end(
+    case: &str,
+    router: &MultiServiceRouter,
+    session_id: &str,
+) -> Vec<&'static str> {
+    let mut asserted = Vec::new();
+    for (surface, status) in statuses_of(case, router, session_id).await {
+        let case = format!("{case}, as {surface} reports it");
+        let state = status["State"].as_str().unwrap_or_else(|| {
+            panic!("case {case:?}: a status reports the state it is in, got {status:?}")
+        });
+        // Keyed off the state THAT surface reports, so a transition the clock owes between two
+        // of these reads cannot turn the rule into a race.
+        let reported = instant(&case, &status, "EndDateTime");
+        if state == SESSION_STATE_TERMINATED {
+            assert!(
+                reported > NOT_ENDED,
+                "case {case:?}: a session whose resources are gone reports the end it reached \
+                 rather than {NOT_ENDED}, got {reported} in {status:?}"
+            );
+        } else {
+            assert_eq!(
+                reported, NOT_ENDED,
+                "case {case:?}: a session in {state} has not ended, so it reports {NOT_ENDED} \
+                 as its end, got {reported} in {status:?}"
+            );
+        }
+        asserted.push(surface);
+    }
+    asserted
+}
+
+/// RULE: the session status structure carries `EndDateTime` for EVERY session, whatever state
+/// it is in and whichever surface projects it — the instant the session ended once it has
+/// ended, and the epoch instant while it has not — rather than dropping the member.
+#[tokio::test]
+async fn every_session_status_carries_the_end_instant() {
+    let router = router();
+    given_spark_work_group(&router, SPARK_WORK_GROUP).await;
+    let session_id = given_session(&router, SPARK_WORK_GROUP, json!({})).await;
+
+    // The rows differ along how far the clock has moved the session: every state a started
+    // session passes through, from acquiring its resources to having none left. Each is read
+    // through every surface that projects a session's status.
+    let mut asserted: Vec<&'static str> = Vec::new();
+    asserted.extend(
+        assert_every_surface_reports_the_end(
+            "a session still acquiring its resources",
+            &router,
+            &session_id,
+        )
+        .await,
+    );
+
+    settled_in("a running session", &router, &session_id, SESSION_STATE_IDLE).await;
+    asserted.extend(
+        assert_every_surface_reports_the_end("a running session", &router, &session_id).await,
+    );
+
+    let (code, stopping) = call(
+        &router,
+        "TerminateSession",
+        &json!({ "SessionId": session_id }),
+    )
+    .await;
+    assert_eq!(
+        code, 200,
+        "TerminateSession must be accepted, got {code} with {stopping:?}"
+    );
+    asserted.extend(
+        assert_every_surface_reports_the_end("a session shutting down", &router, &session_id).await,
+    );
+
+    settled_in(
+        "a session whose resources are gone",
+        &router,
+        &session_id,
+        SESSION_STATE_TERMINATED,
+    )
+    .await;
+    asserted.extend(
+        assert_every_surface_reports_the_end(
+            "a session whose resources are gone",
+            &router,
+            &session_id,
+        )
+        .await,
+    );
+
+    // Every surface that projects a session's status was in fact read above: a listing the
+    // clock moved the session out of between two calls is skipped for that row, so the rule
+    // would otherwise be asserted over one surface fewer without the test noticing.
+    for surface in ["GetSessionStatus", "GetSession", "ListSessions"] {
+        assert!(
+            asserted.contains(&surface),
+            "expected {surface} to have reported a status to assert, got {asserted:?}"
+        );
+    }
 }

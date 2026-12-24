@@ -73,7 +73,7 @@ pub(super) fn served(action: EdgeAction, request: &InspectedRequest) -> Option<E
     let entry_point = match action {
         EdgeAction::Captcha => CAPTCHA_ENTRY_POINT,
         EdgeAction::Challenge => CHALLENGE_ENTRY_POINT,
-        EdgeAction::Allow | EdgeAction::Block => return None,
+        EdgeAction::Allow | EdgeAction::Block | EdgeAction::Monetize => return None,
     };
     if !wants_html(request) {
         return None;

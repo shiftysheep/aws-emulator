@@ -276,7 +276,14 @@ async fn an_update_touches_only_the_visibility_members_and_last_modified() {
     create_project(
         &router,
         "published",
-        json!({"description": "kept", "badgeEnabled": true, "timeoutInMinutes": 15}),
+        // The badge asks for a source that HAS one: a build badge reports the state of the
+        // builds of a repository, so CodeBuild refuses one for a source that names none.
+        json!({
+            "description": "kept",
+            "badgeEnabled": true,
+            "timeoutInMinutes": 15,
+            "source": {"type": "GITHUB", "location": "https://github.com/example/repo"},
+        }),
     )
     .await;
     let before = stored_project(&router, "published").await;

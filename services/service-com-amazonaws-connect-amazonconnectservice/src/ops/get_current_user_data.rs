@@ -213,5 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// The path the validation envelope names this operation's page-size member by: the member as the
-/// service spells it in that envelope, which is its lowerCamel name.
-const MAX_RESULTS_MEMBER: &str = "maxResults";
+/// service spells it in that envelope, which is its lowerCamel name. It is the metric family's one
+/// spelling of that path (`crate::state::MAX_RESULTS_MEMBER_PATH`), so the endpoints of the family
+/// cannot name one member two ways.
+use crate::state::MAX_RESULTS_MEMBER_PATH as MAX_RESULTS_MEMBER;

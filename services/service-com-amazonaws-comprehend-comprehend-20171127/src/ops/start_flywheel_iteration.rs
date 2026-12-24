@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartFlywheelIteration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartFlywheelIteration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartFlywheelIteration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Starts one iteration of the flywheel the request's ARN names and
+//! persists it, so the flywheel's history and the iteration-reporting operations have
+//! a record to report. This is the ONLY file to touch for this operation.
+//!
+//! A MUTATING operation: the spec says this call "uses any new datasets to train a
+//! new model version", so it mints an iteration and points the flywheel at it as its
+//! latest.
+//!
+//! ## What the iteration reports
+//!
+//! The iteration starts `TRAINING` and the clock owes it its terminal status one
+//! [`crate::state::FLYWHEEL_ITERATION_TRAINING_SPAN`] later. The status it ends in is
+//! the one this emulator could actually reach, decided here and carried on the record
+//! ([`crate::state::FlywheelIteration::terminal_status`]): training a new model
+//! version needs the training data a flywheel's datasets hold, this service persists
+//! no dataset for any flywheel, and an iteration that trained no model cannot report
+//! one, so the iteration ends `FAILED` with that reason rather than reporting a model
+//! version nothing trained.
 //!
 //! ## Shape of an operation
 //!
@@ -83,6 +93,49 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+use crate::state::{
+    flywheel_iteration_id, ComAmazonawsComprehendComprehend20171127State, FlywheelIteration,
+};
+
+/// Why an iteration of this emulator's flywheels ends `FAILED`.
+///
+/// "This operation uses any new datasets to train a new model version": the training
+/// data an iteration trains on lives in the datasets a flywheel's data lake holds,
+/// and this service persists no dataset for any flywheel, so no iteration has
+/// anything to train. An iteration that trained no model version reports none, which
+/// is what its terminal status says.
+const NO_TRAINING_DATA_MESSAGE: &str =
+    "The flywheel iteration trained no new model version: the flywheel's data lake holds no \
+     dataset for it to train on.";
+
+/// The evaluated model's own measured metrics, for the model version `model_arn`
+/// names, or `None` when this store holds no such model or it has not been measured.
+///
+/// An iteration evaluates the flywheel's active model version, and what it reports
+/// for it is that model's OWN evaluation metrics, as the training that produced them
+/// recorded them on the model's record: `FlywheelModelEvaluationMetrics` is the
+/// average over the model's labels of exactly the four measures
+/// `ClassifierEvaluationMetrics` carries per model.
+fn evaluated_model_metrics(
+    store: &ComAmazonawsComprehendComprehend20171127State,
+    model_arn: &str,
+) -> Option<FlywheelModelEvaluationMetrics> {
+    let measured = store
+        .custom_model(model_arn)?
+        .classifier_metadata
+        .as_ref()?
+        .evaluation_metrics
+        .as_ref()?;
+    Some(FlywheelModelEvaluationMetrics {
+        average_f1_score: measured.f1_score,
+        average_precision: measured.precision,
+        average_recall: measured.recall,
+        average_accuracy: measured.accuracy,
+    })
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -155,18 +208,135 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartFlywheelIteration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartFlywheelIterationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartFlywheelIteration"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartFlywheelIterationErrorModeled::InternalServerException(InternalServerException {
+                message: Some("The service store is unavailable. Retry your request.".to_string()),
+            })
+        })?;
+
+        // The ARN is checked against the region serving this request BEFORE the
+        // lookup: the modelled `ComprehendFlywheelArn` pattern admits ANY region
+        // token, so an ARN naming another region is a well-formed ARN this region
+        // cannot resolve rather than a store that holds no such flywheel, and the two
+        // mean opposite things to a caller.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) = crate::state::invalid_arn_region_message(&input.flywheel_arn, &region)
+        {
+            return Err(StartFlywheelIterationErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                    reason: None,
+                    detail: None,
+                },
+            )
+            .into());
+        }
+
+        let now = SystemTime::now();
+        let mut store = state.lock();
+        // Decide against a store whose clock-owed changes are already materialised, so
+        // the flywheel's status and whether it is still running an earlier iteration
+        // are what they already were at `now`.
+        store.settle_flywheels(now);
+        store.settle_flywheel_iterations(now);
+
+        // `ClientRequestToken` is "a unique identifier for the request": the same
+        // token re-submitted names the iteration it already started rather than
+        // starting a second one.
+        if let Some(token) = input.client_request_token.as_ref() {
+            if let Some((arn, iteration_id)) = store
+                .flywheel_iteration_idempotency_tokens
+                .get(token)
+                .cloned()
+            {
+                if store.flywheel_iteration(&arn, &iteration_id).is_some() {
+                    return Ok(StartFlywheelIterationOutput {
+                        flywheel_arn: Some(arn),
+                        flywheel_iteration_id: Some(iteration_id),
+                    });
+                }
+            }
+        }
+
+        // The refusal states only that this service holds no such resource: its
+        // sentence is the one [`crate::state::RESOURCE_NOT_FOUND_MESSAGE`] states for
+        // every operation that resolves a resource by ARN, so the ARN the caller sent
+        // is not echoed back into it.
+        let flywheel = store.flywheels.get(&input.flywheel_arn).ok_or_else(|| {
+            StartFlywheelIterationErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+        })?;
+
+        // A flywheel runs an iteration only once it is ready to: one still being
+        // created, being updated or already being deleted is a resource this request
+        // cannot have, which is the `ResourceInUseException` this operation models.
+        if flywheel.status != "ACTIVE" {
+            return Err(StartFlywheelIterationErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(format!(
+                        "The flywheel {} is {} and cannot start an iteration until it is ACTIVE.",
+                        flywheel.flywheel_arn, flywheel.status
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // One iteration of a flywheel at a time: an iteration that has not ended yet
+        // is still using the flywheel, so a second start under it is refused rather
+        // than displacing the running one.
+        if let Some(running) = store.running_flywheel_iteration(&input.flywheel_arn) {
+            return Err(StartFlywheelIterationErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(format!(
+                        "The flywheel {} is already running iteration {}, which is {}.",
+                        running.flywheel_arn, running.flywheel_iteration_id, running.status
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // The model version the iteration evaluates is the flywheel's active one at
+        // the instant it starts, with that model's own measured metrics; a flywheel
+        // whose first model version is yet to be trained has neither.
+        let evaluated_model_arn = flywheel.active_model_arn.clone();
+        let evaluated_model_metrics = evaluated_model_arn
+            .as_deref()
+            .and_then(|model_arn| evaluated_model_metrics(&store, model_arn));
+
+        // The id is the instant the iteration started, to the second, which the
+        // modelled `FlywheelIterationId` pattern is the form of. A flywheel runs one
+        // iteration at a time and an iteration takes a whole phase span to end, so two
+        // iterations of one flywheel can never carry the same second.
+        let iteration_id = flywheel_iteration_id(now);
+        let seq = store.mint_flywheel_iteration_seq();
+        let mut iteration = FlywheelIteration::training(
+            seq,
+            input.flywheel_arn.clone(),
+            iteration_id.clone(),
+            now,
+            "FAILED".to_string(),
+            Some(NO_TRAINING_DATA_MESSAGE.to_string()),
+        );
+        iteration.evaluated_model_arn = evaluated_model_arn;
+        iteration.evaluated_model_metrics = evaluated_model_metrics;
+        iteration.client_request_token = input.client_request_token;
+        store.insert_flywheel_iteration(iteration);
+
+        // The flywheel's `LatestFlywheelIteration` is the iteration it most recently
+        // started, so starting one changes the flywheel itself.
+        if let Some(flywheel) = store.flywheels.get_mut(&input.flywheel_arn) {
+            flywheel.latest_flywheel_iteration = Some(iteration_id.clone());
+            flywheel.last_modified_time = now;
+        }
+
+        Ok(StartFlywheelIterationOutput {
+            flywheel_arn: Some(input.flywheel_arn),
+            flywheel_iteration_id: Some(iteration_id),
+        })
     }
 }

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutCatalogDiscovery
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutCatalogDiscovery`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutCatalogDiscovery::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Sets this account's CATALOG DISCOVERY mode — whether business context and search is
+//! turned on for its Data Catalog — in the store [`crate::ops::get_catalog_discovery`] reads
+//! it back out of (`crate::state::catalog_discovery`), and reports the mode now set beside
+//! the problems setting it up left, which is nothing for a change this emulator makes
+//! within the call that carried it.
 //!
 //! ## Shape of an operation
 //!
@@ -117,6 +114,10 @@ impl From<PutCatalogDiscoveryErrorModeled> for PutCatalogDiscoveryError {
     }
 }
 
+/// The `Mode` member as the framework spells a violation path (lowerCamel), which is how
+/// this operation's recorded clauses name it.
+const MODE_MEMBER_PATH: &str = "mode";
+
 /// The `PutCatalogDiscovery` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -153,18 +154,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutCatalogDiscovery` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutCatalogDiscoveryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutCatalogDiscovery"))
+        // `ctx` carries request metadata only: the setting this write sets is the account's
+        // own, so nothing of the request addresses it beyond the mode itself.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(PutCatalogDiscoveryErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue Data Catalog store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        // "The catalog discovery mode to set … This field is required"
+        // (`PutCatalogDiscoveryInput$Mode`): the model declares no `@required` trait for it,
+        // so the centralized walk lets a request carrying no mode through and the
+        // requirement is stated here. A value OUTSIDE the enumerated set never reaches this
+        // handler — the walk refuses it ahead of the handler, in this operation's own
+        // `InvalidInputException` (`crate::service`) — so the clause for a mode that is
+        // absent is the same report with the constraint a null member breaks, withholding
+        // the value exactly as this surface's other clauses do.
+        let Some(mode) = input.mode else {
+            return Err(PutCatalogDiscoveryErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::members_must_not_be_null_withholding(
+                        &[MODE_MEMBER_PATH],
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+
+        // The write: the mode is set for this account, and the reported mode is read back
+        // through the same reading every later `GetCatalogDiscovery` answers from, so a write
+        // reports what the store now holds rather than what the request said. A write of the
+        // mode already set leaves the setting as it was, which is what "a call with the mode
+        // that is already set has no effect" describes.
+        let mut store = state.lock();
+        store.set_catalog_discovery_mode(&mode);
+        Ok(PutCatalogDiscoveryOutput {
+            mode: Some(store.reported_catalog_discovery_mode()),
+            // "The problems that occurred while Glue set up the change and that you can fix,
+            // such as a missing permission … The list is empty when nothing failed." The
+            // change this write makes is made by this call, over state this process owns, so
+            // there is no setup of it that can fail and the list is the empty one.
+            errors: Some(Vec::new()),
+        })
     }
 }

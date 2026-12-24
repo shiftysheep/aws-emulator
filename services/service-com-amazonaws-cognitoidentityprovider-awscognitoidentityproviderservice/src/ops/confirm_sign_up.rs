@@ -17,7 +17,9 @@
 //! now-confirmed user continues from
 //! ([`crate::state::SIGN_UP_CONFIRMED_STAGE`]). The code is what confirms the account, so a
 //! request presenting no such session confirms it just the same and offers no immediate
-//! sign-in.
+//! sign-in — but a request presenting a session minted for ANOTHER user, or one that is no
+//! outstanding registration session at all, is refused and confirms nothing: a registration
+//! session is an authentication artifact bound to one user of one app client.
 //!
 //! ## Shape of an operation
 //!
@@ -328,6 +330,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let username = user.username.clone();
 
+            // "The optional session ID from a `SignUp` API request. You can sign in a
+            // user directly from the sign-up process with the `USER_AUTH`
+            // authentication flow" (`ConfirmSignUp.Session` in this service's model): a
+            // registration session is minted for ONE user of ONE app client, so a value
+            // presented here that resolves to no outstanding session of the NAMED
+            // user's own registration is an authentication state this confirmation is
+            // not part of
+            // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::sign_up_session`]).
+            // Asked BEFORE the code is read, so such a request confirms nothing and
+            // spends neither the code nor an attempt: the account stays `UNCONFIRMED`.
+            if let Some(token) = input.session.as_deref() {
+                if guard
+                    .sign_up_session(
+                        token,
+                        &user_pool_id,
+                        &input.client_id,
+                        &username,
+                        crate::state::SIGN_UP_CONFIRMATION_STAGE,
+                        now,
+                    )
+                    .is_err()
+                {
+                    return Err(invalid_auth_state());
+                }
+            }
+            // The borrow above ended with the session resolution, so the stored user is
+            // read again for the code this request presents.
+            let user = guard
+                .pool(&user_pool_id)
+                .and_then(|pool| pool.user(&username))
+                .ok_or_else(internal_error)?;
+
             // The attempts a user may make at one delivered code are BOUNDED: a
             // confirmation answered with wrong code after wrong code ends in that
             // budget being spent ([`crate::state::MAX_CODE_ATTEMPTS`]), and from then
@@ -440,26 +474,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             // The exchange this confirmation continues: "the optional session ID from a
             // `SignUp` API request" (`ConfirmSignUp.Session`), which the registration of
-            // this user through this app client handed out
-            // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::sign_up_session`]).
-            // Answering the confirmation on it is what moves it to the stage an
-            // immediate sign-in of the now confirmed user continues from
+            // this user through this app client handed out and which was resolved
+            // against this user BEFORE the code was read (above), so a value naming
+            // another user's registration never reaches here. Answering the
+            // confirmation on it is what moves it to the stage an immediate sign-in of
+            // the now confirmed user continues from
             // ([`crate::state::SIGN_UP_CONFIRMED_STAGE`]), and that session is what this
             // call hands back. A request that presents no such session confirms the
             // account just the same and offers no immediate sign-in.
-            let session = input
-                .session
-                .as_deref()
-                .filter(|token| {
-                    guard
-                        .sign_up_session(token, &user_pool_id, &input.client_id, &username, now)
-                        .is_some()
-                })
-                .and_then(|token| {
-                    guard
-                        .continue_session(token, crate::state::SIGN_UP_CONFIRMED_STAGE, None)
-                        .map(|_| token.to_string())
-                });
+            let session = input.session.as_deref().and_then(|token| {
+                guard
+                    .continue_session(token, crate::state::SIGN_UP_CONFIRMED_STAGE, None)
+                    .map(|_| token.to_string())
+            });
             (dispatch, session)
         };
 
@@ -526,6 +553,24 @@ fn trigger_failed(failure: crate::state::lambda_triggers::Failure) -> ConfirmSig
 fn code_attempts_spent() -> ConfirmSignUpError {
     ConfirmSignUpErrorModeled::CodeMismatchException(CodeMismatchException {
         message: Some(crate::state::CODE_ATTEMPTS_SPENT_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// This operation's refusal of a `Session` that names no outstanding session of the
+/// NAMED user's own registration through this app client
+/// ([`crate::state::SignUpSessionRefusal`]).
+///
+/// A registration session is an authentication artifact bound to one user of one app
+/// client, so a value minted for anybody else states an authentication state this
+/// confirmation is not part of: `CodeMismatchException`, "thrown if the provided code
+/// doesn't match what the server was expecting" (this operation's own modelled error),
+/// carrying the fixed sentence this service words that state with
+/// ([`crate::state::INVALID_CHALLENGE_STATE_MESSAGE`]) — it names neither the session,
+/// the user nor the app client, so every such refusal carries it in full.
+fn invalid_auth_state() -> ConfirmSignUpError {
+    ConfirmSignUpErrorModeled::CodeMismatchException(CodeMismatchException {
+        message: Some(crate::state::INVALID_CHALLENGE_STATE_MESSAGE.to_string()),
     })
     .into()
 }

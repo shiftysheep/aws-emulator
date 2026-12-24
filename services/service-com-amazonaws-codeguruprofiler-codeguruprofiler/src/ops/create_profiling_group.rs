@@ -176,6 +176,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // validator already refuses anything outside it; this refusal keeps the stored
         // platform inside the catalogue even if that trait ever stops being enforced,
         // rather than persisting a value no reader can interpret.
+        //
+        // CloudFormation's resource provider for `AWS::CodeGuruProfiler::ProfilingGroup`
+        // restates the same published set, because nothing of this crate's state is reachable
+        // from there and the two word the refusal differently — the schema validator's sentence
+        // there, this operation's own here
+        // (`COMPOSED_SET_PROPERTIES` in
+        // `services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioning/model_validation.rs`,
+        // whose doc names this check back).
         let compute_platform = match input.compute_platform.as_deref() {
             None => crate::state::DEFAULT_COMPUTE_PLATFORM.to_string(),
             Some(value) if COMPUTE_PLATFORM_VALUES.contains(&value) => value.to_string(),

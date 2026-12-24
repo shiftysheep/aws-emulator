@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator, REGION};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Answer, Emulator, REGION};
 use crate::cluster_parameters::{create_group, default_family, default_group_name};
 use crate::modify_cluster_parameter_group::{modify, reported};
 
@@ -150,19 +150,19 @@ async fn max_records_is_enforced_only_below_the_published_minimum() {
         }
     }
 
-    // A `Marker` the service never handed out is NOT a refusal: it names a
-    // position past the end of the sequence, so the read is served with the empty
-    // page that position holds.
+    // A `Marker` the service never handed out names no position in the sequence
+    // at all, so it is refused with the service's own invalid-marker sentence,
+    // which carries the value the request sent as its one variable part.
     for cursor in ["not-a-cursor", "7", "20.deadbeef"] {
         let case = format!("a forged Marker {cursor:?}");
         let answer = emulator.call("DescribeClusters", &[("Marker", cursor)]).await;
-        assert_served(&case, &answer);
+        assert_refused(&case, &answer, 400, "InvalidParameterValue");
+        let expected = invalid_marker_message(cursor);
         assert_eq!(
-            answer.text("Marker"),
-            None,
-            "case {case}: nothing follows the end of the sequence, so expected no cursor, got \
-             {:?}",
-            answer.text("Marker")
+            answer.text("Message").as_deref(),
+            Some(expected.as_str()),
+            "case {case}: expected the message {expected:?}, got {:?}",
+            answer.text("Message")
         );
     }
 }

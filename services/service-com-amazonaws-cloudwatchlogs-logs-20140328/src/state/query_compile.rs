@@ -501,8 +501,13 @@ fn compile_stage(
         // A pipeline is an ORDER: a command reads what the commands before it produced, so a
         // command the stages before it leave nothing to read — and one standing where the
         // grammar admits no further command — does not compile, whatever its own operand says
-        // ([`placement`]).
-        if let Some(failure) = placement::out_of_place(&lowercased, &compiled.commands, clause) {
+        // ([`placement`]). A command word the GRAMMAR does not read where it stands is a symbol
+        // the parse stopped on, so that decision is handed the span of the command word beside
+        // the span of the whole stage.
+        let command_word = (command_offset, command_offset + command.chars().count());
+        if let Some(failure) =
+            placement::out_of_place(&lowercased, &compiled.commands, clause, command_word)
+        {
             return Err(failure);
         }
         // A `SOURCE` command selecting log groups by NAME PREFIX selects by a bounded number of

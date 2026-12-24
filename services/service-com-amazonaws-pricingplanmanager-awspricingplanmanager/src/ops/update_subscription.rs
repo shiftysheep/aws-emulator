@@ -315,9 +315,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if is_downgrade {
             // The tier the subscription reports moves at the instant AWS publishes for it —
             // "the current tier remains unchanged until the end of the billing cycle
-            // (calendar month)" — so that date is both the instant this store applies the
-            // change at and the one the change will report, once the change is confirmed:
-            // this call attaches it undated.
+            // (calendar month)" — so that date is the one the change will report, once the
+            // change is confirmed, and the instant this store applies the change at, never
+            // before that confirmation: this call attaches it undated.
             record.scheduled_change = Some(crate::state::ScheduledChangeRecord::pending_downgrade(
                 now,
                 plan_tier,

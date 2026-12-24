@@ -1051,6 +1051,15 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
             ("_email", &["SECONDARY"], &["email"]),
         ],
     },
+    // The web analytics clickstream: one browsing event of a session the site reported for
+    // a profile the domain already holds. The event names its own identifier (`EventId`),
+    // what happened (`EventType`, `EventTimestamp`), the session it belongs to (`Session`)
+    // and, in `User`, the profile it was collected for — it carries no email and no other
+    // identifier of a person, so the PROFILE key is the predefined key naming a profile by
+    // its own id, read out of the member that names it. The field names are the event's own
+    // members, nested ones addressed by the path they sit at, which is the same form the
+    // contact-record and commerce templates above read their sources' nested members
+    // through.
     TemplateSpec {
         template_id: "WebAnalytics-Clickstream",
         source_name: "WebAnalytics",
@@ -1059,29 +1068,53 @@ const TEMPLATE_CATALOG: &[TemplateSpec] = &[
         timestamp_format: "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
         fields: &[
             (
-                "eventId",
+                "EventId",
                 "Attributes.WebAnalyticsEventId",
                 super::CONTENT_TYPE_STRING,
             ),
             (
-                "eventType",
+                "EventType",
                 "Attributes.WebAnalyticsEventType",
                 super::CONTENT_TYPE_STRING,
             ),
             (
-                "pageUrl",
+                "EventTimestamp",
+                "Attributes.WebAnalyticsEventTimestamp",
+                super::CONTENT_TYPE_NUMBER,
+            ),
+            (
+                "Session.Id",
+                "Attributes.WebAnalyticsSessionId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "Session.StartTimestamp",
+                "Attributes.WebAnalyticsSessionStartTimestamp",
+                super::CONTENT_TYPE_NUMBER,
+            ),
+            (
+                "User.ProfileId",
+                "Attributes.WebAnalyticsProfileId",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "Page.Title",
+                "Attributes.WebAnalyticsPageTitle",
+                super::CONTENT_TYPE_STRING,
+            ),
+            (
+                "Page.Location",
                 "Attributes.WebAnalyticsPageUrl",
                 super::CONTENT_TYPE_STRING,
             ),
-            ("email", "EmailAddress", CONTENT_TYPE_EMAIL_ADDRESS),
         ],
         keys: &[
             (
                 "_webAnalyticsEventId",
                 &["UNIQUE", "WEB_ANALYTICS"],
-                &["eventId"],
+                &["EventId"],
             ),
-            ("_email", &["PROFILE"], &["email"]),
+            (super::KEY_PROFILE_ID, &["PROFILE"], &["User.ProfileId"]),
         ],
     },
     TemplateSpec {

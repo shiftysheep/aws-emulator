@@ -305,14 +305,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // And the same rule read the other way: the configuration members a
         // CUSTOM policy alone is configured from belong to a custom policy, so a
-        // request creating a DEFAULT policy may state none of them inside its
+        // request creating a policy of any other kind — a DEFAULT policy, or one
+        // of the MultiAvailabilityZone class — may state none of them inside its
         // `PolicyDetails`. Refused before anything is stored, so no record is
         // left holding a configuration of a kind it is not — a default policy
         // holding a second copy of its target type inside the structure, beside
         // the one copy `default_policy_type` keeps.
-        if let Some(refusal) =
-            crate::state::custom_policy_only_violation(is_default, input.policy_details.as_ref())
-        {
+        if let Some(refusal) = crate::state::custom_policy_only_violation(
+            is_default,
+            multi_availability_zone,
+            input.policy_details.as_ref(),
+        ) {
             return Err(
                 CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
             );

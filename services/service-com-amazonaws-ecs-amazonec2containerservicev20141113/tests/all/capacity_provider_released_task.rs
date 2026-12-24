@@ -10,13 +10,13 @@
 //! > providers that are associated with a cluster that are omitted from a
 //! > PutClusterCapacityProviders API call will be disassociated with the cluster" — and may
 //! > only do so for a provider nothing is using: "you can only disassociate an existing
-//! > capacity provider from a cluster if it's not being used by any existing tasks." A task
-//! > the caller has RELEASED is not one of them: once its `desiredStatus` is `STOPPED` it is
-//! > on its way out, and it is already excluded from every other count of a cluster's tasks
-//! > (the cluster it no longer holds open for `DeleteCluster`, `Service$runningCount`,
-//! > `ListTasks`' default filter), so the drop is served. A task the caller has NOT released
-//! > holds the provider, and so does a live service whose `capacityProviderStrategy` names it,
-//! > however many of its tasks happen to be running.
+//! > capacity provider from a cluster if it's not being used by any existing tasks." What is
+//! > still USING a provider is a workload Amazon ECS is still SCHEDULING onto it: a live
+//! > service whose `capacityProviderStrategy` names it holds it, however many of its tasks
+//! > happen to be running, because the scheduler keeps placing through it. A task a CLIENT
+//! > placed itself does not — running, just released or finished stopping, it is already on
+//! > the capacity it runs on and nothing will be placed for it again — so the drop is served
+//! > and that task keeps running.
 //!
 //! The rows differ along WHAT the cluster holds when the drop is asked for: nothing, a
 //! standalone task still running on the provider's capacity, that same task the instant it was
@@ -44,7 +44,8 @@ const IN_USE_MESSAGE: &str =
 enum Holding {
     /// Nothing at all.
     Nothing,
-    /// A standalone task placed through the provider, still running and not released.
+    /// A standalone task placed through the provider, still running and not released — which
+    /// is not a workload the scheduler still places through it.
     RunningTask,
     /// That same task the instant `StopTask` was accepted: its `desiredStatus` is `STOPPED`
     /// while the stop itself is still owed by the clock.
@@ -80,7 +81,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "a standalone task still running on the provider's capacity",
         holding: Holding::RunningTask,
-        served: false,
+        served: true,
         cluster: "releaserunning",
         provider: "releaserunningcp",
         family: "releaserunningfamily",
@@ -190,8 +191,8 @@ async fn run_task(
     string(&placed[0], "taskArn", case)
 }
 
-/// RULE: a provider is dropped from a cluster's association unless something is still using it
-/// — a task the caller has not released, or a live service whose strategy names it.
+/// RULE: a provider is dropped from a cluster's association unless a workload Amazon ECS is
+/// still scheduling onto it — a live service whose strategy names it — still holds it.
 #[tokio::test]
 async fn a_released_task_no_longer_holds_its_capacity_provider() {
     for row in ROWS {

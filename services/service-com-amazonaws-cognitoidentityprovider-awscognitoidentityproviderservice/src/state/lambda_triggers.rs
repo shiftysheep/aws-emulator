@@ -789,10 +789,15 @@ pub enum Failure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// The function ANSWERED, with this document: the event it was handed, carrying
-    /// whatever the function amended in its `response` half. A function that answered
-    /// with no document at all reached no answer to carry here
-    /// ([`INVALID_JSON_OUTPUT_MESSAGE`]).
+    /// whatever the function amended in its `response` half.
     Answered(Value),
+    /// The function RAN and RETURNED, leaving no document at all: no payload, bytes that
+    /// are not JSON, or the JSON literal that states nothing — which is what a handler
+    /// returning no value answers with ([`answered_event`]). Whether that is a failure is
+    /// the TRIGGER's to decide, not the invocation's: a trigger whose answer the service
+    /// reads has none to read ([`INVALID_JSON_OUTPUT_MESSAGE`]), while a trigger that is
+    /// handed something to DO and is read for nothing has run to completion.
+    Returned,
     /// The invocation did not reach the function, so the function gave no verdict and none
     /// is invented for it. Carries the message an operation that cannot proceed without one
     /// states ([`invoke_gating`]).
@@ -972,6 +977,12 @@ pub async fn invoke_gating(
             Failure::Unrecognized(USERNAME_MISMATCH_MESSAGE.to_string()),
         ),
         Verdict::Answered(answer) => Ok(answer),
+        // A gated operation proceeds on what the function ANSWERED, so a function that
+        // returned no document at all answered nothing to proceed on
+        // ([`INVALID_JSON_OUTPUT_MESSAGE`]).
+        Verdict::Returned => Err(Failure::Unrecognized(
+            INVALID_JSON_OUTPUT_MESSAGE.to_string(),
+        )),
         Verdict::NoVerdict(message) => Err(Failure::NotInvokable(message)),
     }
 }
@@ -1002,6 +1013,12 @@ pub async fn invoke_following(
         Verdict::Answered(answer) if !answers_the_delivered_username(dispatch, &answer) => Err(
             Failure::Unrecognized(USERNAME_MISMATCH_MESSAGE.to_string()),
         ),
+        // The answer of such a trigger is still READ far enough to say it answered THIS
+        // invocation, so a function that returned no document answered none of it
+        // ([`INVALID_JSON_OUTPUT_MESSAGE`]).
+        Verdict::Returned => Err(Failure::Unrecognized(
+            INVALID_JSON_OUTPUT_MESSAGE.to_string(),
+        )),
         Verdict::Answered(_) | Verdict::NoVerdict(_) => Ok(()),
     }
 }
@@ -1151,13 +1168,11 @@ pub async fn invoke(
     // The function returned, so its answer is what it answered with: a post-confirmation
     // function's answer changes nothing about the outcome it followed — the trigger runs
     // after the outcome it could have modified — and a gating function's is handed back to
-    // the operation it gates. Output holding no document at all is no answer to hand back
-    // or to read a verdict out of, so it fails the trigger as the output it is
-    // ([`INVALID_JSON_OUTPUT_MESSAGE`]) rather than as a document that is not the event.
+    // the operation it gates. Output holding no document at all carries no answer to hand
+    // back; whether the trigger NEEDED one is the trigger's own to say, so the invocation
+    // reports the function as having returned and leaves that to it ([`Verdict::Returned`]).
     let Some(answered) = answered_event(output.payload()) else {
-        return Err(Failure::Unrecognized(
-            INVALID_JSON_OUTPUT_MESSAGE.to_string(),
-        ));
+        return Ok(Verdict::Returned);
     };
     Ok(Verdict::Answered(answered))
 }
@@ -1243,8 +1258,9 @@ fn invocation_is_allowed(document: &str, function_arn: &str, dispatch: &Dispatch
 /// The document a returning function answered with, or `None` for a function that
 /// answered with NO document at all: no payload, a payload that is not JSON, or the JSON
 /// literal `null`, which a function that returned nothing answers with. None of the three
-/// carries a trigger's answer, and they are reported as the output they are
-/// ([`INVALID_JSON_OUTPUT_MESSAGE`]) rather than as a document that is not the event.
+/// carries a trigger's answer, so the invocation reports the function as having RETURNED
+/// without one ([`Verdict::Returned`]) and leaves to the trigger whether its answer was
+/// needed ([`INVALID_JSON_OUTPUT_MESSAGE`]) or never read.
 fn answered_event(payload: Option<&::aws_sdk_lambda::primitives::Blob>) -> Option<Value> {
     let answered: Value = ::serde_json::from_slice(payload?.as_ref()).ok()?;
     (!answered.is_null()).then_some(answered)

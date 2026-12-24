@@ -55,7 +55,7 @@ const CLOCK_POLL_DEADLINE: Duration = Duration::from_secs(60);
 const CLOCK_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// One IAM awsQuery call as the account.
-async fn iam_call(
+pub(crate) async fn iam_call(
     router: &smithy_server_runtime::MultiServiceRouter,
     action: &str,
     params: &[(&str, String)],
@@ -73,7 +73,7 @@ async fn iam_call(
 
 /// One `iam:GetRole` call on `role_name`, signed with `access_key_id` — the call every row's
 /// statement decides.
-async fn get_role(
+pub(crate) async fn get_role(
     router: &smithy_server_runtime::MultiServiceRouter,
     access_key_id: &str,
     role_name: &str,
@@ -90,7 +90,7 @@ async fn get_role(
 }
 
 /// A trust policy admitting this account's own principals to assume the role.
-fn trust() -> String {
+pub(crate) fn trust() -> String {
     format!(
         r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Principal":{{"AWS":"arn:aws:iam::{}:root"}},"Action":["sts:AssumeRole"]}}]}}"#,
         emulator_account()
@@ -103,7 +103,7 @@ fn trust() -> String {
 /// A CONDITION is waited for — that the clock has left that second — rather than a duration:
 /// the loop looks again until it holds, so the cut-off it answers is one every later mint is
 /// issued at or after and the mint already made was issued before, on any host.
-async fn after_the_second_of(minted_in: i64) -> i64 {
+pub(crate) async fn after_the_second_of(minted_in: i64) -> i64 {
     let deadline = ::std::time::Instant::now() + CLOCK_POLL_DEADLINE;
     loop {
         let now = now_secs();
@@ -119,7 +119,7 @@ async fn after_the_second_of(minted_in: i64) -> i64 {
 }
 
 /// An ISO-8601 instant as a policy's `DateLessThan` names one.
-fn stated(secs: i64) -> String {
+pub(crate) fn stated(secs: i64) -> String {
     ::aws_smithy_types::DateTime::from_secs(secs)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .expect("an instant renders as ISO-8601")
@@ -152,7 +152,7 @@ fn revoking_document(role_arn: &str, cutoff: i64) -> String {
 
 /// Mint `layers` scope-down layers from the credential `access_key_id`, answering the access
 /// key id of the last one.
-async fn scoped_down(
+pub(crate) async fn scoped_down(
     router: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
     access_key_id: &str,

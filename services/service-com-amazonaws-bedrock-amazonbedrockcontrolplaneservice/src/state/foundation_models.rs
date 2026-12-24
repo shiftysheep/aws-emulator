@@ -251,6 +251,35 @@ pub(super) const LIFECYCLE_ACTIVE: &str = "ACTIVE";
 /// than carried in it under a status (see [`FOUNDATION_MODELS`]).
 pub(super) const LIFECYCLE_LEGACY: &str = "LEGACY";
 
+/// The legacy window this catalogue states for the generations it reports as deprecated: the
+/// day they entered legacy state and the day they stop being available at all.
+///
+/// WHICH generations are deprecated is published — a deprecation is announced for a set of
+/// models, and a row of this catalogue reports [`LIFECYCLE_LEGACY`] because its model is in
+/// that set. The two instants of the window are this catalogue's own span rather than one AWS
+/// states per model, and they are stated once for the set because the models an announcement
+/// names enter legacy state together and are withdrawn together; a model deprecated on its own
+/// carries the window stated for it ([`COHERE_COMMAND`] is such a row). Stated either way,
+/// never derived: nothing computes an instant from a model id or from a launch.
+pub(super) const PUBLISHED_LEGACY_WINDOW: LegacyWindow = LegacyWindow {
+    entered_at: "2026-10-01T00:00:00Z",
+    end_of_life_at: "2027-04-01T00:00:00Z",
+    public_extended_access_at: None,
+};
+
+/// The same window for the deprecated models AWS grants PUBLIC EXTENDED ACCESS over: the
+/// instant inside the legacy period from which the model goes on being served to the callers
+/// already using it and is offered to nobody else. WHICH models that access is published for
+/// is a published per-model fact — it is published for part of a deprecated catalogue rather
+/// than for all of it, so the rows it is published for carry this window and every other row
+/// of the same set carries [`PUBLISHED_LEGACY_WINDOW`] — while the instant itself is this
+/// catalogue's span, read the way that window's is.
+pub(super) const PUBLISHED_LEGACY_WINDOW_WITH_EXTENDED_ACCESS: LegacyWindow = LegacyWindow {
+    entered_at: "2026-10-01T00:00:00Z",
+    end_of_life_at: "2027-04-01T00:00:00Z",
+    public_extended_access_at: Some("2027-01-01T00:00:00Z"),
+};
+
 /// A catalog row for a model that GENERATES TEXT: it answers with a turn of a conversation
 /// and streams that answer, it is available, no customization job accepts it, and it is
 /// offered on demand — which is what the catalog publishes for most of the models a client
@@ -543,22 +572,27 @@ const COHERE_EMBED_MULTILINGUAL_V3: FoundationModel = embedding_model(
 /// The published row of Meta's Llama 3.1 70B Instruct model, named so the catalog can publish
 /// it under the CONTEXT-QUALIFIED id of the same model too ([`under_qualified_id`]), which is
 /// the id reserved capacity over it is bought under.
-const LLAMA_3_1_70B: FoundationModel = text_model(
-    "meta.llama3-1-70b-instruct-v1:0",
-    "Llama 3.1 70B",
-    "Meta",
-    "Llama 3.1",
-    IN_TEXT,
-    BATCH_ONLY,
-    "2024-07-23T00:00:00Z",
+const LLAMA_3_1_70B: FoundationModel = deprecated(
+    text_model(
+        "meta.llama3-1-70b-instruct-v1:0",
+        "Llama 3.1 70B",
+        "Meta",
+        "Llama 3.1",
+        IN_TEXT,
+        BATCH_ONLY,
+        "2024-07-23T00:00:00Z",
+    ),
+    PUBLISHED_LEGACY_WINDOW,
 );
 
 /// The published row of Meta's Llama 3.1 8B Instruct model, named for the reason
 /// [`LLAMA_3_1_70B`] is. The model itself is reached through a cross-region inference profile
 /// ([`inference_profile_only`]), while reserved capacity over it is bought under its
-/// context-qualified id — two ids of one model, each published under its own offering.
-const LLAMA_3_1_8B: FoundationModel = inference_profile_only(customizable(
-    text_model(
+/// context-qualified id — two ids of one model, each published under its own offering. It is
+/// deprecated with the rest of its generation, so it takes no new customization job and
+/// publishes no customization under either id ([`deprecated`]).
+const LLAMA_3_1_8B: FoundationModel = deprecated(
+    inference_profile_only(text_model(
         "meta.llama3-1-8b-instruct-v1:0",
         "Llama 3.1 8B",
         "Meta",
@@ -566,20 +600,23 @@ const LLAMA_3_1_8B: FoundationModel = inference_profile_only(customizable(
         IN_TEXT,
         BATCH_ONLY,
         "2024-07-23T00:00:00Z",
-    ),
-    FINE_TUNING,
-));
+    )),
+    PUBLISHED_LEGACY_WINDOW,
+);
 
 /// The published row of Meta's Llama 3.3 70B Instruct model, named for the reason
 /// [`LLAMA_3_1_70B`] is.
-const LLAMA_3_3_70B: FoundationModel = text_model(
-    "meta.llama3-3-70b-instruct-v1:0",
-    "Llama 3.3 70B",
-    "Meta",
-    "Llama 3.3",
-    IN_TEXT,
-    BATCH_ONLY,
-    "2024-12-06T00:00:00Z",
+const LLAMA_3_3_70B: FoundationModel = deprecated(
+    text_model(
+        "meta.llama3-3-70b-instruct-v1:0",
+        "Llama 3.3 70B",
+        "Meta",
+        "Llama 3.3",
+        IN_TEXT,
+        BATCH_ONLY,
+        "2024-12-06T00:00:00Z",
+    ),
+    PUBLISHED_LEGACY_WINDOW,
 );
 
 /// Every foundation model this emulator's Amazon Bedrock offers, in `modelId` order.
@@ -605,8 +642,10 @@ const LLAMA_3_3_70B: FoundationModel = text_model(
 /// customizations, inference types and published features are as those pages publish them
 /// for that model — the features from each feature's own "Supported models" table, so a
 /// model a table does not list does not support that feature — and a per-model attribute no
-/// page publishes is left out of the row rather than invented (`publicExtendedAccessTime`
-/// is such an instant, so no row carries one).
+/// page publishes is left out of the row rather than invented. A row AWS marks deprecated
+/// carries the legacy window this catalogue states for it ([`PUBLISHED_LEGACY_WINDOW`]), and
+/// the `publicExtendedAccessTime` inside it only where that access is published for the model
+/// ([`PUBLISHED_LEGACY_WINDOW_WITH_EXTENDED_ACCESS`]).
 ///
 /// Every value of each member a caller can filter on is carried by a row — except the
 /// customization AWS offered only for models that are past their end of life, which no
@@ -629,6 +668,17 @@ const LLAMA_3_3_70B: FoundationModel = text_model(
 /// reached by naming a cross-region profile instead of the id itself. A row names the ONE
 /// offering its own id is published under, so no row carries two.
 pub const FOUNDATION_MODELS: &[FoundationModel] = &[
+    // Amazon Ergo — a line Amazon publishes beside Nova, so its row carries its own family
+    // rather than the Nova one.
+    text_model(
+        "amazon.ergo-1.0",
+        "Ergo 1.0",
+        "Amazon",
+        "Ergo",
+        IN_TEXT_AND_IMAGE,
+        CACHING_ONLY,
+        "2026-12-01T17:00:00Z",
+    ),
     // Amazon Nova — the Nova 2 generation, offered on demand.
     speech_model(
         "amazon.nova-2-5-sonic",
@@ -802,8 +852,9 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
     // family. Every one of them is offered through a CROSS-REGION INFERENCE PROFILE alone
     // ([`inference_profile_only`]): the generations from Claude 4 on are invoked by naming
     // such a profile rather than the model id, so no row of the line publishes an on-demand
-    // or a reserved-capacity offering over the id itself. Two of them are DEPRECATED, and
-    // publish the legacy window AWS states for them ([`deprecated`]).
+    // or a reserved-capacity offering over the id itself. The generations AWS has announced
+    // the deprecation of carry the legacy window this catalogue states for them
+    // ([`deprecated`]).
     inference_profile_only(text_model(
         "anthropic.claude-fable-5",
         "Claude Fable 5",
@@ -823,6 +874,15 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "2026-08-11T00:00:00Z",
     )),
     inference_profile_only(text_model(
+        "anthropic.claude-fable-5-2",
+        "Claude Fable 5.2",
+        "Anthropic",
+        "Claude Fable",
+        IN_TEXT_AND_IMAGE,
+        CACHING_ONLY,
+        "2026-11-03T17:00:00Z",
+    )),
+    inference_profile_only(text_model(
         "anthropic.claude-haiku-4-5-20251001-v1:0",
         "Claude Haiku 4.5",
         "Anthropic",
@@ -830,6 +890,15 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         BATCH_ROUTING_CACHING_AND_LATENCY,
         "2025-10-01T00:00:00Z",
+    )),
+    inference_profile_only(text_model(
+        "anthropic.claude-haiku-5-5",
+        "Claude Haiku 5.5",
+        "Anthropic",
+        "Claude Haiku",
+        IN_TEXT_AND_IMAGE,
+        CACHING_ONLY,
+        "2026-11-17T17:00:00Z",
     )),
     deprecated(
         inference_profile_only(text_model(
@@ -852,15 +921,18 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             public_extended_access_at: Some("2026-11-25T00:00:00Z"),
         },
     ),
-    inference_profile_only(text_model(
-        "anthropic.claude-opus-4-5-20251101-v1:0",
-        "Claude Opus 4.5",
-        "Anthropic",
-        "Claude Opus",
-        IN_TEXT_AND_IMAGE,
-        BATCH_AND_CACHING,
-        "2025-11-01T00:00:00Z",
-    )),
+    deprecated(
+        inference_profile_only(text_model(
+            "anthropic.claude-opus-4-5-20251101-v1:0",
+            "Claude Opus 4.5",
+            "Anthropic",
+            "Claude Opus",
+            IN_TEXT_AND_IMAGE,
+            BATCH_AND_CACHING,
+            "2025-11-01T00:00:00Z",
+        )),
+        PUBLISHED_LEGACY_WINDOW_WITH_EXTENDED_ACCESS,
+    ),
     inference_profile_only(text_model(
         "anthropic.claude-opus-4-6-v1",
         "Claude Opus 4.6",
@@ -908,33 +980,16 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
     )),
     deprecated(
         inference_profile_only(text_model(
-            "anthropic.claude-sonnet-4-20250514-v1:0",
-            "Claude Sonnet 4",
+            "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            "Claude Sonnet 4.5",
             "Anthropic",
             "Claude Sonnet",
             IN_TEXT_AND_IMAGE,
-            CROSS_REGION_BATCH_AND_CACHING,
-            "2025-05-14T00:00:00Z",
+            BATCH_AND_CACHING,
+            "2025-09-29T00:00:00Z",
         )),
-        // The legacy window this catalogue states for the model, read the way the Claude Opus
-        // 4.1 row's is: it entered legacy state on the day `anthropic.claude-sonnet-5` became
-        // available, and the span to the two instants after that is this catalogue's choice
-        // rather than one AWS states per model.
-        LegacyWindow {
-            entered_at: "2026-07-14T00:00:00Z",
-            end_of_life_at: "2027-01-14T00:00:00Z",
-            public_extended_access_at: Some("2026-10-14T00:00:00Z"),
-        },
+        PUBLISHED_LEGACY_WINDOW_WITH_EXTENDED_ACCESS,
     ),
-    inference_profile_only(text_model(
-        "anthropic.claude-sonnet-4-5-20250929-v1:0",
-        "Claude Sonnet 4.5",
-        "Anthropic",
-        "Claude Sonnet",
-        IN_TEXT_AND_IMAGE,
-        BATCH_AND_CACHING,
-        "2025-09-29T00:00:00Z",
-    )),
     inference_profile_only(text_model(
         "anthropic.claude-sonnet-4-6",
         "Claude Sonnet 4.6",
@@ -1014,14 +1069,17 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "2024-12-02T00:00:00Z",
     ),
     // DeepSeek.
-    text_model(
-        "deepseek.r1-v1:0",
-        "DeepSeek-R1",
-        "DeepSeek",
-        "DeepSeek R1",
-        IN_TEXT,
-        NO_FEATURES,
-        "2025-03-10T00:00:00Z",
+    deprecated(
+        text_model(
+            "deepseek.r1-v1:0",
+            "DeepSeek-R1",
+            "DeepSeek",
+            "DeepSeek R1",
+            IN_TEXT,
+            NO_FEATURES,
+            "2025-03-10T00:00:00Z",
+        ),
+        PUBLISHED_LEGACY_WINDOW,
     ),
     text_model(
         "deepseek.v3-v1:0",
@@ -1109,39 +1167,48 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ONLY,
-        lifecycle_status: LIFECYCLE_ACTIVE,
+        lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-04-18T00:00:00Z",
-        legacy_window: None,
+        legacy_window: Some(PUBLISHED_LEGACY_WINDOW),
     },
-    text_model(
-        "meta.llama3-8b-instruct-v1:0",
-        "Llama 3 8B Instruct",
-        "Meta",
-        "Llama 3",
-        IN_TEXT,
-        BATCH_ONLY,
-        "2024-04-18T00:00:00Z",
+    deprecated(
+        text_model(
+            "meta.llama3-8b-instruct-v1:0",
+            "Llama 3 8B Instruct",
+            "Meta",
+            "Llama 3",
+            IN_TEXT,
+            BATCH_ONLY,
+            "2024-04-18T00:00:00Z",
+        ),
+        PUBLISHED_LEGACY_WINDOW,
     ),
     // The Llama 4 generation is reached through a cross-region inference profile alone
     // ([`inference_profile_only`]).
-    inference_profile_only(text_model(
-        "meta.llama4-maverick-17b-instruct-v1:0",
-        "Llama 4 Maverick",
-        "Meta",
-        "Llama 4",
-        IN_TEXT_AND_IMAGE,
-        BATCH_ONLY,
-        "2025-04-29T00:00:00Z",
-    )),
-    inference_profile_only(text_model(
-        "meta.llama4-scout-17b-instruct-v1:0",
-        "Llama 4 Scout",
-        "Meta",
-        "Llama 4",
-        IN_TEXT_AND_IMAGE,
-        BATCH_ONLY,
-        "2025-04-29T00:00:00Z",
-    )),
+    deprecated(
+        inference_profile_only(text_model(
+            "meta.llama4-maverick-17b-instruct-v1:0",
+            "Llama 4 Maverick",
+            "Meta",
+            "Llama 4",
+            IN_TEXT_AND_IMAGE,
+            BATCH_ONLY,
+            "2025-04-29T00:00:00Z",
+        )),
+        PUBLISHED_LEGACY_WINDOW,
+    ),
+    deprecated(
+        inference_profile_only(text_model(
+            "meta.llama4-scout-17b-instruct-v1:0",
+            "Llama 4 Scout",
+            "Meta",
+            "Llama 4",
+            IN_TEXT_AND_IMAGE,
+            BATCH_ONLY,
+            "2025-04-29T00:00:00Z",
+        )),
+        PUBLISHED_LEGACY_WINDOW,
+    ),
     // MiniMax.
     text_model(
         "minimax.minimax-m2",
@@ -1216,14 +1283,17 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_REGION_BATCH_ONLY,
         "2025-10-16T00:00:00Z",
     ),
-    text_model(
-        "mistral.mistral-7b-instruct-v0:2",
-        "Mistral 7B Instruct",
-        "Mistral AI",
-        "Mistral",
-        IN_TEXT,
-        BATCH_ONLY,
-        "2023-11-29T00:00:00Z",
+    deprecated(
+        text_model(
+            "mistral.mistral-7b-instruct-v0:2",
+            "Mistral 7B Instruct",
+            "Mistral AI",
+            "Mistral",
+            IN_TEXT,
+            BATCH_ONLY,
+            "2023-11-29T00:00:00Z",
+        ),
+        PUBLISHED_LEGACY_WINDOW,
     ),
     FoundationModel {
         model_id: "mistral.mistral-large-2402-v1:0",
@@ -1269,9 +1339,9 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         customizations_supported: NO_CUSTOMIZATION,
         inference_types_supported: ON_DEMAND,
         features_supported: BATCH_ONLY,
-        lifecycle_status: LIFECYCLE_ACTIVE,
+        lifecycle_status: LIFECYCLE_LEGACY,
         start_of_life_time: "2024-03-01T00:00:00Z",
-        legacy_window: None,
+        legacy_window: Some(PUBLISHED_LEGACY_WINDOW),
     },
     inference_profile_only(text_model(
         "mistral.pixtral-large-2502-v1:0",
@@ -1333,6 +1403,15 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-04-21T00:00:00Z",
+    )),
+    inference_profile_only(text_model(
+        "moonshotai.kimi-k3.1",
+        "Kimi K3.1",
+        "Moonshot AI",
+        "Kimi K3",
+        IN_TEXT_AND_IMAGE,
+        CACHING_ONLY,
+        "2026-10-06T17:00:00Z",
     )),
     // NVIDIA Nemotron. The Nano V2 VL line takes an image beside the text it is prompted
     // with, which is what its published family says it is. Which FORM of a model's name the
@@ -1466,6 +1545,42 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         CACHING_ONLY,
         "2026-11-10T00:00:00Z",
     )),
+    inference_profile_only(text_model(
+        "openai.gpt-6.1-terra",
+        "GPT-6.1 Terra",
+        "OpenAI",
+        "GPT-6",
+        IN_TEXT_AND_IMAGE,
+        CACHING_ONLY,
+        "2026-11-10T00:00:00Z",
+    )),
+    inference_profile_only(text_model(
+        "openai.gpt-6.2-astra",
+        "GPT-6.2 Astra",
+        "OpenAI",
+        "GPT-6",
+        IN_TEXT_AND_IMAGE,
+        CACHING_ONLY,
+        "2026-11-24T17:00:00Z",
+    )),
+    inference_profile_only(text_model(
+        "openai.gpt-6.2-sol",
+        "GPT-6.2 Sol",
+        "OpenAI",
+        "GPT-6",
+        IN_TEXT_AND_IMAGE,
+        CACHING_ONLY,
+        "2026-11-24T17:00:00Z",
+    )),
+    inference_profile_only(text_model(
+        "openai.gpt-6.3-astra",
+        "GPT-6.3 Astra",
+        "OpenAI",
+        "GPT-6",
+        IN_TEXT_AND_IMAGE,
+        CACHING_ONLY,
+        "2026-12-08T17:00:00Z",
+    )),
     text_model(
         "openai.gpt-oss-120b-1:0",
         "GPT-OSS 120B",
@@ -1559,14 +1674,17 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
     ),
     // Stability AI — image generation and the image-editing models beside it, each of which
     // takes an image and a prompt and answers with an image.
-    image_model(
-        "stability.sd3-5-large-v1:0",
-        "SD3.5 Large",
-        "Stability AI",
-        "Stable Diffusion 3",
-        IN_TEXT_AND_IMAGE,
-        NO_FEATURES,
-        "2024-12-03T00:00:00Z",
+    deprecated(
+        image_model(
+            "stability.sd3-5-large-v1:0",
+            "SD3.5 Large",
+            "Stability AI",
+            "Stable Diffusion 3",
+            IN_TEXT_AND_IMAGE,
+            NO_FEATURES,
+            "2024-12-03T00:00:00Z",
+        ),
+        PUBLISHED_LEGACY_WINDOW,
     ),
     image_model(
         "stability.stable-conservative-upscale-v1:0",
@@ -1628,14 +1746,17 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         NO_FEATURES,
         "2025-07-15T00:00:00Z",
     ),
-    image_model(
-        "stability.stable-image-core-v1:1",
-        "Stable Image Core",
-        "Stability AI",
-        "Stable Image",
-        IN_TEXT_AND_IMAGE,
-        NO_FEATURES,
-        "2024-09-05T00:00:00Z",
+    deprecated(
+        image_model(
+            "stability.stable-image-core-v1:1",
+            "Stable Image Core",
+            "Stability AI",
+            "Stable Image",
+            IN_TEXT_AND_IMAGE,
+            NO_FEATURES,
+            "2024-09-05T00:00:00Z",
+        ),
+        PUBLISHED_LEGACY_WINDOW,
     ),
     image_model(
         "stability.stable-image-erase-object-v1:0",
@@ -1691,14 +1812,17 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         NO_FEATURES,
         "2025-07-15T00:00:00Z",
     ),
-    image_model(
-        "stability.stable-image-ultra-v1:1",
-        "Stable Image Ultra",
-        "Stability AI",
-        "Stable Image",
-        IN_TEXT_AND_IMAGE,
-        NO_FEATURES,
-        "2024-09-05T00:00:00Z",
+    deprecated(
+        image_model(
+            "stability.stable-image-ultra-v1:1",
+            "Stable Image Ultra",
+            "Stability AI",
+            "Stable Image",
+            IN_TEXT_AND_IMAGE,
+            NO_FEATURES,
+            "2024-09-05T00:00:00Z",
+        ),
+        PUBLISHED_LEGACY_WINDOW,
     ),
     image_model(
         "stability.stable-outpaint-v1:0",
@@ -1720,14 +1844,26 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
     ),
     // TwelveLabs reads a clip and answers about it in text, and is reached through a
     // cross-region inference profile alone.
+    deprecated(
+        inference_profile_only(text_model(
+            "twelvelabs.pegasus-1-2-v1:0",
+            "Pegasus 1.2",
+            "TwelveLabs",
+            "Pegasus",
+            IN_TEXT_AND_IMAGE,
+            NO_FEATURES,
+            "2025-06-17T00:00:00Z",
+        )),
+        PUBLISHED_LEGACY_WINDOW,
+    ),
     inference_profile_only(text_model(
-        "twelvelabs.pegasus-1-2-v1:0",
-        "Pegasus 1.2",
+        "twelvelabs.pegasus-1-5-v1:0",
+        "Pegasus 1.5",
         "TwelveLabs",
         "Pegasus",
         IN_TEXT_AND_IMAGE,
         NO_FEATURES,
-        "2025-06-17T00:00:00Z",
+        "2026-09-15T17:00:00Z",
     )),
     // Writer.
     text_model(
@@ -1739,25 +1875,32 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_REGION_BATCH_ONLY,
         "2026-02-17T00:00:00Z",
     ),
-    // The Palmyra X line is reached through a cross-region inference profile alone.
-    inference_profile_only(text_model(
-        "writer.palmyra-x4-v1:0",
-        "Palmyra X4",
-        "Writer",
-        "Palmyra X",
-        IN_TEXT,
-        NO_FEATURES,
-        "2025-04-30T00:00:00Z",
-    )),
-    inference_profile_only(text_model(
-        "writer.palmyra-x5-v1:0",
-        "Palmyra X5",
-        "Writer",
-        "Palmyra X",
-        IN_TEXT,
-        NO_FEATURES,
-        "2025-04-30T00:00:00Z",
-    )),
+    // The Palmyra X line is reached through a cross-region inference profile alone, and both
+    // of its models are deprecated.
+    deprecated(
+        inference_profile_only(text_model(
+            "writer.palmyra-x4-v1:0",
+            "Palmyra X4",
+            "Writer",
+            "Palmyra X",
+            IN_TEXT,
+            NO_FEATURES,
+            "2025-04-30T00:00:00Z",
+        )),
+        PUBLISHED_LEGACY_WINDOW,
+    ),
+    deprecated(
+        inference_profile_only(text_model(
+            "writer.palmyra-x5-v1:0",
+            "Palmyra X5",
+            "Writer",
+            "Palmyra X",
+            IN_TEXT,
+            NO_FEATURES,
+            "2025-04-30T00:00:00Z",
+        )),
+        PUBLISHED_LEGACY_WINDOW,
+    ),
     // xAI, whose Grok 4 line is reached the same way.
     inference_profile_only(text_model(
         "xai.grok-4.6",
@@ -1813,6 +1956,15 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         IN_TEXT,
         CACHING_ONLY,
         "2026-09-22T00:00:00Z",
+    )),
+    inference_profile_only(text_model(
+        "zai.glm-5.4",
+        "GLM-5.4",
+        "Z AI",
+        "GLM-5",
+        IN_TEXT,
+        CACHING_ONLY,
+        "2026-11-24T17:00:00Z",
     )),
 ];
 
@@ -2049,6 +2201,7 @@ pub const RETIRED_FOUNDATION_MODELS: &[&str] = &[
     "amazon.titan-text-lite-v1:0:4k",
     "amazon.titan-text-premier-v1:0",
     "anthropic.claude-instant-v1",
+    "anthropic.claude-sonnet-4-20250514-v1:0",
     "anthropic.claude-v1",
     "anthropic.claude-v2",
     "anthropic.claude-v2:1",
@@ -2792,7 +2945,6 @@ pub const BATCH_INFERENCE_FEATURE_CROSS_REGION: &[&str] = &[
     "anthropic.claude-opus-4-5-20251101-v1:0",
     "anthropic.claude-opus-4-6-v1",
     "anthropic.claude-opus-5",
-    "anthropic.claude-sonnet-4-20250514-v1:0",
     "anthropic.claude-sonnet-4-5-20250929-v1:0",
     "anthropic.claude-sonnet-4-6",
     "cohere.command-light-text-v14",
@@ -2885,7 +3037,6 @@ pub const PROMPT_OPTIMIZATION_MODELS: &[&str] = &[
     "anthropic.claude-opus-4-8",
     "anthropic.claude-opus-5",
     "anthropic.claude-opus-5-5",
-    "anthropic.claude-sonnet-4-20250514-v1:0",
     "anthropic.claude-sonnet-4-5-20250929-v1:0",
     "anthropic.claude-sonnet-4-6",
     "anthropic.claude-sonnet-5",
@@ -2940,7 +3091,6 @@ pub(super) const COUNT_TOKENS_MODELS: &[&str] = &[
     "anthropic.claude-opus-4-1-20250805-v1:0",
     "anthropic.claude-opus-4-5-20251101-v1:0",
     "anthropic.claude-opus-4-6-v1",
-    "anthropic.claude-sonnet-4-20250514-v1:0",
     "anthropic.claude-sonnet-4-5-20250929-v1:0",
     "anthropic.claude-sonnet-4-6",
 ];
@@ -3458,7 +3608,6 @@ pub(super) const REASONING_MODELS: &[(&str, bool)] = &[
     ("anthropic.claude-opus-4-8", false),
     ("anthropic.claude-opus-5", false),
     ("anthropic.claude-opus-5-5", false),
-    ("anthropic.claude-sonnet-4-20250514-v1:0", true),
     ("anthropic.claude-sonnet-4-5-20250929-v1:0", false),
     ("anthropic.claude-sonnet-4-6", false),
     ("anthropic.claude-sonnet-5", false),

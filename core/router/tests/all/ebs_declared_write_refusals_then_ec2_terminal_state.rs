@@ -86,12 +86,25 @@ struct RefusedWrite {
     /// The index the request names: inside the volume's extent when the declared LENGTH is
     /// what fails, at or past the extent when the index itself is.
     index: i32,
-    /// The length the request declares for its payload. The payload is always a full,
-    /// correctly checksummed block, so this is the declared value and not the bytes.
+    /// The length the request declares for its payload. The payload delivers exactly that
+    /// many bytes ([`RefusedWrite::payload`]), so this is the declared value and not the
+    /// readability of the body.
     declared_length: i32,
 }
 
 impl RefusedWrite {
+    /// The payload a request declaring this length carries: exactly `declared_length` bytes,
+    /// so the request's own payload delivers what it declared and the DECLARED VALUE is what
+    /// the service is left to judge. (A payload that does not deliver its declared length is
+    /// a different refusal, decided before the snapshot is even resolved — the EBS crate's
+    /// `refusal_order.rs` owns that rule.)
+    fn payload(&self) -> Vec<u8> {
+        let declared = usize::try_from(self.declared_length).expect("a declarable length");
+        let mut payload = payload_for(self.index);
+        payload.resize(declared, 0);
+        payload
+    }
+
     /// The `(Reason, Message)` the service must refuse this write with, decided by which of
     /// the two declared values is the one it does not accept.
     fn refusal(&self, extent: i32) -> (&'static str, String) {
@@ -293,9 +306,9 @@ fn refusal_reason(reply: &Reply) -> String {
         .to_string()
 }
 
-/// `ebs:PutSnapshotBlock` of a full, correctly checksummed block at `index`, DECLARING
-/// `declared_length` as its length — so what the request declares about itself, and not the
-/// bytes it carries, is what the service judges.
+/// `ebs:PutSnapshotBlock` of `payload`, correctly checksummed, at `index`, DECLARING
+/// `declared_length` as its length — so what the request declares about itself, beside a
+/// payload that delivers it, is what the service judges.
 async fn put_block_declaring(
     router: &MultiServiceRouter,
     snapshot_id: &str,
@@ -391,7 +404,7 @@ async fn a_refused_declared_write_leaves_the_snapshot_its_accepted_writes_and_it
                 &router,
                 &snapshot_id,
                 refused.index,
-                payload_for(refused.index),
+                refused.payload(),
                 refused.declared_length,
             )
             .await;

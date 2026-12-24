@@ -23,6 +23,12 @@ use crate::ops::types::{
     ValidationException, ValidationExceptionField, WorkforceSignInConfig,
 };
 
+/// The curation-policy resource: its stored record, its published versions and the
+/// derivations every read of one projects.
+mod curation_policies;
+
+pub use curation_policies::*;
+
 /// The region a resource is recorded in when the request carries no SigV4
 /// credential scope to read one from (an unsigned, in-process call).
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -47,6 +53,9 @@ pub const STATUS_CREATING: &str = "CREATING";
 
 /// `AgentContextStatus`: "being updated".
 pub const STATUS_UPDATING: &str = "UPDATING";
+
+/// `ConnectionStatus`: "The connection is being deleted."
+pub const STATUS_DELETING: &str = "DELETING";
 
 /// `ResourceSubStatus`: "AWS Glue validated the AWS Glue connection … A connection
 /// created with `publish` set to `false` waits here."
@@ -186,6 +195,10 @@ pub struct StoredConnection {
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
+    /// When a DELETING connection's record is due to disappear, or `None` while the
+    /// connection is not being deleted. Recorded as an instant rather than waited
+    /// for, so no request ever blocks on the cleanup.
+    pub deletion_due: Option<SystemTime>,
     /// Position in this store's insertion order, so a listing pages deterministically.
     pub seq: u64,
 }
@@ -195,6 +208,24 @@ impl StoredConnection {
     /// when none is configured."
     pub fn reported_glue_connection_mappings(&self) -> Option<Vec<GlueConnectionMapping>> {
         (!self.glue_connection_mappings.is_empty()).then(|| self.glue_connection_mappings.clone())
+    }
+
+    /// Whether the connection is being deleted — the state `ConnectionStatus`
+    /// spells DELETING, which a caller may read before the cleanup finishes.
+    pub fn is_deleting(&self) -> bool {
+        self.deletion_due.is_some()
+    }
+
+    /// Start the asynchronous deletion: the connection reads DELETING and its record
+    /// is due to disappear one span from `now`.
+    ///
+    /// `ResourceSubStatus`' doc — "A DELETING connection keeps the milestone it had
+    /// reached. Deletion has no milestones of its own" — so `subStatus` is left as
+    /// it was.
+    pub fn begin_deletion(&mut self, now: SystemTime) {
+        self.status = STATUS_DELETING.to_string();
+        self.deletion_due = Some(now + STATUS_SETTLE_AFTER);
+        self.updated_at = now;
     }
 }
 
@@ -332,6 +363,8 @@ pub struct ComAmazonawsContextContextState {
     pub connections: HashMap<String, StoredConnection>,
     /// Every agent context this account holds, by `agentContextId`.
     pub agent_contexts: HashMap<String, StoredAgentContext>,
+    /// Every curation policy this account holds, by `curationPolicyId`.
+    pub curation_policies: HashMap<String, StoredCurationPolicy>,
     /// What a `clientToken` already produced, keyed by `<operation>#<token>`.
     pub idempotency: HashMap<String, RememberedCreate>,
     /// The order those tokens were remembered in, so the oldest is evicted first.
@@ -437,6 +470,49 @@ impl ComAmazonawsContextContextState {
     /// addresses.
     pub fn connection(&self, identifier: &str) -> Option<&StoredConnection> {
         self.connections.get(connection_id_of(identifier))
+    }
+
+    /// Drop every connection whose cleanup the clock has already made due.
+    ///
+    /// `DeleteConnection` leaves the connection DELETING and records when its record
+    /// is due to disappear; that removal was owed at the same instant whether or not
+    /// anybody called, so materialising it on the way into a request reports the
+    /// store's own state rather than a change the caller caused. The idempotency
+    /// records naming a removed connection go with it: they can never replay
+    /// anything again, and nothing else would reclaim them.
+    pub fn purge_deleted_connections(&mut self, now: SystemTime) {
+        let due: Vec<String> = self
+            .connections
+            .values()
+            .filter(|connection| connection.deletion_due.is_some_and(|due| now >= due))
+            .map(|connection| connection.id.clone())
+            .collect();
+        for id in due {
+            self.connections.remove(&id);
+            self.forget_tokens_naming(&id);
+        }
+    }
+
+    /// The ids of the agent contexts whose `connectionMappings` still name the
+    /// connection `connection_id`, in ascending order so a refusal that reports them
+    /// reads the same way whatever order the store holds them in.
+    ///
+    /// A mapping addresses its connection "by its ID (which starts with `conn-`) or
+    /// its full ARN", so each stored mapping is compared by the id it names.
+    pub fn agent_contexts_mapping_connection(&self, connection_id: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .agent_contexts
+            .values()
+            .filter(|context| {
+                context
+                    .connection_mappings
+                    .iter()
+                    .any(|mapping| connection_id_of(&mapping.connection_id) == connection_id)
+            })
+            .map(|context| context.id.clone())
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// `requested` as the store holds it, or why it cannot be stored.
@@ -548,10 +624,11 @@ impl ComAmazonawsContextContextState {
         Some(context)
     }
 
-    /// Drop the idempotency records naming an agent context that no longer exists.
-    pub fn forget_tokens_naming_agent_context(&mut self, agent_context_id: &str) {
+    /// Drop the idempotency records naming a resource that no longer exists, so a
+    /// token can never replay a create whose resource is gone.
+    pub fn forget_tokens_naming(&mut self, resource_id: &str) {
         self.idempotency
-            .retain(|_, remembered| remembered.resource_id != agent_context_id);
+            .retain(|_, remembered| remembered.resource_id != resource_id);
         self.idempotency_order
             .retain(|key| self.idempotency.contains_key(key));
     }
@@ -559,14 +636,12 @@ impl ComAmazonawsContextContextState {
     /// Whether this account holds the curation policy `identifier` names.
     ///
     /// `curationPolicyIds`' doc on CreateAgentContext: "If a policy doesn't exist,
-    /// the request fails with ResourceNotFoundException." No operation of this
-    /// emulator creates a curation policy yet, so the account provably holds none
-    /// and every id names a policy that does not exist. The lookup lives here so
-    /// that implementing the curation-policy store later changes this one answer
-    /// rather than each caller.
+    /// the request fails with ResourceNotFoundException", so the question each
+    /// caller asks is existence, which `CreateCurationPolicy` is what answers: a
+    /// policy this store holds under the id the identifier names, whichever of the
+    /// two forms the member accepts the request carried.
     pub fn holds_curation_policy(&self, identifier: &str) -> bool {
-        let _ = identifier;
-        false
+        self.curation_policy(identifier).is_some()
     }
 }
 
@@ -1141,6 +1216,16 @@ pub fn minimum_entries(member: &str, minimum: usize, operation: &str) -> Validat
     field_validation(
         member,
         format!("{member} must contain at least {minimum} {noun} on {operation}."),
+    )
+}
+
+/// The modelled 400 for a numeric member whose DOCUMENTED range is narrower than the
+/// `@range` its shape models, so the boundary walk admits a value the service does
+/// not: the member, and the bounds every value it accepts lies between.
+pub fn value_out_of_range(member: &str, minimum: i64, maximum: i64) -> ValidationException {
+    field_validation(
+        member,
+        format!("{member} must be from {minimum} to {maximum}."),
     )
 }
 

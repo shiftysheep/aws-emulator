@@ -29,8 +29,8 @@ use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::cache_cluster_lifecycle::poll_cluster_gone;
 use crate::harness::{
-    hold_pending_changes, is_own_host, params, release_pending_changes, Emulator, RefusalCase,
-    Reply, PAST_TRANSITION, REGION,
+    hold_pending_changes, is_own_host, params, release_pending_changes, settle_pending_changes,
+    Emulator, RefusalCase, Reply, PAST_TRANSITION, REGION,
 };
 
 /// One table row that drives an operation and asserts a count: the case name,
@@ -821,7 +821,10 @@ async fn a_modify_persists_what_it_was_given() {
         "the modify must succeed, got {}",
         modified.body
     );
-    std::thread::sleep(PAST_TRANSITION);
+    // The change the clock still owes the datastore is carried through exactly as the next
+    // call of the service would once it falls due, so the read below reports the settled
+    // record without waiting out a span.
+    settle_pending_changes(&emulator);
     let read_back = emulator
         .call(
             "DescribeGlobalReplicationGroups",
@@ -833,7 +836,10 @@ async fn a_modify_persists_what_it_was_given() {
         .await;
     for (element, expected) in [
         ("CacheNodeType", "cache.r7g.large"),
-        ("EngineVersion", "7.0"),
+        // The datastore reports the RELEASE its members run behind the version line the
+        // modify named, which is the string its primary's member cache clusters publish; see
+        // [`crate::global_datastore_engine_version_is_the_primarys`].
+        ("EngineVersion", state::patch_release("redis", "7.0")),
         ("GlobalReplicationGroupDescription", "moved"),
     ] {
         assert_eq!(

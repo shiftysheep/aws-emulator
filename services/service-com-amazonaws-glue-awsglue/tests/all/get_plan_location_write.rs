@@ -10,8 +10,10 @@
 //! write stands directly on it. The write names the location's own parameters as the
 //! writer's arguments: the connection type the addressing member names, the location's other
 //! arguments as the connection options it is handed, and the format it is written in — the
-//! `format` argument of the location, or, for a file target that names none, the format the
-//! service's own codegen writes files in — as the writer's own `format` argument. A location
+//! argument that states that format outright, the `classification` the Data Catalog states a
+//! dataset's format as, or, for a file target that names neither, the format the
+//! service's own codegen writes files in — as the writer's own `format` argument, which is
+//! therefore no connection option of the write. A location
 //! reached through a driver is written through that driver, which is named a format only
 //! where the location itself states one.
 //!
@@ -20,7 +22,8 @@
 //!
 //! The rows differ along what the rule generalises over: which member of `Location`
 //! addresses the destination (`S3`, `Jdbc`, `DynamoDB`), how many arguments it carries,
-//! whether it names a format and which one, how many fields the mapping maps, and which
+//! whether it names a format, under which of the two argument names, and which one, how many
+//! fields the mapping maps, and which
 //! language the code is asked in. The last test contrasts the same mapping sent to a catalog
 //! TABLE, whose pipeline keeps the frames that conform it to the stored schema.
 
@@ -136,6 +139,87 @@ fn cases() -> Vec<Case> {
                  applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
                  \"s3://bucket/orc/\", \"compression\": \"snappy\"}, format = \"orc\", \
                  transformation_ctx = \"datasink2\")",
+            ],
+        },
+        Case {
+            case: "a file location classified as a data format is written in that format, \
+                   which is no connection option of the write",
+            language: Some("PYTHON"),
+            mapping: id_entry(),
+            location: json!({
+                "S3": [
+                    { "Name": "path", "Value": "s3://bucket/json/" },
+                    { "Name": "classification", "Value": "json" },
+                    { "Name": "compression", "Value": "gzip" },
+                ],
+            }),
+            blocks: vec![
+                "## @type: DataSource",
+                "## @args: [database = \"plan_location_db\", table_name = \"orders\", \
+                 transformation_ctx = \"datasource0\"]",
+                "## @return: datasource0",
+                "## @inputs: []",
+                "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
+                 \"plan_location_db\", table_name = \"orders\", transformation_ctx = \
+                 \"datasource0\")",
+                "## @type: ApplyMapping",
+                "## @args: [mapping = [(\"id\", \"string\", \"id\", \"string\")], \
+                 transformation_ctx = \"applymapping1\"]",
+                "## @return: applymapping1",
+                "## @inputs: [frame = datasource0]",
+                "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = \
+                 [(\"id\", \"string\", \"id\", \"string\")], transformation_ctx = \
+                 \"applymapping1\")",
+                "## @type: DataSink",
+                "## @args: [connection_type = \"s3\", connection_options = {\"path\": \
+                 \"s3://bucket/json/\", \"compression\": \"gzip\"}, format = \"json\", \
+                 transformation_ctx = \"datasink2\"]",
+                "## @return: datasink2",
+                "## @inputs: [frame = applymapping1]",
+                "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
+                 applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
+                 \"s3://bucket/json/\", \"compression\": \"gzip\"}, format = \"json\", \
+                 transformation_ctx = \"datasink2\")",
+            ],
+        },
+        Case {
+            case: "the Scala write of a classified location takes that classification as its \
+                   own format argument",
+            language: Some("SCALA"),
+            mapping: id_entry(),
+            location: json!({
+                "S3": [
+                    { "Name": "path", "Value": "s3://bucket/avro/" },
+                    { "Name": "classification", "Value": "avro" },
+                ],
+            }),
+            blocks: vec![
+                "// @type: DataSource",
+                "// @args: [database = \"plan_location_db\", table_name = \"orders\", \
+                 transformation_ctx = \"datasource0\"]",
+                "// @return: datasource0",
+                "// @inputs: []",
+                "val datasource0 = glueContext.getCatalogSource(database = \
+                 \"plan_location_db\", tableName = \"orders\", redshiftTmpDir = \"\", \
+                 transformationContext = \"datasource0\").getDynamicFrame()",
+                "// @type: ApplyMapping",
+                "// @args: [mapping = [(\"id\", \"string\", \"id\", \"string\")], \
+                 transformation_ctx = \"applymapping1\"]",
+                "// @return: applymapping1",
+                "// @inputs: [frame = datasource0]",
+                "val applymapping1 = datasource0.applyMapping(mappings = Seq((\"id\", \
+                 \"string\", \"id\", \"string\")), caseSensitive = false, transformationContext = \
+                 \"applymapping1\")",
+                "// @type: DataSink",
+                "// @args: [connection_type = \"s3\", connection_options = {\"path\": \
+                 \"s3://bucket/avro/\"}, format = \"avro\", transformation_ctx = \
+                 \"datasink2\"]",
+                "// @return: datasink2",
+                "// @inputs: [frame = applymapping1]",
+                "val datasink2 = glueContext.getSinkWithFormat(connectionType = \"s3\", \
+                 options = JsonOptions(\"\"\"{\"path\": \"s3://bucket/avro/\"}\"\"\"), \
+                 transformationContext = \"datasink2\", format = \
+                 \"avro\").writeDynamicFrame(applymapping1)",
             ],
         },
         Case {
@@ -287,8 +371,8 @@ fn cases() -> Vec<Case> {
                 "// @inputs: [frame = applymapping1]",
                 "val datasink2 = glueContext.getSinkWithFormat(connectionType = \"s3\", \
                  options = JsonOptions(\"\"\"{\"path\": \"s3://bucket/out/\"}\"\"\"), \
-                 format = \"parquet\", transformationContext = \
-                 \"datasink2\").writeDynamicFrame(applymapping1)",
+                 transformationContext = \"datasink2\", format = \
+                 \"parquet\").writeDynamicFrame(applymapping1)",
             ],
         },
     ]
@@ -371,7 +455,9 @@ struct FormatRow {
 }
 
 /// The rows: a file location with no format, with the default's own value stated, and with
-/// another format; a driver-reached location with and without one; in both languages.
+/// another format; a location that states its format as the catalog's classification of the
+/// data, and one that states both; a driver-reached location with and without one; in both
+/// languages.
 fn format_rows() -> Vec<FormatRow> {
     vec![
         FormatRow {
@@ -435,6 +521,63 @@ fn format_rows() -> Vec<FormatRow> {
                 ],
             }),
             format: Some("avro"),
+        },
+        FormatRow {
+            case: "a file location classified as a data format is written in that format",
+            language: None,
+            location: json!({
+                "S3": [
+                    { "Name": "path", "Value": "s3://bucket/out/" },
+                    { "Name": "classification", "Value": "json" },
+                ],
+            }),
+            format: Some("json"),
+        },
+        FormatRow {
+            case: "the same classification asked for as Scala code",
+            language: Some("SCALA"),
+            location: json!({
+                "S3": [
+                    { "Name": "path", "Value": "s3://bucket/out/" },
+                    { "Name": "classification", "Value": "json" },
+                ],
+            }),
+            format: Some("json"),
+        },
+        FormatRow {
+            case: "a file location classified as the format the codegen defaults to anyway",
+            language: Some("PYTHON"),
+            location: json!({
+                "S3": [
+                    { "Name": "path", "Value": "s3://bucket/out/" },
+                    { "Name": "classification", "Value": DEFAULT_FILE_FORMAT },
+                ],
+            }),
+            format: Some(DEFAULT_FILE_FORMAT),
+        },
+        FormatRow {
+            case: "a location stating a format of its own and a classification is written in \
+                   the format it states",
+            language: None,
+            location: json!({
+                "S3": [
+                    { "Name": "path", "Value": "s3://bucket/out/" },
+                    { "Name": "classification", "Value": "json" },
+                    { "Name": "format", "Value": "parquet" },
+                ],
+            }),
+            format: Some("parquet"),
+        },
+        FormatRow {
+            case: "a driver-reached location classified as a data format carries that format",
+            language: None,
+            location: json!({
+                "Jdbc": [
+                    { "Name": "connectionName", "Value": "warehouse" },
+                    { "Name": "classification", "Value": "xml" },
+                ],
+            }),
+            format: Some("xml"),
         },
         FormatRow {
             case: "a DynamoDB location naming no format carries none",

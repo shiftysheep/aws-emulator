@@ -18,7 +18,18 @@
 //! evaluation-job family is decided against it.
 //!
 //! Where that decision admits the pass, this mints one evaluation job in the store and
-//! answers its `jobArn`. The accepted job OWES ITS RUN from here — the records of every
+//! answers its `jobArn`.
+//!
+//! In FRONT of all of it sit the rules about the request itself: the input rules this
+//! operation enforces beyond the constraints its member shapes carry
+//! ([`crate::state::evaluation_job_input`] — the ARN `customerEncryptionKeyId` must be, and
+//! the task set a MODEL evaluation's `taskType` comes from), and whether the calling session
+//! may READ the customer managed key the request names
+//! ([`crate::state::kms_key_permission`]). Each is the modelled `ValidationException` (HTTP
+//! 400), answered before anything is resolved or minted, so a refused submission leaves no job
+//! under the name it carried.
+//!
+//! The accepted job OWES ITS RUN from here — the records of every
 //! dataset its `evaluationConfig` names, evaluated on the model its `inferenceConfig` names
 //! and saved under `outputDataConfig.s3Uri` ([`crate::state::evaluation_run`]) — and this
 //! call PERFORMS that run before it answers, so by the time the 202 goes out the results are
@@ -215,6 +226,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
+
+        // The INPUT rules this operation enforces beyond the constraints its member shapes
+        // carry, asked before anything the request names is resolved and before anything is
+        // minted — both are about the request itself rather than about what the account holds
+        // ([`crate::state::evaluation_job_input`]): the ARN this operation's encryption key
+        // must be, and the task set a MODEL evaluation's task types come from, the member
+        // being ignored for a knowledge-base evaluation.
+        if let Some(refusal) = crate::state::evaluation_job_input::customer_encryption_key_violation(
+            input.customer_encryption_key_id.as_deref(),
+        )
+        .or_else(|| {
+            crate::state::evaluation_job_input::task_type_violation(
+                &input.evaluation_config,
+                input.application_type.as_deref(),
+                Self::NAME,
+            )
+        }) {
+            return Err(CreateEvaluationJobErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+
+        // The customer managed key a job is encrypted under has to be one the calling SESSION
+        // can read: Amazon Bedrock resolves it against the service that owns keys before it
+        // accepts the job, and a session whose permissions do not reach the key is told so
+        // rather than having a job created under a key it cannot see
+        // ([`crate::state::kms_key_permission`]). Asked here, ahead of everything this create
+        // resolves and writes, so a refused submission leaves no job behind.
+        if let Some(refusal) = crate::state::kms_key_permission::unreadable_kms_key(
+            &*self.engine,
+            ctx,
+            &region,
+            input.customer_encryption_key_id.as_deref(),
+        ) {
+            return Err(CreateEvaluationJobErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
 
         // What the request ASKS FOR is resolved before who may ask for it: `inferenceConfig`
         // names the model (or models) Amazon Bedrock is to invoke for the evaluation, and a

@@ -9,12 +9,14 @@
 //! of its operating system again, the baseline no longer reports the group among its
 //! `PatchGroups`, and a patching operation on a node of that group runs against that default.
 //!
-//! A `BaselineId` that could never name a baseline of this endpoint — an ARN of another
-//! service, account or Region — is refused (`InvalidResourceId`). A value that could name one
-//! but names NO baseline this endpoint holds is refused as the reference it is not
-//! ([`crate::state::INVALID_BASELINE_ARN`]): this operation models no not-found error, so the
-//! refusal travels as `AccessDeniedException` — the baseline a deregister acts on has to be a
-//! baseline there is. A group that IS registered with no such baseline is already in the state
+//! A `BaselineId` that names no patch baseline reachable through this endpoint — an ARN of
+//! another service, account or Region, or a well-formed id nothing stands behind — is refused
+//! with the error this operation's model gives an id that isn't valid (`InvalidResourceId`),
+//! which carries no message member at all: the baseline a deregister acts on has to be a
+//! baseline there is, and this operation models no not-found error to report it as one. Only a
+//! value whose id part is no id an ARN could be built from is refused for the value's FORM
+//! ([`crate::state::INVALID_BASELINE_ARN`]), the way every operation that addresses a baseline
+//! answers one. A group that IS registered with no such baseline is already in the state
 //! the call asks for, so the pairing it named is reported back and nothing is removed.
 //!
 //! ## Shape of an operation
@@ -74,12 +76,10 @@
 //!
 //! ## Errors
 //!
-//! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
-//!   requester doesn't have permissions to perform the requested operation; what a
-//!   `BaselineId` naming no baseline of this endpoint is refused with.
 //! * `InternalServerError` (HTTP 500) — An error occurred on the server side.
 //! * `InvalidResourceId` (HTTP 400) — The resource ID isn't valid. Verify that you entered
-//!   the correct ID and try again.
+//!   the correct ID and try again; what a `BaselineId` naming no baseline of this endpoint is
+//!   refused with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -95,19 +95,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // here — hence the `DeregisterPatchBaselineForPatchGroupError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-//
-// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
-// requester doesn't have permissions to perform the requested operation") though this
-// operation shape does not list it, and it is what a `BaselineId` naming no baseline of this
-// endpoint is refused with — through the modelled shape rather than the scaffold's synthetic
-// one, so the refusal carries the member the model gives it.
-#[smithy_macros::operation_error(
-    "com.amazonaws.ssm#DeregisterPatchBaselineForPatchGroup",
-    extra_errors = ["AccessDeniedException"]
-)]
+#[smithy_macros::operation_error("com.amazonaws.ssm#DeregisterPatchBaselineForPatchGroup")]
 #[derive(Debug)]
 pub enum DeregisterPatchBaselineForPatchGroupErrorModeled {
-    AccessDeniedException(AccessDeniedException),
     InternalServerError(InternalServerError),
     InvalidResourceId(InvalidResourceId),
 }
@@ -176,6 +166,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
+        // A value whose id part is not one Patch Manager names a baseline by is no name an ARN
+        // of a baseline can be built from, so the call cannot be authorized against one and is
+        // refused for the value's FORM before anything is looked up
+        // ([`crate::state::patch_baselines::unauthorizable_baseline_reference`]) — the same
+        // refusal every operation that addresses a baseline by id answers such a value with.
+        if crate::state::patch_baselines::unauthorizable_baseline_reference(
+            &region,
+            &input.baseline_id,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                crate::state::INVALID_BASELINE_ARN,
+            ));
+        }
+
         // A value that could never name a baseline held at this endpoint is not an id this
         // service can look anything up by. `InvalidResourceId` carries NO message member at
         // all, so the error code is the whole of what it reports.
@@ -190,16 +194,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A value of the form a baseline is named by still has to name one: the deregister
         // acts ON a baseline, so a reference this endpoint holds no baseline under names no
-        // pairing that could be taken away and the request is refused for the reference it
-        // carried ([`crate::state::INVALID_BASELINE_ARN`]) rather than answered as a removal
-        // that happened. The operation models no not-found error, so the refusal is the
-        // service's own `AccessDeniedException`.
+        // pairing that could be taken away. This operation's model declares no not-found error
+        // and does declare the one for an id that isn't valid, so that is the refusal such a
+        // reference carries — the same error, and the same empty body, as a value this endpoint
+        // could hold no baseline under at all, rather than an answer reporting a removal that
+        // never happened.
         if store.resolve_patch_baseline(&region, &baseline_id).is_none() {
             return Err(
-                DeregisterPatchBaselineForPatchGroupErrorModeled::AccessDeniedException(
-                    AccessDeniedException {
-                        message: crate::state::INVALID_BASELINE_ARN.to_string(),
-                    },
+                DeregisterPatchBaselineForPatchGroupErrorModeled::InvalidResourceId(
+                    InvalidResourceId {},
                 )
                 .into(),
             );

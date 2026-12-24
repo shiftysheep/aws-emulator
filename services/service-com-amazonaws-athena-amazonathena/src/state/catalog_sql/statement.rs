@@ -367,6 +367,19 @@ impl WriteDestination {
             Self::Insert(..) => false,
         }
     }
+
+    /// Whether the ROWS the statement's query produced are written where it writes.
+    ///
+    /// Every one of these statements writes them except a table definition whose closing
+    /// clause says it defines the table from the query's SCHEMA alone
+    /// ([`TableAsSelect::writes_rows`]).
+    #[must_use]
+    pub fn writes_rows(&self) -> bool {
+        match self {
+            Self::Table(table) => table.writes_rows,
+            Self::Unload(..) | Self::Insert(..) => true,
+        }
+    }
 }
 
 /// An `INSERT INTO <table> <query>` statement, as its target and its column list state it.
@@ -396,6 +409,11 @@ pub struct TableAsSelect {
     /// The `partitioned_by` property: the columns the table is partitioned by, in the
     /// order the statement listed them and folded the way the catalog folds a column name.
     pub partitioned_by: Vec<String>,
+    /// Whether the ROWS the query produced are written at the table's location: the clause
+    /// the statement closes with decides it (`super::schema_only_table`), and a statement
+    /// that closes with none writes them. A definition that writes none registers the table
+    /// the query's schema describes and nothing under its location.
+    pub writes_rows: bool,
 }
 
 /// An `UNLOAD (<query>) TO '<location>'` statement, as its destination and properties state
@@ -625,6 +643,11 @@ pub struct ExternalTable {
     pub columns: Vec<DeclaredColumn>,
     /// The declared partition columns.
     pub partition_columns: Vec<DeclaredColumn>,
+    /// The partition FIELDS a `PARTITIONED BY` clause declared as TRANSFORMS of the table's own
+    /// columns, which is how a table of the Iceberg open table format is partitioned
+    /// ([`super::iceberg_partition_transforms`]). Empty for every other definition: a Hive
+    /// table is partitioned by columns of its own ([`Self::partition_columns`]).
+    pub partition_fields: Vec<super::iceberg_partition_transforms::PartitionField>,
     /// `LOCATION`, as submitted.
     pub location: Option<String>,
     /// The serialization library `ROW FORMAT SERDE` named, if any.
@@ -779,6 +802,13 @@ pub fn read_parsed(
         if let Some(reading) = table_with_hive_types(sql, context) {
             return reading;
         }
+        // A table definition whose PARTITION CLAUSE declares TRANSFORMS of its own columns is
+        // one more: the general parser reads a partition clause that declares columns, and a
+        // table of the Iceberg open table format is partitioned by a transform instead (see
+        // [`super::iceberg_partition_transforms`]).
+        if let Some(reading) = table_with_partition_transforms(sql, context) {
+            return reading;
+        }
         // A statement that changes a table's COLUMN LIST is one of that grammar's too: the
         // general parser reads only the singular `ADD COLUMN` form, so the plural declaration
         // list is read off the tokens (see [`super::hive_alter_table`]).
@@ -850,6 +880,42 @@ fn table_with_hive_types(sql: &str, context: &QueryContext) -> Option<Reading> {
         counts_rows: false,
         plan,
     })
+}
+
+/// The reading of a table definition whose PARTITION CLAUSE declares transforms of the table's
+/// own columns, which the general parser cannot read: the statement read with that clause taken
+/// out, carrying the partition fields the clause declared.
+///
+/// `None` for text that declares no such clause, and for one that still does not parse without
+/// it or defines no table at all — that text is no statement this reading claims.
+fn table_with_partition_transforms(sql: &str, context: &QueryContext) -> Option<Reading> {
+    let (readable, fields) = super::iceberg_partition_transforms::readable(sql)?;
+    let mut reading = match parse_statements(&readable) {
+        Some(mut statements) if statements.len() == 1 => {
+            let statement = statements.remove(0);
+            let statement_type = statement_type_of(&statement);
+            let substatement_type = substatement_type_of(&statement);
+            let counts_rows = counts_rows(&statement);
+            Reading {
+                statements: Some(1),
+                statement_type: Some(statement_type),
+                substatement_type,
+                counts_rows,
+                plan: plan_of(&readable, statement, context),
+            }
+        }
+        // A definition whose COLUMN TYPES that grammar takes as well is read through the
+        // sibling that makes those readable, over the text this one already made readable.
+        _ => table_with_hive_types(&readable, context)?,
+    };
+    let Plan::Catalog(statement) = &mut reading.plan else {
+        return None;
+    };
+    let CatalogStatement::CreateExternalTable(table) = statement.as_mut() else {
+        return None;
+    };
+    table.partition_fields = fields;
+    Some(reading)
 }
 
 /// The reading of a statement that changes a table's COLUMN LIST, or `None` for text that is
@@ -1072,6 +1138,12 @@ pub(super) fn parse_as_written(sql: &str) -> Option<Vec<SqlStatement>> {
     // parsed exactly as submitted.
     let pinned = super::iceberg_time_travel::read(sql);
     let sql = pinned.as_ref().map_or(sql, |travel| travel.sql.as_str());
+    // The clause a table definition CLOSES with to say whether the rows of the query it
+    // states them as are written is taken out for the same reason and at the same seam (see
+    // [`super::schema_only_table`]); what it said is read off the submitted text where the
+    // statement is planned.
+    let written = super::schema_only_table::read(sql);
+    let sql = written.as_ref().map_or(sql, |clause| clause.sql.as_str());
     // A PARAMETERIZED COLLECTION TYPE is written where neither grammar reads a parenthesised
     // element list, for the same reason and at the same seam: the element list is moved into
     // the brackets they do read (see [`super::parameterized_types`]).
@@ -1443,6 +1515,12 @@ fn plan_of(sql: &str, statement: SqlStatement, context: &QueryContext) -> Plan {
                     .iter()
                     .map(|column| glue_state::fold_name(column))
                     .collect(),
+                // Read off the SUBMITTED text: the clause is no part of the parse, because
+                // neither grammar has a production for it, so what it said is read where
+                // every other such clause is ([`super::schema_only_table`]). A statement
+                // that closes with none writes the rows its query produced.
+                writes_rows: super::schema_only_table::read(sql)
+                    .is_none_or(|clause| clause.writes_rows),
             });
             written_over(SqlStatement::Query(query), destination, context)
         }
@@ -1955,6 +2033,10 @@ fn external_table(create: &CreateTable, context: &QueryContext) -> Option<Extern
         if_not_exists: create.if_not_exists,
         columns: create.columns.iter().map(declared_column).collect(),
         partition_columns: partition_columns(create),
+        // A definition that declares its partitions as TRANSFORMS carries them from the reading
+        // that read the clause off the submitted text ([`table_with_partition_transforms`]), the
+        // parse carrying no such clause at all.
+        partition_fields: Vec::new(),
         location: create
             .location
             .clone()
@@ -2351,6 +2433,170 @@ fn text_literal(side: &Expr) -> Option<String> {
             | Value::EscapedStringLiteral(text) => Some(text.clone()),
             _ => None,
         },
+        _ => None,
+    }
+}
+
+/// How the submitted statement's own predicate constrains ONE column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PredicateUse {
+    /// No term of the predicate names the column at all.
+    Absent,
+    /// Every term naming it fixes it to values a CONSTANT expression states — an equality or
+    /// a membership whose other side names no column.
+    StaticEquality,
+    /// A term names it in some other form: a comparison that is no equality, a pattern match,
+    /// an equality against a value another column decides.
+    NotStatic,
+}
+
+/// How the submitted statement's own predicate constrains the column `column`, or `None` when
+/// this reader cannot attribute a predicate to it at all.
+///
+/// Read off the ONE predicate every row the statement reads is filtered by, exactly as a
+/// read's partition pruning reads it ([`pruning_constraints`]): a statement that reads its rows
+/// in more than one place carries no predicate this reader can attribute to one of them, which
+/// is what `None` says.
+#[must_use]
+pub fn predicate_use(statement: &SqlStatement, column: &str) -> Option<PredicateUse> {
+    let mut reading = OnePredicate::default();
+    walk(statement, &mut reading);
+    if reading.queries != 1 {
+        return None;
+    }
+    let Some(predicate) = reading.predicate else {
+        return Some(PredicateUse::Absent);
+    };
+    let mut conjuncts: Vec<&Expr> = Vec::new();
+    split_conjuncts(&predicate, &mut conjuncts);
+    let mut found = PredicateUse::Absent;
+    for term in conjuncts {
+        if !names_column(term, column) {
+            continue;
+        }
+        if !fixes_column(term, column) {
+            return Some(PredicateUse::NotStatic);
+        }
+        found = PredicateUse::StaticEquality;
+    }
+    Some(found)
+}
+
+/// Whether one term of a predicate FIXES `column` to values a constant expression states: an
+/// equality against such an expression, or a membership of a list of them.
+///
+/// What makes a value static is that no column decides it — a literal, and an expression over
+/// literals, are both settled before any row is read, which is what lets the value be resolved
+/// into a partition. A term naming the column anywhere else in it (on both sides, inside an
+/// argument) fixes nothing.
+fn fixes_column(term: &Expr, column: &str) -> bool {
+    let names_the_column = |side: &Expr| {
+        constrained_column(side).is_some_and(|(_, named)| named == glue_state::fold_name(column))
+    };
+    match term {
+        Expr::BinaryOp {
+            left,
+            op: ::sqlparser::ast::BinaryOperator::Eq,
+            right,
+        } => {
+            (names_the_column(left) && is_constant(right))
+                || (names_the_column(right) && is_constant(left))
+        }
+        Expr::InList {
+            expr,
+            list,
+            negated: false,
+        } => names_the_column(expr) && list.iter().all(is_constant),
+        _ => false,
+    }
+}
+
+/// Whether an expression names NO column at all, so what it denotes is settled before a row is
+/// read: a literal, and an expression over literals.
+fn is_constant(expression: &Expr) -> bool {
+    read_columns(expression).is_some_and(|named| named.is_empty())
+}
+
+/// One equality a statement states whose VALUE is an expression rather than a literal: the
+/// column it fixes, and the text of each expression that fixes it.
+///
+/// Read for the same two forms a literal constraint is read from ([`pruning_constraints`]) — an
+/// equality and a membership — where the value side names no column, so what it denotes is
+/// settled before a row is read. What text each expression denotes is the ENGINE's own answer
+/// and not this reader's, so the expressions are carried as they were written and settled where
+/// the engine is in hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstantConstraint {
+    /// The relation the column was QUALIFIED by, folded the way the catalog folds a name.
+    pub qualifier: Option<String>,
+    /// The column, folded the way the catalog folds a column name.
+    pub column: String,
+    /// The expressions the predicate admits the column's value among, as the statement wrote
+    /// them.
+    pub expressions: Vec<String>,
+}
+
+/// The equality constraints the submitted statement's predicate states over CONSTANT
+/// EXPRESSIONS, which a literal constraint is not read from ([`pruning_constraints`]).
+#[must_use]
+pub fn constant_constraints(statement: &SqlStatement) -> Vec<ConstantConstraint> {
+    let mut reading = OnePredicate::default();
+    walk(statement, &mut reading);
+    if reading.queries != 1 {
+        return Vec::new();
+    }
+    let Some(predicate) = reading.predicate else {
+        return Vec::new();
+    };
+    let mut conjuncts: Vec<&Expr> = Vec::new();
+    split_conjuncts(&predicate, &mut conjuncts);
+    conjuncts
+        .into_iter()
+        .filter_map(constant_constraint_of)
+        .collect()
+}
+
+/// The constraint one term states over constant expressions, or `None` for a term that states
+/// none — a term a LITERAL constraint is already read from among them.
+fn constant_constraint_of(term: &Expr) -> Option<ConstantConstraint> {
+    if constraint_of(term).is_some() {
+        return None;
+    }
+    match term {
+        Expr::BinaryOp {
+            left,
+            op: ::sqlparser::ast::BinaryOperator::Eq,
+            right,
+        } => {
+            // Either side may carry the column, so both orders are read.
+            let ((qualifier, column), value) = match constrained_column(left) {
+                Some(column) if is_constant(right) => (column, right.as_ref()),
+                _ => match constrained_column(right) {
+                    Some(column) if is_constant(left) => (column, left.as_ref()),
+                    _ => return None,
+                },
+            };
+            Some(ConstantConstraint {
+                qualifier,
+                column,
+                expressions: vec![value.to_string()],
+            })
+        }
+        Expr::InList {
+            expr,
+            list,
+            negated: false,
+        } => {
+            let (qualifier, column) = constrained_column(expr)?;
+            if !list.iter().all(is_constant) {
+                return None;
+            }
+            Some(ConstantConstraint {
+                qualifier,
+                column,
+                expressions: list.iter().map(ToString::to_string).collect(),
+            })
+        }
         _ => None,
     }
 }

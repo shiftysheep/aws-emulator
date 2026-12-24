@@ -155,8 +155,10 @@ fn classify<E: ProvideErrorMetadata + ::std::error::Error + 'static>(
 /// answers of this operation report — the whole relayed sentence and the whole clause, past
 /// the `@length` the modelled `Message` carries
 /// ([`crate::state::ERROR_MESSAGE_MAX_LENGTH`]), which is a bound AWS does not hold a relayed
-/// dependency refusal to. Only a sentence this service WORDS itself around a caller-supplied
-/// value is fitted to that bound ([`crate::state::fitted_message`]).
+/// dependency refusal to. A sentence this service WORDS itself around a caller-supplied
+/// value is fitted to that bound ([`crate::state::fitted_message`]); the other text AWS
+/// itself sends whole is IAM's authorization sentence
+/// ([`crate::state::unauthorized_action_message`]).
 fn relayed_message(code: &str, status: u16, request_id: &str, said: Option<&str>) -> String {
     let call = CaughtCall {
         service: KMS_SERVICE_NAME,

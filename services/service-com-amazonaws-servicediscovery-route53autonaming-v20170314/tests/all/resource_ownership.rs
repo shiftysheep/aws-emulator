@@ -12,8 +12,8 @@
 //!   counterparts — reports the account that holds the resource, which for this emulator
 //!   is the one account its ARNs carry, on EVERY read path and for every entry of a
 //!   page, however many entries it holds;
-//! * a service always reports a `DnsConfig`, carrying the records it registers and an
-//!   empty set of them when it registers none.
+//! * a service always reports a `DnsConfig`, and that structure carries the records the
+//!   service registers — and no record list at all when it registers none.
 //!
 //! Every request goes through `MultiServiceRouter::dispatch`, i.e. the same path the
 //! emulator serves in production (`awsJson1_1`: `POST /` with `X-Amz-Target`), reusing
@@ -280,35 +280,38 @@ async fn every_account_member_of_every_read_reports_the_owning_account() {
     }
 }
 
-/// A service reports a `DnsConfig` on every read path whatever records it registers —
-/// including none at all, where the member is present and names no record.
+/// A service reports a `DnsConfig` on every read path whatever records it registers, and
+/// that structure carries exactly the records the service registers — reporting NO
+/// `DnsRecords` member for a service that registers none, an empty record list not being
+/// a value the `@required` member can hold.
 ///
 /// The rows differ along the kind of namespace, the number of records, their type and
 /// TTL, the routing policy, and whether an update deleted the records. The record types
 /// are the model's `RecordType` enum and the policies its `RoutingPolicy` enum
 /// (`RECORD_TYPE_VALUES` / `ROUTING_POLICY_VALUES` in `src/ops/types/shared_types.rs`).
 #[tokio::test]
-async fn every_service_reports_a_dns_config_whichever_records_it_registers() {
+async fn every_service_reports_a_dns_config_carrying_the_records_it_registers() {
     let router = emulator();
     let (_, http_namespace) = namespace(&router, "records-http-ns").await;
     let dns_namespace_id = dns_namespace(&router, "records-dns-ns").await;
 
     // (case, namespace, the DnsConfig the create carries, whether an update deletes the
-    // records, the records every later read must report)
+    // records, the records every later read must report — `Value::Null` where the service
+    // registers none, so the reported structure carries no `DnsRecords` member)
     let cases: Vec<(&str, &str, Value, bool, Value)> = vec![
         (
             "a service in an HTTP namespace, which registers no record at all",
             http_namespace.as_str(),
             Value::Null,
             false,
-            json!([]),
+            Value::Null,
         ),
         (
             "a service in a DNS namespace created with no DnsConfig",
             dns_namespace_id.as_str(),
             Value::Null,
             false,
-            json!([]),
+            Value::Null,
         ),
         (
             "one A record",
@@ -341,7 +344,7 @@ async fn every_service_reports_a_dns_config_whichever_records_it_registers() {
             json!({ "RoutingPolicy": "WEIGHTED",
                     "DnsRecords": [{ "Type": "CNAME", "TTL": 120 }] }),
             true,
-            json!([]),
+            Value::Null,
         ),
     ];
 
@@ -359,6 +362,12 @@ async fn every_service_reports_a_dns_config_whichever_records_it_registers() {
         assert!(
             created["Service"]["DnsConfig"].is_object(),
             "case {case:?}: the create answers with a DnsConfig structure, got {created}"
+        );
+        assert_eq!(
+            created["Service"]["DnsConfig"]["DnsRecords"].is_array(),
+            !dns_config.is_null(),
+            "case {case:?}: the reported DnsConfig lists records only where the create was \
+             given some to register, got {created}"
         );
         if deleted {
             // A `ServiceChange` that states no `DnsConfig` deletes the record

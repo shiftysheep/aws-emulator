@@ -274,16 +274,31 @@ async fn a_tasks_collected_streams_hold_the_bytes_its_command_wrote() {
             tokio::time::sleep(POLL_INTERVAL).await;
         }
 
-        // What the run left at its output location, read back through Amazon S3's own API.
+        // What the run left at its output location, read back through Amazon S3's own API. The
+        // CONDITION is the object's existence — a run reports its terminal status as its own
+        // record settles, and the outputs object is written beside that — so it is polled for
+        // under the same generous deadline rather than read once.
         let key = format!("{OUTPUT_PREFIX}/{run_id}/{RUN_OUTPUTS_OBJECT_KEY}");
-        let object = emulator
-            .s3()
-            .get_object()
-            .bucket(BUCKET)
-            .key(&key)
-            .send()
-            .await
-            .unwrap_or_else(|error| panic!("case {case:?}: {key} must exist: {error}"));
+        let deadline = Instant::now() + SETTLE_DEADLINE;
+        let object = loop {
+            match emulator
+                .s3()
+                .get_object()
+                .bucket(BUCKET)
+                .key(&key)
+                .send()
+                .await
+            {
+                Ok(object) => break object,
+                Err(error) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "case {case:?}: {key} must exist within {SETTLE_DEADLINE:?}: {error}"
+                    );
+                    tokio::time::sleep(POLL_INTERVAL).await;
+                }
+            }
+        };
         let bytes = object
             .body
             .collect()

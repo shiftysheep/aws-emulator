@@ -517,6 +517,12 @@ fn run(
     let watched = Arc::clone(&bounds);
     // The only thing that can stop code with no exit: a timeout cannot preempt a loop
     // running on this thread, but the engine asks this handler as it works.
+    //
+    // The stop it raises is the ENGINE's, not a failure of the guest's own: code that wraps
+    // the stopped work in `catch` or `finally` does not resume it, and the latch keeps every
+    // later check answered "over" ([`Bounds::spent`]), so the run ENDS and the slot its thread
+    // holds comes back. Pinned over the ways a function could try to swallow it, and over more
+    // such runs than there are slots, by `tests/all/stopped_run_cannot_outlive_its_bound.rs`.
     runtime.set_interrupt_handler(Some(Box::new(move || watched.spent())));
     let context = match Context::full(&runtime) {
         Ok(context) => context,

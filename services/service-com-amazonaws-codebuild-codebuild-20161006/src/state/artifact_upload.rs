@@ -105,7 +105,10 @@ pub const NO_MATCHING_ARTIFACT_PATHS_MESSAGE: &str = "No matching artifact paths
 
 /// What is stated when the object store did not take an artifact object: the store's own
 /// answer, around the key it was asked to put.
-fn not_uploaded_message(key: &str) -> String {
+///
+/// `pub(super)`: an object of a report run's exported raw data that the store did not take is
+/// stated the same way ([`super::report_export`]).
+pub(super) fn not_uploaded_message(key: &str) -> String {
     format!("The artifact {key} could not be uploaded to the output bucket")
 }
 
@@ -267,7 +270,10 @@ pub struct UploadTarget<'a> {
 /// The parts of a key, joined with the one separator a key has, with every empty part left
 /// out — so a destination that names no path, no namespace and no name is the bucket's own
 /// root rather than a key of empty segments.
-fn joined(parts: &[&str]) -> String {
+///
+/// `pub(super)`: every key this service composes for an object of a build — an artifact's and
+/// a report run's exported raw data ([`super::report_export`]) — is composed the one way.
+pub(super) fn joined(parts: &[&str]) -> String {
     parts
         .iter()
         .map(|part| part.trim().trim_matches('/'))
@@ -453,7 +459,7 @@ pub async fn upload(
     if let Some(identity) = identity {
         let keys: Vec<&str> = objects.iter().map(|(key, _)| key.as_str()).collect();
         if let Some(context) =
-            withheld_upload(callback, region, destination, &keys, identity).await
+            withheld_object_writes(callback, region, &destination.bucket, &keys, identity).await
         {
             return ArtifactUpload::Refused(context);
         }
@@ -496,7 +502,7 @@ pub async fn upload(
 }
 
 /// `Some(context)` when the permissions in force on `identity`'s role do NOT let the build put
-/// one of the objects `keys` at `destination` — the context the `UPLOAD_ARTIFACTS` phase then
+/// one of the objects `keys` in `bucket` — the context the `UPLOAD_ARTIFACTS` phase then
 /// carries — and `None` when they withhold none of them.
 ///
 /// The decision is the one every call made FOR a build goes through
@@ -507,26 +513,26 @@ pub async fn upload(
 /// knows nothing about, and a bucket carrying no policy, withhold nothing: a build's service
 /// role is routinely provisioned out of band, so refusing on evidence this emulator does not
 /// have would deny an upload AWS performs.
-async fn withheld_upload(
+/// `pub(super)`: the raw data a report run EXPORTS is put in a bucket by the same build, as
+/// the same role, under the same action ([`super::report_export`]), so one decision serves
+/// both.
+pub(super) async fn withheld_object_writes(
     callback: &EmbeddedEmulator,
     region: &str,
-    destination: &ArtifactDestination,
+    bucket: &str,
     keys: &[&str],
     identity: &UploadIdentity,
 ) -> Option<PhaseContext> {
     // The bucket's own policy is read ONCE, through the service that holds it: one upload
     // decides every object it writes against the same document.
-    let shared = ::service_common::s3_object_authorization::bucket_policy_document(
-        callback,
-        region,
-        &destination.bucket,
-    )
-    .await
-    .map(|document| {
-        ::service_common::iam_authorization::PreparedDocument::read(&document)
-    });
+    let shared =
+        ::service_common::s3_object_authorization::bucket_policy_document(callback, region, bucket)
+            .await
+            .map(|document| {
+                ::service_common::iam_authorization::PreparedDocument::read(&document)
+            });
     for key in keys {
-        let object_arn = format!("arn:aws:s3:::{}/{key}", destination.bucket);
+        let object_arn = format!("arn:aws:s3:::{bucket}/{key}");
         let Some(withheld) = super::build_tools::withholds(
             callback,
             region,
@@ -564,7 +570,10 @@ fn sha256_of(bytes: &[u8]) -> String {
 }
 
 /// A phase context carrying CodeBuild's client-error classification and `message`.
-fn client_error(message: &str) -> PhaseContext {
+///
+/// `pub(super)`: the step that exports a report run's raw data reports what it could not do
+/// the same way ([`super::report_export`]).
+pub(super) fn client_error(message: &str) -> PhaseContext {
     PhaseContext {
         status_code: Some(CLIENT_ERROR.to_string()),
         message: Some(message.to_string()),

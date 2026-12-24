@@ -180,14 +180,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The unique identifier of a framework. When specified, only assessments
-        // performed against this framework are returned" — the frameworks this
-        // catalog assesses against are the ones the model's `FrameworkSummary` /
-        // `FrameworkFilters` members name (`crate::state::ASSESSMENT_FRAMEWORKS`),
-        // so a value naming one of them narrows the page — an empty one while no
-        // assessment of that framework is held — while a value naming no framework
-        // at all names nothing an assessment can have been performed against and is
-        // refused before anything is selected, as every other value of this service
-        // outside a set the model publishes is.
+        // performed against this framework are returned" — the frameworks an
+        // assessment can have been performed against are the ones the model
+        // NAMES, the union of its `FrameworkSummary` and `FrameworkFilters`
+        // members (`crate::state::MODELLED_FRAMEWORKS`), so a value naming one
+        // of them narrows the page — an empty one while no assessment of that
+        // framework is held, including a framework this catalog assesses
+        // nothing against — while a value naming no framework at all names
+        // nothing an assessment can have been performed against and is refused
+        // before anything is selected, as every other value of this service
+        // outside a set the model publishes is. The sibling narrowing member
+        // `ListEntities$EntityType` reads the two places the model names entity
+        // types the same way.
         if let Some(framework_id) = input.framework_id.as_deref() {
             if !crate::state::is_assessment_framework_id(framework_id) {
                 return Err(ListAssessmentsErrorModeled::ValidationException(

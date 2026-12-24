@@ -406,8 +406,31 @@ impl Backup {
 
     /// Whether the clock still owes this backup its `CREATING` -> `AVAILABLE`
     /// transition, which is what a conflicting backup operation on the table is.
+    ///
+    /// One reading of that question ([`Self::creation_settles_in`]), so the refusals a
+    /// backup still being taken earns and the wait its reader makes cannot disagree about
+    /// when it is still being taken.
     pub fn still_creating(&self, now: SystemTime) -> bool {
-        now < self.available_at
+        self.creation_settles_in(now).is_some()
+    }
+
+    /// How much of that transition the clock still owes at `now`, or `None` for a backup
+    /// that has already settled.
+    ///
+    /// A client restores from a backup by taking it, polling `DescribeBackup` until it
+    /// reports `AVAILABLE` and only then calling `RestoreTableFromBackup` — "you can call
+    /// `DescribeBackup` at a maximum rate of 10 times per second", and a backup that is not
+    /// available yet is no source for a restore — so that reader answers such a poll once
+    /// the transition has fallen due, never later than one [`STATUS_TRANSITION`], exactly as
+    /// the table reader answers a creation's poll ([`Table::creation_settles_in`]). A poll
+    /// landing inside the span would otherwise be told the backup is still being taken for a
+    /// transition already a fraction of a second away, and a client that looks again only on
+    /// its own cadence would never observe it settling.
+    pub fn creation_settles_in(&self, now: SystemTime) -> Option<Duration> {
+        self.available_at
+            .duration_since(now)
+            .ok()
+            .filter(|left| !left.is_zero())
     }
 
     /// Whether a restore from this backup is still in flight at `now`.

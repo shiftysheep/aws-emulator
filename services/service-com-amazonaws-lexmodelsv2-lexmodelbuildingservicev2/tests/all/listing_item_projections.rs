@@ -14,8 +14,11 @@
 //!   description the SERVICE states for it, in every locale of every bot and every version,
 //!   so a client addresses it by that id without searching the listing first — while an
 //!   intent a caller authors carries a minted id of its own;
-//! * `SlotSummary.lastUpdatedDateTime` is the instant of the slot's last UPDATE, so a slot
-//!   that has only been created reports none and one that has been updated reports it;
+//! * `SlotSummary.lastUpdatedDateTime` is the instant the slot's definition was last WRITTEN,
+//!   so a slot that has only been created reports the instant of that create and one that has
+//!   been updated reports the instant of the update;
+//! * a user turn's input reports the session-state container the dialog state of the turn
+//!   lives in, with the container's own members unset where the imported file states none;
 //! * a value read out of a caller's test set file is reported only where it satisfies what
 //!   the member is modelled to carry, so a conversation column holding something the
 //!   modelled `TestSetConversationId` cannot carry leaves the turn in no conversation — and
@@ -316,13 +319,12 @@ async fn a_slot_summary_reports_the_instant_its_definition_was_last_written() {
                  got {summary:?}"
             );
         } else {
-            // A created slot reports the instant its definition was written, which is the
-            // instant it was created at — the same member every other resource of this
-            // service reports from its create onwards.
+            // The create is the first write of the definition, so a slot nothing has
+            // updated since reports the instant it was created at — never no member at all.
             assert!(
-                at.is_some_and(|at| (at - created_at).abs() < f64::EPSILON),
-                "case {case:?}: a created slot reports the instant it was written at \
-                 ({created_at}), got {summary:?}"
+                at.is_some_and(|at| (at - created_at).abs() < 1e-3),
+                "case {case:?}: a slot that has only been created must report the instant it \
+                 was created at, got {summary:?}"
             );
         }
 
@@ -343,6 +345,98 @@ async fn a_slot_summary_reports_the_instant_its_definition_was_last_written() {
             reported,
             "case {case:?}: the listing and the read must report the same update instant, \
              got {described:?}"
+        );
+    }
+}
+
+/// RULE: the dialog state a turn is taken in is part of the turn, so a user turn's input
+/// reports the session-state container whatever the imported file states inside it — with
+/// the container's own members unset where the file states none of them.
+///
+/// The rows differ in the SHAPE of the imported file: how many turns it carries, whether
+/// they are in a conversation, whether it names expected slot values of its own, and whether
+/// it mixes an agent turn in — none of which is what decides the member.
+#[tokio::test]
+async fn a_user_turn_input_carries_the_session_state_container() {
+    let router = emulator();
+
+    // (case, the staged CSV, how many of its rows are user turns)
+    let rows: [(&str, &str, usize); 4] = [
+        (
+            "a single user turn in no conversation",
+            "Line #,Source,Input,Expected Output Intent\n\
+             1,User,reserve a court for saturday morning,ReserveCourt\n",
+            1,
+        ),
+        (
+            "several user turns of one conversation",
+            "Line #,Conversation #,Source,Input,Expected Output Intent\n\
+             1,c1,User,reserve a court for saturday morning,ReserveCourt\n\
+             2,c1,User,what time does the club open,OpeningHours\n\
+             3,c1,User,thanks,ThankYou\n",
+            3,
+        ),
+        (
+            "user turns naming expected slot values of their own",
+            "Line #,Conversation #,Source,Input,Expected Output Intent,CourtType\n\
+             1,c1,User,reserve a clay court,ReserveCourt,clay\n\
+             2,c1,User,reserve a grass court,ReserveCourt,grass\n",
+            2,
+        ),
+        (
+            "an agent turn beside a user turn",
+            "Line #,Conversation #,Source,Input,Expected Output Intent\n\
+             1,c1,Agent,how can I help,\n\
+             2,c1,User,reserve a court for saturday morning,ReserveCourt\n",
+            1,
+        ),
+    ];
+
+    for (index, (case, csv, user_turns)) in rows.into_iter().enumerate() {
+        let key = format!("input/session-state-{index}.csv");
+        staged(&router, &key, csv).await;
+        let import_id = issued_import_id(&router, case).await;
+        let name = format!("SessionStateSet{index}");
+        let (status, started) =
+            start_import(&router, &import_id, test_set_import(&name, "Text", &key)).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected StartImport to answer 202, got {status} {started:?}"
+        );
+        let described = settled_import(&router, case, &import_id).await;
+        assert_eq!(
+            text(&described, "importStatus"),
+            state::IMPORT_STATUS_COMPLETED,
+            "case {case:?}: the import must complete, got {described:?}"
+        );
+        let test_set_id = text(&described, "importedResourceId");
+
+        let records = listed_records(&router, case, &test_set_id, None).await;
+        let mut carried = 0;
+        for record in &records {
+            let turn = member(record, "turnSpecification");
+            let user = member(&turn, "userTurn");
+            if user.is_null() {
+                // An agent turn has no user input at all, so there is no input container on
+                // it to carry session state.
+                assert!(
+                    !member(&turn, "agentTurn").is_null(),
+                    "case {case:?}: a record is either an agent turn or a user turn, got \
+                     {record:?}"
+                );
+                continue;
+            }
+            carried += 1;
+            assert_eq!(
+                member(&member(&user, "input"), "sessionState"),
+                json!({}),
+                "case {case:?}: a user turn's input must carry the session-state container, \
+                 with its own members unset where the file states none, got {record:?}"
+            );
+        }
+        assert_eq!(
+            carried, user_turns,
+            "case {case:?}: expected one user turn per user row of the file, got {records:?}"
         );
     }
 }

@@ -589,7 +589,7 @@ fn evaluate(schema: Value, instance: Value, url: String) -> SchemaVerdict {
     match schemas.validate(&instance, compiled) {
         Ok(()) => SchemaVerdict::Compliant,
         Err(failed) => {
-            let (finding, node) = violation(&failed);
+            let (finding, node) = violation(&failed, &instance);
             SchemaVerdict::Violation { finding, node }
         }
     }
@@ -720,16 +720,38 @@ fn validator_schema_url(candidate: &Candidate<'_>) -> String {
 /// A schema applied to a document can fail in several places at once and the refusal
 /// carries one text, so the report is of the DEEPEST first finding — the keyword that was
 /// applied to the most specific node — which is the one that names the member a caller has
-/// to change.
-fn violation(failed: &::boon::ValidationError) -> (String, String) {
+/// to change. `instance` is the document the schema was applied to, which is where the
+/// VALUE a finding reports comes from: the evaluator reports where it failed, and the
+/// report names what was there.
+fn violation(failed: &::boon::ValidationError, instance: &Value) -> (String, String) {
     let leaf = deepest(failed);
     let node = leaf.instance_location.to_string();
+    let offending = instance_value(instance, &leaf.instance_location);
     let node = if node.is_empty() {
         ROOT_NODE.to_string()
     } else {
         node
     };
-    (finding(&leaf.kind), node)
+    (finding(&leaf.kind, offending), node)
+}
+
+/// The value `location` names in `document`, which is the instance value a finding about
+/// that node reports; `None` when the location names nothing in it.
+///
+/// Walked over the location's own tokens rather than over its rendering, so a member whose
+/// name carries a JSON-pointer metacharacter resolves to the member it names.
+fn instance_value<'v>(
+    document: &'v Value,
+    location: &::boon::InstanceLocation<'_>,
+) -> Option<&'v Value> {
+    let mut value = document;
+    for token in &location.tokens {
+        value = match token {
+            ::boon::InstanceToken::Prop(name) => value.get(name.as_ref())?,
+            ::boon::InstanceToken::Item(index) => value.get(*index)?,
+        };
+    }
+    Some(value)
 }
 
 /// The deepest cause of `failed`: a schema that fails through a reference or a subschema
@@ -745,25 +767,52 @@ fn deepest<'a>(failed: &'a ::boon::ValidationError) -> &'a ::boon::ValidationErr
     leaf
 }
 
-/// The finding about the violating node, as the error class words it.
+/// The finding about the violating node, as the json-schema validator AppConfig embeds
+/// reports it: the fixed text of the keyword that failed, then the instance value that
+/// failed it and what the keyword required, each rendered as the JSON value it is
+/// ([`reported_value`]).
 ///
-/// A type mismatch is the one finding whose wording is recorded: the instance's own
-/// primitive type beside the ones the schema allows, each one quoted with the quotes
-/// ESCAPED, as the report carries them — the report is a document that was quoted once
-/// already by the time it reaches the message. Every other keyword is reported with the
-/// evaluator's own finding, which names the keyword that failed and what it wanted — a
-/// finding invented per keyword here would be wording no validator produced.
-fn finding(kind: &::boon::ErrorKind) -> String {
-    match kind {
-        ::boon::ErrorKind::Type { got, want } => format!(
+/// Two keyword classes have recorded wording — a type mismatch, which names the instance's
+/// own primitive type beside the ones the schema allows, and an `enum` violation, which
+/// names the instance value that was rejected beside the possibilities the schema lists.
+/// Every other keyword is reported with the evaluator's own finding, which names the
+/// keyword that failed and what it wanted — a template invented per keyword here would be
+/// wording no validator produced.
+fn finding(kind: &::boon::ErrorKind, offending: Option<&Value>) -> String {
+    match (kind, offending) {
+        (::boon::ErrorKind::Type { got, want }, _) => format!(
             "instance type ({got}) does not match any allowed primitive type (allowed: [{}])",
             want.iter()
-                .map(|allowed| format!("\\\"{allowed}\\\""))
+                .map(|allowed| reported_value(&Value::String(allowed.to_string())))
                 .collect::<Vec<String>>()
                 .join(",")
         ),
-        other => other.to_string(),
+        // The value the schema's `enum` did not admit, then that `enum`'s own entries: both
+        // come from the documents the evaluation ran over, the first from the candidate
+        // configuration and the second from the validator's schema.
+        (::boon::ErrorKind::Enum { want }, Some(got)) => format!(
+            "instance value ({}) not found in enum (possible values: [{}])",
+            reported_value(got),
+            want.iter()
+                .map(reported_value)
+                .collect::<Vec<String>>()
+                .join(",")
+        ),
+        (other, _) => other.to_string(),
     }
+}
+
+/// One JSON value as the embedded validator's report carries it: the value's own JSON text,
+/// with its quotes and backslashes ESCAPED, because the report is a document that was quoted
+/// once already by the time it reaches the `Message`.
+///
+/// So a string value appears in quotes and a number, array or object as the JSON it is —
+/// what the report names is the value, not a sentence about it.
+fn reported_value(value: &Value) -> String {
+    value
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
 }
 
 /// How AppConfig refuses a call whose candidate configuration a `JSON_SCHEMA` validator
@@ -949,6 +998,156 @@ mod tests {
                     format!("{code}: {message}"),
                     "case {case:?}: expected Lambda's own answer, got {clause:?}"
                 );
+            }
+        }
+    }
+
+    /// The resource URL one check compiles its schema under; any one profile's will do here,
+    /// because the evaluation resolves nothing outside the document it is handed.
+    const A_VALIDATOR_URL: &str =
+        "https://appconfig.amazonaws.com/applications/abcd123/configurationprofiles/efgh456/validators";
+
+    /// RULE: a finding about a node reports the instance value that failed the keyword
+    /// beside what the keyword required, as the json-schema validator embedded in the
+    /// refusal reports it — so an `enum` violation names the rejected value and the
+    /// possibilities the schema lists, each rendered as the JSON value it is with its quotes
+    /// escaped, at the json pointer of the failing member.
+    ///
+    /// The rows differ along what the rule generalises over: the JSON type of the rejected
+    /// value, how many possibilities the schema lists and of which types, where in the
+    /// document the failing node sits (a member, a nested member, an array item, the
+    /// document root) and a value whose own text carries a quote.
+    #[test]
+    fn an_enum_violation_reports_the_rejected_value_and_the_possibilities() {
+        // (case, the validator's schema, the candidate document, the node, the finding)
+        let rows: [(&str, Value, Value, &str, &str); 8] = [
+            (
+                "a string outside a two-entry enum at a member",
+                ::serde_json::json!({
+                    "type": "object",
+                    "properties": {"tier": {"type": "string", "enum": ["standard", "premium"]}},
+                    "required": ["tier"],
+                }),
+                ::serde_json::json!({"tier": "platinum"}),
+                "/tier",
+                r#"instance value (\"platinum\") not found in enum (possible values: [\"standard\",\"premium\"])"#,
+            ),
+            (
+                "a number outside a numeric enum",
+                ::serde_json::json!({
+                    "type": "object",
+                    "properties": {"replicas": {"enum": [1, 3, 5]}},
+                }),
+                ::serde_json::json!({"replicas": 4}),
+                "/replicas",
+                r#"instance value (4) not found in enum (possible values: [1,3,5])"#,
+            ),
+            (
+                "a value the enum on the document root does not admit",
+                ::serde_json::json!({"enum": ["on", "off"]}),
+                Value::String("paused".to_string()),
+                ROOT_NODE,
+                r#"instance value (\"paused\") not found in enum (possible values: [\"on\",\"off\"])"#,
+            ),
+            (
+                "an array item outside its enum",
+                ::serde_json::json!({
+                    "type": "object",
+                    "properties": {"zones": {"type": "array", "items": {"enum": ["a", "b"]}}},
+                }),
+                ::serde_json::json!({"zones": ["a", "c"]}),
+                "/zones/1",
+                r#"instance value (\"c\") not found in enum (possible values: [\"a\",\"b\"])"#,
+            ),
+            (
+                "a nested member outside its enum",
+                ::serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "db": {
+                            "type": "object",
+                            "properties": {"engine": {"enum": ["postgres", "mysql"]}},
+                        },
+                    },
+                }),
+                ::serde_json::json!({"db": {"engine": "sqlite"}}),
+                "/db/engine",
+                r#"instance value (\"sqlite\") not found in enum (possible values: [\"postgres\",\"mysql\"])"#,
+            ),
+            (
+                "an enum listing a single possibility",
+                ::serde_json::json!({
+                    "type": "object",
+                    "properties": {"mode": {"enum": ["strict"]}},
+                }),
+                ::serde_json::json!({"mode": "lax"}),
+                "/mode",
+                r#"instance value (\"lax\") not found in enum (possible values: [\"strict\"])"#,
+            ),
+            (
+                "possibilities of several JSON types",
+                ::serde_json::json!({
+                    "type": "object",
+                    "properties": {"flag": {"enum": ["on", 1, true]}},
+                }),
+                ::serde_json::json!({"flag": false}),
+                "/flag",
+                r#"instance value (false) not found in enum (possible values: [\"on\",1,true])"#,
+            ),
+            (
+                "a rejected value whose own text carries a quote",
+                ::serde_json::json!({
+                    "type": "object",
+                    "properties": {"label": {"enum": ["plain"]}},
+                }),
+                ::serde_json::json!({"label": "he \"said\""}),
+                "/label",
+                r#"instance value (\"he \\\"said\\\"\") not found in enum (possible values: [\"plain\"])"#,
+            ),
+        ];
+
+        for (case, schema, instance, expected_node, expected_finding) in rows {
+            match evaluate(schema, instance, A_VALIDATOR_URL.to_string()) {
+                SchemaVerdict::Violation { finding, node } => {
+                    assert_eq!(
+                        finding, expected_finding,
+                        "case {case:?}: expected {expected_finding:?}, got {finding:?}"
+                    );
+                    assert_eq!(
+                        node, expected_node,
+                        "case {case:?}: expected the finding at {expected_node:?}, got {node:?}"
+                    );
+                }
+                other => panic!("case {case:?}: expected an enum violation, got {other:?}"),
+            }
+        }
+    }
+
+    /// RULE, the other side of it: a value the schema's `enum` lists is admitted, so there
+    /// is no finding to report at all. One row per JSON type a possibility takes.
+    #[test]
+    fn a_value_the_enum_lists_is_admitted() {
+        let rows: [(&str, Value, Value); 3] = [
+            (
+                "a listed string",
+                ::serde_json::json!({"properties": {"tier": {"enum": ["standard", "premium"]}}}),
+                ::serde_json::json!({"tier": "premium"}),
+            ),
+            (
+                "a listed number",
+                ::serde_json::json!({"properties": {"replicas": {"enum": [1, 3, 5]}}}),
+                ::serde_json::json!({"replicas": 3}),
+            ),
+            (
+                "a listed boolean among possibilities of several types",
+                ::serde_json::json!({"properties": {"flag": {"enum": ["on", 1, true]}}}),
+                ::serde_json::json!({"flag": true}),
+            ),
+        ];
+        for (case, schema, instance) in rows {
+            match evaluate(schema, instance, A_VALIDATOR_URL.to_string()) {
+                SchemaVerdict::Compliant => {}
+                other => panic!("case {case:?}: expected the value to be admitted, got {other:?}"),
             }
         }
     }

@@ -277,6 +277,24 @@ fn case_name(prefix: &str, case: &str) -> String {
     format!("{prefix}-{slug}")
 }
 
+/// The configuration the service STORES for the request configuration `configuration`.
+///
+/// A STANDARD configuration reports the protocol its protocol configuration implies, and an
+/// RTP destination that asked for no forward error correction carries the state the service
+/// resolved for it; the other variants are stored as they arrived.
+fn stored_form(configuration: &Value) -> Value {
+    let mut expected = configuration.clone();
+    if expected.get("standard").is_none() {
+        return expected;
+    }
+    expected["standard"]["protocol"] = json!("RTP");
+    let rtp = &mut expected["standard"]["protocolConfiguration"]["rtp"];
+    if rtp.is_object() && rtp["forwardErrorCorrection"].is_null() {
+        rtp["forwardErrorCorrection"] = json!(mc::FORWARD_ERROR_CORRECTION_STATE_DISABLED);
+    }
+    expected
+}
+
 /// The configuration the store holds for `arn`, read back through GetRouterOutput.
 async fn stored_configuration(emulator: &Emulator, case: &str, arn: &str) -> Value {
     let (status, code, read) = get_router_output(emulator, arn).await;
@@ -350,17 +368,10 @@ async fn a_create_resolves_every_target_its_configuration_names() {
             stored_count(&emulator)
         );
 
-        // The accepted configuration is the one the store now holds: a STANDARD one carries
-        // the protocol its protocol configuration implies, and the other variants are stored
-        // as they arrived.
+        // The accepted configuration is the one the store now holds, with what the service
+        // resolves for it filled in ([`stored_form`]).
         let stored = stored_configuration(&emulator, &case, &arn).await;
-        let expected = if configuration.get("standard").is_some() {
-            let mut expected = configuration.clone();
-            expected["standard"]["protocol"] = json!("RTP");
-            expected
-        } else {
-            configuration.clone()
-        };
+        let expected = stored_form(&configuration);
         assert_eq!(
             stored, expected,
             "case {case:?}: the read reports the configuration the create stored, got {stored}"
@@ -443,13 +454,7 @@ async fn an_update_resolves_every_target_its_replacement_configuration_names() {
              {status} {code:?}: {answered}"
         );
         let stored = stored_configuration(&emulator, &case, arn).await;
-        let expected = if configuration.get("standard").is_some() {
-            let mut expected = configuration.clone();
-            expected["standard"]["protocol"] = json!("RTP");
-            expected
-        } else {
-            configuration.clone()
-        };
+        let expected = stored_form(&configuration);
         assert_eq!(
             stored, expected,
             "case {case:?}: the accepted update stored the replacement configuration, got \

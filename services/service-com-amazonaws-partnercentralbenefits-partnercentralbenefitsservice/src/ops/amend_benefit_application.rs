@@ -88,11 +88,15 @@
 //! [`crate::state::MAX_DETAILS_DEPTH`] segments, a details value — and a value written to
 //! a member the model leaves unconstrained ([`CONTACT_UNCONSTRAINED_MEMBERS`],
 //! [`FILE_UNCONSTRAINED_MEMBERS`]) — of at most
-//! [`crate::state::MAX_DETAILS_VALUE_LEN`], an `AmendmentReason` and a `ClientToken`
-//! within the lengths the model gives them
-//! ([`crate::state::MAX_AMENDMENT_REASON_LEN`], [`crate::state::MAX_CLIENT_TOKEN_LEN`] —
-//! the two strings the record keeps), and an amended document still within
+//! [`crate::state::MAX_DETAILS_VALUE_LEN`], and an amended document still within
 //! [`crate::state::details_requirement`]'s depth, member-count and text-length bounds.
+//!
+//! The two caller-chosen strings this operation PERSISTS — `AmendmentReason` and
+//! `ClientToken` — are not among them: the model states a `@length` on each
+//! (`smithy_query(query="operation",operation="AmendBenefitApplication")`), so the
+//! centralized walk over the generated input schema is their one enforcement point, as it
+//! is for every other modelled constraint on this input, and this handler restates
+//! neither.
 //!
 //! The document the amendments produce is judged against the request schema the
 //! application's benefit declares, exactly as a document supplied to the create or the
@@ -864,26 +868,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-
-        // The two caller-chosen strings this operation PERSISTS, checked at the door of
-        // the store whose size accounting cites these bounds. The model constrains both
-        // (`AmendmentReason` `@length(max: 1000)`, `ClientToken` `@length(min: 1, max:
-        // 64)`), so the centralized walk refuses a longer one first; this is the
-        // enforcement the store itself relies on, not a restatement of the walk's job.
-        if let Some(clause) = crate::state::length_clause(
-            &input.amendment_reason,
-            0,
-            crate::state::MAX_AMENDMENT_REASON_LEN,
-        ) {
-            return Err(refused("amendmentReason", &clause));
-        }
-        if let Some(clause) = crate::state::length_clause(
-            &input.client_token,
-            crate::state::MIN_CLIENT_TOKEN_LEN,
-            crate::state::MAX_CLIENT_TOKEN_LEN,
-        ) {
-            return Err(refused("clientToken", &clause));
-        }
 
         // The caller this amendment is made by, which is the uploading principal an
         // amendment that attaches a file the application does not already carry records on

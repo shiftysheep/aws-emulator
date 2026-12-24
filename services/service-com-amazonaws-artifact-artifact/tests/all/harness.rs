@@ -366,17 +366,21 @@ pub const CATALOG: &[Expected] = &[
         period_width_is_recorded: true,
         versions: &[1],
     },
-    // The rows published under a term that has to be accepted first (`src/state/nda_reports.rs`).
-    // Their ids and version counts are the recorded catalog keys `report-ACMviMe3x6fbaA9b:3`,
-    // `report-Cd8YrsCXl2dESBcz:2` and `report-Ci1od57vfDdFobb2:1`; the recording discloses no
-    // member of those entries, so the titles, series and periods are the catalog's inference
-    // for the class, which is why their period width is not a recorded one.
+    // The recorded catalog keys `report-ACMviMe3x6fbaA9b:3`, `report-Cd8YrsCXl2dESBcz:2` and
+    // `report-Ci1od57vfDdFobb2:1` name these three rows and disclose their version counts.
+    // Each of those entries reports an `acceptanceType` that is not the click-through value
+    // the catalog once served for it, and the enum has exactly two values, so the acceptance
+    // beside each of them is `PASSTHROUGH`; the category is the record's too, which the same
+    // replay reports no divergence on. The recording discloses no OTHER member of those
+    // entries, so the titles, series and periods are the catalog's inference for the
+    // certification programmes behind the keys, which is why their period width is not a
+    // recorded one.
     Expected {
         id: "report-ACMviMe3x6fbaA9b",
         name: "AWS SOC 1 Type 2 Report",
         series: "SOC 1",
         category: "Certifications and Attestations",
-        acceptance_type: "EXPLICIT",
+        acceptance_type: "PASSTHROUGH",
         period_fraction_digits: 0,
         period_width_is_recorded: false,
         versions: &[1, 2, 3],
@@ -415,7 +419,7 @@ pub const CATALOG: &[Expected] = &[
         name: "AWS SOC 2 Type 2 Security, Availability, and Confidentiality Report",
         series: "SOC 2",
         category: "Certifications and Attestations",
-        acceptance_type: "EXPLICIT",
+        acceptance_type: "PASSTHROUGH",
         period_fraction_digits: 0,
         period_width_is_recorded: false,
         versions: &[1, 2],
@@ -425,7 +429,7 @@ pub const CATALOG: &[Expected] = &[
         name: "AWS PCI DSS Attestation of Compliance (AOC) and Responsibility Summary",
         series: "PCI DSS",
         category: "Certifications and Attestations",
-        acceptance_type: "EXPLICIT",
+        acceptance_type: "PASSTHROUGH",
         period_fraction_digits: 0,
         period_width_is_recorded: false,
         versions: &[1],

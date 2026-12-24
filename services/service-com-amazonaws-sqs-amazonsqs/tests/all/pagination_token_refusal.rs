@@ -252,7 +252,7 @@ async fn the_page_size_refusal_keeps_its_own_template() {
         "MaxResults",
         &format!("MaxResults must be an integer between {min} and {max}."),
     );
-    for outside in [min - 1, max + 1] {
+    for outside in [min - 2, max + 1, i32::MIN] {
         let request = json!({"QueueNamePrefix": "bounded-listing", "MaxResults": outside});
         let (status, parsed) = call(&router, "ListQueues", &request).await;
         assert_eq!(
@@ -279,12 +279,27 @@ async fn the_page_size_refusal_keeps_its_own_template() {
     .await;
     assert_eq!(
         listed_urls(&reply),
-        vec![url],
+        vec![url.clone()],
         "case MaxResults {max}: expected the one created queue, got {reply}"
     );
     assert!(
         reply.get("NextToken").is_none(),
         "case MaxResults {max}: a listing that reached its end carries no NextToken, \
          got {reply}"
+    );
+
+    // A zeroed page size asks for no page of its own, so it is served like a request
+    // naming none rather than refused with the sentence above.
+    let zeroed = ok(
+        &router,
+        "ListQueues",
+        json!({"QueueNamePrefix": "bounded-listing", "MaxResults": min - 1}),
+    )
+    .await;
+    assert_eq!(
+        listed_urls(&zeroed),
+        vec![url],
+        "case MaxResults {}: expected the listing itself, got {zeroed}",
+        min - 1
     );
 }

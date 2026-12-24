@@ -507,6 +507,14 @@ const fn mutates() -> CallKind {
 /// ([`super::authorization::Authorized`]), INSIDE the audit recorder: IAM decides a call
 /// before the operation acts on it, and a call refused that way is still a management event
 /// of the account.
+///
+/// It is served behind [`super::InModelledEnvelope`] as well, stating NO modelled refusal of
+/// its own: that wrapper is also where this service applies the modelled `@pattern`s the
+/// request boundary declares and cannot apply as this service does
+/// (`super::whole_value_patterns`), which is a rule of the SERVICE and so reaches every
+/// operation it serves. An operation whose input declares no such expression is handed
+/// straight on — the wrapper decides that off the operation's own input schema, without
+/// reading the request.
 macro_rules! audited {
     (
         $table:expr, $engine:expr,
@@ -541,7 +549,21 @@ macro_rules! audited_in_modelled_envelope {
                     ::std::sync::Arc::clone($engine),
                 ),
                 $kind(),
-                |audited, _pre_dispatch| super::InModelledEnvelope::new(audited, $refusal),
+                |audited, _pre_dispatch| {
+                    super::InModelledEnvelope::new(
+                        ::std::boxed::Box::new(audited),
+                        $refusal,
+                        // The ONE place an operation's own input type is named: what the
+                        // pre-handling seam reads a request with travels as values from here
+                        // (`super::PreHandling`), so that seam is one body for the service.
+                        super::PreHandling::of::<crate::ops::$module::$operation<Eng>>(),
+                        // This service's store, for the one pre-handler refusal that is about
+                        // the account's own resources rather than about the request alone.
+                        // `None` for an engine carrying no store, where that refusal states
+                        // nothing and the handler answers the request.
+                        crate::state::service_state(&**$engine),
+                    )
+                },
             );
         )*
     }};
@@ -585,7 +607,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         get_query_results::GetQueryResults => reports,
         get_trail::GetTrail => reports,
         get_trail_status::GetTrailStatus => reports,
-        list_channels::ListChannels => reports,
         list_dashboards::ListDashboards => reports,
         list_import_failures::ListImportFailures => reports,
         list_imports::ListImports => reports,
@@ -679,6 +700,20 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
             super::ModelledRefusal::LookupAttributes,
         ],
         lookup_events::LookupEvents => reports,
+    );
+    // `ListChannels` states no modelled refusal of its own — hence the empty list — and is
+    // served through the wrapper for the OTHER rule that lives there: the class CloudTrail's
+    // validator holds an opaque member to, which the wrapper applies to every member whose
+    // model declares the open expression (`super::whole_value_patterns`). The operations
+    // whose input carries such a member are this one (`NextToken`, a `PaginationToken`),
+    // `ListEventDataStores` (the same member) and `CreateChannel` (`Source`) — the last two
+    // already served through the wrapper above — so an operation that GAINS one is wired by
+    // naming it here, as every refusal above is wired.
+    audited_in_modelled_envelope!(
+        table,
+        engine,
+        &[],
+        list_channels::ListChannels => reports,
     );
     table.finish()
 }

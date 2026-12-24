@@ -7,6 +7,8 @@
 //! `STL_QUERY` for the queries a database ran and the label each one carried,
 //! `STL_WLM_QUERY` and `STV_WLM_QUERY_STATE` for the workload-management queue
 //! they were assigned to, `STL_LOAD_ERRORS` for the rows a `COPY` could not load,
+//! `STL_REPLACEMENTS` for the fields a `COPY` replaced an invalid UTF-8
+//! character in,
 //! `PG_TABLE_DEF` for how each column of each table is declared and stored,
 //! `PG_TABLES` for which tables the database holds and who owns them
 //! — so the record has to be READABLE as tables of the database the queries ran
@@ -41,6 +43,7 @@ pub const SYSTEM_TABLES: &[&str] = &[
     "stv_wlm_service_class_config",
     "stv_recents",
     "stl_load_errors",
+    "stl_replacements",
     "stv_blocklist",
     "svv_table_info",
     "pg_table_def",
@@ -67,6 +70,10 @@ pub const MAX_LOGGED_QUERIES: usize = 1_000;
 /// How many rejected rows ONE database's load-error log keeps, bounded for the
 /// same reason.
 pub const MAX_LOGGED_LOAD_ERRORS: usize = 1_000;
+
+/// How many replaced fields ONE database's replacement log keeps, bounded for
+/// the same reason.
+pub const MAX_LOGGED_REPLACEMENTS: usize = 1_000;
 
 /// The user id this emulator's database user runs under.
 ///
@@ -151,6 +158,27 @@ pub struct LoadErrorEntry {
     pub reason: String,
 }
 
+/// One field a load replaced an invalid UTF-8 sequence in, as
+/// `STL_REPLACEMENTS` reports it.
+#[derive(Debug, Clone)]
+pub struct ReplacementEntry {
+    /// `query`: the query id of the `COPY` that replaced it.
+    pub query: i64,
+    /// `session`: the process of the session that ran that `COPY`.
+    pub session: i64,
+    /// `tbl`: the table id of the load's target.
+    pub table_id: i64,
+    /// `starttime`: when the load started.
+    pub started: SystemTime,
+    /// `filename`: "complete path to the input file for the load".
+    pub filename: String,
+    /// `line_number`: "line number in the load file with the error", counted
+    /// from one.
+    pub line_number: i64,
+    /// `colname`: "the column name".
+    pub column: String,
+}
+
 /// What ONE database has run and what its loads rejected.
 #[derive(Debug, Default, Clone)]
 pub struct SystemLog {
@@ -158,6 +186,9 @@ pub struct SystemLog {
     queries: VecDeque<QueryEntry>,
     /// The rows its loads rejected, oldest first.
     load_errors: VecDeque<LoadErrorEntry>,
+    /// The fields its loads replaced an invalid UTF-8 sequence in, oldest
+    /// first.
+    replacements: VecDeque<ReplacementEntry>,
     /// The query id the next query gets. Redshift numbers a query with an
     /// increasing integer per cluster, so this database does the same.
     next_query_id: i64,
@@ -218,6 +249,16 @@ impl SystemLog {
     pub fn load_error_count(&self) -> usize {
         self.load_errors.len()
     }
+
+    /// Record the fields one load replaced an invalid UTF-8 sequence in.
+    pub fn record_replacements(&mut self, entries: Vec<ReplacementEntry>) {
+        for entry in entries {
+            self.replacements.push_back(entry);
+            while self.replacements.len() > MAX_LOGGED_REPLACEMENTS {
+                self.replacements.pop_front();
+            }
+        }
+    }
 }
 
 /// The id the first table of a database is given. Amazon Redshift's table ids
@@ -275,6 +316,7 @@ pub fn materialise(
             "stv_wlm_service_class_config" => materialise_service_classes(connection, queues)?,
             "stv_recents" => materialise_recents(connection, log)?,
             "stl_load_errors" => materialise_load_errors(connection, log)?,
+            "stl_replacements" => materialise_replacements(connection, log)?,
             "stv_blocklist" => materialise_blocklist(connection, log, slices)?,
             "svv_table_info" => {
                 materialise_table_info(connection, log, database, storage.distribution, slices)?
@@ -905,6 +947,39 @@ fn materialise_load_errors(
             truncated(&entry.raw_field_value, 1024),
             entry.code,
             truncated(&entry.reason, 100),
+        ])?;
+    }
+    Ok(())
+}
+
+/// `STL_REPLACEMENTS`: "a log that records when invalid UTF-8 characters were
+/// replaced by the `COPY` command with the `ACCEPTINVCHARS` option".
+fn materialise_replacements(
+    connection: &rusqlite::Connection,
+    log: &SystemLog,
+) -> rusqlite::Result<()> {
+    create(
+        connection,
+        "stl_replacements",
+        "userid INTEGER, query INTEGER, slice INTEGER, tbl INTEGER, starttime TIMESTAMP, \
+         session INTEGER, filename VARCHAR(256), line_number BIGINT, colname VARCHAR(127)",
+    )?;
+    let mut insert = connection.prepare(
+        "INSERT INTO temp.stl_replacements (userid, query, slice, tbl, starttime, session, \
+         filename, line_number, colname) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )?;
+    for entry in &log.replacements {
+        insert.execute(rusqlite::params![
+            DATABASE_USER_ID,
+            entry.query,
+            SINGLE_SLICE,
+            entry.table_id,
+            timestamp(entry.started),
+            entry.session,
+            truncated(&entry.filename, 256),
+            entry.line_number,
+            truncated(&entry.column, 127),
         ])?;
     }
     Ok(())

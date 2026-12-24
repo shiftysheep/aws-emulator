@@ -1214,8 +1214,8 @@ async fn a_listing_pages_through_every_resource_exactly_once() {
     for index in 0..7u32 {
         let blueprint =
             create_blueprint(&router, &format!("listed-blueprint-{index}"), &["f"]).await;
-        // The listing reports a blueprint once an immutable version of it exists, so each
-        // one is versioned here — what this test is about is the paging, not the membership.
+        // Each one is versioned here so the pages carry a summary with a version too — what
+        // this test is about is the paging, not the membership.
         let (status, body) = call(
             &router,
             "CreateBlueprintVersion",
@@ -1334,8 +1334,8 @@ async fn a_listing_filter_narrows_the_listing_to_what_it_names() {
     let receipt = create_blueprint(&router, "receipts", &["total_amount"]).await;
     let unused = create_blueprint(&router, "unused", &["nothing"]).await;
     // One version of each blueprint: a version-pinned filter needs one to name, and the
-    // listing reports a blueprint once there is an immutable version of it — this test is
-    // about which FILTER admits which record, so every record is one the listing reports.
+    // summaries below are checked against it — this test is about which FILTER admits which
+    // record.
     for blueprint in [&invoice, &receipt, &unused] {
         let (status, body) = call(
             &router,

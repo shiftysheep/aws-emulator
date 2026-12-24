@@ -598,6 +598,22 @@ impl Xray {
         }
     }
 
+    /// The sampling rule `name` as `GetSamplingRules` lists it, or `Value::Null` for a
+    /// name the account holds no rule under: the reader every X-Ray SDK polls, which is
+    /// where a case checks what a write really stored.
+    pub async fn listed_sampling_rule(&self, name: &str) -> Value {
+        let listed = self.call("/GetSamplingRules", &json!({})).await;
+        listed
+            .get("SamplingRuleRecords")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|record| record.get("SamplingRule"))
+            .find(|rule| rule.get("RuleName").and_then(Value::as_str) == Some(name))
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
     /// `UpdateIndexingRule` with a probabilistic configuration.
     pub async fn update_rule(&self, name: &str, percentage: f64) -> Answer {
         self.call(
@@ -622,6 +638,15 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How often the reported destination is looked at again while waiting for it.
 const LOOK_AGAIN: Duration = Duration::from_millis(25);
+
+/// The sampling rule an answer's `SamplingRuleRecord` carries, or `Value::Null`.
+pub fn recorded_sampling_rule(answer: &Answer) -> Value {
+    answer
+        .get("SamplingRuleRecord")
+        .get("SamplingRule")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
 
 /// Every name a walk of a service map reports: each node's `Name` and each entry of
 /// its `Names` alias list, which is what a client looks its own service up by.

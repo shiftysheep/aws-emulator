@@ -114,7 +114,9 @@ async fn available_snapshot(router: &MultiServiceRouter, instance: &str, snapsho
     format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:{snapshot}")
 }
 
-/// Start the export of `source_arn` into `destination`, which writes its objects as it runs.
+/// Start the export of `source_arn` into `destination` and wait for it to have run: the export
+/// writes its objects while it RUNS, so what it wrote is there once the task reports having
+/// stopped ([`crate::rds_s3_integration::settled_export`]).
 async fn export(
     router: &MultiServiceRouter,
     destination: &Destination,
@@ -135,6 +137,12 @@ async fn export(
             ],
         )
         .await,
+    );
+    let settled = crate::rds_s3_integration::settled_export(router, task, task).await;
+    assert_eq!(
+        text(&settled, "Status"),
+        st::EXPORT_TASK_STATUS_COMPLETE,
+        "case {task:?}: an export that was performed stops at COMPLETE, got {settled}"
     );
 }
 

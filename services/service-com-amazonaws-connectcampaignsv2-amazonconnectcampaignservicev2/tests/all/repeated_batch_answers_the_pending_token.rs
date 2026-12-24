@@ -185,7 +185,7 @@ fn buffered_dial(
     region: &str,
     campaign: &str,
     client_token: &str,
-) -> Option<(String, String)> {
+) -> Option<(String, Option<String>)> {
     engine
         .state::<ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State>()
         .lock()
@@ -193,7 +193,7 @@ fn buffered_dial(
         .expect("the campaign under test")
         .outbound_requests
         .get(client_token)
-        .map(|stored| (stored.id.clone(), stored.channel_subtype().to_string()))
+        .map(|stored| (stored.id.clone(), stored.channel_subtype().map(str::to_string)))
 }
 
 /// The id the campaign's profile buffer holds under `client_token`.
@@ -391,7 +391,7 @@ async fn a_repeat_is_answered_with_the_id_of_the_request_still_pending() {
             buffered_dial(&engine, region, &campaign, "pending"),
             Some((
                 accepted_id.clone(),
-                channel_subtype_of(repeat.taken_for).to_string()
+                Some(channel_subtype_of(repeat.taken_for).to_string())
             )),
             "case {case:?}: the repeated request must still be buffered as it was taken"
         );

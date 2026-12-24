@@ -86,7 +86,10 @@ struct Row {
 /// `AppConfig`'s refusal of a call whose candidate configuration a `JSON_SCHEMA` validator
 /// reported non-compliant: the preamble, the schema document echoed from the profile, and
 /// the bracketed report of the violation.
-fn schema_refusal(schema: &str, finding: &str, node: &str) -> String {
+///
+/// `pub(crate)` because more than one suite in this target asserts that whole template, and
+/// the template belongs in one place rather than once per suite.
+pub(crate) fn schema_refusal(schema: &str, finding: &str, node: &str) -> String {
     format!(
         "Could not build JSON schema from invalid input:\n {schema}.\n Original error \
          message:\n[message: \"{finding}\" - parent node: {node}]"

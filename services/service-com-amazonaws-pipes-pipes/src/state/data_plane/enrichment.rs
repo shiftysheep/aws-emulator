@@ -112,8 +112,10 @@ pub(super) async fn enriched(
         return Err(FailedAttempt::withheld(Stage::Enrichment, detail));
     }
     log.stage_started(Stage::Enrichment, &handed);
+    log.invocation_started(Stage::Enrichment, &handed);
     match invoke_enrichment(callback, clients, enrichment, &handed).await {
         Ok(events) => {
+            log.invocation_succeeded(Stage::Enrichment, Some(&events));
             log.stage_succeeded(Stage::Enrichment, Some(&events));
             Ok(Enriched::of(events))
         }
@@ -166,8 +168,10 @@ async fn record_by_record(
     for (identifier, record) in identifiers.iter().zip(handed) {
         let one = ::std::slice::from_ref(record);
         log.stage_started(Stage::Enrichment, one);
+        log.invocation_started(Stage::Enrichment, one);
         match invoke_enrichment(callback, clients, enrichment, one).await {
             Ok(answered) => {
+                log.invocation_succeeded(Stage::Enrichment, Some(&answered));
                 log.stage_succeeded(Stage::Enrichment, Some(&answered));
                 events.extend(answered);
             }

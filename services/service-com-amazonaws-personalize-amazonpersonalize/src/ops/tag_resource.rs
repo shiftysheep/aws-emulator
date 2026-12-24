@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! RULE: a tag write UPSERTS the submitted tags onto the tag set the store holds for the
+//! resource its `resourceArn` addresses — a key already held takes the submitted value, a
+//! key not held is added — so every later read of that resource reports the merged set. An
+//! ARN that addresses no resource of this account is refused with
+//! `ResourceNotFoundException`, worded for the kind the ARN names.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +140,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        // The ARN alone addresses the resource, so no part of this write depends on the
+        // request's region; `ctx` carries request metadata only.
+        let _ = ctx;
+
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"));
+        };
+
+        let mut state = state.lock();
+        let Some(held) = crate::state::tagging::tags_mut(&mut state, &input.resource_arn) else {
+            // That ARN addresses nothing this account holds. The not-found class carries
+            // the wording Personalize uses for the KIND of resource the ARN names, with
+            // the ARN the caller asked about as its one variable part
+            // ([`crate::state::tagging::not_found_message`]).
+            return Err(TagResourceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::tagging::not_found_message(
+                        &input.resource_arn,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "Add a list of tags to a resource": the submitted tags are merged ONTO the set
+        // the resource already holds rather than replacing it, so a key the resource
+        // carries takes the submitted value and a key it does not carry is added.
+        let merged = crate::state::tagging::upserted(held, &input.tags);
+        // A refused call writes nothing, so the merged set is checked against the
+        // per-resource ceiling before it is stored.
+        if merged.len() > crate::state::tagging::MAX_TAGS_PER_RESOURCE {
+            return Err(TagResourceErrorModeled::TooManyTagsException(
+                TooManyTagsException {
+                    message: Some(TOO_MANY_TAGS_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+        *held = merged;
+
+        Ok(TagResourceOutput {})
     }
 }
+
+/// What a tag write that would take a resource past [`MAX_TAGS_PER_RESOURCE`] answers: the
+/// sentence Amazon Personalize words this class with, which varies nothing.
+const TOO_MANY_TAGS_MESSAGE: &str =
+    "You have exceeded the maximum number of tags you can apply to this resource.";
+
+#[cfg(test)]
+#[path = "tag_resource/tag_writes_reach_the_next_read.rs"]
+mod tag_writes_reach_the_next_read;

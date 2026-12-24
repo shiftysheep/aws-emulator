@@ -199,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of this answer. That region's index is sorted by name, so the token resolves
         // against the live key set rather than a snapshot: a stream deleted between
         // pages simply is not there.
-        let mut matching = store
+        let matching = store
             .region(&region)
             .streams
             .values()
@@ -212,23 +212,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 prefix
                     .as_deref()
                     .is_none_or(|prefix| stream.stream_name.starts_with(prefix))
+            })
+            .map(crate::state::Stream::to_stream_info);
+
+        // The page and its token, taken under the ONE truncation rule every listing of
+        // this service shares ([`crate::state::PageTokenCodec::page`]): the token is
+        // emitted only when a stream is actually left over, so the last page carries
+        // none. This listing's resume key is the reported `StreamName`.
+        let crate::state::Page { items, next_token } =
+            PAGE_TOKENS.page(matching, page_size, |stream: &StreamInfo| {
+                stream.stream_name.as_deref()
             });
 
-        let page: Vec<StreamInfo> = matching
-            .by_ref()
-            .take(page_size)
-            .map(crate::state::Stream::to_stream_info)
-            .collect();
-        // The token is emitted only when a stream is actually left over, so the last
-        // page carries none.
-        let next_token = matching.next().and_then(|_| {
-            page.last()
-                .and_then(|last| last.stream_name.as_deref())
-                .map(|name| PAGE_TOKENS.encode(name))
-        });
-
         Ok(Report::of(ListStreamsOutput {
-            stream_info_list: Some(page),
+            stream_info_list: Some(items),
             // Absent on the last page, where it reaches the wire as JSON `null` (see
             // [`Report`]) rather than as a missing key.
             next_token,

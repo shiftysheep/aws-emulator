@@ -20,13 +20,15 @@
 //!    document.
 //! 3. The create's `filters` narrow that snapshot: a filter naming what the organization
 //!    holds selects the rows it holds, and one naming anything else selects none.
-//! 4. A request this service cannot serve is refused and hands out NO address: a `format`
-//!    the request did not carry, and one whose value the `OrganizationalReportFormat` enum
-//!    does not publish, are each a `400 ValidationException` whose `Message`, `Reason` and
-//!    `Fields` name the member and the constraint class it broke; a `reportId` naming no
-//!    report of this account and Region is this operation's modelled
-//!    `404 ResourceNotFoundException`; and a report the pipeline has not finished
-//!    materialising is a `400 ValidationException` naming the state it is in.
+//! 4. A request this service cannot serve is refused and hands out NO address: a caller that
+//!    belongs to no organization, or whose AWS Organizations integration is not enabled, is
+//!    not entitled to the organization at all (`super::agent_preferences`, which pins that
+//!    rule), and for an entitled caller a `format` the request did not carry, and one whose
+//!    value the `OrganizationalReportFormat` enum does not publish, are each a
+//!    `400 ValidationException` whose `Message`, `Reason` and `Fields` name the member and the
+//!    constraint class it broke; a `reportId` naming no report of this account and Region is
+//!    this operation's modelled `404 ResourceNotFoundException`; and a report the pipeline has
+//!    not finished materialising is a `400 ValidationException` naming the state it is in.
 //!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do in
@@ -382,6 +384,7 @@ async fn artifact_rows(
 #[tokio::test]
 async fn the_data_of_a_ready_report_is_served_at_the_address_it_hands_out() {
     let client = Client::new();
+    super::agent_preferences::entitle_caller(&client).await;
     let profile_arn = generated(&client, "report-data-formats", &["SECURITY"]).await;
     let listed =
         super::agent_recommendations::recommendations_of(&client, &profile_arn, "formats").await;
@@ -444,6 +447,7 @@ async fn the_data_of_a_ready_report_is_served_at_the_address_it_hands_out() {
 #[tokio::test]
 async fn the_artifact_is_the_snapshot_the_create_took() {
     let client = Client::new();
+    super::agent_preferences::entitle_caller(&client).await;
     let profile_arn = generated(&client, "report-data-snapshot", &["COST_OPTIMIZATION"]).await;
     let listed =
         super::agent_recommendations::recommendations_of(&client, &profile_arn, "snapshot").await;
@@ -505,6 +509,7 @@ async fn the_artifact_is_the_snapshot_the_create_took() {
 #[tokio::test]
 async fn the_create_filters_narrow_the_snapshot() {
     let client = Client::new();
+    super::agent_preferences::entitle_caller(&client).await;
     let profile_arn = generated(&client, "report-data-filters", &["RESILIENCE"]).await;
     let held =
         super::agent_recommendations::recommendations_of(&client, &profile_arn, "filters").await;
@@ -600,6 +605,7 @@ async fn the_create_filters_narrow_the_snapshot() {
 #[tokio::test]
 async fn a_data_request_this_service_cannot_serve_is_refused() {
     let client = Client::new();
+    super::agent_preferences::entitle_caller(&client).await;
     let ready = report_created(&client, "a ready report", json!({})).await;
     make_ready(&client, &ready);
     let materialising = report_created(&client, "a report still materialising", json!({})).await;

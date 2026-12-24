@@ -1288,30 +1288,70 @@ fn period_past_its_unit_cap(text: &str) -> Option<PeriodOverItsCap> {
         .collect();
     let count = digits.parse::<f64>().ok()?;
     let unit = trimmed[digits.len()..].trim().to_string();
-    let (_, cap) = PERIOD_UNIT_CAPS.iter().find(|(spellings, _)| {
-        spellings
-            .iter()
-            .any(|spelling| unit.eq_ignore_ascii_case(spelling))
-    })?;
-    (count > f64::from(*cap)).then_some(PeriodOverItsCap { unit, cap: *cap })
+    let (at, (_, cap, _)) = PERIOD_UNIT_CAPS
+        .iter()
+        .enumerate()
+        .find(|(_, (spellings, _, _))| {
+            spellings
+                .iter()
+                .any(|spelling| unit.eq_ignore_ascii_case(spelling))
+        })?;
+    let cap = *cap;
+    (count > f64::from(cap)).then(|| PeriodOverItsCap {
+        unit,
+        cap,
+        counted: period_in_the_unit_that_counts_it(count, at),
+    })
 }
 
-/// A period's unit as the call wrote it, and the greatest count that unit counts.
+/// A period's unit as the call wrote it, the greatest count that unit counts, and the SAME span
+/// written in the unit that does count it ([`period_in_the_unit_that_counts_it`]).
 struct PeriodOverItsCap {
     unit: String,
     cap: u32,
+    counted: String,
 }
 
-/// The greatest count each unit of a period counts, with the spellings that unit is written in —
-/// the same spellings one reading of a period admits
+/// The span `count` of the unit at `at` names, written as the PERIOD a larger unit writes it as:
+/// the count divided by what that unit counts, in the next unit up, and on up until the count is
+/// one that unit counts.
+///
+/// The greatest count a unit counts IS what the next unit up stands for ([`PERIOD_UNIT_CAPS`]:
+/// a thousand milliseconds are a second, sixty seconds a minute), so dividing by it converts the
+/// span into that unit without changing the span. The result is therefore the same duration the
+/// call named, written in the unit that counts it — which is the period the caller may write
+/// instead, and never a rounded one.
+fn period_in_the_unit_that_counts_it(count: f64, at: usize) -> String {
+    let mut count = count;
+    let mut index = at;
+    let mut unit = PERIOD_UNIT_CAPS
+        .get(at)
+        .and_then(|(spellings, _, _)| spellings.first().copied())
+        .unwrap_or_default();
+    while let Some((_, cap, larger)) = PERIOD_UNIT_CAPS.get(index) {
+        if count <= f64::from(*cap) {
+            break;
+        }
+        count /= f64::from(*cap);
+        unit = larger;
+        index += 1;
+    }
+    format!(
+        "{}{unit}",
+        crate::state::insights::expression::render_number(count)
+    )
+}
+
+/// The greatest count each unit of a period counts, with the spellings that unit is written in and
+/// the unit that count stands for one of — the same spellings one reading of a period admits
 /// ([`crate::state::insights::expression::duration_ms`]), so a period the compiler accepts is one
-/// the run buckets by.
-const PERIOD_UNIT_CAPS: [(&[&str], u32); 5] = [
-    (&["ms"], 1_000),
-    (&["s", "sec", "secs", "second", "seconds"], 60),
-    (&["m", "min", "mins", "minute", "minutes"], 60),
-    (&["h", "hr", "hrs", "hour", "hours"], 24),
-    (&["d", "day", "days"], 7),
+/// the run buckets by, and the larger unit is the one a span past the cap is written in.
+const PERIOD_UNIT_CAPS: [(&[&str], u32, &str); 5] = [
+    (&["ms"], 1_000, "s"),
+    (&["s", "sec", "secs", "second", "seconds"], 60, "m"),
+    (&["m", "min", "mins", "minute", "minutes"], 60, "h"),
+    (&["h", "hr", "hrs", "hour", "hours"], 24, "d"),
+    (&["d", "day", "days"], 7, "w"),
 ];
 
 /// The failure a call whose period counts more of its unit than that unit counts is refused with.
@@ -1321,7 +1361,11 @@ const PERIOD_UNIT_CAPS: [(&[&str], u32); 5] = [
 /// service states one in ([`super::COMPILE_ERROR_PREFIX`]): WHAT failed to compile, then the rule
 /// it broke. What failed to compile is the BUCKETING the period is read by, which the compiler
 /// names with the operands the call wrote (`inside`), and the rule names the unit as the call
-/// wrote it and the greatest count that unit counts.
+/// wrote it and the greatest count that unit counts. It closes with what to write instead, which
+/// is the bucketing of the SAME span written in the unit that counts it
+/// ([`period_in_the_unit_that_counts_it`]) — so the advice names a period the compiler accepts
+/// (recorded: a bucketing of ten thousand milliseconds is refused with the ten-second bucketing
+/// as the period to write instead).
 ///
 /// The location is the period itself, the text at fault.
 fn period_cap_failure(
@@ -1331,10 +1375,12 @@ fn period_cap_failure(
 ) -> QueryCompileFailure {
     let (start_char_offset, end_char_offset) = span;
     let rule = format!(
-        "Invalid {BUCKETING_CALL}({}): value exceeds the maximum for {} ({}). {PERIOD_UNIT_ADVICE}",
+        "Invalid {BUCKETING_CALL}({}): value exceeds the maximum for {} ({}). \
+         {PERIOD_UNIT_ADVICE_OPENS}{BUCKETING_CALL}({}){PERIOD_UNIT_ADVICE_CLOSES}",
         system_field_sigils(inside),
         over.unit,
-        over.cap
+        over.cap,
+        over.counted
     );
     QueryCompileFailure {
         refusal: Some(format!("{}{rule}", super::COMPILE_ERROR_PREFIX)),
@@ -1349,9 +1395,13 @@ fn period_cap_failure(
 /// period names that one bucketing.
 const BUCKETING_CALL: &str = "bin";
 
-/// What such a refusal states after the rule: what to do about it, which is to write the span in
-/// the unit that counts it.
-const PERIOD_UNIT_ADVICE: &str = "Use a larger time unit to express this duration.";
+/// What such a refusal states after the rule: what to do about it, which is to write the bucketing
+/// of the same span in the unit that counts it — the text before that bucketing and the text after
+/// it.
+const PERIOD_UNIT_ADVICE_OPENS: &str = "Use ";
+
+/// See [`PERIOD_UNIT_ADVICE_OPENS`].
+const PERIOD_UNIT_ADVICE_CLOSES: &str = " instead.";
 
 /// `text` with the sigil a SYSTEM field reference opens with written as the compiler writes it in
 /// a diagnostic that echoes the operands a call was given.

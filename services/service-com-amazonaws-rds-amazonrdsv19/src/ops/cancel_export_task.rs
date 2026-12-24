@@ -175,6 +175,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
+        // The write an export of this Region is already due to have performed is materialised
+        // before the task is read, with no guard of this service held
+        // ([`crate::state::export_delivery`]): the data an export has finished writing is at
+        // its destination by the time the status that says so is reported, and an export this
+        // call is about to stop has not written it.
+        crate::state::deliver_due_export_objects(&*self.engine, &region);
         let mut store = state.lock();
         store.settle_due_transitions(&region);
 

@@ -59,10 +59,12 @@ const INITIAL_METADATA: [(&str, &str); 2] = [("team", "agents"), ("tier", "gold"
 /// runs. `2023-11-14T22:13:20Z` in epoch milliseconds.
 const BASE_MILLIS: i64 = 1_700_000_000_000;
 
-/// The WHOLE sentence a memory-plane write that resolves no record is refused with: fixed
-/// text that names no space, memory, actor or strategy, so the answer cannot tell a caller
-/// probing ids that a memory exists but is someone else's.
-const NOT_FOUND_WRITE: &str = "No memory record with the requested id exists in the space.";
+/// The sentence a memory-plane write that resolves no record is refused with: the fixed
+/// text `No memory record ` and ` in `, with the request's own `memoryId` and `spaceId` as
+/// its only variable parts, and nothing else of the request in it.
+fn not_found_write(memory_id: &str, space_id: &str) -> String {
+    format!("No memory record {memory_id} in {space_id}")
+}
 
 /// The model this service is generated from, embedded at compile time so the corrected
 /// member list is checked against the model rather than against a copy of it.
@@ -792,8 +794,20 @@ struct Refusal {
     still_stored: bool,
     status: u16,
     code: &'static str,
-    /// The whole message, where the class has one fixed sentence.
-    message: Option<&'static str>,
+    /// The message the refusal must carry.
+    message: Message,
+}
+
+/// What a row's refusal message is checked against.
+enum Message {
+    /// The class has one wholly fixed sentence, written out here in full.
+    Fixed(&'static str),
+    /// The memory-plane write's not-found sentence, computed from the ids the request
+    /// itself named ([`not_found_write`]).
+    RecordNotFound,
+    /// A class whose wording another case pins; only its status and class are checked
+    /// here.
+    Unchecked,
 }
 
 /// A request the service refuses writes NOTHING: the memory keeps its text, its metadata
@@ -809,7 +823,7 @@ async fn a_refused_update_changes_nothing() {
             still_stored: true,
             status: 400,
             code: "ValidationException",
-            message: Some("The request must supply content or metadata."),
+            message: Message::Fixed("The request must supply content or metadata."),
         },
         Refusal {
             case: "blank-content",
@@ -819,7 +833,7 @@ async fn a_refused_update_changes_nothing() {
             still_stored: true,
             status: 400,
             code: "ValidationException",
-            message: Some("The memory content can't be blank."),
+            message: Message::Fixed("The memory content can't be blank."),
         },
         Refusal {
             case: "reserved-metadata-key",
@@ -829,7 +843,9 @@ async fn a_refused_update_changes_nothing() {
             still_stored: true,
             status: 400,
             code: "ValidationException",
-            message: Some("The metadata key documentS3Source is reserved by the service."),
+            message: Message::Fixed(
+                "The metadata key documentS3Source is reserved by the service.",
+            ),
         },
         Refusal {
             case: "merge-past-the-resulting-entry-bound",
@@ -851,7 +867,7 @@ async fn a_refused_update_changes_nothing() {
             still_stored: true,
             status: 400,
             code: "ValidationException",
-            message: None,
+            message: Message::Unchecked,
         },
         Refusal {
             case: "unknown-memory-id",
@@ -861,7 +877,7 @@ async fn a_refused_update_changes_nothing() {
             still_stored: true,
             status: wire_http_status(404),
             code: "ResourceNotFoundException",
-            message: Some(NOT_FOUND_WRITE),
+            message: Message::RecordNotFound,
         },
         Refusal {
             case: "another-actors-memory",
@@ -871,7 +887,7 @@ async fn a_refused_update_changes_nothing() {
             still_stored: true,
             status: wire_http_status(404),
             code: "ResourceNotFoundException",
-            message: Some(NOT_FOUND_WRITE),
+            message: Message::RecordNotFound,
         },
         Refusal {
             case: "another-strategys-memory",
@@ -881,7 +897,7 @@ async fn a_refused_update_changes_nothing() {
             still_stored: true,
             status: wire_http_status(404),
             code: "ResourceNotFoundException",
-            message: Some(NOT_FOUND_WRITE),
+            message: Message::RecordNotFound,
         },
         Refusal {
             case: "still-being-indexed",
@@ -891,7 +907,7 @@ async fn a_refused_update_changes_nothing() {
             still_stored: true,
             status: wire_http_status(404),
             code: "ResourceNotFoundException",
-            message: Some(NOT_FOUND_WRITE),
+            message: Message::RecordNotFound,
         },
         Refusal {
             case: "past-its-expiry",
@@ -901,7 +917,7 @@ async fn a_refused_update_changes_nothing() {
             still_stored: false,
             status: wire_http_status(404),
             code: "ResourceNotFoundException",
-            message: Some(NOT_FOUND_WRITE),
+            message: Message::RecordNotFound,
         },
         Refusal {
             case: "space-still-provisioning",
@@ -913,7 +929,7 @@ async fn a_refused_update_changes_nothing() {
             still_stored: true,
             status: wire_http_status(409),
             code: "ConflictException",
-            message: None,
+            message: Message::Unchecked,
         },
         Refusal {
             case: "space-being-deleted",
@@ -925,7 +941,7 @@ async fn a_refused_update_changes_nothing() {
             still_stored: true,
             status: wire_http_status(409),
             code: "ConflictException",
-            message: None,
+            message: Message::Unchecked,
         },
     ];
 
@@ -945,7 +961,12 @@ async fn a_refused_update_changes_nothing() {
 
         let refused = emulator.call("UpdateMemory", request).await;
         refused.assert_error(case, row.status, row.code);
-        if let Some(message) = row.message {
+        let expected_message = match row.message {
+            Message::Fixed(text) => Some(text.to_string()),
+            Message::RecordNotFound => Some(not_found_write(&named, &space_id)),
+            Message::Unchecked => None,
+        };
+        if let Some(message) = expected_message {
             assert_eq!(
                 refused.message(),
                 message,

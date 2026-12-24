@@ -264,6 +264,19 @@ pub fn not_found(message: String) -> NotFoundException {
     }
 }
 
+/// `NotFoundException`'s payload carrying a `Code` this service did not pick, for the same
+/// reason as [`bad_request_with_code`]: the refusal an ARN of ANOTHER family member's resource
+/// earns is that member's — its `Code` and its sentence — and only the shape is this model's.
+pub fn not_found_with_code(
+    code: impl Into<String>,
+    message: impl Into<String>,
+) -> NotFoundException {
+    NotFoundException {
+        code: Some(code.into()),
+        message: Some(message.into()),
+    }
+}
+
 /// `NotFoundException`'s payload for a well-formed id that names no stored connector: the
 /// resource class that could not be resolved, and the id the request gave, quoted.
 ///

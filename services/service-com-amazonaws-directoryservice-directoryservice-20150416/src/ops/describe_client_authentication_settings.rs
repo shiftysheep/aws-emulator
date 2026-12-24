@@ -221,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(::std::time::SystemTime::now());
 
-        let directory = store.directories.get(&input.directory_id).ok_or_else(|| {
+        let directory = store.directory_in_service(&input.directory_id).ok_or_else(|| {
             DescribeClientAuthenticationSettingsErrorModeled::DirectoryDoesNotExistException(
                 crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),
             )

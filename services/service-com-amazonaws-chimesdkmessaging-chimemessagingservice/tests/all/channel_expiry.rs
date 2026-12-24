@@ -25,7 +25,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_chimesdkmessaging_chimemessagingservice::state::{
-    ComAmazonawsChimesdkmessagingChimemessagingserviceState, MILLIS_PER_EXPIRATION_DAY,
+    ComAmazonawsChimesdkmessagingChimemessagingserviceState, DELETION_WINDOW_MILLIS,
+    MILLIS_PER_EXPIRATION_DAY,
 };
 
 // ONE bearer-aware harness and ONE percent-encoder per test binary: this suite drives
@@ -42,6 +43,12 @@ const EXPIRATION_DAYS_MAX: i64 = 5475;
 /// `smithy_query(query="shape", shape="ExpirationCriterion")`.
 const CREATED_TIMESTAMP: &str = "CREATED_TIMESTAMP";
 const LAST_MESSAGE_TIMESTAMP: &str = "LAST_MESSAGE_TIMESTAMP";
+
+/// One hour, the unit the deletion window is stated in: "a background process deletes expired
+/// channels within 6 hours of expiration"
+/// (`smithy_query(query="doc", shape="PutChannelExpirationSettings")`), so
+/// [`DELETION_WINDOW_MILLIS`] is six of these.
+const MILLIS_PER_HOUR: i64 = 60 * 60 * 1_000;
 
 /// The wire `ExpirationSettings` for `days` on `criterion`.
 fn settings(days: i64, criterion: &str) -> Value {
@@ -180,6 +187,24 @@ fn age_channel(
     created_days_back: i64,
     last_message_days_back: i64,
 ) {
+    age_channel_millis(
+        emulator,
+        case,
+        channel_arn,
+        created_days_back * MILLIS_PER_EXPIRATION_DAY,
+        last_message_days_back * MILLIS_PER_EXPIRATION_DAY,
+    );
+}
+
+/// [`age_channel`] in MILLISECONDS, for the rows that have to land inside a window measured
+/// in hours rather than days.
+fn age_channel_millis(
+    emulator: &Emulator,
+    case: &str,
+    channel_arn: &str,
+    created_back_millis: i64,
+    last_message_back_millis: i64,
+) {
     let store = emulator
         .engine()
         .state::<ComAmazonawsChimesdkmessagingChimemessagingserviceState>();
@@ -188,11 +213,11 @@ fn age_channel(
         .channels
         .get_mut(channel_arn)
         .unwrap_or_else(|| panic!("case {case:?}: the channel under test must be stored"));
-    channel.created_millis -= created_days_back * MILLIS_PER_EXPIRATION_DAY;
+    channel.created_millis -= created_back_millis;
     // The channel's `LastMessageTimestamp` is the instant of the newest message it holds,
     // so a channel's last message is moved back by moving the messages themselves.
     for message in &mut channel.messages {
-        message.created_millis -= last_message_days_back * MILLIS_PER_EXPIRATION_DAY;
+        message.created_millis -= last_message_back_millis;
     }
 }
 
@@ -539,4 +564,256 @@ async fn an_expired_channel_leaves_no_resource_behind_for_the_shared_tagging_rou
         "case {case:?}: the refusal must name the ARN it is about, got {:?}",
         after.body
     );
+}
+
+/// One row of the deletion-window table.
+#[derive(Debug)]
+struct WindowCase {
+    label: &'static str,
+    /// A per-row suffix, so each row's channel and idempotency token are its own.
+    id: &'static str,
+    /// The interval the row configures, in days, and the criterion it is counted from.
+    days: i64,
+    criterion: &'static str,
+    /// How far past its due instant the channel is placed.
+    past_due_millis: i64,
+    /// Whether the service must still hold the channel afterwards.
+    expected_held: bool,
+}
+
+/// RULE: a resource whose automatic deletion the service performs with a background process
+/// within a documented window after it falls due stays PRESENT and operable for that whole
+/// window — reads serve it as the active resource it still is, and writes to it, the one
+/// resetting its expiry included, are honoured — and it is removed only from the far end of
+/// that window on.
+///
+/// Here that is "a background process deletes expired channels within 6 hours of expiration.
+/// Actual deletion times may vary" plus "expired channels that have not yet been deleted
+/// appear as active, and you can update their expiration settings"
+/// (`smithy_query(query="doc", shape="PutChannelExpirationSettings")`).
+#[tokio::test]
+async fn an_expired_channel_appears_as_active_until_the_deletion_window_closes() {
+    // Each row places the channel a stated distance past its due instant: inside the window
+    // the channel is still served, from its far end on it is gone. Both `ExpirationCriterion`
+    // values and the modelled `range 1..5475`'s bounds are spanned.
+    let cases = [
+        WindowCase {
+            label: "at the due instant itself",
+            id: "window-at-due",
+            days: EXPIRATION_DAYS_MIN,
+            criterion: CREATED_TIMESTAMP,
+            past_due_millis: 0,
+            expected_held: true,
+        },
+        WindowCase {
+            label: "one hour into the deletion window",
+            id: "window-one-hour-in",
+            days: 90,
+            criterion: CREATED_TIMESTAMP,
+            past_due_millis: MILLIS_PER_HOUR,
+            expected_held: true,
+        },
+        WindowCase {
+            label: "one hour before the deletion window closes",
+            id: "window-nearly-closed",
+            days: EXPIRATION_DAYS_MAX,
+            criterion: CREATED_TIMESTAMP,
+            past_due_millis: DELETION_WINDOW_MILLIS - MILLIS_PER_HOUR,
+            expected_held: true,
+        },
+        WindowCase {
+            label: "one hour into the deletion window, on the last-message criterion",
+            id: "window-message-in",
+            days: 30,
+            criterion: LAST_MESSAGE_TIMESTAMP,
+            past_due_millis: MILLIS_PER_HOUR,
+            expected_held: true,
+        },
+        WindowCase {
+            label: "at the far end of the deletion window",
+            id: "window-closed",
+            days: EXPIRATION_DAYS_MIN,
+            criterion: CREATED_TIMESTAMP,
+            past_due_millis: DELETION_WINDOW_MILLIS,
+            expected_held: false,
+        },
+        WindowCase {
+            label: "one hour past the deletion window",
+            id: "window-past",
+            days: 90,
+            criterion: CREATED_TIMESTAMP,
+            past_due_millis: DELETION_WINDOW_MILLIS + MILLIS_PER_HOUR,
+            expected_held: false,
+        },
+        WindowCase {
+            label: "one hour past the deletion window, on the last-message criterion",
+            id: "window-message-past",
+            days: 30,
+            criterion: LAST_MESSAGE_TIMESTAMP,
+            past_due_millis: DELETION_WINDOW_MILLIS + MILLIS_PER_HOUR,
+            expected_held: false,
+        },
+    ];
+
+    let emulator = Emulator::new();
+    for case in &cases {
+        let wire = settings(case.days, case.criterion);
+        let channel_arn =
+            create_channel(&emulator, case.label, case.id, Some(&wire), &[]).await;
+        let on_last_message = case.criterion == LAST_MESSAGE_TIMESTAMP;
+        if on_last_message {
+            send_message(&emulator, case.label, &channel_arn, case.id).await;
+        }
+
+        // Place the instant the criterion names exactly `past_due_millis` past the point at
+        // which the configured interval ran out.
+        let back = case.days * MILLIS_PER_EXPIRATION_DAY + case.past_due_millis;
+        let (created_back, message_back) = if on_last_message {
+            // The creation instant goes back at least as far as the message it holds.
+            (back + MILLIS_PER_EXPIRATION_DAY, back)
+        } else {
+            (back, 0)
+        };
+        age_channel_millis(&emulator, case.label, &channel_arn, created_back, message_back);
+
+        let described = describe_channel(&emulator, &channel_arn).await;
+        let expected_status = if case.expected_held { 200 } else { 403 };
+        assert_eq!(
+            described.status, expected_status,
+            "case {:?} ({} days on {}, {} ms past due): expected DescribeChannel to answer \
+             {expected_status}, got {} {:?}",
+            case.label,
+            case.days,
+            case.criterion,
+            case.past_due_millis,
+            described.status,
+            described.body
+        );
+        let still_listed = listed(&emulator, case.label, &channel_arn).await;
+        assert_eq!(
+            still_listed, case.expected_held,
+            "case {:?}: expected ListChannels to page the channel: {}, got {still_listed}",
+            case.label, case.expected_held
+        );
+
+        if case.expected_held {
+            // "Appear as active": the expired channel is served with the very settings that
+            // made it expire, like any other channel of the app instance.
+            assert_eq!(
+                described.body["Channel"]["ExpirationSettings"], wire,
+                "case {:?}: an expired channel inside its window must still report its \
+                 settings, got {:?}",
+                case.label, described.body
+            );
+        }
+
+        // And the put the documentation calls out: honoured inside the window, refused once
+        // the channel is gone.
+        let put = put_expiration_settings(&emulator, &channel_arn, Some(&wire)).await;
+        assert_eq!(
+            put.status, expected_status,
+            "case {:?}: expected PutChannelExpirationSettings to answer {expected_status}, \
+             got {} {:?}",
+            case.label, put.status, put.body
+        );
+        if !case.expected_held {
+            assert_eq!(
+                put.error_code(),
+                "ForbiddenException",
+                "case {:?}: a channel the window has already removed owes the modelled 403, \
+                 body {:?}",
+                case.label,
+                put.body
+            );
+        }
+    }
+}
+
+/// RULE: the settings written to an already-expired resource inside its deletion window are
+/// the ones in force from then on — "the system honors the new settings" — so a write that
+/// moves the due instant out, or removes the expiry altogether, RETAINS a resource the
+/// previous settings would have had deleted, while one that leaves the resource expired
+/// leaves its pending deletion where it was.
+#[tokio::test]
+async fn an_expired_channel_that_is_not_yet_deleted_honors_the_new_expiration_settings() {
+    // Each row: the settings put over the channel once it is already expired but still inside
+    // its window, and whether the channel survives the window of the OLD settings closing.
+    let cases = [
+        (
+            "a longer interval put over an elapsed one",
+            "recover-longer",
+            Some((EXPIRATION_DAYS_MAX, CREATED_TIMESTAMP)),
+            true,
+        ),
+        (
+            "an interval counted from the last message put over an elapsed one",
+            "recover-criterion",
+            Some((EXPIRATION_DAYS_MAX, LAST_MESSAGE_TIMESTAMP)),
+            true,
+        ),
+        (
+            "the settings removed altogether",
+            "recover-cleared",
+            None,
+            true,
+        ),
+        (
+            "the same elapsed interval written again",
+            "recover-same",
+            Some((EXPIRATION_DAYS_MIN, CREATED_TIMESTAMP)),
+            false,
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    for (label, id, put, expected_held) in cases {
+        let created_with = settings(EXPIRATION_DAYS_MIN, CREATED_TIMESTAMP);
+        let channel_arn =
+            create_channel(&emulator, label, id, Some(&created_with), &[]).await;
+        // One hour past the due instant: expired, and inside the documented window.
+        age_channel_millis(
+            &emulator,
+            label,
+            &channel_arn,
+            EXPIRATION_DAYS_MIN * MILLIS_PER_EXPIRATION_DAY + MILLIS_PER_HOUR,
+            0,
+        );
+
+        let wire = put.map(|(days, criterion)| settings(days, criterion));
+        let reply = put_expiration_settings(&emulator, &channel_arn, wire.as_ref()).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {label:?}: PutChannelExpirationSettings must be honoured on an expired \
+             channel that has not been deleted, got {} {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.body.get("ExpirationSettings"),
+            wire.as_ref(),
+            "case {label:?}: the put must echo the settings now in force, got {:?}",
+            reply.body
+        );
+
+        // Move the channel past the far end of the window the OLD settings' due instant
+        // opened: what decides its fate from here is only the settings the put left.
+        age_channel_millis(&emulator, label, &channel_arn, DELETION_WINDOW_MILLIS, 0);
+
+        let described = describe_channel(&emulator, &channel_arn).await;
+        let expected_status = if expected_held { 200 } else { 403 };
+        assert_eq!(
+            described.status, expected_status,
+            "case {label:?}: expected DescribeChannel to answer {expected_status} once the \
+             old settings' window closed, got {} {:?}",
+            described.status, described.body
+        );
+        if expected_held {
+            assert_eq!(
+                described.body["Channel"]["ExpirationSettings"],
+                wire.clone().unwrap_or(Value::Null),
+                "case {label:?}: the retained channel must report the settings the put left, \
+                 got {:?}",
+                described.body
+            );
+        }
+    }
 }

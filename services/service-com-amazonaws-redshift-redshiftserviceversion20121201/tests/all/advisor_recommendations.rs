@@ -32,7 +32,9 @@ use service_com_amazonaws_redshift_redshiftserviceversion20121201::ops::types::{
 };
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, element_blocks, Answer, Emulator, REGION};
+use crate::cluster_lifecycle::{
+    all_text, element_blocks, invalid_marker_message, Answer, Emulator, REGION,
+};
 
 /// One Advisor observation, with every member distinguishable from the record's
 /// own id so a report cannot pass by rebuilding a record it did not store.
@@ -568,23 +570,19 @@ async fn the_page_follows_the_published_max_records_window() {
         unpaged.text("Marker")
     );
 
-    // A cursor this service never handed out names a position past the end of
-    // the sequence: the read is SERVED with that empty last page, never with the
-    // first page again and never refused.
+    // A cursor this service never handed out names no position in the sequence at
+    // all: the read is REFUSED with the service's own invalid-marker sentence,
+    // never served as the first page again or as an empty one.
     let forged = emulator
         .call("ListRecommendations", &[("Marker", "not-a-cursor")])
         .await;
     assert_eq!(
-        (forged.status, forged.text("Marker")),
-        (200, None),
-        "case a cursor nothing produced: expected an empty last page, got {} / {:?} with body {}",
+        (forged.status, forged.text("Message")),
+        (400, Some(invalid_marker_message("not-a-cursor"))),
+        "case a cursor nothing produced: expected the invalid-marker refusal, got {} / {:?} with \
+         body {}",
         forged.status,
         forged.error_code(),
         forged.body
-    );
-    assert!(
-        listed(&forged.body).is_empty(),
-        "case a cursor nothing produced: expected no recommendation, got {:?}",
-        listed(&forged.body)
     );
 }

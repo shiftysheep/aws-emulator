@@ -492,6 +492,23 @@ pub use projections::*;
 mod kms_key;
 pub use kms_key::*;
 
+/// The KMS grant a resource encrypted under a customer managed key holds on that key, taken on
+/// the caller's behalf before the resource exists and retired when it stops using the key.
+/// Beside this module for the reason [`kms_key`] is: whether the key may be used at all is the
+/// key service's to answer, while the records the grant is stored on live here.
+pub mod kms_grant;
+pub use kms_grant::{GrantRefusal, KeyGrant};
+
+/// Whether the calling session may READ the customer managed key a submission names, asked of
+/// the service that owns keys through its own authorization decision.
+pub mod kms_key_permission;
+pub use kms_key_permission::*;
+
+/// The input rules `CreateEvaluationJob` enforces beyond the constraints the member shapes
+/// carry: the ARN its encryption key must be, and the task set a MODEL evaluation's task types
+/// come from.
+pub mod evaluation_job_input;
+
 pub use automated_reasoning_policies::*;
 pub use foundation_models::*;
 pub use resource_records::*;

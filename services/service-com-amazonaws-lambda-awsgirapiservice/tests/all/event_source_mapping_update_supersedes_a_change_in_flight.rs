@@ -241,7 +241,10 @@ async fn given_settled_mapping(router: &MultiServiceRouter, row: &Row) -> String
     .await;
     assert_eq!(
         (created.status, created.string("State")),
-        (202, Some(created_state(&row.create_extras).to_string())),
+        (
+            202,
+            Some(created_state(Some(row.event_source), &row.create_extras).to_string())
+        ),
         "case {case:?}: the mapping under test must be created, got {} {}",
         created.status,
         created.text()
@@ -392,7 +395,7 @@ async fn consecutive_updates_are_each_taken_without_waiting_for_the_one_before()
 async fn an_update_is_refused_only_while_the_create_is_still_standing_the_mapping_up() {
     for row in rows()
         .into_iter()
-        .filter(|row| created_state(&row.create_extras) == STATE_CREATING)
+        .filter(|row| created_state(Some(row.event_source), &row.create_extras) == STATE_CREATING)
     {
         let case = row.case;
         let engine = Arc::new(engine::InMemoryEngine::new());

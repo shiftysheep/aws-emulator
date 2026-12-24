@@ -77,5 +77,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # Lambda, so a test can mount the service that HOLDS the function a custom connector is
 # registered as beside this one and create that function through its own API.
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+# A deployment package is a .zip archive: the function a custom connector is registered as has
+# to hold code that RUNS for the connector to publish anything, so a test writes one in memory.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# `Code.ZipFile` travels base64-encoded in a `restJson1` JSON body.
+base64 = "0.22"
 [lints]
 workspace = true

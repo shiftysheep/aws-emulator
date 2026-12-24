@@ -3856,27 +3856,25 @@ pub const NO_SUCH_RESOURCE: &str = "Invalid Resource identifier specified";
 
 /// The `NotFoundException` message for an `httpMethod` with no method on the resource.
 ///
-/// Fixed text in full: neither the verb nor the account is quoted back. It answers the
-/// calls that have to find the METHOD itself: the ones whose own target IS the method — the
-/// method record, one of its method responses, a simulated invocation of it — and the two
-/// that write the method's integration slot, `PutIntegration` attaching an integration to
-/// it and `DeleteIntegration` clearing it (see
-/// [`ResourceEntry::method`](crate::state::ResourceEntry::method)). A call reaching THROUGH
-/// the method for an integration has to find the integration instead, so it reports that
-/// record ([`NO_SUCH_INTEGRATION`]) rather than the verb.
+/// Fixed text in full: neither the verb nor the account is quoted back. A refusal names the
+/// FIRST link of the address that does not resolve, so it answers EVERY call addressed at or
+/// through a method the resource holds none of — the ones whose own target IS the method (the
+/// method record, one of its method responses, a simulated invocation of it), the two that
+/// write the method's integration slot (`PutIntegration`, `DeleteIntegration`) and the ones
+/// reaching THROUGH the method for its integration or one of that integration's responses (see
+/// [`ResourceEntry::method`](crate::state::ResourceEntry::method)). Only a method that STANDS
+/// with an empty slot is reported as the integration ([`NO_SUCH_INTEGRATION`]).
 pub const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
 /// The `NotFoundException` message for a method that carries no `Integration`.
 ///
 /// Fixed text in full: nothing from the request is quoted back. An integration carries no
-/// identifier of its own — it is the ONE record the method holds — so this sentence answers
-/// every call that has to find an integration standing at the addressed verb and finds
-/// none, whichever way it is absent: the resource holds no method under that verb, the
-/// method was removed with the integration it carried, or the method stands with an empty
-/// slot. `PutIntegration` fills that slot and `DeleteIntegration` clears it, so neither
-/// needs an integration to be there: those two report the method they attach one to
-/// ([`NO_SUCH_METHOD`]), which is what keeps the two sentences distinct per call rather
-/// than per condition.
+/// identifier of its own — it is the ONE record the method holds — so this sentence answers a
+/// call that reached a method which STANDS and found that method's slot empty, which is the
+/// one condition it states: a verb the resource holds no method under is the METHOD link of
+/// the address failing to resolve and is reported as that ([`NO_SUCH_METHOD`]), whatever the
+/// call below it was reaching for. `PutIntegration` fills the slot and `DeleteIntegration`
+/// clears it, so neither needs an integration to be there at all.
 pub const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The `BadRequestException` message for a SIMULATED invocation of a method that carries

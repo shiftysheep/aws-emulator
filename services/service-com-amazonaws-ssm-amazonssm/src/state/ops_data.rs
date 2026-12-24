@@ -247,11 +247,14 @@ pub const ABSENT_ATTRIBUTE_NAME: &str = "null";
 /// submitted, and the rules a type name has to satisfy.
 ///
 /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
-/// `ssm-get-ops-summary-unknown-type-name`): a summary naming a type outside the published
-/// ones is refused `InvalidTypeNameException` with this sentence, whose only variable part is
-/// the bracketed name — the rules themselves are fixed text, and they are the Explorer plane's
-/// own wording of them rather than the one an Inventory read carries
-/// ([`super::inventory_catalog::invalid_type_name_message`]).
+/// `ssm-get-ops-summary-unknown-type-name`): a summary whose AGGREGATOR counts over a type
+/// outside the published ones is refused `InvalidTypeNameException` with this sentence, whose
+/// only variable part is the bracketed name — the rules themselves are fixed text, and they
+/// are the Explorer plane's own wording of them rather than the one an Inventory read carries
+/// ([`super::inventory_catalog::invalid_type_name_message`]). A summary that asks for the DATA
+/// of such a type instead — through `ResultAttributes`, or through the type part of a filter
+/// key — is served HTTP 200 with an empty `Entities` list by the same recording, since such a
+/// name selects the nothing that type has reported.
 #[must_use]
 pub fn invalid_ops_data_type_name_message(type_name: &str) -> String {
     format!(
@@ -271,18 +274,14 @@ pub fn undefined_attribute_message(type_name: &str, attribute: &str) -> String {
     format!("Attribute name '{attribute}' is not defined for type '{type_name}'.")
 }
 
-/// Why an OpsData filter key cannot be served: the key's FORM, the TYPE it names and the
-/// ATTRIBUTE it names are three different things to get wrong, and the type-name fault is the
-/// modelled type-name refusal rather than a filter one — the same three-way split the sibling
-/// Inventory query's filter keys are refused by ([`super::inventory::FilterKeyRejection`]).
+/// Why an OpsData filter key cannot be served: the key's FORM and the ATTRIBUTE it names are
+/// two different things to get wrong, the same way the sibling Inventory query's filter keys
+/// are refused ([`super::inventory::FilterKeyRejection`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpsFilterKeyRejection {
     /// The key is not the `<TypeName>.<AttributeName>` form at all, so it names no attribute
     /// of any type; stated by [`super::inventory::invalid_filter_key_message`].
     NotAKey(String),
-    /// The key's type-name part names no OpsData type, which is a type-name fault; stated by
-    /// [`invalid_ops_data_type_name_message`].
-    UnknownTypeName(String),
     /// The key names an attribute outside the schema of a type whose attributes this service
     /// knows; stated by [`undefined_attribute_message`].
     UnknownAttribute {
@@ -299,7 +298,6 @@ impl OpsFilterKeyRejection {
     pub fn message(&self) -> String {
         match self {
             Self::NotAKey(key) => super::inventory::invalid_filter_key_message(key),
-            Self::UnknownTypeName(type_name) => invalid_ops_data_type_name_message(type_name),
             Self::UnknownAttribute {
                 type_name,
                 attribute,
@@ -311,27 +309,28 @@ impl OpsFilterKeyRejection {
 /// Why an OpsData filter key cannot be served, or `None` when it can.
 ///
 /// A key names an attribute of an OpsData type: the dotted `<TypeName>.<AttributeName>`
-/// form, over a type this service publishes, naming an attribute of that type. A key naming
-/// a published type whose OpsData this service holds none of is served — against the nothing
-/// that type has reported — rather than refused.
+/// form, naming an attribute of the type it names. A key naming a published type whose
+/// OpsData this service holds none of is served — against the nothing that type has reported
+/// — rather than refused.
 ///
 /// A key that is not that FORM names no attribute of any type, so the refusal states the
 /// rule and the key the request carried, through the one wording this service has for a key
 /// of the wrong form ([`super::inventory::invalid_filter_key_message`], which the sibling
-/// Inventory query's filter keys are refused with too). A key naming no published type at all
-/// carries a TYPE-NAME fault, which is the modelled type-name refusal rather than a filter
-/// one. A key that IS the form and names a published type is refused for the ATTRIBUTE it
-/// names: the type resolved, and it defines no such attribute, which is what the refusal says
+/// Inventory query's filter keys are refused with too). A key that IS the form and names a
+/// type whose attributes this service knows is refused for the ATTRIBUTE it names: the type
+/// resolved, and it defines no such attribute, which is what the refusal says
 /// ([`undefined_attribute_message`]).
+///
+/// The TYPE part is not held to the published type names: a filter SELECTS which OpsData a
+/// summary reports rather than declaring the group an aggregation is computed over, so a key
+/// naming a type nothing reports OpsData of selects no item ([`OpsDataItem::satisfies`] matches
+/// a filter against the type of the item it is read against) and the summary is served the
+/// empty result it comes to — the same reading `ResultAttributes` is given
+/// ([`invalid_ops_data_type_name_message`] records which type names ARE held to the set).
 pub fn filter_key_rejection(key: &str) -> Option<OpsFilterKeyRejection> {
     let Some((type_name, attribute)) = split_qualified_attribute(key) else {
         return Some(OpsFilterKeyRejection::NotAKey(key.to_string()));
     };
-    if !is_ops_data_type(type_name) {
-        return Some(OpsFilterKeyRejection::UnknownTypeName(
-            type_name.to_string(),
-        ));
-    }
     if !names_attribute(type_name, attribute) {
         return Some(OpsFilterKeyRejection::UnknownAttribute {
             type_name: type_name.to_string(),
@@ -610,21 +609,24 @@ impl ComAmazonawsSsmAmazonssmState {
 mod tests {
     use super::*;
 
-    /// A filter key is refused unless it names an attribute of a published OpsData type.
+    /// A filter key is refused unless it is the dotted form and names an attribute the type
+    /// it names defines — the TYPE part itself selects data rather than declaring it, so a key
+    /// naming a type nothing publishes OpsData of is served against the nothing it reported.
     #[test]
-    fn a_filter_key_names_an_attribute_of_a_published_type() {
+    fn a_filter_key_names_an_attribute_of_the_type_it_names() {
         for (key, served) in [
             ("AWS:OpsItem.Status", true),
             ("AWS:OpsItem.Title", true),
             ("AWS:EC2InstanceInformation.PlatformType", true),
             // A published type this service holds no OpsData of publishes attributes this
             // emulator does not know, so any attribute name is served against the nothing
-            // it has reported.
+            // it has reported — as is a type nothing publishes at all, in either of the two
+            // namespaces a type name is written in.
             ("AWS:ComplianceSummary.Status", true),
             ("AWS:OpsItemTrendline.Anything", true),
+            ("AWS:NotAType.Status", true),
+            ("Custom:Mine.Status", true),
             ("AWS:OpsItem.NotAnAttribute", false),
-            ("AWS:NotAType.Status", false),
-            ("Custom:Mine.Status", false),
             ("AWS:OpsItem", false),
             ("Status", false),
         ] {

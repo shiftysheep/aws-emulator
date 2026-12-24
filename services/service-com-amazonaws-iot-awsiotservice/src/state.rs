@@ -2812,10 +2812,12 @@ pub struct RegisteredCommand {
     pub command_id: String,
     /// `arn:aws:iot:<region>:<account>:command/<commandId>`, minted on create.
     pub command_arn: String,
-    /// The namespace the command was created in, when the request named one. Stored
-    /// as supplied: the model gives `CommandNamespace` no default, so a command
-    /// created without one reports none rather than a namespace nobody asked for.
-    pub namespace: Option<String>,
+    /// The `CommandNamespace` the command was CREATED IN, resolved at the create: the
+    /// one the request named, or [`BASE_COMMAND_NAMESPACE`] for a request that named
+    /// none. A command belongs to exactly one command plane whether or not its creator
+    /// said which, so the namespace it was put in is part of the record and every
+    /// reader reports it.
+    pub namespace: String,
     /// `displayName` as supplied, when the request carried one.
     pub display_name: Option<String>,
     /// `description` as supplied, when the request carried one.
@@ -2872,7 +2874,10 @@ impl RegisteredCommand {
         Self {
             command_id,
             command_arn,
-            namespace: input.namespace.clone(),
+            namespace: input
+                .namespace
+                .clone()
+                .unwrap_or_else(|| BASE_COMMAND_NAMESPACE.to_string()),
             display_name: input.display_name.clone(),
             description: input.description.clone(),
             payload: input.payload.clone(),
@@ -2903,7 +2908,7 @@ impl RegisteredCommand {
         GetCommandOutput {
             command_id: Some(self.command_id.clone()),
             command_arn: Some(self.command_arn.clone()),
-            namespace: self.namespace.clone(),
+            namespace: Some(self.namespace.clone()),
             display_name: self.display_name.clone(),
             description: self.description.clone(),
             mandatory_parameters: self.mandatory_parameters.clone(),
@@ -2937,14 +2942,15 @@ impl RegisteredCommand {
     }
 }
 
-/// The `CommandNamespace` a command created without one is in: the base namespace,
+/// The `CommandNamespace` a command created without one is PUT IN: the base namespace,
 /// which is the one `CreateCommand` admits a command carrying no `roleArn` in
 /// (`CreateCommand$roleArn`: "The IAM role that you must provide when using the
 /// AWS-IoT-FleetWise namespace [...] This field is not supported when you use the
 /// AWS-IoT namespace"). `CommandNamespace` declares no other value
 /// (`smithy_query(query="shape",shape="CommandNamespace")`: `AWS-IoT`,
-/// `AWS-IoT-FleetWise`), so it is the namespace a listing filtered by namespace puts
-/// such a command in.
+/// `AWS-IoT-FleetWise`), so it is the namespace the create resolves an absent one to —
+/// which is then what every reader of the command reports and what a listing filtered
+/// by namespace puts such a command in.
 pub const BASE_COMMAND_NAMESPACE: &str = "AWS-IoT";
 
 /// The wire token every fleet-indexing mode uses for "this kind of indexing is

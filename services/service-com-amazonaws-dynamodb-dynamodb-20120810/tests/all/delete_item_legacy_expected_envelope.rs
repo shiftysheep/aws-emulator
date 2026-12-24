@@ -3,12 +3,12 @@
 //! How `DeleteItem` states a refusal about the legacy `Expected` map it guards the delete
 //! with, driven end to end.
 //!
-//! The rule under test: a refusal about one `Expected` entry is COUNTED in the
-//! `<N> validation error(s) detected: ` envelope on this operation, as it is on every write
-//! that carries the map — both families of clause, the COMPARISON an entry names (that it has
-//! operands at all, how many it takes and of which types) and the EXPECTATION it states
-//! (`Value` beside `Exists`) alike: `Expected` is the member a conditional write states its
-//! condition through, and the envelope follows that member.
+//! The rule under test: a refusal about one `Expected` entry is stated in the form THIS
+//! operation words it in — the COMPARISON an entry names (that it has operands at all, how many
+//! it takes and of which types) is COUNTED in the `<N> validation error(s) detected: ` envelope,
+//! as it is on every write that carries the map, while the EXPECTATION it states (`Value`
+//! beside `Exists`) is a refusal of the parameter's SEMANTICS and this delete states it as the
+//! bare sentence.
 //!
 //! The rows span what the rule generalises over on this one operation:
 //!
@@ -36,8 +36,9 @@ const TABLE: &str = "DeleteExpectedEnvelope";
 /// The clause every refusal of a parameter value opens with.
 const INVALID: &str = "One or more parameter values were invalid";
 
-/// The envelope a write that states its condition through `Expected` counts such a clause in.
-/// This delete counts every one of them, and a read's legacy filter counts none.
+/// The envelope a write that states its condition through `Expected` counts a clause about the
+/// COMPARISON an entry named in. This delete states its EXPECTATION clauses bare, and a read's
+/// legacy filter states every one of them bare.
 const ENVELOPE: &str = "1 validation error detected: ";
 
 /// The one seeded item's key, which every row addresses.
@@ -76,8 +77,8 @@ fn delete(expected: Value) -> Value {
     json!({"TableName": TABLE, "Key": key(), "Expected": expected})
 }
 
-/// RULE: every clause a `DeleteItem` request's `Expected` map earns is counted in the
-/// envelope, the expectation family and the comparison family alike.
+/// RULE: a clause a `DeleteItem` request's `Expected` map earns is stated in the form this
+/// operation words that family in — the comparison family counted, the expectation family bare.
 #[tokio::test]
 async fn every_clause_a_deletes_expected_map_earns_is_counted_in_the_envelope() {
     let router = seeded().await;
@@ -89,27 +90,20 @@ async fn every_clause_a_deletes_expected_map_earns_is_counted_in_the_envelope() 
             "an expectation of existence with no value",
             "alpha",
             json!({"Exists": true}),
-            format!(
-                "{ENVELOPE}{INVALID}: Value must be provided when Exists is true for \
-                 Attribute: alpha"
-            ),
+            format!("{INVALID}: Value must be provided when Exists is true for Attribute: alpha"),
         ),
         (
             "a value beside an expectation of absence",
             "bravo",
             json!({"Exists": false, "Value": {"S": "beta"}}),
-            format!(
-                "{ENVELOPE}{INVALID}: Value cannot be used when Exists is false for \
-                 Attribute: bravo"
-            ),
+            format!("{INVALID}: Value cannot be used when Exists is false for Attribute: bravo"),
         ),
         (
             "an entry stating neither member",
             "charlie",
             json!({}),
             format!(
-                "{ENVELOPE}{INVALID}: Value must be provided when Exists is null for \
-                 Attribute: charlie"
+                "{INVALID}: Value must be provided when Exists is null for Attribute: charlie"
             ),
         ),
         (

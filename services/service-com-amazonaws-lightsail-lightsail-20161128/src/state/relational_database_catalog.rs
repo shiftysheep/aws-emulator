@@ -54,20 +54,24 @@ pub struct RelationalDatabaseBlueprintSpec {
     pub is_engine_default: bool,
 }
 
-/// The database blueprints this service serves: the MySQL blueprint first, then
-/// the PostgreSQL ones by ascending major version — the order the recorded
-/// `GetRelationalDatabaseBlueprints` answer reports them in, whose first entry is
-/// `mysql_8_4`.
+/// The database blueprints this service serves: the MySQL blueprints first, by
+/// ascending major version, then the PostgreSQL ones by ascending major version —
+/// the order the recorded `GetRelationalDatabaseBlueprints` answer reports them in,
+/// whose first two entries are `mysql_8_4` and `mysql_9_7`.
 ///
 /// Source: the engines and major versions the Lightsail user guide's "Database
-/// engines in Amazon Lightsail" lists for a managed database — MySQL 8.4 and
-/// PostgreSQL 13 through 18 — each pinned to the patch release of that series the
-/// service serves it at (`mysql_8_4` at the recorded `8.4.11`; each PostgreSQL
-/// series at the latest community patch release of that series). A major version
-/// the service retires or adds is a row removed or added here, and the default
-/// flag moves with the engine's default version — the series the service creates
-/// a database at when the caller names no other, which for PostgreSQL is the
-/// newest series that is not the opt-in latest.
+/// engines in Amazon Lightsail" lists for a managed database — MySQL 8.4 and 9.7
+/// and PostgreSQL 13 through 18 — each pinned to the patch release of that series
+/// the service serves it at, which is a PUBLISHED figure read off a recorded
+/// answer row by row (`mysql_8_4` at `8.4.13`, `mysql_9_7` at `9.7.4`,
+/// `postgres_13` at `13.23-rds.20260819`, `postgres_14` at `14.25`, `postgres_15`
+/// at `15.20`, `postgres_16` at `16.16`, `postgres_17` at `17.12` and
+/// `postgres_18` at `18.7`) rather than a patch level this crate picks for a
+/// series. A major version the service retires or adds is a row removed or added
+/// here, and the default flag moves with the engine's default version — the series
+/// the service creates a database at when the caller names no other, which for
+/// MySQL is 8.4 even though 9.7 is served, and for PostgreSQL is the newest series
+/// that is not the opt-in latest.
 ///
 /// Both engines are served even though the modelled `RelationalDatabaseEngine`
 /// enum still names only `mysql`: see [`RelationalDatabaseBlueprintSpec::engine`].
@@ -77,16 +81,25 @@ pub const RELATIONAL_DATABASE_BLUEPRINTS: &[RelationalDatabaseBlueprintSpec] = &
         engine_display: "MySQL",
         engine_description: "MySQL Community Edition",
         major_version: "8.4",
-        engine_version: "8.4.11",
+        engine_version: "8.4.13",
         engine_version_revision: "",
         is_engine_default: true,
+    },
+    RelationalDatabaseBlueprintSpec {
+        engine: "mysql",
+        engine_display: "MySQL",
+        engine_description: "MySQL Community Edition",
+        major_version: "9.7",
+        engine_version: "9.7.4",
+        engine_version_revision: "",
+        is_engine_default: false,
     },
     RelationalDatabaseBlueprintSpec {
         engine: "postgres",
         engine_display: "PostgreSQL",
         engine_description: "PostgreSQL",
         major_version: "13",
-        engine_version: "13.23-rds.20260514",
+        engine_version: "13.23-rds.20260819",
         engine_version_revision: POSTGRES_ENGINE_VERSION_REVISION,
         is_engine_default: false,
     },
@@ -95,7 +108,7 @@ pub const RELATIONAL_DATABASE_BLUEPRINTS: &[RelationalDatabaseBlueprintSpec] = &
         engine_display: "PostgreSQL",
         engine_description: "PostgreSQL",
         major_version: "14",
-        engine_version: "14.24",
+        engine_version: "14.25",
         engine_version_revision: POSTGRES_ENGINE_VERSION_REVISION,
         is_engine_default: false,
     },
@@ -104,7 +117,7 @@ pub const RELATIONAL_DATABASE_BLUEPRINTS: &[RelationalDatabaseBlueprintSpec] = &
         engine_display: "PostgreSQL",
         engine_description: "PostgreSQL",
         major_version: "15",
-        engine_version: "15.19",
+        engine_version: "15.20",
         engine_version_revision: POSTGRES_ENGINE_VERSION_REVISION,
         is_engine_default: false,
     },
@@ -113,7 +126,7 @@ pub const RELATIONAL_DATABASE_BLUEPRINTS: &[RelationalDatabaseBlueprintSpec] = &
         engine_display: "PostgreSQL",
         engine_description: "PostgreSQL",
         major_version: "16",
-        engine_version: "16.15",
+        engine_version: "16.16",
         engine_version_revision: POSTGRES_ENGINE_VERSION_REVISION,
         is_engine_default: false,
     },
@@ -122,7 +135,7 @@ pub const RELATIONAL_DATABASE_BLUEPRINTS: &[RelationalDatabaseBlueprintSpec] = &
         engine_display: "PostgreSQL",
         engine_description: "PostgreSQL",
         major_version: "17",
-        engine_version: "17.11",
+        engine_version: "17.12",
         engine_version_revision: POSTGRES_ENGINE_VERSION_REVISION,
         is_engine_default: false,
     },
@@ -131,7 +144,7 @@ pub const RELATIONAL_DATABASE_BLUEPRINTS: &[RelationalDatabaseBlueprintSpec] = &
         engine_display: "PostgreSQL",
         engine_description: "PostgreSQL",
         major_version: "18",
-        engine_version: "18.6",
+        engine_version: "18.7",
         engine_version_revision: POSTGRES_ENGINE_VERSION_REVISION,
         is_engine_default: true,
     },
@@ -180,7 +193,7 @@ impl RelationalDatabaseBlueprintSpec {
     /// `RelationalDatabaseBlueprint$engineVersionDescription`: the engine named
     /// beside the version it is served at, followed by that release's revision
     /// label where the engine's releases carry one (`PostgreSQL 13.23-R1`,
-    /// `MySQL 8.4.11`). See [`Self::engine_version_revision`].
+    /// `MySQL 8.4.13`). See [`Self::engine_version_revision`].
     pub fn engine_version_description(&self) -> String {
         let version = &self.engine_version;
         let engine = &self.engine_display;

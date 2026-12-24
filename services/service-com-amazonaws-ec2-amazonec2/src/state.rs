@@ -2097,6 +2097,12 @@ pub use image_recycle_bin::{
 mod image_deregistration;
 pub use image_deregistration::*;
 
+/// Whether an AMI is USABLE: the `Image$State` reading `DisableImage` takes away and
+/// `EnableImage` gives back, and what losing it does to the image's sharing. Re-exported, so a
+/// handler reaches them as `crate::state::<item>` like every other primitive of this module.
+mod image_disablement;
+pub use image_disablement::*;
+
 /// The instance type compatibility rules one AMI carries: the stored reading of
 /// `Image$InstanceTypeSpecification` that `ReplaceImageInstanceTypeSpecification` writes and
 /// takes away, the constraints its entries are held to, and the evaluation a launch asks it.
@@ -2840,6 +2846,14 @@ use crate::ops::types::{AttachmentEnaSrdSpecification, NetworkInterfaceAttachmen
 /// two refusals a report id can draw stay here, beside this file's other id readers.
 pub mod image_usage_reports;
 pub use image_usage_reports::*;
+
+/// This service's Networking Flexible Cost Allocation POLICY slice: what one is stored as, the
+/// documented words and bounds its policy document takes, the quota a create asks about, the
+/// bytes a stored policy is charged, the comparison a replayed `ClientToken` is judged on, and
+/// the one writer that mints one. A SUBMODULE for the same reason [`image_usage_reports`] is
+/// one, and `pub use` keeps every name reachable as `crate::state::<name>`.
+pub mod networking_flex_cost_allocation_policies;
+pub use networking_flex_cost_allocation_policies::*;
 
 /// Declarative-policies account status reports: what one is stored as, the id space and the
 /// two refusals that id can draw, the bytes a stored report is charged, and the completion
@@ -3695,6 +3709,12 @@ pub use published_distributions::*;
 /// Everything it declares is re-exported below.
 mod published_canonical_ubuntu;
 pub use published_canonical_ubuntu::*;
+/// The Debian images the Debian project publishes and the public Systems Manager parameter
+/// each one's id is published under — the POPULATION of the `/aws/service/debian/release/`
+/// hierarchy, in a file of its own rather than as more rows of `images_and_zone_facts`.
+/// Everything it declares is re-exported below.
+mod published_debian;
+pub use published_debian::*;
 /// The image-metadata hierarchies AWS publishes in Parameter Store beside an image's id —
 /// the recommended ECS-optimized and Bottlerocket builds — and the ONE projection Parameter
 /// Store reads the whole published catalog through. Everything it declares is re-exported
@@ -3766,6 +3786,11 @@ mod volumes;
 /// re-exported below, so a handler reaches it as `crate::state::volume_key_refusal` like any
 /// other primitive of this module.
 mod volume_encryption;
+/// The KMS grant an attached, customer-key-encrypted EBS volume needs on its key, and the one
+/// reconciliation of those grants with the attachments that exist. Everything it declares is
+/// re-exported below, so a handler reaches it as
+/// `crate::state::settle_attached_volume_key_grants` like any other primitive of this module.
+mod attached_volume_key_grants;
 /// The keys the volumes of a LAUNCH are to be encrypted under, and the instance Amazon EC2
 /// takes back when one of them will not serve. Everything it declares is re-exported below,
 /// so a handler reaches it as `crate::state::launch_volume_encryption_keys` like any other
@@ -3794,6 +3819,11 @@ mod image_state_notifications;
 /// `crate::state::InstanceStateNotification` like any other primitive of this module.
 mod instance_state_notifications;
 mod local_gateways_and_filter_patterns;
+/// What the DNS names an interface VPC endpoint answers on RESOLVE TO inside its VPC: the
+/// addresses of the endpoint network interfaces that answer them. Everything it declares is
+/// re-exported below, so a reader reaches it as `crate::state::vpc_endpoint_name_addresses`
+/// like any other primitive of this module.
+mod vpc_endpoint_name_resolution;
 pub mod outpost_lags;
 mod service_link_virtual_interfaces;
 /// Every tag this store holds, as `DescribeTags` reports one — read off the same list of
@@ -3898,6 +3928,7 @@ pub use outpost_lags::*;
 pub use service_link_virtual_interfaces::*;
 pub use tag_descriptions::*;
 pub use volume_encryption::*;
+pub use attached_volume_key_grants::*;
 pub use launch_volume_keys::*;
 pub use volume_notifications::*;
 pub use snapshot_notifications::*;
@@ -3926,6 +3957,7 @@ pub use network_interfaces_and_transit_gateways::INVALID_ROUTE_TABLE_ID_NOT_FOUN
 pub use prefix_lists_and_dedicated_hosts::*;
 pub use host_reservations::*;
 pub use vpc_endpoints_and_transit_gateway_attachments::*;
+pub use vpc_endpoint_name_resolution::*;
 pub use ipam::*;
 pub use ipam_deletion::*;
 pub use ipam_resource_discovery_deletion::*;

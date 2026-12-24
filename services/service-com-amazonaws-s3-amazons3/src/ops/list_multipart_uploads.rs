@@ -270,9 +270,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A listing needs nothing from the request beyond its deserialized input.
-        let _ = ctx;
-
         // `RequestPayer` only "confirms that the requester knows that they will be charged
         // for the request", which "bucket owners need not specify"
         // (`ListMultipartUploadsRequest$RequestPayer`): it selects nothing about the listing,
@@ -313,11 +310,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The position this request asks to resume WITHIN one key's uploads from has to be one
+        // a page can resume from: the marker is an upload id, and text that is no upload id
+        // names no upload at all — see [`crate::state::names_no_upload_id`], whose refusal
+        // carries the marker as the request spelled it in the envelope's `<ArgumentValue>`.
+        // Judged only where the marker APPLIES: "if key-marker is not specified, the
+        // upload-id-marker parameter is ignored"
+        // (`ListMultipartUploadsRequest$UploadIdMarker`), and a parameter S3 ignores it does not
+        // read is not one it refuses a value in — recorded behaviour. Before anything about the
+        // bucket's uploads is reported, because what is refused is the VALUE rather than the
+        // position it would have named.
+        if input
+            .key_marker
+            .as_deref()
+            .is_some_and(|key_marker| !key_marker.is_empty())
+            && input
+                .upload_id_marker
+                .as_deref()
+                .is_some_and(crate::state::names_no_upload_id)
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::UPLOAD_ID_MARKER_PARAMETER,
+                input.upload_id_marker.as_deref(),
+                crate::state::INVALID_UPLOAD_ID_MARKER_MESSAGE,
+            ));
+        }
+
         // "Sets the maximum number of multipart uploads, from 1 to 1,000, to return in the
         // response body" (`ListMultipartUploadsRequest$MaxUploads`), bounded by what one
         // page may carry: "The ListMultipartUploads operation returns a maximum of 1,000
         // multipart uploads in the response. The limit of 1,000 multipart uploads is also
-        // the default value" (this operation's own documentation). A negative value is not
+        // the default value" (this operation's own documentation). TEXT that states no
+        // integer of that member's own type states no count at all, which S3 refuses naming
+        // the parameter and the rule the text broke
+        // ([`crate::state::not_an_integer_argument_message`]) with the text as sent beside it
+        // — read off the request's own query, that text being withheld from the codec whose
+        // own report of it is a sentence about Rust types
+        // (`crate::service::wire::rejected_integer_argument` states the rule).
+        if let Some(value) = crate::service::wire::rejected_integer_argument(
+            ctx.parts(),
+            super::types::LIST_MULTIPART_UPLOADS_INPUT_SCHEMA,
+            crate::state::MAX_UPLOADS_ARGUMENT,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::MAX_UPLOADS_ARGUMENT,
+                Some(&value),
+                crate::state::not_an_integer_argument_message(crate::state::MAX_UPLOADS_ARGUMENT),
+            ));
+        }
+
+        // A negative value is not
         // a count at all, which is `InvalidArgument` (400) — the code every other listing
         // here answers an out-of-range page size with, under the sentence this service states
         // for every integer argument outside its published bounds
@@ -572,6 +614,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => (String::new(), String::new()),
         };
 
+        // The marker this listing APPLIED within the marker key's own uploads, which is the
+        // one the answer reports back: the request's, for a listing that stated the `key-marker`
+        // it anchors to, and none at all otherwise — "if key-marker is not specified, the
+        // upload-id-marker parameter is ignored" (`ListMultipartUploadsRequest$UploadIdMarker`),
+        // and a key marker stated with no value names no key to anchor it to either.
+        let applied_upload_id_marker = match input.key_marker.as_deref() {
+            Some(key_marker) if !key_marker.is_empty() => {
+                input.upload_id_marker.clone().unwrap_or_default()
+            }
+            _ => String::new(),
+        };
+
         // The key-name elements of this listing, encoded when the request asked for an
         // encoding type: "returns encoded key name values in the following response
         // elements: Delimiter, KeyMarker, Prefix, NextKeyMarker, Key"
@@ -604,8 +658,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // two elements that say WHERE this listing began are part of every answer, each
             // carrying the empty value — the start of the listing — for a request that named
             // no marker, because a client paging with them reads them out of the response.
+            // The upload-id companion reports the marker this listing APPLIED: "if key-marker
+            // is not specified, the upload-id-marker parameter is ignored"
+            // (`ListMultipartUploadsRequest$UploadIdMarker`), so a marker stated without the
+            // key that anchors it narrowed nothing and the element is empty — recorded
+            // behaviour. Echoing it instead would hand a client resuming from the response a
+            // position no page of this listing ever began at.
             key_marker: Some(encode(input.key_marker.clone().unwrap_or_default())),
-            upload_id_marker: Some(input.upload_id_marker.clone().unwrap_or_default()),
+            upload_id_marker: Some(applied_upload_id_marker),
             // Truncated exactly when an entry was left for the next page; the markers name
             // the last entry reported here, which the next request resumes after, and are
             // reported whatever that says.

@@ -18,10 +18,11 @@
 //! bare, as a top-level validation of the call. The PartiQL batch answers 200 instead and
 //! reports it
 //! per statement, as `Code: ValidationError` with that same `Message`. And the SENTENCE itself:
-//! the surface that runs ONE statement is refused with the quota lead-in alone, no separator and
-//! no detail clause after it.
+//! a call that runs ONE `INSERT` — the statement that carries the item it writes — is refused
+//! with the quota lead-in alone, no separator and no detail clause after it, while a single
+//! statement that applies the value to a STORED item states the sentence whole.
 //!
-//! Three rules, each driven over a TABLE of inputs rather than one request:
+//! Four rules, each driven over a TABLE of inputs rather than one request:
 //!
 //! RULE 1 — every surface states the sentence the quota takes ON that surface, in the envelope
 //! that surface uses. The rows span the ten surfaces a value reaches the quota through, the
@@ -35,6 +36,11 @@
 //! RULE 3 — the PartiQL batch reports the sentence in the slot that carried the value and
 //! serves the sibling slot, and a value AT the documented depth is stored and read back
 //! whole — which is what makes the rows above about the quota rather than a blanket refusal.
+//!
+//! RULE 4 — on the surface that runs ONE statement the sentence follows the VERB the value
+//! arrived in, not how it arrived: the rows span `INSERT`, `UPDATE`, `SELECT` and `DELETE`,
+//! each with the value bound to a `?` marker and spelled into the statement where the verb
+//! admits both.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
 //! doors use.
@@ -59,7 +65,7 @@ const MAX_ATTRIBUTE_DEPTH: usize =
 const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
                                 the item have nested levels beyond supported limit";
 
-/// AWS's sentence on the surface that runs ONE statement: the quota lead-in, which is the
+/// AWS's sentence on a call that runs ONE `INSERT`: the quota lead-in, which is the
 /// whole message there.
 const NESTING_LEAD_IN: &str = "Nesting Levels have exceeded supported limits";
 
@@ -199,7 +205,7 @@ fn surfaces() -> Vec<Surface> {
             expected: || NESTING_EXCEEDED.to_string(),
         },
         Surface {
-            case: "a parameter of ExecuteStatement",
+            case: "a parameter of ExecuteStatement, in an INSERT",
             operation: "ExecuteStatement",
             request: |deep| {
                 json!({"Statement": format!(
@@ -305,6 +311,155 @@ async fn every_surface_states_the_sentence_the_quota_takes_on_it() {
         json!({"S": "shallow"}),
         "case the seeded item: a refused update leaves it as it was, got {seed}"
     );
+}
+
+#[tokio::test]
+async fn the_single_statement_sentence_follows_the_verb_the_value_arrived_in() {
+    let router = seeded().await;
+
+    // One row per VERB a single statement can carry a value to the quota in, over both ways
+    // a statement states a value: `INSERT` carries the item it writes, so the quota is stated
+    // as its lead-in alone, while a statement that applies the value to a STORED item — an
+    // update, a comparison in a `WHERE` of any verb — states the sentence whole, the way
+    // every other surface of this service does.
+    // (the verb, how the statement states the value, the whole sentence it is refused with)
+    type Row = (&'static str, fn(&Value) -> Value, fn() -> String);
+    let rows: Vec<Row> = vec![
+        (
+            "INSERT binding the value",
+            |deep| {
+                json!({"Statement": format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': 'deep', 'doc': ?}}"),
+                       "Parameters": [deep]})
+            },
+            || NESTING_LEAD_IN.to_string(),
+        ),
+        (
+            "INSERT spelling the value out",
+            |deep| {
+                json!({"Statement": format!(
+                    "INSERT INTO \"{TABLE}\" VALUE {{'pk': 'deep', 'doc': {}}}",
+                    spelled(deep)
+                )})
+            },
+            || NESTING_LEAD_IN.to_string(),
+        ),
+        (
+            "UPDATE binding the value",
+            |deep| {
+                json!({"Statement": format!("UPDATE \"{TABLE}\" SET doc = ? WHERE pk = 'seed'"),
+                       "Parameters": [deep]})
+            },
+            || NESTING_EXCEEDED.to_string(),
+        ),
+        (
+            "UPDATE spelling the value out",
+            |deep| {
+                json!({"Statement": format!(
+                    "UPDATE \"{TABLE}\" SET doc = {} WHERE pk = 'seed'",
+                    spelled(deep)
+                )})
+            },
+            || NESTING_EXCEEDED.to_string(),
+        ),
+        (
+            "SELECT comparing a stored value against it",
+            |deep| {
+                json!({"Statement": format!("SELECT * FROM \"{TABLE}\" WHERE doc = ?"),
+                       "Parameters": [deep]})
+            },
+            || NESTING_EXCEEDED.to_string(),
+        ),
+        (
+            "DELETE comparing a stored value against it",
+            |deep| {
+                json!({"Statement": format!(
+                           "DELETE FROM \"{TABLE}\" WHERE pk = 'seed' AND doc = ?"),
+                       "Parameters": [deep]})
+            },
+            || NESTING_EXCEEDED.to_string(),
+        ),
+    ];
+
+    for (verb, request, expected) in rows {
+        for how in [Nesting::Lists, Nesting::Maps, Nesting::Alternating] {
+            for past in [1, 9] {
+                let levels = MAX_ATTRIBUTE_DEPTH + past;
+                let case = format!("{verb} nesting {levels} levels of {how:?}");
+                let deep = nested(levels, how);
+                let (status, answered) = call(&router, "ExecuteStatement", request(&deep)).await;
+                assert_eq!(
+                    (status, error_code(&answered).as_str()),
+                    (400, "ValidationException"),
+                    "case {case:?}: expected 400 ValidationException, got {status} with {answered}"
+                );
+                let expected = expected();
+                let stated = message(&answered);
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected {expected:?}, got {stated:?}"
+                );
+            }
+        }
+    }
+
+    // Nothing any of those statements carried was written, and the seeded item is untouched:
+    // the rows above are about the sentence, not about a call that got through.
+    let refused = ok(
+        &router,
+        "GetItem",
+        json!({"TableName": TABLE, "Key": {"pk": {"S": "deep"}}, "ConsistentRead": true}),
+    )
+    .await;
+    assert_eq!(
+        refused.get("Item"),
+        None,
+        "case a refused statement: it stores nothing, got {refused}"
+    );
+    let seed = ok(
+        &router,
+        "GetItem",
+        json!({"TableName": TABLE, "Key": {"pk": {"S": "seed"}}, "ConsistentRead": true}),
+    )
+    .await;
+    assert_eq!(
+        seed["Item"]["doc"],
+        json!({"S": "shallow"}),
+        "case the seeded item: a refused statement leaves it as it was, got {seed}"
+    );
+
+    // AT the documented depth the same update is served, which is what makes the rows above
+    // about the quota's boundary rather than a blanket refusal of a nested value.
+    let admitted = nested(MAX_ATTRIBUTE_DEPTH, Nesting::Alternating);
+    ok(
+        &router,
+        "ExecuteStatement",
+        json!({"Statement": format!("UPDATE \"{TABLE}\" SET doc = ? WHERE pk = 'seed'"),
+               "Parameters": [admitted.clone()]}),
+    )
+    .await;
+    let stored = ok(
+        &router,
+        "GetItem",
+        json!({"TableName": TABLE, "Key": {"pk": {"S": "seed"}}, "ConsistentRead": true}),
+    )
+    .await;
+    assert_eq!(
+        stored["Item"]["doc"], admitted,
+        "case an update at the documented depth: the value is stored whole, got {stored}"
+    );
+}
+
+/// A nested value as a PartiQL statement SPELLS it: the leaf in quotes inside the containers
+/// the value nests it in, so a statement reaches the quota without binding a parameter.
+fn spelled(value: &Value) -> String {
+    if let Some(list) = value.get("L").and_then(Value::as_array) {
+        return format!("[{}]", spelled(&list[0]));
+    }
+    if let Some(map) = value.get("M").and_then(Value::as_object) {
+        let (name, held) = map.iter().next().expect("a nested map holds one member");
+        return format!("{{'{name}': {}}}", spelled(held));
+    }
+    format!("'{}'", value["S"].as_str().unwrap_or_default())
 }
 
 #[tokio::test]

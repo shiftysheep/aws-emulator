@@ -5,9 +5,10 @@
 //! RULE: each kind of credential this service hands out is minted in the form IAM
 //! Identity Center OIDC vends for THAT kind, never from one generic opaque minter — a
 //! `clientId` is a short `_`-prefixed token whose body carries the Region the
-//! registration was made in, and a `clientSecret` is a long base64url secret whose tail
-//! is the base64url of its compact-JWS protected header naming the key and the MAC
-//! algorithm it was minted under. The two members of a registration's credential are
+//! registration was made in, and a `clientSecret` is a long credential in the compact
+//! serialization of a JWS (RFC 7515 §7.1): three base64url segments separated by `.`,
+//! leading with the protected header that names the key and the MAC algorithm it was
+//! minted under. The two members of a registration's credential are
 //! therefore structurally distinct from one another and from the device codes and tokens
 //! the same service hands out, and a registration made at one regional endpoint is
 //! distinguishable from one made at another.
@@ -16,8 +17,8 @@
 //! `com-amazonaws-ssooidc-awsssooidcservice.json`
 //! (`smithy_query(query="operation",operation="CreateToken")`, `smithy.api#examples`) hold
 //! a `RegisterClient`-issued pair, whose `clientId` is `_`-prefixed with the Region
-//! encoded in its body and whose `clientSecret` ends in the base64url of a
-//! `{"kid":…,"alg":"HS384"}` protected header. `ClientId` and `ClientSecret` are plain
+//! encoded in its body and whose `clientSecret` carries a `{"kid":…,"alg":"HS384"}`
+//! protected header. `ClientId` and `ClientSecret` are plain
 //! strings with no `@length` and no `@pattern`
 //! (`smithy_query(query="shape",shape="ClientId,ClientSecret")`), so what is asserted here
 //! is the FORM and never one recorded value.
@@ -31,8 +32,9 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 use ssooidc::state::{
-    client_id_names_region, client_secret_protected_header, CLIENT_ID_PREFIX,
-    CLIENT_SECRET_ALGORITHM, GRANT_TYPE_DEVICE_CODE, GRANT_TYPE_REFRESH_TOKEN,
+    client_id_names_region, client_secret_claims, client_secret_protected_header,
+    client_secret_segments, CLIENT_ID_PREFIX, CLIENT_SECRET_ALGORITHM, GRANT_TYPE_DEVICE_CODE,
+    GRANT_TYPE_REFRESH_TOKEN,
 };
 
 use crate::device_authorization_flow::{start_url, text, Emulator};
@@ -93,8 +95,8 @@ async fn register(emulator: &Emulator, case: &str, region: &str, body: &Value) -
     )
 }
 
-/// Whether every character of `value` is in the base64url alphabet (RFC 4648 §5), which
-/// both members of the pair are spelled in.
+/// Whether every character of `value` is in the base64url alphabet (RFC 4648 §5), which a
+/// `clientId` and every SEGMENT of a `clientSecret` are spelled in.
 fn is_base64url(value: &str) -> bool {
     !value.is_empty()
         && value
@@ -163,9 +165,10 @@ async fn every_registration_is_issued_a_client_id_tagged_with_its_own_region() {
     }
 }
 
-/// RULE (above): a `clientSecret` is the long base64url secret whose tail is its compact-JWS
-/// protected header — naming the MAC algorithm and the one key of this service — and it is
-/// neither the `clientId`'s form nor the generic opaque value.
+/// RULE (above): a `clientSecret` is the long credential in the compact serialization of a
+/// JWS — three base64url segments leading with the protected header that names the MAC
+/// algorithm and the one key of this service — and it is neither the `clientId`'s form nor
+/// the generic opaque value.
 #[tokio::test]
 async fn every_client_secret_carries_the_protected_header_of_the_key_it_was_minted_under() {
     let emulator = Emulator::new();
@@ -177,9 +180,18 @@ async fn every_client_secret_carries_the_protected_header_of_the_key_it_was_mint
             let case = format!("{region} with {metadata}");
             let (client_id, client_secret) = register(&emulator, &case, region, &body).await;
 
+            // The compact serialization: three segments, each spelled in base64url and
+            // none of them empty. The service's own reader of the form locates them, so
+            // this suite keeps no second idea of where a segment begins.
+            let segments = client_secret_segments(&client_secret).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the clientSecret is not the compact serialization of a JWS: \
+                     {client_secret:?}"
+                )
+            });
             assert!(
-                is_base64url(&client_secret),
-                "case {case:?}: expected a base64url clientSecret, got {client_secret:?}"
+                segments.iter().all(|segment| is_base64url(segment)),
+                "case {case:?}: expected base64url segments, got {segments:?} in {client_secret:?}"
             );
             assert!(
                 !is_lowercase_hex(&client_secret),
@@ -228,6 +240,19 @@ async fn every_client_secret_carries_the_protected_header_of_the_key_it_was_mint
                 "case {case:?}: expected a kid naming the key by the instant it was created, got {key_id:?}"
             );
             key_ids.insert(key_id);
+
+            // The claims that header covers name the registration the credential was
+            // issued for, so a holder of a persisted pair can tell which of its
+            // registrations the secret belongs to.
+            let claims = client_secret_claims(&client_secret).unwrap_or_else(|| {
+                panic!("case {case:?}: the clientSecret carries no claims: {client_secret:?}")
+            });
+            assert_eq!(
+                claims["sub"].as_str(),
+                Some(client_id.as_str()),
+                "case {case:?}: the claims name another registration than the one answered: \
+                 {claims}"
+            );
         }
     }
 

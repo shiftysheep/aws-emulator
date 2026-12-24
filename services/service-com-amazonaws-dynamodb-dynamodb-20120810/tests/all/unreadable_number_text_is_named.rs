@@ -8,10 +8,9 @@
 //!
 //! > A text an `N` carries that cannot be read as a number at all is refused with
 //! > `ValidationException` stating "The parameter cannot be converted to a numeric value",
-//! > and the text the request sent is named behind it as `: <text>`. The SENTENCE is the
-//! > fixed half of the template and the text behind it is the variable one, introduced by
-//! > that separator — so a text of NO characters earns the sentence alone, there being
-//! > nothing to introduce.
+//! > and the text the request sent is named behind it as `: <text>`. The SENTENCE WITH ITS
+//! > SEPARATOR is the fixed half of the template and the text behind it the variable one — so a
+//! > text of NO characters fills that half with nothing rather than earning a second sentence.
 //!
 //! The rows differ along what the rule generalises over: the FORM the unreadable text takes (no
 //! characters at all, whitespace, a word, a sign with no digits, two decimal points, a
@@ -40,12 +39,9 @@ const ENVELOPE: &str = "1 validation error detected: ";
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 /// The clause `text` earns: the fixed sentence, and behind it — introduced by the separator
-/// that belongs to that sentence — the text as the request sent it; a text of NO characters
-/// earns the sentence alone, there being no text for the separator to introduce.
+/// that belongs to that sentence — the text as the request sent it; a text of NO characters is
+/// named behind that separator as the nothing it is.
 fn conversion_clause(text: &str) -> String {
-    if text.is_empty() {
-        return NOT_NUMERIC.to_string();
-    }
     format!("{NOT_NUMERIC}: {text}")
 }
 
@@ -76,8 +72,8 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 /// The forms a text that denotes no number at all takes.
 fn unreadable_texts() -> Vec<(&'static str, String)> {
     vec![
-        // The recorded case: a text of NO characters, which names nothing behind the
-        // sentence — there is no literal to introduce, so no separator either.
+        // The recorded case: a text of NO characters, which fills the variable half of the
+        // template with nothing behind the separator.
         ("no characters at all", String::new()),
         ("a single space", " ".to_string()),
         ("a word", "abc".to_string()),

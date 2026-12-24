@@ -27,9 +27,10 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ram_amazonresourcesharing::state::{
-    aws_managed_permission_arn, invalid_permission_type_filter_message, AWS_MANAGED_PERMISSIONS,
-    PERMISSION_TYPE_AWS_MANAGED, PERMISSION_TYPE_CUSTOMER_MANAGED, PERMISSION_TYPE_FILTER_ALL,
-    PERMISSION_TYPE_FILTER_AWS, PERMISSION_TYPE_FILTER_LOCAL, PERMISSION_TYPE_FILTER_NAMES,
+    aws_managed_permission_arn, invalid_permission_type_filter_message,
+    invalid_resource_owner_message, AWS_MANAGED_PERMISSIONS, PERMISSION_TYPE_AWS_MANAGED,
+    PERMISSION_TYPE_CUSTOMER_MANAGED, PERMISSION_TYPE_FILTER_ALL, PERMISSION_TYPE_FILTER_AWS,
+    PERMISSION_TYPE_FILTER_LOCAL, PERMISSION_TYPE_FILTER_NAMES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -319,12 +320,15 @@ async fn the_requests_other_published_constraints_are_still_enforced() {
     // The overlay restates the rest of the request from the snapshot, so every other
     // constraint the published shape carries is still the one in force: the page-size
     // range, and the owner and status value sets. The rows take each published bound and
-    // one past it, and each value set's own values beside one outside it.
-    for (case, request, expected_status, expected_set) in [
+    // one past it, and each value set's own values beside one outside it. A refused value
+    // set is stated either as the service's own sentence, where this service words one, or
+    // as the clause naming the published set.
+    for (case, request, expected_status, expected_set, expected_message) in [
         (
             "maxResults at its published minimum",
             json!({"maxResults": 1}),
             200,
+            None,
             None,
         ),
         (
@@ -332,25 +336,41 @@ async fn the_requests_other_published_constraints_are_still_enforced() {
             json!({"maxResults": 500}),
             200,
             None,
+            None,
         ),
-        ("maxResults below it", json!({"maxResults": 0}), 400, None),
-        ("maxResults past it", json!({"maxResults": 501}), 400, None),
+        (
+            "maxResults below it",
+            json!({"maxResults": 0}),
+            400,
+            None,
+            None,
+        ),
+        (
+            "maxResults past it",
+            json!({"maxResults": 501}),
+            400,
+            None,
+            None,
+        ),
         (
             "a modelled resourceOwner",
             json!({"resourceOwner": "SELF"}),
             200,
+            None,
             None,
         ),
         (
             "a resourceOwner outside the set",
             json!({"resourceOwner": "self"}),
             400,
-            Some("com.amazonaws.ram#ResourceOwner"),
+            None,
+            Some(invalid_resource_owner_message("self")),
         ),
         (
             "a modelled permissionStatus",
             json!({"permissionStatus": "ATTACHABLE"}),
             200,
+            None,
             None,
         ),
         (
@@ -358,6 +378,7 @@ async fn the_requests_other_published_constraints_are_still_enforced() {
             json!({"permissionStatus": "attachable"}),
             400,
             Some("com.amazonaws.ram#PermissionStatus"),
+            None,
         ),
     ] {
         let (status, body) = list_permissions(&router, &request).await;
@@ -373,6 +394,13 @@ async fn the_requests_other_published_constraints_are_still_enforced() {
                 stated_set(case, &error_message(&body)),
                 expected,
                 "case {case:?}: the refusal states the published value set, got {body:?}"
+            );
+        }
+        if let Some(sentence) = expected_message {
+            assert_eq!(
+                error_message(&body),
+                sentence,
+                "case {case:?}: expected this service's own sentence, got {body:?}"
             );
         }
     }

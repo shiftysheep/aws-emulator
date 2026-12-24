@@ -399,6 +399,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags,
             created_at: now,
             updated_at: now,
+            // Nothing is being deleted on a connection this call just created.
+            deletion_due: None,
             seq,
         };
         let output = crate::connection_output!(CreateConnectionOutput, &record);

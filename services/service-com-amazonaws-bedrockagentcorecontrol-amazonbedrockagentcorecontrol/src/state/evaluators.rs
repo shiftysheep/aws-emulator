@@ -204,10 +204,12 @@ const EVALUATOR_LAMBDA_ARN_MEMBER: &str = "evaluatorConfig.codeBased.lambdaConfi
 /// function Lambda does not hold.
 ///
 /// The sentence is this tree's one wording for a reference to a function of another service
-/// that resolves to nothing ([`super::lambda_function_not_found`]): it identifies the missing
-/// resource, quotes the identifier the request supplied verbatim, and states the one remedy
-/// the caller has. What differs is the member it is reported over, which is where THIS
-/// request carries the function.
+/// that resolves to nothing ([`super::lambda_function_not_found`]), which is the RECORDED
+/// wording of this service's own check of the same class: it identifies the missing resource,
+/// quotes the identifier the request supplied verbatim, and states the one remedy the caller
+/// has. What differs is the member it is reported over, which is where THIS request carries
+/// the function — and the member path belongs in the `fieldList`, where the shape declares a
+/// member complaint belongs, rather than in the sentence.
 pub fn evaluator_lambda_not_found(lambda_arn: &str) -> ValidationException {
     ValidationException {
         field_list: Some(vec![ValidationExceptionField {

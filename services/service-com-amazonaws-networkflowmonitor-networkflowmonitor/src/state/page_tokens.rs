@@ -7,7 +7,8 @@
 //! only token that resumes a walk is one a page of that listing ISSUED, and anything
 //! else — a corrupted token, a truncated one, one another listing minted, one a
 //! caller built to look like a cursor — names no position in the sequence of pages and
-//! is refused ([`super::invalid_next_token`]).
+//! is refused ([`super::invalid_next_token`]). That is one decision for every listing,
+//! so every listing asks it here ([`resume_at`]) rather than spelling it out again.
 //!
 //! What tells the two apart is the workspace's sealed-cursor rendering
 //! ([`::service_common::page_tokens`]): the position travels SEALED inside the token
@@ -56,6 +57,30 @@ pub fn decode_page_token(token_key: &PageTokenKey, tag: &str, token: &str) -> Op
     let cursor = token_key.unseal(&raw)?;
     let key = cursor.strip_prefix(tag).filter(|key| !key.is_empty())?;
     (page_token(token_key, tag, key) == token).then(|| key.to_string())
+}
+
+/// The position an incoming `nextToken` resumes the `tag` listing at: `Ok(None)` for a
+/// request that carries no cursor, which asks for the FIRST page; `Ok(Some(key))` for a
+/// token a page of this listing issued; and the modelled refusal
+/// ([`super::invalid_next_token`]) for every other value, which names no position in
+/// this listing's sequence of pages ([`decode_page_token`]).
+///
+/// This is the WHOLE of the decision a paginated listing of this service makes about an
+/// incoming cursor, so it is made once here, beside the codec whose rule it is, rather
+/// than once per listing: a handler names its own page tag and lifts the refusal into
+/// its own `ValidationException` variant, and a change to how an unissued cursor is
+/// treated then reaches every listing at once.
+pub fn resume_at(
+    token_key: &PageTokenKey,
+    tag: &str,
+    next_token: Option<&str>,
+) -> Result<Option<String>, ValidationException> {
+    match next_token {
+        None => Ok(None),
+        Some(token) => decode_page_token(token_key, tag, token)
+            .map(Some)
+            .ok_or_else(invalid_next_token),
+    }
 }
 
 /// One page of a `@paginated` list over key-ordered `(key, item)` pairs: at most
@@ -268,6 +293,70 @@ mod tests {
                         None,
                         "case {tag} {key:?}: {case} ({token:?}) must resume nothing, got {:?}",
                         decode_page_token(&token_key, tag, &token)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_decision_answers_every_listing_an_incoming_cursor() {
+        let token_key = PageTokenKey::new();
+        let refusal = invalid_next_token().message;
+        for tag in TAGS {
+            for key in keys() {
+                let issued = page_token(&token_key, tag, &key);
+                // A request carrying no cursor asks for the first page: a position of
+                // `None` rather than a refusal.
+                assert_eq!(
+                    resume_at(&token_key, tag, None).map_err(|error| error.message),
+                    Ok(None),
+                    "case {tag} {key:?}: an absent cursor starts the walk, got {:?}",
+                    resume_at(&token_key, tag, None).map_err(|error| error.message)
+                );
+                assert_eq!(
+                    resume_at(&token_key, tag, Some(&issued)).map_err(|error| error.message),
+                    Ok(Some(key.clone())),
+                    "case {tag} {key:?}: an issued cursor resumes its own position, got {:?}",
+                    resume_at(&token_key, tag, Some(&issued)).map_err(|error| error.message)
+                );
+                // The forms a cursor can arrive in that this listing never issued:
+                // not a token at all, the empty one, one carrying the position in the
+                // clear, a re-spelling of an issued one, and one of ANOTHER listing.
+                let unissued = [
+                    ("not hex at all", "not-a-token".to_string()),
+                    ("the empty token", String::new()),
+                    (
+                        "the tag and the key, in the clear",
+                        ::hex::encode(format!("{tag}{key}")),
+                    ),
+                    (
+                        "the token re-spelled in upper-case hex",
+                        issued.to_uppercase(),
+                    ),
+                    (
+                        "another listing's token for the same position",
+                        page_token(
+                            &token_key,
+                            TAGS.iter()
+                                .find(|other| **other != tag)
+                                .expect("another listing's tag"),
+                            &key,
+                        ),
+                    ),
+                ];
+                for (case, token) in unissued {
+                    if token == issued {
+                        continue;
+                    }
+                    assert_eq!(
+                        resume_at(&token_key, tag, Some(&token))
+                            .map(|_| String::new())
+                            .map_err(|error| error.message.unwrap_or_default()),
+                        Err(refusal.clone().unwrap_or_default()),
+                        "case {tag} {key:?}: {case} ({token:?}) is refused with the one \
+                         sentence, got {:?}",
+                        resume_at(&token_key, tag, Some(&token)).map_err(|error| error.message)
                     );
                 }
             }

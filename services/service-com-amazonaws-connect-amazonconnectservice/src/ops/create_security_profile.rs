@@ -239,16 +239,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The store is bounded: a security profile is kept until it is deleted, so a create
-        // that would grow this instance's map past the quota is refused.
+        // that would grow this instance's map past the quota is refused, in this service's one
+        // sentence for an exceeded limit.
         if instance.security_profiles.len() >= crate::state::SECURITY_PROFILES_PER_INSTANCE_QUOTA {
             return Err(CreateSecurityProfileErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "The maximum number of security profiles ({}) for this instance has \
-                         been reached; delete a security profile before creating another",
-                        crate::state::SECURITY_PROFILES_PER_INSTANCE_QUOTA
-                    )),
-                },
+                crate::state::limit_exceeded(),
             )
             .into());
         }

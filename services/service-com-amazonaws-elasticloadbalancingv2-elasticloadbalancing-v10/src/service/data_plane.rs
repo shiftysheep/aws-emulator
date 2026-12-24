@@ -1372,7 +1372,7 @@ pub async fn serve<Eng: Send + Sync + 'static>(
                 let Some(listener) = store.listeners.get(&listener_arn).cloned() else {
                     return rendered(&Served::status(PROVISIONING_STATUS));
                 };
-                answered(&mut store, &listener, &request, now)
+                answered(engine, &mut store, &listener, &mut request, now)
             }
         };
         matched_rule_priority = matched_priority;
@@ -1462,6 +1462,20 @@ pub async fn serve<Eng: Send + Sync + 'static>(
                     super::request_tracing::stamped(&mut request.headers, now);
                 }
                 break super::instance_target::served(engine, &forwarded, &request);
+            }
+            // The authorization answer the identity provider sent back to the load
+            // balancer's own callback: the grant it carries is exchanged at the
+            // authorization server that issued it, with no store of this service held, and
+            // what the client is told is what that exchange decided
+            // ([`super::authentication_session`]).
+            Performed::Authenticating(exchange) => {
+                let action_type = exchange.action_type.clone();
+                break acted(
+                    super::authentication_session::authenticated(
+                        engine, ctx, &state, &exchange, now,
+                    ),
+                    &action_type,
+                );
             }
             // The listener handed the connection to a load balancer of its own, which is
             // what answers it: the same request is served against that load balancer's
@@ -1740,16 +1754,18 @@ fn listener_addressed<'s>(
 /// The PRIORITY of the rule that matched travels beside the answer, because the load
 /// balancer's own access log records it ([`super::access_logs`]) and this is where it is
 /// known: 0 for a request no rule matched, which its listener's default actions answered.
-fn answered(
+fn answered<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     store: &mut ElbState,
     listener: &ListenerRecord,
-    request: &DataPlaneRequest,
+    request: &mut DataPlaneRequest,
     now: SystemTime,
 ) -> (Performed, i32) {
     let matched = matched_actions(listener, request);
+    let (actions, priority) = (matched.actions.to_vec(), matched.priority);
     (
-        performed(store, listener, matched.actions, request, now),
-        matched.priority,
+        performed(engine, store, listener, &actions, request, now),
+        priority,
     )
 }
 
@@ -2065,6 +2081,10 @@ enum Performed {
     /// that resource RUNS on the port the registration receives traffic on
     /// ([`super::instance_target`]).
     ToTarget(Box<super::instance_target::Forwarded>),
+    /// The action's own authentication callback took the identity provider's answer, whose
+    /// grant has to be EXCHANGED at the authorization server that issued it — which is done
+    /// with no store of this service held ([`super::authentication_session`]).
+    Authenticating(Box<super::authentication_session::Exchange>),
 }
 
 /// The load balancer a request was passed on to, and the port the registration says it
@@ -2090,28 +2110,46 @@ struct PassedOn {
 /// "The last action to be performed must be one of the following types of actions: a
 /// forward, fixed-response, or redirect" — so the answer is the terminating action with
 /// the highest `Order`, which is the last one performed.
-fn performed(
+fn performed<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     store: &mut ElbState,
     listener: &ListenerRecord,
     actions: &[Action],
-    request: &DataPlaneRequest,
+    request: &mut DataPlaneRequest,
     now: SystemTime,
 ) -> Performed {
     // The actions that GUARD the list, performed before the one they guard — "[t]he action
     // with the lowest value for order is performed first" (`Action$Order`) — of which a rule
     // carries at most one ([`crate::state::AUTHENTICATION_ACTION_TYPES`]). What each decides
-    // about a request whose user is not authenticated decides whether the routing action
-    // behind it runs at all ([`super::user_authentication`]).
+    // about the request decides whether the routing action behind it runs at all
+    // ([`super::user_authentication`]).
     let mut guarding: Vec<&Action> = actions
         .iter()
         .filter(|action| !is_terminating(&action.r#type))
         .collect();
     guarding.sort_by_key(|action| action.order.unwrap_or_default());
     for action in guarding {
-        match super::user_authentication::guarded(action, request) {
-            super::user_authentication::Guarded::Allowed => {}
+        // What SPEAKS FOR the load balancer is the load balancer's: whatever the client sent
+        // under those names comes off the request before the action decides it, so a request
+        // the action lets through unauthenticated cannot tell a target who it is for
+        // ([`super::authentication_session::cleared`]).
+        super::authentication_session::cleared(&mut request.headers);
+        match super::user_authentication::guarded(
+            engine,
+            store,
+            action,
+            &listener.load_balancer_arn,
+            request,
+            now,
+        ) {
+            // What the load balancer tells the target about the user whose session admitted
+            // the request, which replaces whatever the client itself sent under those names.
+            super::user_authentication::Guarded::Allowed(claims) => request.insert_headers(claims),
             super::user_authentication::Guarded::Answered(served) => {
                 return Performed::Answered(acted(served, &action.r#type));
+            }
+            super::user_authentication::Guarded::Authenticating(exchange) => {
+                return Performed::Authenticating(exchange);
             }
             super::user_authentication::Guarded::NotPerformed => {
                 tracing::warn!(

@@ -14,8 +14,11 @@
 //! Each case spans a TABLE of region pairs rather than one recorded pair, and the
 //! operation tables below cover every implemented operation that addresses a campaign
 //! by its `{id}` label, every one that addresses a Connect instance by its
-//! `{connectInstanceId}` label, and both tag operations, which address a campaign by
-//! ARN.
+//! `{connectInstanceId}` label — the start of the onboarding job, which CREATES the
+//! configuration the others resolve, through its own case rather than through the
+//! refusal table — and both tag operations, which address a campaign by ARN. Each
+//! table's membership is read back out of `smithy-model/` and asserted there, so an
+//! operation the model binds to one of those labels cannot go uncensused.
 //!
 //! The per-region stores are bounded, and the second rule here is about WHICH bound a
 //! refusal reports: the store's region ceiling and a region's own per-resource ceiling
@@ -23,7 +26,7 @@
 //! actually stopped it and never a figure the store has not reached.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::{
@@ -33,11 +36,13 @@ use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::sta
     campaign_arn, region_ceiling_message, CampaignState,
     ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State, InsertRejected,
     IntegrationPutRefused, OnboardingStartRefused, StoredCampaign, MAX_ONBOARDED_INSTANCES,
-    MAX_REGIONS, ONBOARDING_JOB_DURATION,
+    MAX_REGIONS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::common::{call, error_code, error_message, router, router_with_engine, Harness};
+use super::common::{
+    call, error_code, error_message, onboard_instance, router, router_with_engine, Harness,
+};
 
 /// The region pairs every case runs over: `(case, home, other)`, where `home` is the
 /// region a resource is created in and `other` the region whose endpoint must not see
@@ -64,30 +69,18 @@ fn telephony_config() -> Value {
     })
 }
 
-/// Start the onboarding job for `instance` in each of `regions`, then wait out the span
-/// the clock owes those jobs once, so every instance is a campaign target in its region
-/// by the time this returns. Nothing in the emulator sleeps for that span — only a
-/// caller that wants the settled state does.
+/// Start the onboarding job for `instance` in each of `regions` and wait for each to
+/// report SUCCEEDED, so every instance is a campaign target in its region by the time
+/// this returns. The wait is on the CONDITION and not on a span of the clock: the shared
+/// helper reads the job's reported status again until it has settled, under a deadline
+/// generous enough that a loaded host reaches it too.
 async fn onboard(router: &Harness, regions: &[&str], instance: &str) {
     for region in regions {
         // Onboarding resolves the `connectInstanceId` against the account's Connect
         // instance registry, which is the account's and not one region's, so one
         // registration serves every region's onboarding call.
-        router.register_connect_instance(region, instance);
-        let (status, body) = call(
-            router,
-            region,
-            "PUT",
-            &format!("/v2/connect-instance/{instance}/onboarding"),
-            &json!({"encryptionConfig": {"enabled": false}}),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {region:?}/{instance:?}: expected onboarding to start, got {status} {body}"
-        );
+        onboard_instance(router, region, instance).await;
     }
-    tokio::time::sleep(ONBOARDING_JOB_DURATION + Duration::from_millis(150)).await;
 }
 
 /// `CreateCampaign` in `region`, asserting it succeeded, and handing back
@@ -198,6 +191,11 @@ fn encoded(arn: &str) -> String {
 /// Every implemented operation that addresses a campaign by its `{id}` path label, as
 /// `(operation, method, path suffix, body)`.
 ///
+/// Both the membership of this table and each row's route are pinned to `smithy-model/`
+/// by [`the_campaign_id_operations_this_census_spans_are_the_models`] and
+/// [`each_censused_campaign_route_is_the_models`], so an operation the model binds to
+/// that label and this table omits fails there instead of going uncensused.
+///
 /// `DeleteCampaign` comes last: it is the one row whose success would remove the
 /// campaign, so a run that wrongly succeeds still leaves the earlier rows' evidence.
 fn campaign_operations() -> Vec<(&'static str, &'static str, &'static str, Value)> {
@@ -234,10 +232,60 @@ fn campaign_operations() -> Vec<(&'static str, &'static str, &'static str, Value
             }),
         ),
         (
+            "UpdateCampaignName",
+            "POST",
+            "/name",
+            json!({"name": "renamed-from-another-region"}),
+        ),
+        (
+            "UpdateCampaignSource",
+            "POST",
+            "/source",
+            json!({"source": {
+                "customerProfilesSegmentArn":
+                    "arn:aws:profile:us-east-1:000000000000:domains/d/segments/s"
+            }}),
+        ),
+        (
+            "UpdateCampaignSchedule",
+            "POST",
+            "/schedule",
+            // A window that is still open when the case runs, so a served call leaves
+            // the campaign's clock-derived state where it was.
+            json!({"schedule": {
+                "startTime": "2030-01-01T00:00:00Z",
+                "endTime": "2030-01-02T00:00:00Z",
+            }}),
+        ),
+        (
+            "UpdateCampaignChannelSubtypeConfig",
+            "POST",
+            "/channel-subtype-config",
+            json!({"channelSubtypeConfig": telephony_config()}),
+        ),
+        (
+            "DeleteCampaignChannelSubtypeConfig",
+            "DELETE",
+            // The route resolves by its required `channelSubtype` query parameter, whose
+            // value comes from the model's own catalog (`CHANNEL_SUBTYPE_VALUES`). A
+            // channel the campaign holds no block for is the idempotent removal the
+            // model declares, so the call against the region's OWN campaign — created
+            // carrying telephony alone — is SERVED, rather than meeting the refusal that
+            // keeps a campaign configured for at least one channel.
+            "/channel-subtype-config?channelSubtype=SMS",
+            Value::Null,
+        ),
+        (
             "UpdateCampaignEntryLimits",
             "POST",
             "/entry-limits",
             json!({"entryLimitsConfig": entry_limits}),
+        ),
+        (
+            "DeleteCampaignEntryLimits",
+            "DELETE",
+            "/entry-limits",
+            Value::Null,
         ),
         (
             "UpdateCampaignCommunicationLimits",
@@ -294,7 +342,17 @@ fn campaign_operations() -> Vec<(&'static str, &'static str, &'static str, Value
 }
 
 /// Every implemented operation that addresses a Connect instance by its
-/// `{connectInstanceId}` path label, as `(operation, method, path suffix, body)`.
+/// `{connectInstanceId}` path label and RESOLVES a configuration that label already
+/// names, as `(operation, method, path suffix, body)`.
+///
+/// `StartInstanceOnboardingJob` addresses an instance by that same label and is not
+/// here: it is the call that CREATES the configuration the rows below resolve, so its
+/// region scoping is which region it writes rather than a lookup it refuses. It is
+/// driven, through that same label, by
+/// [`an_instance_configuration_is_reachable_only_where_it_was_onboarded`]. That one
+/// exception and the membership of this table are pinned to `smithy-model/` by
+/// [`the_connect_instance_operations_this_census_spans_are_the_models`], and each row's
+/// route by [`each_censused_instance_route_is_the_models`].
 fn instance_operations() -> Vec<(&'static str, &'static str, &'static str, Value)> {
     vec![
         (
@@ -357,6 +415,124 @@ fn instance_operations() -> Vec<(&'static str, &'static str, &'static str, Value
             Value::Null,
         ),
     ]
+}
+
+/// This service's Smithy model, as the census guards below read it: the authority on
+/// which operations a path label binds, rather than a list restated here.
+fn model() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-connectcampaignsv2-amazonconnectcampaignservicev2.json"
+    );
+    let text = std::fs::read_to_string(path).expect("the service's Smithy model is readable");
+    serde_json::from_str(&text).expect("the service's Smithy model is JSON")
+}
+
+/// Every operation `model` binds to `prefix` itself or to a route under it, by short
+/// name and sorted — the set a census of that path label has to span.
+fn operations_bound_to(model: &Value, prefix: &str) -> Vec<String> {
+    let shapes = model["shapes"]
+        .as_object()
+        .unwrap_or_else(|| panic!("the model declares shapes, got {}", model["shapes"]));
+    let under = format!("{prefix}/");
+    let mut bound: Vec<String> = shapes
+        .iter()
+        .filter(|(_, shape)| shape["type"].as_str() == Some("operation"))
+        .filter(|(_, shape)| {
+            shape["traits"]["smithy.api#http"]["uri"]
+                .as_str()
+                .is_some_and(|uri| uri == prefix || uri.starts_with(&under))
+        })
+        .map(|(id, _)| {
+            id.rsplit('#')
+                .next()
+                .unwrap_or_else(|| panic!("a shape id names a shape, got {id}"))
+                .to_string()
+        })
+        .collect();
+    bound.sort();
+    bound
+}
+
+/// Each row of a table drives the route the model binds that operation to, under
+/// `prefix`: the method and the label-relative suffix are the model's, so no row can
+/// reach a refusal through a path the service does not serve.
+fn assert_rows_drive_the_modeled_routes(
+    rows: &[(&'static str, &'static str, &'static str, Value)],
+    prefix: &str,
+) {
+    let model = model();
+    for (operation, method, suffix, _) in rows {
+        let http = model["shapes"][format!("com.amazonaws.connectcampaignsv2#{operation}")]
+            ["traits"]["smithy.api#http"]
+            .clone();
+        // A row's suffix may carry the operation's query string; the route it is
+        // compared against is the path before it.
+        let path_only = suffix.split('?').next().unwrap_or(suffix);
+        let expected_uri = format!("{prefix}{path_only}");
+        assert_eq!(
+            (http["method"].as_str(), http["uri"].as_str()),
+            (Some(*method), Some(expected_uri.as_str())),
+            "case {operation:?}: expected the row to drive the route the model binds, got {http}"
+        );
+    }
+}
+
+/// [`campaign_operations`] claims to span EVERY operation that addresses a campaign by
+/// its `{id}` label; this is what holds it to that. The set is read back out of
+/// `smithy-model/`, so an operation the model binds to that label — or one the table
+/// quietly drops — fails here instead of leaving its region guard asserted nowhere.
+#[test]
+fn the_campaign_id_operations_this_census_spans_are_the_models() {
+    let modeled = operations_bound_to(&model(), "/v2/campaigns/{id}");
+    let mut censused: Vec<String> = campaign_operations()
+        .iter()
+        .map(|(operation, ..)| (*operation).to_string())
+        .collect();
+    censused.sort();
+    assert_eq!(
+        censused, modeled,
+        "case \"the operations that address a campaign by its {{id}} label\": expected the \
+         census to span {modeled:?}, got {censused:?}"
+    );
+}
+
+/// The same guard over [`instance_operations`], with the one operation of that label it
+/// states an exception for added back: the census is the table plus that exception, and
+/// nothing the model binds to the label may fall outside the two.
+#[test]
+fn the_connect_instance_operations_this_census_spans_are_the_models() {
+    let modeled = operations_bound_to(&model(), "/v2/connect-instance/{connectInstanceId}");
+    let mut censused: Vec<String> = instance_operations()
+        .iter()
+        .map(|(operation, ..)| (*operation).to_string())
+        .collect();
+    // The write the table's lookups resolve, driven by
+    // `an_instance_configuration_is_reachable_only_where_it_was_onboarded` rather than
+    // as a refusal row — it answers with a region of its own, not a 404.
+    censused.push("StartInstanceOnboardingJob".to_string());
+    censused.sort();
+    assert_eq!(
+        censused, modeled,
+        "case \"the operations that address a Connect instance by its \
+         {{connectInstanceId}} label\": expected the census to span {modeled:?}, got \
+         {censused:?}"
+    );
+}
+
+/// Every campaign row drives the route the model binds it to.
+#[test]
+fn each_censused_campaign_route_is_the_models() {
+    assert_rows_drive_the_modeled_routes(&campaign_operations(), "/v2/campaigns/{id}");
+}
+
+/// Every Connect instance row drives the route the model binds it to.
+#[test]
+fn each_censused_instance_route_is_the_models() {
+    assert_rows_drive_the_modeled_routes(
+        &instance_operations(),
+        "/v2/connect-instance/{connectInstanceId}",
+    );
 }
 
 /// A campaign created in one region is in that region's page and in no other's, and
@@ -519,6 +695,55 @@ async fn an_instance_configuration_is_reachable_only_where_it_was_onboarded() {
             status, 200,
             "case {case:?}: expected {home} to still hold the instance configuration, got \
              {status} {response}"
+        );
+
+        // `StartInstanceOnboardingJob` addresses an instance by the same label and is
+        // the one operation [`instance_operations`] leaves out, because it is the WRITE
+        // those lookups resolve: its region scoping is which region it onboards the
+        // instance in, not a lookup it refuses. The loop above already read the other
+        // region's onboarding record as absent — the home region's start wrote nothing
+        // there — and the same start through the other region's endpoint is served and
+        // gives THAT region a record of its own, leaving the home region's where it was.
+        let (status, response) = call(
+            &router,
+            other,
+            "PUT",
+            &format!("/v2/connect-instance/{instance}/onboarding"),
+            &json!({"encryptionConfig": {"enabled": false}}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: StartInstanceOnboardingJob in {other} expected HTTP 200, got \
+             {status} {response}"
+        );
+        for region in [home, other] {
+            let (status, response) = call(
+                &router,
+                region,
+                "GET",
+                &format!("/v2/connect-instance/{instance}/onboarding"),
+                &Value::Null,
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected {region} to hold its own onboarding record once \
+                 each region has been started, got {status} {response}"
+            );
+        }
+        let (status, response) = call(
+            &router,
+            home,
+            "GET",
+            &format!("/v2/connect-instance/{instance}/config"),
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the start in {other} to leave {home}'s instance \
+             configuration where it was, got {status} {response}"
         );
     }
 }

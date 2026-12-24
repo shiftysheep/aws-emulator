@@ -1129,3 +1129,127 @@ async fn a_strict_store_with_no_schema_still_instantiates_a_policy_template() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The template reference's own modelled constraints
+// ---------------------------------------------------------------------------
+
+/// `PolicyTemplateId`'s published bounds, from
+/// `smithy_query(query="shape", shape="PolicyTemplateId")`: `@length` 1..200,
+/// `@pattern ^[a-zA-Z0-9-/_]*$`. Written out here so the test states them
+/// independently of the code that enforces them.
+const TEMPLATE_ID_MIN: usize = 1;
+const TEMPLATE_ID_MAX: usize = 200;
+const TEMPLATE_ID_PATTERN: &str = "^[a-zA-Z0-9-/_]*$";
+
+/// The member a template-linked definition names its template by.
+const TEMPLATE_ID_POINTER: &str = "/definition/templateLinked/policyTemplateId";
+
+/// RULE: the `policyTemplateId` of a template-linked definition is a member of
+/// the request's PAYLOAD, so a value outside its modelled constraints is refused
+/// with the clause the API states about such a member — the LENGTH the value had,
+/// the member as a JSON pointer, and the requirement it broke — rather than with
+/// a clause that reports neither the length nor the whole accepted range.
+///
+/// The rows walk the published bounds: on each of them, one past the maximum, far
+/// past it, and a value of an admitted length whose FORM the pattern excludes. A
+/// value at a bound names no template, so those rows earn the modelled 404 — what
+/// this rule is about is the refusals, and the accepted rows are what shows the
+/// constraint itself is not what refused them.
+#[tokio::test]
+async fn a_template_reference_outside_its_modelled_type_states_the_length_clause() {
+    let router = router();
+    let store_id = store_with_validation_off(&router).await;
+
+    /// One clause, inside the envelope this service states a single violation in.
+    fn envelope(clause: &str) -> String {
+        format!("1 validation error detected. {clause}")
+    }
+
+    let length_clause = |length: usize| {
+        envelope(&format!(
+            "Value with length {length} at '{TEMPLATE_ID_POINTER}' failed to satisfy \
+             constraint: Member must have length between {TEMPLATE_ID_MIN} and \
+             {TEMPLATE_ID_MAX}, inclusive"
+        ))
+    };
+    let form_clause = |length: usize| {
+        envelope(&format!(
+            "Value with length {length} at '{TEMPLATE_ID_POINTER}' failed to satisfy \
+             constraint: Member must satisfy regular expression pattern: \
+             {TEMPLATE_ID_PATTERN}"
+        ))
+    };
+
+    // (case, the policyTemplateId sent, the message it must earn — `None` for a
+    //  value the type admits, which names no template and so is the modelled 404)
+    let cases: Vec<(String, String, Option<String>)> = vec![
+        (
+            "exactly the shortest the member admits".to_string(),
+            "t".repeat(TEMPLATE_ID_MIN),
+            None,
+        ),
+        (
+            "exactly the longest the member admits".to_string(),
+            "t".repeat(TEMPLATE_ID_MAX),
+            None,
+        ),
+        (
+            format!("one character past the maximum ({})", TEMPLATE_ID_MAX + 1),
+            "t".repeat(TEMPLATE_ID_MAX + 1),
+            Some(length_clause(TEMPLATE_ID_MAX + 1)),
+        ),
+        (
+            "far past the maximum".to_string(),
+            "t".repeat(TEMPLATE_ID_MAX * 5),
+            Some(length_clause(TEMPLATE_ID_MAX * 5)),
+        ),
+        (
+            "an admitted length whose form the pattern excludes".to_string(),
+            "template id!".to_string(),
+            Some(form_clause("template id!".chars().count())),
+        ),
+    ];
+
+    for (case, template_id, expected) in &cases {
+        let request = json!({
+            "policyStoreId": store_id,
+            "definition": {
+                "templateLinked": {
+                    "policyTemplateId": template_id,
+                    "principal": identifier(PRINCIPAL),
+                },
+            },
+        });
+        let (status, body) = call(&router, "CreatePolicy", &request).await;
+        let Some(expected) = expected else {
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {case:?}: a value the member admits names a template that does not \
+                 exist, got {status} {body}"
+            );
+            continue;
+        };
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected a 400 ValidationException, got {status} {body}"
+        );
+        let message = crate::harness::fault_message(&body);
+        assert_eq!(
+            &message, expected,
+            "case {case:?}: expected the message {expected:?}, got {message:?}"
+        );
+        // The same clause names the member in `fieldList`, so a client that maps a
+        // failure back to a request member is answered too.
+        assert_eq!(
+            crate::harness::field_list(&body)
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<Vec<_>>(),
+            vec![TEMPLATE_ID_POINTER.to_string()],
+            "case {case:?}: expected fieldList to name {TEMPLATE_ID_POINTER}, got {body}"
+        );
+    }
+}

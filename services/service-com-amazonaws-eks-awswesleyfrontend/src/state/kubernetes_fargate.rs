@@ -210,14 +210,7 @@ impl FargateNode {
                 }],
             },
             "status": {
-                "conditions": [{
-                    "type": "Ready",
-                    "status": "True",
-                    "reason": "KubeletReady",
-                    "message": "kubelet is posting ready status",
-                    "lastHeartbeatTime": joined_at,
-                    "lastTransitionTime": joined_at,
-                }],
+                "conditions": super::kubernetes_nodes::kubelet_node_conditions(&joined_at),
                 "addresses": [{
                     "type": "Hostname",
                     "address": self.name,

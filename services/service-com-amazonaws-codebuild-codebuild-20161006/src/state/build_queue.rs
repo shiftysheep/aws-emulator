@@ -989,7 +989,9 @@ fn record_finished_build(
     // RAN IN rather than only the one it was started with: CodeBuild starts a build
     // container with its own entrypoint — the agent that runs the buildspec — rather
     // than the entrypoint of the image, so a build that got an environment reports
-    // that. A build whose provisioning failed never had one, so it reports none.
+    // that. A build whose provisioning failed never had one, so it reports none. A build
+    // RESTARTED from this one carries the member with the rest of its environment, which
+    // is recorded behaviour of the retry (`crate::ops::retry_build`).
     if run.environment_provisioned {
         if let Some(environment) = build.environment.as_mut() {
             environment.custom_entrypoint = Some(true);

@@ -263,25 +263,40 @@ async fn ec2_vpc(
 }
 
 /// The one `DirectoryDescription` the reporting operation gives for `directory_id`, or `None`
-/// once the account holds no record for it.
+/// once the account holds no record for it — which that read states by REFUSING the id, the
+/// way it refuses one the account was never issued, since an id names a directory only for as
+/// long as the account holds one under it.
 async fn description(
     router: &MultiServiceRouter,
     directory_id: &str,
     case: &str,
 ) -> Option<Value> {
-    let answer = ds_ok(
+    let (status, parsed) = ds(
         router,
         "DescribeDirectories",
         json!({ "DirectoryIds": [directory_id] }),
-        case,
     )
     .await;
-    let page = answer["DirectoryDescriptions"]
+    if status == 400 {
+        assert_eq!(
+            parsed["__type"],
+            json!("EntityDoesNotExistException"),
+            "case {case:?}: expected the modelled not-found refusal for an id the account holds \
+             no directory under, got {parsed}"
+        );
+        return None;
+    }
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DescribeDirectories to answer 200 for {directory_id}, got \
+         {status} with {parsed}"
+    );
+    let page = parsed["DirectoryDescriptions"]
         .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: expected DirectoryDescriptions, got {answer}"));
+        .unwrap_or_else(|| panic!("case {case:?}: expected DirectoryDescriptions, got {parsed}"));
     assert!(
         page.len() <= 1,
-        "case {case:?}: expected at most one description for {directory_id}, got {answer}"
+        "case {case:?}: expected at most one description for {directory_id}, got {parsed}"
     );
     page.first().cloned()
 }
@@ -523,8 +538,10 @@ async fn a_refused_region_removal_is_inert_and_delete_directory_takes_the_direct
             "case {case:?}: expected the first read after the delete to report the teardown's \
              own first stage, got stage {tearing_down:?}"
         );
-        // And once the chain has run out the account holds no record for the id: polled for,
-        // because the end of the teardown is owed by the clock rather than by this read.
+        // And once the chain has run out the account holds no directory under the id at all,
+        // which this read states by refusing it the way it refuses an id the account was never
+        // issued: polled for, because the end of the teardown is owed by the clock rather than
+        // by this read.
         let gone = poll_until(
             case,
             &format!("{directory_id} to leave the account's records"),

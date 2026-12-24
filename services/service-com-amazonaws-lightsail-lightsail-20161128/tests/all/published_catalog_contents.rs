@@ -820,38 +820,43 @@ struct DatabaseBlueprint {
 const DATABASE_BLUEPRINTS: &[DatabaseBlueprint] = &[
     DatabaseBlueprint {
         blueprint_id: "mysql_8_4",
-        engine_version: "8.4.11",
-        engine_version_description: "MySQL 8.4.11",
+        engine_version: "8.4.13",
+        engine_version_description: "MySQL 8.4.13",
+    },
+    DatabaseBlueprint {
+        blueprint_id: "mysql_9_7",
+        engine_version: "9.7.4",
+        engine_version_description: "MySQL 9.7.4",
     },
     DatabaseBlueprint {
         blueprint_id: "postgres_13",
-        engine_version: "13.23-rds.20260514",
-        engine_version_description: "PostgreSQL 13.23-rds.20260514-R1",
+        engine_version: "13.23-rds.20260819",
+        engine_version_description: "PostgreSQL 13.23-rds.20260819-R1",
     },
     DatabaseBlueprint {
         blueprint_id: "postgres_14",
-        engine_version: "14.24",
-        engine_version_description: "PostgreSQL 14.24-R1",
+        engine_version: "14.25",
+        engine_version_description: "PostgreSQL 14.25-R1",
     },
     DatabaseBlueprint {
         blueprint_id: "postgres_15",
-        engine_version: "15.19",
-        engine_version_description: "PostgreSQL 15.19-R1",
+        engine_version: "15.20",
+        engine_version_description: "PostgreSQL 15.20-R1",
     },
     DatabaseBlueprint {
         blueprint_id: "postgres_16",
-        engine_version: "16.15",
-        engine_version_description: "PostgreSQL 16.15-R1",
+        engine_version: "16.16",
+        engine_version_description: "PostgreSQL 16.16-R1",
     },
     DatabaseBlueprint {
         blueprint_id: "postgres_17",
-        engine_version: "17.11",
-        engine_version_description: "PostgreSQL 17.11-R1",
+        engine_version: "17.12",
+        engine_version_description: "PostgreSQL 17.12-R1",
     },
     DatabaseBlueprint {
         blueprint_id: "postgres_18",
-        engine_version: "18.6",
-        engine_version_description: "PostgreSQL 18.6-R1",
+        engine_version: "18.7",
+        engine_version_description: "PostgreSQL 18.7-R1",
     },
 ];
 

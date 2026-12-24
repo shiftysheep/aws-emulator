@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a custom domain name PRESENTS on the address the name it publishes stands for, end to
+//! What a custom domain name PRESENTS on the address it publishes, end to
 //! end in one process: the TLS handshake on that address, the certificate the handshake
 //! presents, and what a rotation of that certificate changes.
 //!
 //! The rule these cases assert, one level above the recorded case (one domain name, one
 //! imported certificate, one rotation):
 //!
-//! > A custom domain name publishes the host NAME of the endpoint that serves it
-//! > (`DomainNameConfiguration$ApiGatewayDomainName`), the socket that name stands for is what a
+//! > A custom domain name publishes the ADDRESS of the endpoint that serves it
+//! > (`DomainNameConfiguration$ApiGatewayDomainName`), which is the socket a
 //! > client dials, and the front
 //! > door on it terminates TLS under the Certificate Manager certificate the record's
 //! > `DomainNameConfigurations` name — "an AWS-managed certificate that will be used by the
@@ -18,7 +18,7 @@
 //! > the first one, under a TLS version at or above the record's `SecurityPolicy`. The
 //! > certificate is read PER HANDSHAKE, so an `UpdateDomainName` that swaps the
 //! > `CertificateArn` swaps the leaf presented on the next handshake while the published
-//! > name stays the same.
+//! > address stays the same.
 //!
 //! Nothing here is staged in a store: every certificate is minted by `rcgen` (something
 //! other than the code under test), brought in through Certificate Manager's OWN
@@ -43,7 +43,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::api_lifecycle::{
-    call_in_region, publishes_an_endpoint_host, served_domain_name_authority,
+    call_in_region, publishes_an_endpoint_address, served_domain_name_authority,
 };
 use crate::domain_name_tls_preconditions::{emulator_with_certificates, Emulator, REGION};
 
@@ -203,14 +203,14 @@ async fn created_domain(
     );
     let published = published_address(&created);
     assert!(
-        publishes_an_endpoint_host(&published),
-        "case {case:?}: expected the endpoint's own DNS host, got {published:?}"
+        publishes_an_endpoint_address(&published),
+        "case {case:?}: expected the endpoint's own dialable address, got {published:?}"
     );
     let dialed = served_domain_name_authority(&emulator.engine, domain);
-    assert_ne!(
+    assert_eq!(
         published, dialed,
-        "case {case:?}: expected the published host to be a name rather than the address it \
-         stands for, got {published:?}"
+        "case {case:?}: expected the published value to be the address this emulator serves the \
+         record at, got {published:?}"
     );
     (published, dialed)
 }

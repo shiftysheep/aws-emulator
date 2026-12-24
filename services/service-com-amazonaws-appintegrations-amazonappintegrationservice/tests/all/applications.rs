@@ -402,7 +402,7 @@ async fn every_modelled_application_type_round_trips() {
     let emulator = Emulator::new();
 
     for application_type in APPLICATION_TYPES {
-        let body = json!({
+        let mut body = json!({
             "Name": format!("typed-{application_type}"),
             "Namespace": format!("typed-{application_type}"),
             "ApplicationSourceConfig": {
@@ -410,6 +410,12 @@ async fn every_modelled_application_type_round_trips() {
             },
             "ApplicationType": application_type,
         });
+        if *application_type == "A2A_SERVER" {
+            // `AuthConfig$AuthType`: "You must specify an authentication type for
+            // A2A_SERVER applications" — so a row for that type carries one, and the
+            // requirement itself is pinned in `application_auth_config.rs`.
+            body["AuthConfig"] = json!({ "AuthType": "CONNECT_JWT" });
+        }
         let created = create(&emulator, REGION, body.clone()).await;
         assert_eq!(
             created.status, 200,

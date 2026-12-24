@@ -89,16 +89,16 @@ async fn glossary_term(router: &MultiServiceRouter, glossary_id: &str, name: &st
 }
 
 /// The `Message` this surface refuses an identifier it holds no asset under with, pinned
-/// exactly: the refusal text is itself a JSON document carrying the sentence under a
-/// `Message` key, with the identifier from the request as its one variable part.
+/// exactly: the sentence itself, with the identifier from the request as its one variable
+/// part.
 fn expected_asset_miss(identifier: &str) -> String {
-    format!(r#"{{"Message":"Asset not found: {identifier}"}}"#)
+    format!("Asset not found: {identifier}")
 }
 
-/// The `Message` an association refuses a term id it holds no live term under with, in the
-/// same document form.
+/// The `Message` an association refuses a term id it holds no live term under with, worded
+/// the same way.
 fn expected_term_miss(identifier: &str) -> String {
-    format!(r#"{{"Message":"Glossary term not found: {identifier}"}}"#)
+    format!("Glossary term not found: {identifier}")
 }
 
 /// The asset identifiers that resolve to nothing, each with the case that names how it

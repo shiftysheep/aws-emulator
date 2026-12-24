@@ -169,6 +169,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
+        // A report also materialises the WRITE an export of this Region is already due to have
+        // performed, which is what its `COMPLETE` waits on
+        // ([`crate::state::export_delivery`]) — taken with no guard of this service held, so
+        // that a client polling this report to a terminal status finds the objects at the
+        // destination by the time that status is reported.
+        crate::state::deliver_due_export_objects(&*self.engine, &region);
         let mut store = state.lock();
         // A report materialises the transitions the clock already made due: the ones owed
         // at this instant whether or not anybody called.

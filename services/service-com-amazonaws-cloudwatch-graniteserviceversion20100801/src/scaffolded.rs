@@ -336,12 +336,12 @@ impl<E> Scaffolded<E> {
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotImplemented(e) => write!(f, "{e}"),
-            Self::Modeled(e) => write!(f, "{e}"),
-            Self::AccessDenied(e) | Self::AccessDeniedException(e) => write!(f, "{e}"),
-            Self::DeniedRequest(e) => write!(f, "{e}"),
-            Self::ValidationError(e) => write!(f, "{e}"),
-            Self::ValidationException(e) => write!(f, "{e}"),
+            Self::NotImplemented(e) => std::fmt::Display::fmt(e, f),
+            Self::Modeled(e) => std::fmt::Display::fmt(e, f),
+            Self::AccessDenied(e) | Self::AccessDeniedException(e) => std::fmt::Display::fmt(e, f),
+            Self::DeniedRequest(e) => std::fmt::Display::fmt(e, f),
+            Self::ValidationError(e) => std::fmt::Display::fmt(e, f),
+            Self::ValidationException(e) => std::fmt::Display::fmt(e, f),
         }
     }
 }

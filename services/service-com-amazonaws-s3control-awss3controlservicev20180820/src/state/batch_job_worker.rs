@@ -16,11 +16,15 @@
 //!
 //! The work is carried out AS the role the create named ("the IAM role that
 //! Batch Operations will use to run this job's operation on every object in the
-//! manifest", `JobDescriptor$RoleArn`), so that role is assumed BEFORE the first
-//! task: a job whose role the account's IAM holds a trust document for that
-//! withholds the assume from this service's principal settles
-//! [`JOB_STATUS_FAILED`] with that reason and leaves every object of its list
-//! untouched.
+//! manifest", `JobDescriptor$RoleArn`), so that role is assumed while the job is
+//! PREPARED, before its object list is read and before the first task: a job
+//! whose role this service cannot assume — one the account's IAM holds no record
+//! of, or one whose trust document withholds the assume from this service's
+//! principal ([`super::batch_job_role`]) — settles [`JOB_STATUS_FAILED`] with
+//! that reason, accounts for no task at all and leaves every object of its list
+//! untouched. The preparation is owed to every created job, a job held for a
+//! confirmation included, because what the job would run as is settled by the
+//! account's IAM rather than by the caller.
 //!
 //! Every task is carried out through the OWNING service's own API: the objects a
 //! copy writes, the tags a tagging task sets, the generated manifest and the
@@ -170,22 +174,27 @@ async fn run<Eng: Send + Sync + 'static>(
         store.materialize_due_jobs(SystemTime::now());
         store
             .job(account_id, job_id)
-            .filter(|job| runnable(&job.status))
+            .filter(|job| !job_terminal(&job.status))
             .map(Submitted::of)
     }) else {
-        // A job a caller cancelled, one still awaiting its confirmation, or one
-        // the store no longer holds has no run owed to it.
+        // A job that has already ended, or one the store no longer holds, has
+        // nothing owed to it.
         return;
     };
 
     // "The Amazon Resource Name (ARN) for the Identity and Access Management
     // (IAM) role that Batch Operations will use to run this job's operation on
     // every object in the manifest" (`JobDescriptor$RoleArn`): the work is
-    // carried out AS that role, so the role is assumed BEFORE any task runs,
-    // and a role whose trust policy withholds the assume from this service's
-    // principal is a job that cannot run at all — it settles failed with that
-    // reason, accounting for the nothing it ran, and no object of its list is
-    // touched.
+    // carried out AS that role, so the role is assumed while the job is being
+    // PREPARED — before its object list is read and before any task runs — and
+    // a role this service cannot assume is a job that cannot run at all. It
+    // settles failed with that reason, accounting for the nothing it ran, and
+    // no object of its list is touched.
+    //
+    // The preparation is owed to every created job, including one held for a
+    // confirmation: what the job would run as is settled by the account's IAM
+    // rather than by the caller, so a job with nothing to run under ends
+    // instead of waiting for a confirmation that could not start it.
     if let Some(reason) = engine_assume_refusal(&**engine, &submitted.role_arn) {
         return fail_with(
             &state,
@@ -195,6 +204,12 @@ async fn run<Eng: Send + Sync + 'static>(
             &reason,
             Some(0),
         );
+    }
+
+    // Past its preparation, the run itself is owed only to a job that is
+    // neither waiting for a confirmation nor paused.
+    if !runnable(&submitted.status) {
+        return;
     }
 
     let client = s3_client(callback, region);
@@ -217,7 +232,10 @@ async fn run<Eng: Send + Sync + 'static>(
         let Some(job) = store.job_mut(account_id, job_id) else {
             return;
         };
-        if !runnable(&job.status) {
+        if !runnable(&job.status) || job.status == JOB_STATUS_ACTIVE {
+            // Either the job is no longer owed a run, or a run of it is already
+            // under way: its creation and the confirmation that releases it
+            // each hand one over, and the job's tasks are carried out ONCE.
             return;
         }
         job.status = job_status(JOB_STATUS_ACTIVE);
@@ -284,9 +302,9 @@ async fn run<Eng: Send + Sync + 'static>(
 /// Whether a job in `status` still has its run owed to it: one that has not
 /// ended, is not waiting for a confirmation and has not been paused.
 ///
-/// A job the clock has already carried to [`JOB_STATUS_ACTIVE`] is one of them —
-/// that is this run, having already started — which is what keeps a second read
-/// of the status from abandoning a run in flight.
+/// A job already in [`JOB_STATUS_ACTIVE`] is one of them — a run that has
+/// started is still a run owed — so the one place that would start a SECOND run
+/// of it tells that status apart itself.
 fn runnable(status: &str) -> bool {
     !job_terminal(status) && status != JOB_STATUS_SUSPENDED && status != JOB_STATUS_PAUSED
 }
@@ -367,6 +385,9 @@ pub(super) fn within(value: &str, characters: usize) -> String {
 /// the run holds no lock while it works.
 #[derive(Debug, Clone)]
 struct Submitted {
+    /// The status the job was read in, which decides whether the run itself is
+    /// still owed to it ([`runnable`]).
+    status: String,
     /// The one action the job runs on every object of its list.
     operation: JobOperation,
     /// The role the job's work is carried out as.
@@ -383,6 +404,7 @@ impl Submitted {
     /// What `job` asked for.
     fn of(job: &JobRecord) -> Self {
         Self {
+            status: job.status.clone(),
             operation: job.operation.clone(),
             role_arn: job.role_arn.clone(),
             manifest: job.manifest.clone(),

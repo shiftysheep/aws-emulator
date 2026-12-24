@@ -135,6 +135,71 @@ pub struct ReportedSamplingCounts {
     pub borrow_count: i64,
 }
 
+/// One service's reported anomalies for one rule: what a
+/// `SamplingBoostStatisticsDocument` carries, in this module's units.
+#[derive(Debug, Clone, Copy)]
+pub struct ReportedAnomalyCounts {
+    /// `AnomalyCount`: "the number of requests with anomaly".
+    pub anomaly_count: i64,
+    /// `TotalCount`: "the number of requests that associated to the rule".
+    pub total_count: i64,
+    /// `SampledAnomalyCount`: "the number of requests with anomaly recorded" —
+    /// how many of the anomalies the reporting service actually instrumented.
+    pub sampled_anomaly_count: i64,
+}
+
+/// The share of the reported traffic that was anomalous: `AnomalyCount` over
+/// `TotalCount`, the measure of WHETHER a rule's boost is triggered at all.
+///
+/// Zero for a report that states no traffic, no anomaly, or counts no rate can
+/// be read from, so nothing about a boost rests on a value that is not a share.
+#[must_use]
+pub fn anomaly_rate(report: ReportedAnomalyCounts) -> f64 {
+    if report.total_count <= 0 || report.anomaly_count <= 0 {
+        return 0.0;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let rate = report.anomaly_count as f64 / report.total_count as f64;
+    if rate.is_finite() {
+        rate.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// The rate a triggered boost grants: `fixed_rate` lifted by the factor the
+/// reported anomalies were UNDER-RECORDED by
+/// ([`SamplingStatisticsStore::grant_boost`] states the rule), held between the
+/// rate the rule already serves and `max_rate`.
+///
+/// A report that recorded NONE of its anomalies names no finite factor — no
+/// rate it ran at would have recorded one — so the grant is the configured
+/// maximum.
+#[must_use]
+pub fn boosted_rate(report: ReportedAnomalyCounts, fixed_rate: f64, max_rate: f64) -> f64 {
+    let serves = if fixed_rate.is_finite() {
+        fixed_rate.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let ceiling = if max_rate.is_finite() {
+        max_rate.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if report.sampled_anomaly_count <= 0 {
+        return ceiling;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let under_recorded =
+        report.anomaly_count.max(0) as f64 / report.sampled_anomaly_count as f64;
+    let boosted = serves * under_recorded;
+    if !boosted.is_finite() {
+        return ceiling;
+    }
+    boosted.clamp(serves.min(ceiling), ceiling)
+}
+
 /// A set of sampling counters for one rule and one reporting window: either
 /// what ONE service states for that window, or — once every reporting service's
 /// is added up — what a `SamplingStatisticSummary` is ("aggregated request
@@ -584,19 +649,31 @@ impl SamplingStatisticsStore {
     /// this max rate", and `CooldownWindowMinutes` "sets the time window in
     /// which only one sampling rate boost can be triggered. After a boost
     /// occurs, no further boosts are allowed until the next window"
-    /// (`smithy_query(query="shape",shape="SamplingRateBoost")`). So a boost is
-    /// triggered by the ANOMALIES a service reported — at the rate it reported
-    /// them, capped by the configured maximum — and only once per cooldown
-    /// window. A service that reported no anomaly is not boosted at all.
+    /// (`smithy_query(query="shape",shape="SamplingRateBoost")`). A boost is
+    /// therefore TRIGGERED by the ANOMALIES a service reported — a service that
+    /// reported none is not boosted — and only once per cooldown window.
+    ///
+    /// The rate it GRANTS is the one that would have instrumented every anomaly
+    /// the report describes. A boost statistics document states how many
+    /// anomalies there were and how many of them were recorded
+    /// (`AnomalyCount`, `SampledAnomalyCount`), so the factor by which they were
+    /// under-recorded is `AnomalyCount / SampledAnomalyCount`, and the rate that
+    /// would have recorded all of them is the rule's own `FixedRate` lifted by
+    /// that factor — the maximum when none of them was recorded at all, there
+    /// being no rate that would have been enough. The grant is held to the
+    /// configured maximum, so it is "less than or equal to this max rate", and
+    /// never below the rate the rule already serves, a boost being an INCREASE.
     pub fn grant_boost(
         &mut self,
         rule_name: &str,
         service_name: &str,
-        anomaly_rate: f64,
+        report: ReportedAnomalyCounts,
+        fixed_rate: f64,
         configured: &SamplingRateBoost,
         now: f64,
     ) -> Option<f64> {
-        if !anomaly_rate.is_finite() || anomaly_rate <= 0.0 || configured.max_rate <= 0.0 {
+        let anomalous = anomaly_rate(report);
+        if anomalous <= 0.0 || configured.max_rate <= 0.0 {
             return None;
         }
         let cooldown = f64::from(configured.cooldown_window_minutes) * 60.0;
@@ -612,7 +689,7 @@ impl SamplingStatisticsStore {
             .or_default()
             .insert(service_name.to_string(), now);
         self.prune_boosts(rule_name, cooldown, now);
-        Some(anomaly_rate.min(configured.max_rate))
+        Some(boosted_rate(report, fixed_rate, configured.max_rate))
     }
 
     /// Keep one rule's boost grants to what they are for: a grant older than the

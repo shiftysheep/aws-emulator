@@ -13,11 +13,11 @@
 //! than an independent resource that outlives it, so the delete removes them with the
 //! record it removes and the service answers 204 — the recorded behaviour of a delete
 //! addressed at an asset carrying filters. The other documented prerequisite — "Asset must
-//! not be linked to any draft or published data product" — can block nothing here:
-//! `CreateDataProduct` is still a scaffold, so this store holds no data product for an
-//! asset to be linked to. A transfer of the asset's ownership that the clock still owes
-//! does block it, with the `ConflictException` the operation models, and that refusal
-//! stores nothing.
+//! not be linked to any draft or published data product" — is NOT resolved here: a data
+//! product is stored now (`CreateDataProduct`), but the link from its items back to the
+//! assets it packages is not read by this delete, so an asset one packages is removed as
+//! any other is. A transfer of the asset's ownership that the clock still owes does block
+//! it, with the `ConflictException` the operation models, and that refusal stores nothing.
 //!
 //! The operation's output carries no status member, so there is no in-progress state to
 //! report and nothing for the clock to settle: the removal is complete when the call

@@ -25,14 +25,18 @@
 //! produced is stored on the record as its [`CalculationOutcome`] — the two output streams,
 //! saved as objects under the session's working directory ([`calculation_result_objects`]),
 //! and the time the host measured the run taking. So a read reports a result and a duration
-//! for work that was really performed, and a calculation whose run reported nothing stays
-//! RUNNING however long ago it was submitted.
+//! for work that was really performed, and a calculation whose run reported nothing claims
+//! neither.
 //!
 //! The STATES a calculation walks are the clock's: "CREATED - The calculation has been created
 //! and is ready to run" is what the submission answers, "RUNNING - The calculation is running"
 //! follows ([`CALCULATION_CREATED`]), and the terminal state its outcome names falls due at
 //! [`CALCULATION_COMPLETION`] — so every read derives the state from the stored instants
-//! rather than a reader having to move the record on.
+//! rather than a reader having to move the record on. EVERY calculation reaches a terminal
+//! state: RUNNING is a state the model documents the calculation as running in, so one whose
+//! run never reported what it came to is FAILED once nothing can still report for it
+//! ([`CALCULATION_RUN_REPORT_CEILING`]), carrying the reason that change was made for
+//! ([`CALCULATION_RUN_NOT_REPORTED`]).
 //!
 //! A request to cancel moves it instead: "Requests the cancellation of a calculation"
 //! (`StopCalculationExecution`) stores the instant it was asked at
@@ -104,6 +108,31 @@ pub const CALCULATION_CREATED: Duration = Duration::from_millis(1_500);
 /// passes through is observable rather than skipped.
 pub const CALCULATION_CANCELLATION: Duration = Duration::from_secs(3);
 
+/// How long after a calculation is submitted a run of it can no longer report anything at
+/// all: the span the submission holds the run inside
+/// ([`calculation_engine::CALCULATION_CALL_CEILING`], which is every bound this emulator holds
+/// one run to together) and the span a completion is owed after it.
+///
+/// "RUNNING - The calculation is running" is what the model documents the state as, against
+/// "FAILED - The calculation failed and is no longer running" and the other two terminal
+/// states, so RUNNING is a state a calculation PASSES THROUGH and not one it rests in: past
+/// this span nothing is running the code block any more and nothing can still report what it
+/// came to, so the calculation is no longer running
+/// ([`CalculationRecord::state_at`]).
+pub const CALCULATION_RUN_REPORT_CEILING: Duration = calculation_engine::CALCULATION_CALL_CEILING
+    .saturating_add(CALCULATION_COMPLETION);
+
+/// "The reason for the calculation state change" (`CalculationStatus$StateChangeReason`) for a
+/// calculation whose run never reported what it came to: a run a bound of this emulator cut
+/// short, or one nothing answered for at all ([`CALCULATION_RUN_REPORT_CEILING`]).
+///
+/// Fixed text of this emulator's, in the voice the other state change this service makes on
+/// its own is stated in ([`CALCULATION_CANCELED_WITH_SESSION`]): it says what happened to the
+/// run rather than claiming an outcome for the code block, and nothing of the request is quoted
+/// back into it.
+pub const CALCULATION_RUN_NOT_REPORTED: &str =
+    "the calculation failed because the run of its code block did not report what it came to";
+
 /// How many calculations this emulator retains for one account.
 ///
 /// Athena publishes no such limit — a session's calculation history is a service-side
@@ -145,7 +174,8 @@ pub struct CalculationRecord {
     /// submitted. It is [`CALCULATION_STATE_RUNNING`] until then and terminal from then on.
     pub completion_due_at: SystemTime,
     /// What RUNNING the code block produced, or `None` for a calculation whose run has
-    /// reported nothing yet — which keeps it running however long ago it was submitted.
+    /// reported nothing — which keeps it running until nothing can still report for it
+    /// ([`CALCULATION_RUN_REPORT_CEILING`]).
     pub outcome: Option<CalculationOutcome>,
     /// When the calculation was asked to stop, if it was, from which the
     /// [`CALCULATION_CANCELLATION`] span runs.
@@ -223,15 +253,41 @@ impl CalculationRecord {
             .unwrap_or(self.completion_due_at)
     }
 
+    /// When a run of this calculation can no longer report what it came to, which is the
+    /// instant a calculation whose run reported NOTHING stops running
+    /// ([`CALCULATION_RUN_REPORT_CEILING`]).
+    fn unreported_due_at(&self) -> SystemTime {
+        due_at(self.submitted_at, CALCULATION_RUN_REPORT_CEILING)
+    }
+
+    /// Whether this calculation is one whose run never reported what it came to AND whose run
+    /// can no longer report at all at `now`.
+    ///
+    /// Such a calculation is no longer running, so it reports the terminal state of a
+    /// calculation with no outcome of its own — FAILED, with the reason the change was made
+    /// for ([`CALCULATION_RUN_NOT_REPORTED`]) — rather than resting in a state the model
+    /// documents as the calculation "is running".
+    fn run_went_unreported_at(&self, now: SystemTime) -> bool {
+        self.outcome.is_none() && now >= self.unreported_due_at()
+    }
+
     /// The `CalculationExecutionState` this calculation reads as at `now`.
     ///
     /// DERIVED, never written: a calculation walks CREATED, then RUNNING, then the terminal
-    /// state its stored outcome names — and stays RUNNING while its run has reported no
-    /// outcome at all, because a calculation whose work is not over has not reached a terminal
-    /// state however long ago it was submitted. A cancelled one is `CANCELING` until that stop
-    /// is due and `CANCELED` from then on. So two reads at the same instant report the same
-    /// state, and a calculation nobody polls reaches its state exactly when one that is polled
-    /// does.
+    /// state its stored outcome names — and is RUNNING while its run has reported no outcome
+    /// at all, because a calculation whose work is not over has not reached a terminal state
+    /// however long ago it was submitted. A cancelled one is `CANCELING` until that stop is due
+    /// and `CANCELED` from then on. So two reads at the same instant report the same state, and
+    /// a calculation nobody polls reaches its state exactly when one that is polled does.
+    ///
+    /// EVERY calculation reaches a terminal state: "RUNNING - The calculation is running" is
+    /// what the model documents, beside three states it documents as the calculation being "no
+    /// longer running", so a calculation nothing is running for any more does not rest there.
+    /// A run can report what it came to only for as long as this emulator holds it
+    /// ([`CALCULATION_RUN_REPORT_CEILING`]); past that nothing is running the code block and
+    /// nothing can still say what it came to, so a calculation whose run reported nothing is
+    /// FAILED from then on — the terminal state of one with no outcome of its own, carrying the
+    /// reason that change was made for ([`Self::to_status`]).
     pub fn state_at(&self, now: SystemTime) -> &'static str {
         if let Some(requested) = self.stop_requested_at {
             return if now < due_at(requested, CALCULATION_CANCELLATION) {
@@ -244,7 +300,11 @@ impl CalculationRecord {
             return CALCULATION_STATE_CREATED;
         }
         let Some(outcome) = self.outcome.as_ref() else {
-            return CALCULATION_STATE_RUNNING;
+            return if self.run_went_unreported_at(now) {
+                CALCULATION_STATE_FAILED
+            } else {
+                CALCULATION_STATE_RUNNING
+            };
         };
         if now < self.completion_due_at {
             return CALCULATION_STATE_RUNNING;
@@ -275,6 +335,12 @@ impl CalculationRecord {
             let complete = due_at(requested, CALCULATION_CANCELLATION);
             return (now >= complete).then_some(complete);
         }
+        // A calculation whose run never reported stopped processing when nothing could still
+        // report for it ([`Self::run_went_unreported_at`]), which is the instant it stopped
+        // running.
+        if self.run_went_unreported_at(now) {
+            return Some(self.unreported_due_at());
+        }
         (self.outcome.is_some() && now >= self.completion_due_at).then_some(self.completion_due_at)
     }
 
@@ -296,7 +362,13 @@ impl CalculationRecord {
             submission_date_time: Some(reported_time(self.submitted_at)),
             completion_date_time: self.completed_at(now).map(reported_time),
             state: Some(self.state_at(now).to_string()),
-            state_change_reason: self.state_change_reason.clone(),
+            // A calculation this service failed because nothing reported what its run came to
+            // states THAT as its reason, which is the one other change this service makes on
+            // its own ([`CALCULATION_RUN_NOT_REPORTED`]).
+            state_change_reason: self.state_change_reason.clone().or_else(|| {
+                self.run_went_unreported_at(now)
+                    .then(|| CALCULATION_RUN_NOT_REPORTED.to_string())
+            }),
         }
     }
 

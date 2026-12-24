@@ -56,9 +56,9 @@ type ContextRow = (&'static str, &'static str, Value, Vec<(String, String)>);
 /// and the headers its answer carried.
 type EnvelopeRow = (&'static str, Value, Vec<(&'static str, &'static str)>);
 
-/// One row of the instant table: the case, the members to convert, the answer and
-/// the result reported for it.
-type InstantRow = (&'static str, &'static [&'static str], Value, Value);
+/// One row of the instant table: the case, the `Resource` the task names, the answer
+/// its call came back with and the result reported for it.
+type InstantRow = (&'static str, &'static str, Value, Value);
 
 /// Which call a `Resource` names, over a TABLE of the forms a definition writes
 /// one in: the two integration families, the services in [`APIS`] and the forms
@@ -1662,80 +1662,73 @@ fn a_request_naming_several_resources_asks_one_access_request_of_each() {
     }
 }
 
-/// An instant the invoked operation answered is reported in whole epoch
-/// MILLISECONDS, which is the unit the SDK response a `Task` state reads renders a
-/// date in — the `awsJson` wire form is epoch seconds with a fractional part.
+/// An instant the invoked operation answered is reported in the form the client that
+/// SERVED the call renders one in: whole epoch MILLISECONDS for an optimized
+/// integration, whose result is the literal SDK response, and the
+/// millisecond-precision ISO 8601 text for the AWS SDK family, which renders the
+/// instant itself. The `awsJson` wire form is neither — it is epoch seconds with a
+/// fractional part.
 ///
-/// The rows span what the rule generalises over: a fractional figure, a whole one,
-/// the epoch itself, both spellings the member may come back under, a member the
-/// response does not carry, one carrying something that is not a number, and a
-/// member no entry names.
+/// The rows span what the rule generalises over: both families of the same call, the
+/// operations of this service whose answers carry an instant, an answer carrying
+/// several of them, and an integration the catalogue names no instant for. The
+/// conversion itself is pinned row by row in [`super::instants`].
 #[test]
-fn an_instant_in_a_result_is_reported_in_epoch_millis() {
-    // (case, the members to convert, the answer, the result)
-    let rows: [InstantRow; 7] = [
+fn an_instant_in_a_result_is_reported_as_its_family_renders_it() {
+    // (case, the Resource the task names, the answer, the result)
+    let rows: [InstantRow; 5] = [
         (
-            "a timestamp carrying a fractional second",
-            &["startDate"],
+            "the optimized nested-execution start",
+            "arn:aws:states:::states:startExecution",
             ::serde_json::json!({"executionArn": "arn:e", "startDate": 1_793_241_840.725}),
             ::serde_json::json!({"executionArn": "arn:e", "startDate": 1_793_241_840_725i64}),
         ),
         (
-            "a whole number of seconds",
-            &["startDate"],
-            ::serde_json::json!({"startDate": 1_793_241_840i64}),
-            ::serde_json::json!({"startDate": 1_793_241_840_000i64}),
+            "the same start through the AWS SDK family",
+            "arn:aws:states:::aws-sdk:sfn:startExecution",
+            ::serde_json::json!({"executionArn": "arn:e", "startDate": 1_793_241_840.725}),
+            ::serde_json::json!({
+                "executionArn": "arn:e",
+                "startDate": "2026-10-29T02:44:00.725Z",
+            }),
         ),
         (
-            "the epoch itself",
-            &["startDate"],
-            ::serde_json::json!({"startDate": 0}),
-            ::serde_json::json!({"startDate": 0}),
+            "the read of a child execution through the AWS SDK family",
+            "arn:aws:states:::aws-sdk:sfn:describeExecution",
+            ::serde_json::json!({"StartDate": 1.5, "StopDate": 2.25, "Status": "SUCCEEDED"}),
+            ::serde_json::json!({
+                "StartDate": "1970-01-01T00:00:01.500Z",
+                "StopDate": "1970-01-01T00:00:02.250Z",
+                "Status": "SUCCEEDED",
+            }),
         ),
         (
-            "the member under the integration's own spelling",
-            &["startDate"],
-            ::serde_json::json!({"StartDate": 1.5}),
-            ::serde_json::json!({"StartDate": 1_500i64}),
+            "the synchronous start of an Express child through that family",
+            "arn:aws:states:::aws-sdk:sfn:startSyncExecution",
+            ::serde_json::json!({"startDate": 1.5, "stopDate": 2.25}),
+            ::serde_json::json!({
+                "startDate": "1970-01-01T00:00:01.500Z",
+                "stopDate": "1970-01-01T00:00:02.250Z",
+            }),
         ),
         (
-            "a member the response does not carry",
-            &["startDate"],
-            ::serde_json::json!({"executionArn": "arn:e"}),
-            ::serde_json::json!({"executionArn": "arn:e"}),
-        ),
-        (
-            "a member carrying something that is not a number",
-            &["startDate"],
-            ::serde_json::json!({"startDate": "2026-10-28T20:13:41Z"}),
-            ::serde_json::json!({"startDate": "2026-10-28T20:13:41Z"}),
-        ),
-        (
-            "an integration whose entry names no member",
-            &[],
-            ::serde_json::json!({"startDate": 1.5}),
-            ::serde_json::json!({"startDate": 1.5}),
+            "an integration whose answer carries no instant",
+            "arn:aws:states:::events:putEvents",
+            ::serde_json::json!({"Entries": [], "FailedEntryCount": 0}),
+            ::serde_json::json!({"Entries": [], "FailedEntryCount": 0}),
         ),
     ];
 
-    for (case, members, answer, expected) in rows {
-        let reported = in_epoch_millis(answer, members);
+    for (case, resource, answer, expected) in rows {
+        // Through `read`, so what is pinned is the form a task's own call reports its
+        // instants in and not only the conversion the family's renderer makes.
+        let call = read(resource).expect("every row names a call");
+        let reported = in_instants(answer, call.instants, call.family);
         assert_eq!(
             reported, expected,
             "case {case:?}: expected {expected}, got {reported}"
         );
     }
-
-    // The catalogue names the member for the integration whose result carries an
-    // instant, so the rule reaches a task through `read` and not only through the
-    // conversion above.
-    let call = read("arn:aws:states:::states:startExecution").expect("this names a call");
-    assert!(
-        call.epoch_millis.contains(&"startDate"),
-        "case \"a nested execution\": expected the start date among the instants its result \
-             reports, got {:?}",
-        call.epoch_millis
-    );
 }
 
 /// A REST integration's request carries each member where that operation's own

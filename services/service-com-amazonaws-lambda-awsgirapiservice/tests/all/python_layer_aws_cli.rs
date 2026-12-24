@@ -76,7 +76,11 @@ const TREE: [(&str, &str); 3] = [
 /// Lambda, IAM, the token service and Amazon S3 over ONE shared engine, as
 /// `core/router/src/lib.rs` mounts them: the command line's own calls are dispatched back into
 /// this same router, so the bucket it writes is the bucket this suite reads.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)` because the sibling suite over a layer that ships its program BESIDE THOUSANDS
+/// OF ENTRIES (`layer_program_beside_many_entries.rs`) stands the same four services up, and
+/// there is one spelling of that mounting.
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = router_on(&engine);
     router.register_service(
@@ -96,7 +100,15 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// One request to Amazon S3, made as a CLIENT makes one.
-async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &[u8]) -> (u16, String) {
+///
+/// `pub(crate)` for the reason [`emulator`] is: the sibling suite reads back the object its own
+/// command line carried through this same call.
+pub(crate) async fn s3(
+    router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (u16, String) {
     let request = http::Request::builder()
         .method(method)
         .uri(path)
@@ -137,9 +149,10 @@ async fn s3_bytes(router: &MultiServiceRouter, path: &str) -> (u16, Vec<u8>) {
     (response.status().as_u16(), response.body().to_vec())
 }
 
-/// A .zip archive holding `entries` as the BYTES each of them carries, written in memory: how a
-/// caller uploads a layer that ships an executable.
-fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+/// A .zip archive holding `entries` as the BYTES each of them carries and `links` as the
+/// SYMBOLIC LINKS it stores them as, written in memory: how a caller uploads a layer that ships
+/// an executable, and one that reaches it through a link.
+fn archive(entries: &[(&str, &[u8])], links: &[(&str, &str)]) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
@@ -148,17 +161,28 @@ fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
             writer.start_file(*name, options).expect("the entry starts");
             std::io::Write::write_all(&mut writer, bytes).expect("the entry's bytes");
         }
+        // A link is stored as an entry whose own file mode names the link TYPE and whose content
+        // is the path it points to, which is how every archiver that preserves links writes one.
+        for (name, target) in links {
+            writer
+                .add_symlink((*name).to_string(), (*target).to_string(), options)
+                .expect("the link starts");
+        }
         writer.finish().expect("a finished archive");
     }
     buffer.into_inner()
 }
 
-/// Publish one layer version holding `entries`, answering its version ARN.
-async fn publish_layer(
+/// Publish one layer version holding `entries` and the symbolic links `links`, answering its
+/// version ARN.
+///
+/// `pub(crate)` for the reason [`emulator`] is.
+pub(crate) async fn publish_layer(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
     entries: &[(&str, &[u8])],
+    links: &[(&str, &str)],
 ) -> String {
     let published: Answer = call(
         router,
@@ -166,7 +190,8 @@ async fn publish_layer(
         &format!("{LAYERS_URI}/{name}/versions"),
         &json!({
             "Content": {
-                "ZipFile": base64::engine::general_purpose::STANDARD.encode(archive(entries)),
+                "ZipFile": base64::engine::general_purpose::STANDARD
+                    .encode(archive(entries, links)),
             },
             "CompatibleRuntimes": ["python3.12"],
         }),
@@ -223,7 +248,9 @@ async fn given_function(
 }
 
 /// The policy a role that may read and write the bucket carries.
-fn object_access() -> Value {
+///
+/// `pub(crate)` for the reason [`emulator`] is.
+pub(crate) fn object_access() -> Value {
     json!([{ "Effect": "Allow", "Action": "s3:*", "Resource": "*" }])
 }
 
@@ -364,7 +391,7 @@ async fn a_handler_carries_files_with_the_aws_cli_its_layer_ships() {
     );
 
     let role = given_role(&router, case, "layer-cli-role", Some(object_access())).await;
-    let layer = publish_layer(&router, case, "awscli", &[("awscli/aws", CLI_ENTRY)]).await;
+    let layer = publish_layer(&router, case, "awscli", &[("awscli/aws", CLI_ENTRY)], &[]).await;
     let function = "layer-cli-provider";
     given_function(&router, case, function, &role, &[layer]).await;
     let report = invoked(&router, case, function, bucket).await;
@@ -496,6 +523,7 @@ async fn an_environment_that_ships_no_cli_runs_no_transfer() {
         case,
         "no-cli",
         &[("python/vendored/table.csv", b"id,total\n1,42\n")],
+        &[],
     )
     .await;
     let function = "layer-cli-absent-provider";

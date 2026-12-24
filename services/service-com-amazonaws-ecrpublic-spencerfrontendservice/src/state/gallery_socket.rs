@@ -4,13 +4,21 @@
 //!
 //! `Registry$registryUri` and `Repository$repositoryUri` are values a CLIENT DIALS: it splits
 //! the authority out of either, opens a connection to it and speaks the OCI Distribution v2 API
-//! against it ([`super::gallery_plane`]). So the authority both members lead with has to be an
+//! against it ([`super::gallery_plane`]). So the authority both members lead with has to name an
 //! address this process really answers THAT API on — and that is what this module opens: a
 //! socket of the gallery's own, bound by the CORE
 //! ([`::emulator_server::Listeners::tcp_plaintext`] — the same bind interface
 //! (`EMULATOR_BIND_ADDRESS`, loopback unless the operator says otherwise), port range,
 //! connection caps, idle timeout and teardown as every other data plane this emulator
 //! publishes), served by an HTTP/1.1 server this plane configures.
+//!
+//! What is PUBLISHED is this gallery's own universal prefix written over the ZONE and the PORT
+//! of that socket ([`super::registry_address::gallery_authority_served_at`]): the value is READ
+//! for the labels that say it is a public registry as much as it is dialled, and the zone a
+//! loopback-served socket is announced in is the one RFC 6761 reserves for that interface, so a
+//! client that resolves the name reaches this very socket. The socket's own bare `host:port`
+//! ([`GallerySocket::address`]) is served beside it, for a client that dialled the address
+//! rather than resolving the name.
 //!
 //! The encryption is negotiated IN BAND ([`::service_common::in_band_tls`]), so the one address
 //! serves both a client dialling `https://` and a request made in the clear, and this service
@@ -57,8 +65,15 @@ const SIGNING_NAME: &str = "ecr-public";
 
 /// The address this gallery's registry API is served at, and the handle that keeps it open.
 pub struct GallerySocket {
-    /// The `host:port` a client dials, which is the authority every `registryUri` and
-    /// `repositoryUri` this service publishes leads with.
+    /// The `host:port` the core reports this socket as dialable at — the transport the registry
+    /// API is served over, and the address the NAME it is published under is written over. Served
+    /// beside that name, for a client that dialled the socket rather than resolving it.
+    address: String,
+    /// This gallery's own universal prefix over that address
+    /// ([`super::registry_address::gallery_authority_served_at`]) — the authority every
+    /// `registryUri` and `repositoryUri` this service publishes leads with: a client that
+    /// resolves it reaches this socket at it, and a reference written on it resolves in this
+    /// gallery.
     authority: String,
     /// The socket itself. Never read: it is held because dropping it closes the port.
     _listener: ::emulator_server::ResourceListener,
@@ -70,31 +85,41 @@ impl std::fmt::Debug for GallerySocket {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("GallerySocket")
+            .field("address", &self.address)
             .field("authority", &self.authority)
             .finish()
     }
 }
 
 impl GallerySocket {
-    /// The `host:port` a client reaches this gallery's registry API at.
+    /// The AUTHORITY this gallery is PUBLISHED at: its own universal prefix over the address
+    /// below, which is what a client reads the registry's identity out of and dials.
     pub fn authority(&self) -> &str {
         &self.authority
     }
+
+    /// The `host:port` the core bound this socket on, served beside the published name for a
+    /// client that dialled the address rather than resolving the name.
+    pub fn address(&self) -> &str {
+        &self.address
+    }
 }
 
-/// The AUTHORITY every URI this registry publishes is built on: the `host:port` of the socket
-/// this emulator serves the gallery's registry API on, opened on first use.
+/// The AUTHORITY every URI this registry publishes is built on: this gallery's own universal
+/// prefix over the `host:port` of the socket this emulator serves the gallery's registry API on,
+/// opened on first use.
 ///
-/// A published authority is read for ONE purpose — a client dials it and speaks the registry API
-/// — so it is the address that API is answered at. The socket is opened by the first call that
+/// A published authority is read for TWO purposes — a client reads the labels that say which
+/// kind of registry it is talking to, and it dials what they stand over — so it is those labels
+/// over the address that API is answered at. The socket is opened by the first call that
 /// publishes an address and kept for as long as the store lives, so every later read of the
 /// registry or of a repository reports the same value and a client may keep a URI it was handed.
 ///
 /// An emulator whose engine vends no listener at all has no socket of its own to publish, and
-/// then the endpoint the CALLER reached this emulator on is published instead
-/// (`::service_common::data_plane_addressing::emulator_endpoint_authority`): that is the one
-/// address such a caller is known to reach, and the gallery's own routes are served there too
-/// for the paths that name this registry unambiguously (`crate::service::registry_v2`).
+/// then the labels are written over the endpoint the CALLER reached this emulator on
+/// ([`super::registry_address::published_gallery_authority`]): that is the one address such a
+/// caller is known to reach, and the gallery's own routes are served there too for the paths
+/// that name this registry unambiguously (`crate::service::registry_v2`).
 ///
 /// The store guard is taken and released around the bind rather than held across it, because a
 /// lock held across an await would make this future non-`Send`.
@@ -106,7 +131,7 @@ pub async fn published_gallery_authority<Eng: Send + Sync + 'static>(
     if let Some(open) = ensure_gallery_socket(engine, state, ctx.callback()).await {
         return open;
     }
-    ::service_common::data_plane_addressing::emulator_endpoint_authority(ctx)
+    crate::state::registry_address::published_gallery_authority(ctx)
 }
 
 /// The authority of the socket this emulator serves the gallery's registry API on, opening it on
@@ -149,7 +174,14 @@ pub async fn ensure_gallery_socket<Eng: Send + Sync + 'static>(
     })
     .await;
     let listener = opened.ok().flatten()?;
-    let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
+    let address = ::service_common::data_plane_addressing::listener_authority(&listener);
+    // This gallery's own documented prefix, written over that very address
+    // ([`super::registry_address::gallery_authority_served_at`]) so the published value carries
+    // the labels a client reads a public registry back from. It is served as it stands: this
+    // socket answers a request addressed to it ([`addresses_the_published_gallery`]) and a
+    // reference written on it resolves here, because the zone the labels stand over is the one a
+    // resolver answers with the interface the core bound.
+    let authority = crate::state::registry_address::gallery_authority_served_at(&address);
 
     let mut store = state.lock();
     // Another request may have opened one while this one was binding; keep the first, so a
@@ -158,9 +190,13 @@ pub async fn ensure_gallery_socket<Eng: Send + Sync + 'static>(
         return Some(open.authority().to_string());
     }
     if let Some(planes) = ::service_common::published_data_planes::PublishedPlanes::of(shared) {
+        // Every spelling of this socket, so an in-process request addressing either of them
+        // resolves to this service.
+        planes.publish(&address, SIGNING_NAME);
         planes.publish(&authority, SIGNING_NAME);
     }
     store.gallery_socket = Some(GallerySocket {
+        address,
         authority: authority.clone(),
         _listener: listener,
     });
@@ -306,11 +342,15 @@ fn refused_before_dispatch(
     let Some(host) = sent("host").or_else(|| parts.uri.host()) else {
         return Some(plain(421, HOST_REQUIRED));
     };
-    // The addresses of the interface this emulator's listeners are bound on, which is the
-    // interface this socket itself is bound on and the host form the published authority
-    // carries. Any other host is one somebody else's resolver decides, which is what the
-    // rebinding guard refuses.
-    if !::service_common::data_plane_addressing::host_names_the_bound_interface(host) {
+    // The hosts this address answers for: an ADDRESS of the interface this emulator's listeners
+    // are bound on, which is the interface this socket itself is bound on, and the NAME this
+    // gallery is published at — its own universal prefix over a zone that resolves to that same
+    // interface ([`addresses_the_published_gallery`]), which is what a client holding a
+    // `repositoryUri` dials. Any other host is one somebody else's resolver decides, which is
+    // what the rebinding guard refuses.
+    if !::service_common::data_plane_addressing::host_names_the_bound_interface(host)
+        && !addresses_the_published_gallery(host)
+    {
         return Some(plain(421, HOST_NOT_ALLOWED));
     }
     if ::emulator_server::is_websocket_upgrade(
@@ -343,6 +383,22 @@ fn refused_before_dispatch(
         return Some(plain(404, NOT_THIS_PLANE));
     }
     None
+}
+
+/// Whether `host` is the NAME this gallery is published at: a public-registry authority
+/// (`super::registry_address::names_the_public_gallery`) written over a zone that resolves to an
+/// address this emulator answers on (`super::registry_address::names_this_emulator`, which
+/// admits every name RFC 6761 reserves under the loopback zone and the interface a non-wildcard
+/// bind names).
+///
+/// That is the form this gallery PUBLISHES ([`super::registry_address::gallery_authority_served_at`]),
+/// beside the socket's own bare address ([`GallerySocket::address`]), for a client that resolves
+/// it. A public-registry name over a zone somebody else's resolver decides — the one AWS serves
+/// its own gallery in among them — is refused by the guard above, since nothing of this process
+/// answers there.
+fn addresses_the_published_gallery(host: &str) -> bool {
+    crate::state::registry_address::names_the_public_gallery(host)
+        && crate::state::registry_address::names_this_emulator(host)
 }
 
 /// One answer of this address's own, for a request the registry API never saw. Plain text rather

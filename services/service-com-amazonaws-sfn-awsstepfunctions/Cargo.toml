@@ -241,6 +241,11 @@ service-com-amazonaws-cloudtrail-cloudtrail-20131101 = { workspace = true }
 # Manager's own handlers stored, and a call its policies do not allow is refused for that
 # service's own reasons.
 service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
+# The service a `Task` state's AWS SDK integration WRITES A RECORD to in
+# `tests/all/kinesis_sdk_task_integration.rs`: mounted beside Step Functions on the one
+# engine the test router builds, so the record a task writes is placed by Kinesis' own
+# handler and read back through that service's own shard reader.
+service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 
 [lints]
 workspace = true

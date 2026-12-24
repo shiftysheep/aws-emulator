@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#CreatePartitionRequest")]
+// `skip_validation = ["CatalogId"]`: the CATALOG holds that member to its own SIZE itself, in
+// its own sentence (`crate::state::catalog_id_size_refusal`, asked by the shared pre-check
+// `crate::state::catalog_refusal` this handler already takes before the id is resolved), so an
+// id past that size is this service's refusal to word and not the boundary's — the same reason
+// every other operation that resolves a Data Catalog carries the member off the centralized
+// constraint walk.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#CreatePartitionRequest",
+    skip_validation = ["CatalogId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreatePartitionInput {
     pub catalog_id: Option<String>,

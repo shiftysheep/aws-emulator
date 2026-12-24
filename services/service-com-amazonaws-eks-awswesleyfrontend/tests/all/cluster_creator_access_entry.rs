@@ -30,7 +30,7 @@
 //! body comes from `cluster_lifecycle`: no suite grows its own client.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    access_entry_authentication_mode_refusal, access_policy_arn, eks_service_linked_role_arn,
+    access_entry_authentication_mode_refusal, access_policy_arn,
     ACCESS_ENTRY_AUTHENTICATION_MODES, ACCESS_ENTRY_TYPE_STANDARD, ACCESS_SCOPE_TYPE_CLUSTER,
     CLUSTER_ADMIN_ACCESS_POLICY_NAME,
 };
@@ -47,11 +47,11 @@ fn caller_arn() -> String {
     ::service_common::caller_principal::ambient_user_arn()
 }
 
-/// What a cluster serving the access-entry API holds BESIDE the bootstrap entry: the
-/// entry Amazon EKS provisions for its own service-linked role, which every cluster
-/// it manages carries (see `tests/all/service_linked_role_access_entry.rs`).
+/// What a cluster serving the access-entry API holds BESIDE the entries the
+/// account's own calls filed: nothing — Amazon EKS files no entry of its own (see
+/// `tests/all/service_linked_role_access_entry.rs`).
 fn intrinsic_principals() -> Vec<String> {
-    vec![eks_service_linked_role_arn()]
+    Vec::new()
 }
 
 /// `principals` as a listing reports them beside the cluster's intrinsic entries: the

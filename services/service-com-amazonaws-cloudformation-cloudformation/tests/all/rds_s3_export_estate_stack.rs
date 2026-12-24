@@ -36,8 +36,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::harness::{call_in, settled_stack as settled_stack_in, REGION};
 use crate::stack_lifecycle::{
-    call, create_stack, member, rds, router, settled_stack, xml_blocks, xml_text, xml_texts,
+    create_stack, member, rds, rds_in, router, settled_stack, xml_blocks, xml_text, xml_texts,
     xml_unescape,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status, status};
@@ -363,9 +364,14 @@ fn outputs_of(case: &str, described: &str) -> std::collections::BTreeMap<String,
 
 /// The `(LogicalResourceId, ResourceStatus)` pairs the stack reports, for a failure message that
 /// names the resource that did not come up.
-async fn resource_statuses(router: &MultiServiceRouter, stack: &str) -> Vec<(String, String)> {
-    let (_, body) = call(
+async fn resource_statuses(
+    router: &MultiServiceRouter,
+    region: &str,
+    stack: &str,
+) -> Vec<(String, String)> {
+    let (_, body) = call_in(
         router,
+        region,
         "DescribeStackResources",
         &[member("StackName", stack)],
     )
@@ -385,6 +391,7 @@ async fn resource_statuses(router: &MultiServiceRouter, stack: &str) -> Vec<(Str
 /// the body that reported it. The wait is on that CONDITION, under [`CONDITION_DEADLINE`].
 async fn read_until_settled(
     router: &MultiServiceRouter,
+    region: &str,
     case: &str,
     action: &str,
     params: &[(&str, &str)],
@@ -394,7 +401,7 @@ async fn read_until_settled(
     let deadline = Instant::now() + CONDITION_DEADLINE;
     let mut seen: Vec<String> = Vec::new();
     loop {
-        let (code, body) = rds(router, action, params).await;
+        let (code, body) = rds_in(router, region, action, params).await;
         assert_eq!(
             code, 200,
             "case {case:?}: {action} must answer 200, got {code} {body}"
@@ -455,9 +462,9 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
             status::CREATE_COMPLETE,
             "case {case:?}: expected the deploy to complete, got {reached:?} with the resources \
              {:?}",
-            resource_statuses(&router, &names.stack).await
+            resource_statuses(&router, REGION, &names.stack).await
         );
-        for (logical, reported) in resource_statuses(&router, &names.stack).await {
+        for (logical, reported) in resource_statuses(&router, REGION, &names.stack).await {
             assert_eq!(
                 reported,
                 resource_status::CREATE_COMPLETE,
@@ -528,6 +535,7 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
         );
         let snapshot = read_until_settled(
             &router,
+            REGION,
             case,
             "DescribeDBSnapshots",
             &[("DBSnapshotIdentifier", &names.snapshot)],
@@ -614,6 +622,7 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
         );
         let settled = read_until_settled(
             &router,
+            REGION,
             case,
             "DescribeExportTasks",
             &[("ExportTaskIdentifier", &control)],
@@ -671,7 +680,7 @@ async fn an_estate_whose_destination_is_refused_rolls_back_to_a_terminal_status(
         status::ROLLBACK_COMPLETE,
         "case {case:?}: expected the refused destination to roll the estate back, got {reached:?} \
          with the resources {:?}",
-        resource_statuses(&router, &names.stack).await
+        resource_statuses(&router, REGION, &names.stack).await
     );
     let (code, read) = rds(
         &router,
@@ -689,4 +698,231 @@ async fn an_estate_whose_destination_is_refused_rolls_back_to_a_terminal_status(
         Some("DBInstanceNotFound"),
         "case {case:?}: expected that service's modelled not-found code, got {read}"
     );
+}
+
+/// The Regions the estate above is deployed in by the test below, which is the one axis that test
+/// adds to the rows at the top of this file.
+///
+/// Every service the chain spans is Regional, and the destination fault is worded about "the
+/// current AWS Region", so WHICH Region the estate is deployed in is part of the rule rather than
+/// a property of one deployment. The first is the Region the rows above deploy in, where a bucket
+/// created by a stack carries no `CreateBucketConfiguration$LocationConstraint` at all ("buckets
+/// in Region us-east-1 have a LocationConstraint of null"); the others are Regions where that
+/// constraint is stated, and so the ones where the destination the stack created has to be
+/// resolved against a Region that is not the object store's default.
+const REGIONS: [&str; 3] = [REGION, "us-west-2", "eu-central-1"];
+
+/// The SAME rule as the rows above — the estate settles with every declared resource created and
+/// `StartExportTask` is decided on the call — in whatever Region the estate is deployed in.
+///
+/// The declaration, the waits and the assertions are the ones that test uses; the Region each
+/// call is signed for is what differs. A chain that settles in one Region and stalls or answers
+/// differently in another leaves a client that deployed outside the default Region exactly where
+/// an un-settling stack leaves it, so the Region is asserted rather than assumed.
+#[tokio::test]
+async fn a_deployed_export_estate_is_decided_the_same_way_in_whatever_region_it_was_deployed_in() {
+    for (offset, region) in REGIONS.iter().enumerate() {
+        let region = *region;
+        let case = region;
+        // Past the indexes the rows above and the rollback case use, so a name says which case
+        // deployed it.
+        let names = Names::of(ROWS.len() + 1 + offset);
+        let router = router();
+        let row = &Row {
+            case,
+            encrypted_instance: false,
+            encrypted_bucket: false,
+            subnet_group: false,
+            managed_policy: false,
+            alias: false,
+        };
+
+        // ---- the estate: the stack settles, and every declared resource was created ----
+        let (code, created) = call_in(
+            &router,
+            region,
+            "CreateStack",
+            &[
+                member("StackName", &names.stack),
+                member("TemplateBody", &template(row, &names)),
+                member("Capabilities.member.1", NAMED_IAM),
+            ],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: CreateStack must answer 200, got {code} {created}"
+        );
+        let described = settled_stack_in(case, &router, region, &names.stack).await;
+        let reached = xml_text(&described, "StackStatus").unwrap_or_default();
+        assert_eq!(
+            reached,
+            status::CREATE_COMPLETE,
+            "case {case:?}: expected the deploy to complete, got {reached:?} with the resources \
+             {:?}",
+            resource_statuses(&router, region, &names.stack).await
+        );
+        for (logical, reported) in resource_statuses(&router, region, &names.stack).await {
+            assert_eq!(
+                reported,
+                resource_status::CREATE_COMPLETE,
+                "case {case:?}: expected {logical} to be created, got {reported:?}"
+            );
+        }
+
+        // ---- what it published is scoped to the Region it was deployed in ----
+        let outputs = outputs_of(case, &described);
+        let key_arn = outputs.get("ExportKmsKeyArn").cloned().unwrap_or_default();
+        assert!(
+            key_arn.starts_with(&format!("arn:aws:kms:{region}:")),
+            "case {case:?}: expected the key the stack created to be one of its own Region, got \
+             {key_arn:?} in {outputs:?}"
+        );
+
+        // ---- the DB instance the stack reports created is available in that Region ----
+        let (code, instance) = rds_in(
+            &router,
+            region,
+            "DescribeDBInstances",
+            &[("DBInstanceIdentifier", &names.instance)],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected Amazon RDS to hold the deployed instance in the Region it \
+             was deployed in, got {code} {instance}"
+        );
+        assert_eq!(
+            xml_text(&instance, "DBInstanceStatus").as_deref(),
+            Some("available"),
+            "case {case:?}: expected the deployed instance to be available once the stack reports \
+             it created, got {instance}"
+        );
+
+        // ---- the manual snapshot the export reads settles ----
+        let (code, taken) = rds_in(
+            &router,
+            region,
+            "CreateDBSnapshot",
+            &[
+                ("DBInstanceIdentifier", &names.instance),
+                ("DBSnapshotIdentifier", &names.snapshot),
+            ],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: CreateDBSnapshot must answer 200, got {code} {taken}"
+        );
+        let snapshot = read_until_settled(
+            &router,
+            region,
+            case,
+            "DescribeDBSnapshots",
+            &[("DBSnapshotIdentifier", &names.snapshot)],
+            "Status",
+            &[SNAPSHOT_CREATING],
+        )
+        .await;
+        assert_eq!(
+            xml_text(&snapshot, "Status").as_deref(),
+            Some(SNAPSHOT_AVAILABLE),
+            "case {case:?}: expected the manual snapshot to settle available, got {snapshot}"
+        );
+        let snapshot_arn = xml_text(&snapshot, "DBSnapshotArn").unwrap_or_default();
+        assert!(
+            snapshot_arn.starts_with(&format!("arn:aws:rds:{region}:")),
+            "case {case:?}: expected the snapshot's ARN to name the Region it was taken in, got \
+             {snapshot_arn:?}"
+        );
+        let role_arn = outputs.get("ExportRoleArn").cloned().unwrap_or_default();
+
+        // ---- an export to a destination the object store holds nothing under is refused ----
+        let absent = format!("{}-absent", names.bucket);
+        let task = format!("{}-absent-task", names.stack);
+        let (code, refused) = rds_in(
+            &router,
+            region,
+            "StartExportTask",
+            &[
+                ("ExportTaskIdentifier", &task),
+                ("SourceArn", &snapshot_arn),
+                ("S3BucketName", &absent),
+                ("IamRoleArn", &role_arn),
+                ("KmsKeyId", &key_arn),
+            ],
+        )
+        .await;
+        assert_eq!(
+            code, INVALID_BUCKET_STATUS,
+            "case {case:?}: expected the export to a destination nobody holds to be refused, got \
+             {code} {refused}"
+        );
+        assert_eq!(
+            xml_text(&refused, "Code").as_deref(),
+            Some(INVALID_BUCKET_CODE),
+            "case {case:?}: expected the fault that reports an impossible destination, got \
+             {refused}"
+        );
+        assert_eq!(
+            xml_text(&refused, "Message")
+                .map(|message| xml_unescape(&message))
+                .as_deref(),
+            Some(invalid_bucket_sentence(&absent).as_str()),
+            "case {case:?}: expected the sentence that fault carries for the bucket the request \
+             named, got {refused}"
+        );
+        let (code, read) = rds_in(
+            &router,
+            region,
+            "DescribeExportTasks",
+            &[("ExportTaskIdentifier", &task)],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: DescribeExportTasks must answer 200, got {code} {read}"
+        );
+        assert!(
+            xml_text(&read, "ExportTaskIdentifier").is_none(),
+            "case {case:?}: a refused export must record no task, got {read}"
+        );
+
+        // ---- and the same export to the bucket the stack created is accepted and settles ----
+        let control = format!("{}-task", names.stack);
+        let (code, accepted) = rds_in(
+            &router,
+            region,
+            "StartExportTask",
+            &[
+                ("ExportTaskIdentifier", &control),
+                ("SourceArn", &snapshot_arn),
+                ("S3BucketName", &names.bucket),
+                ("IamRoleArn", &role_arn),
+                ("KmsKeyId", &key_arn),
+            ],
+        )
+        .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected the export to the stack's own destination, created in this \
+             same Region, to be accepted, got {code} {accepted}"
+        );
+        let settled = read_until_settled(
+            &router,
+            region,
+            case,
+            "DescribeExportTasks",
+            &[("ExportTaskIdentifier", &control)],
+            "Status",
+            &RUNNING_EXPORT_STATUSES,
+        )
+        .await;
+        let reported = xml_text(&settled, "Status").unwrap_or_default();
+        assert_ne!(
+            reported, EXPORT_FAILED,
+            "case {case:?}: an export to the bucket the stack created, under the role and key it \
+             created, must not fail; it reported {settled}"
+        );
+    }
 }

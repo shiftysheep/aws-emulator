@@ -259,6 +259,23 @@ impl Provisioner {
         if matches!(self, Self::AcmPcaPermission) && code == ACMPCA_VALIDATION_EXCEPTION {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // The `AWS::CloudWatch::Alarm` provider maps none of Amazon CloudWatch's own validation
+        // refusals either — an alarm whose declared `Period` is outside the cadences that service
+        // admits for the window it is evaluated over is one — so the plugin reports it under the
+        // same class for a service that failed. Recorded behaviour, read from the reason of the
+        // failed resource of a stack declaring such an alarm (in the behavioral corpus
+        // `simparity-behavioral-aws-v1`, check `cloudformation__cloudwatch.deploy-cloudwatch-\
+        // alarm-wall-clock-window-invalid-period-rejected-rollback`, whose reason closes
+        // `HandlerErrorCode: GeneralServiceException`), and decided — as everywhere here — by the
+        // CODE that service answered rather than by its message, so every refusal it answers under
+        // that code is reported this way whichever property earned it. The other types of that
+        // service are not named here: this mapping is this type's provider's own, and the
+        // composite alarm's provider reports the same code under the class it falls in.
+        if matches!(self, Self::CloudWatchAlarm)
+            && code == cloudwatch_alarms::CLOUDWATCH_VALIDATION_ERROR
+        {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
         // The `AWS::ARCRegionSwitch::Plan` provider maps none of ARC Region Switch's own
         // validation refusals — a plan whose two Regions name one Region twice is one — so the
         // plugin reports it under the same class for a service that failed. Recorded behaviour,

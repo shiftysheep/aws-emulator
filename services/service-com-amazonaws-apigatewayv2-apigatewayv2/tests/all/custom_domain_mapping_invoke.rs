@@ -131,11 +131,11 @@ pub(crate) async fn control(
 
 /// Create the custom domain name and answer the ADDRESS this emulator serves it at.
 ///
-/// The record PUBLISHES the NAME of that endpoint
-/// (`DomainNameConfiguration$ApiGatewayDomainName`), and what that name stands for is the
-/// `host:port` of the socket the create opened for it, which is what the store holds
+/// The record PUBLISHES that address
+/// (`DomainNameConfiguration$ApiGatewayDomainName`): the `host:port` of the socket the create
+/// opened for it, which is what the store holds
 /// (`crate::api_lifecycle::served_domain_name_authority`) — read back from both here, so a case
-/// dials the address a client of the member resolves it to.
+/// dials exactly the value a client of the member was handed.
 pub(crate) async fn given_domain_name(
     emulator: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -186,17 +186,17 @@ pub(crate) async fn given_domain_name_in_mode(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    // The member is the NAME a caller points its own DNS record at: a portless host of the
-    // record's own endpoint, standing for the socket this emulator serves the record at.
+    // The member is what a caller DIALS: the `host:port` of the socket this emulator serves the
+    // record at.
     assert!(
-        crate::api_lifecycle::publishes_an_endpoint_host(&published),
-        "case {case:?}: expected the endpoint's own DNS host, got {published:?}"
+        crate::api_lifecycle::publishes_an_endpoint_address(&published),
+        "case {case:?}: expected the endpoint's own dialable address, got {published:?}"
     );
     let served_at = crate::api_lifecycle::served_domain_name_authority(engine, domain);
-    assert_ne!(
+    assert_eq!(
         published, served_at,
-        "case {case:?}: expected the published host to be a name rather than the address it \
-         stands for, got {published:?}"
+        "case {case:?}: expected the published value to be the address this emulator serves the \
+         record at, got {published:?}"
     );
     served_at
 }

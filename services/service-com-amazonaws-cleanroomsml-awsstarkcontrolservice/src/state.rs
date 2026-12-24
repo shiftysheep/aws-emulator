@@ -2253,10 +2253,14 @@ enum NotFoundSentence {
 /// lookup was made in as the request addressed it — while the CANCEL of one answers `<kind>: <identifier> does not
 /// exist.`, which is why the sentence is resolved per CALL and not per kind alone
 /// ([`resource_not_found_cancelling`]) — the TRAINED MODEL answers `<kind>: <identifier> not
-/// found.` for an ARN that names none of the ones a call may reach, and the ML configuration
-/// of a membership answers `<kind> not found for membership ID: <identifier>.` on both the
-/// read and the delete that resolve one.
-const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 5] = [
+/// found.` for an ARN that names none of the ones a call may reach, the MEMBERSHIP a call is
+/// scoped to answers `<kind>: <identifier> not found.` — the identifier being the
+/// `membershipIdentifier` path label the request addressed, and the sentence the same
+/// whichever call resolved the membership, because the membership is the SCOPE of the call
+/// and never the resource it acts on — and the ML configuration of a membership answers
+/// `<kind> not found for membership ID: <identifier>.` on both the read and the delete that
+/// resolve one.
+const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 6] = [
     (
         KIND_CONFIGURED_MODEL_ALGORITHM,
         NotFoundSentence::KindBeforeIdentifier {
@@ -2287,6 +2291,14 @@ const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 5] = [
             colon_after_kind: true,
             closing: CLOSING_NOT_FOUND,
             names_collaboration: true,
+        },
+    ),
+    (
+        KIND_MEMBERSHIP,
+        NotFoundSentence::KindBeforeIdentifier {
+            colon_after_kind: true,
+            closing: CLOSING_NOT_FOUND,
+            names_collaboration: false,
         },
     ),
     (

@@ -12,8 +12,10 @@
 //!    the facts of the image's contents read off the source record — architecture, platform
 //!    and its billing strings, boot mode, IMDS and NitroTPM support, the root device and how
 //!    it is backed, the virtualization, enhanced networking, kernel and RAM disk, the product
-//!    codes a paid image carries and the UEFI variable store — so `DescribeImages` reports
-//!    the copy exactly as it reports a registered AMI and nothing about it is invented here.
+//!    codes a paid image carries and the UEFI variable store, or off the crate's default
+//!    EBS-backed Linux image for an AMI this emulator holds no record of ([`source_content_facts`])
+//!    — so `DescribeImages` reports the copy exactly as it reports a registered AMI and nothing
+//!    about it is invented here.
 //! 2. THE COPY RECORDS ITS PARENT: "the ID of the source AMI from which the AMI was
 //!    created" (`Image$SourceImageId`) and "the Region of the source AMI"
 //!    (`Image$SourceImageRegion`) are the image the request copied and the Region it named,
@@ -38,15 +40,30 @@
 //!    Availability Zones ([`crate::state::availability_zones_in_region`]) — the same reason
 //!    `CopySnapshot` refuses its own two destination members.
 //!
-//! The SOURCE is resolved out of the account's image store IN THE REGION the request named as
-//! the source: `SourceRegion` is "the name of the Region that contains the AMI to copy", and an
-//! AMI is a resource of one Region, so the Region takes part in resolving the image and is then
-//! recorded as the parent's. How an id that resolves to nothing is refused follows EC2's own
-//! ordering — the FORM question first, in the quoted-id sentence this crate words a malformed
-//! AMI id with, and then the EXISTENCE one, which for a copy is the class of a request the
-//! service cannot serve naming the source AMI and the Region it was looked for in
-//! ([`source_image_not_found_in_region`]) rather than the AMI-id not-found class the describes
-//! of this Region's own images answer.
+//! The SOURCE is the AMI the request names IN THE REGION it named as the source:
+//! `SourceRegion` is "the name of the Region that contains the AMI to copy", and an AMI is a
+//! resource of one Region, so the Region takes part in resolving the image and is then recorded
+//! as the parent's. EC2's own ordering decides how a value that names no stored image is
+//! answered — the FORM question first, in the quoted-id sentence this crate words a malformed
+//! AMI id with, and then the EXISTENCE one:
+//!
+//! * an id this service could have ISSUED ITSELF — one inside the runs this account's mints
+//!   cover, or a value outside the issued long form, the short form carrying no identifier to
+//!   decode — is resolved against the account's image store: a value outside the printed id form
+//!   is no AMI id at all and is answered as malformed in the quoted-id sentence this crate words
+//!   that code with, and an id the store holds no visible image of that Region under is the class
+//!   of a request the service cannot serve, naming the source AMI and the Region it was looked for
+//!   in ([`source_image_not_found_in_region`]) rather than the AMI-id not-found class the describes
+//!   of this Region's own images answer;
+//! * an identifier OUTSIDE those runs is an id ANOTHER account's AMI can carry, a mint allotting
+//!   only its own account's ids, so it names an AMI this emulator HOLDS NO RECORD OF — one the
+//!   caller can see, "the images available to you include public images" (`DescribeImages`) — and
+//!   the copy is SERVED from it, the way a launch from such an AMI is, with the facts of its
+//!   contents read off the crate's default EBS-backed Linux image ([`source_content_facts`]) and
+//!   its root device off the one that AMI publishes
+//!   ([`crate::state::ComAmazonawsEc2Amazonec2State::unseen_image_block_device_mappings`]). Whether
+//!   such an identifier decodes to an AMI Amazon EC2 itself issued is a question only the issuing
+//!   service can answer, so this service makes no finer a distinction there.
 //!
 //! ## Shape of an operation
 //!
@@ -283,9 +300,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             TRANSITION_DELAY, VOLUME_ID_PREFIX, dry_run_operation, image_name_is_well_formed,
             image_payload_bytes, invalid_ami_id_malformed, invalid_ami_id_not_found,
             invalid_ami_name_duplicate, invalid_ami_name_malformed, is_catalog_region,
-            iso8601_utc, regions_in_partition_of, request_region, require_resolvable_image_with,
-            require_service_state, resource_limit_exceeded, snapshot_limit_exceeded,
-            snapshot_payload_bytes,
+            iso8601_utc, issued_image_id_is_well_formed, regions_in_partition_of, request_region,
+            require_resolvable_image_with, require_service_state, resource_limit_exceeded,
+            snapshot_limit_exceeded, snapshot_payload_bytes,
         };
 
         // "The name of the new AMI" (`Name`) is `@required` but modelled `clientOptional`, so
@@ -497,23 +514,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .ok_or_else(|| invalid_ami_id_not_found(&image_id));
         }
 
-        // The copy's source is an image of this account's store IN THE REGION the request
-        // names as the source — "the Region that contains the AMI to copy" (`SourceRegion`),
-        // an AMI being a resource of one Region — resolved through EC2's STRICT image-id
-        // reading: a value this service cannot read as an AMI id it ever issued is answered as
-        // malformed before any image is looked up — in the quoted-id sentence this crate words
-        // that code with — and a readable id the account can see no image of that Region for
-        // is answered as a copy whose SOURCE is not there, naming the Region it was looked for
-        // in ([`source_image_not_found_in_region`]), so a caller can tell a value EC2 cannot
-        // read from an AMI that is not visible in the Region it named.
-        let source = require_resolvable_image_with(
-            &store,
-            &source_region,
-            &input.source_image_id,
-            invalid_ami_id_malformed,
-            |image_id| source_image_not_found_in_region(image_id, &source_region),
-        )?
-        .clone();
+        // The copy's source is the AMI the request names IN THE REGION it names as the
+        // source — "the Region that contains the AMI to copy" (`SourceRegion`), an AMI being a
+        // resource of one Region.
+        //
+        // An AMI id this service could have ISSUED ITSELF is resolved against the store, so the
+        // Region that holds the image and the caller that can see it decide the answer: a value
+        // outside the printed id form is no AMI id at all and is answered as malformed before
+        // any image is looked up, in the quoted-id sentence this crate words that code with,
+        // while an id of another Region's image, of a recycled one, of an image the account
+        // cannot see, or one inside this account's own mint run that no AMI carries names no
+        // source this copy can be made from, and is answered as a copy whose SOURCE is not
+        // there, naming the Region it was looked for in ([`source_image_not_found_in_region`]).
+        // A value outside the ISSUED long form is read the same way, the retired short form
+        // carrying no identifier to decode at all.
+        //
+        // An identifier OUTSIDE the runs this account's mints cover is a different case: a mint
+        // allots only its own account's ids ([`crate::state::HIGHEST_ALLOTTED_IDENTIFIER`] and
+        // the AMI mint's own run), so such a value is one ANOTHER account's AMI can carry — an
+        // AMI this emulator holds no record of, which the caller can see ("the images available
+        // to you include public images", `DescribeImages`) — and a request naming it is SERVED
+        // rather than refused, exactly as a LAUNCH from such an AMI is
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::image_root_snapshot_id_for_restore`],
+        // which mints that AMI's root device snapshot for a writer that has to name one).
+        // Whether such an identifier decodes to an AMI Amazon EC2 itself issued is a question
+        // only the issuing service can answer, so this service makes no finer a distinction
+        // there: it holds no record of the image either way.
+        let resolved_against_the_store = !issued_image_id_is_well_formed(&input.source_image_id)
+            || !store.image_identifier_was_never_issued(&input.source_image_id);
+        let source = if resolved_against_the_store {
+            Some(
+                require_resolvable_image_with(
+                    &store,
+                    &source_region,
+                    &input.source_image_id,
+                    invalid_ami_id_malformed,
+                    |image_id| source_image_not_found_in_region(image_id, &source_region),
+                )?
+                .clone(),
+            )
+        } else {
+            None
+        };
 
         // "The name must be unique for AMIs in the Region for this account": the one reader
         // of that question, so the refusal names the AMI that already holds the name.
@@ -521,7 +563,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_ami_name_duplicate(&input.name, &image_id));
         }
 
-        let source_mappings = source.block_device_mappings.clone().unwrap_or_default();
+        // The devices the copy is made of: the source's own where the account holds that
+        // image, and the root device of an AMI this emulator holds no record of otherwise —
+        // minted once for that AMI and kept, so the copy restores from a device that AMI
+        // really has rather than from nothing.
+        let source_mappings = match source.as_ref() {
+            Some(source) => source.block_device_mappings.clone().unwrap_or_default(),
+            None => store.unseen_image_block_device_mappings(&input.source_image_id),
+        };
         let source_is_encrypted = source_mappings
             .iter()
             .filter_map(|mapping| mapping.ebs.as_ref())
@@ -551,7 +600,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Specifies whether to copy your user-defined AMI tags to the new AMI"
         // (`CopyImageTags`), merged with the tags the request asks the new AMI to carry.
-        let mut image_tags = copied_image_tags(&source, &account, input.copy_image_tags);
+        let mut image_tags = match source.as_ref() {
+            Some(source) => copied_image_tags(source, &account, input.copy_image_tags),
+            // An AMI this emulator holds no record of publishes no tags to copy, so there is
+            // nothing for `CopyImageTags` to carry over and the copy starts from none.
+            None => Vec::new(),
+        };
         for tag in requested_image_tags {
             // "Tag keys must be unique per resource", so a key the request tags the copy with
             // replaces the copied value rather than being stored beside it.
@@ -588,6 +642,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .count();
 
+        // The facts of the image's CONTENTS the copy is computed from, read once off the
+        // source record — or off the crate's default EBS-backed Linux image for an AMI this
+        // emulator holds no record of ([`source_content_facts`]).
+        let content = source_content_facts(source.as_ref());
         let mut spec = state::ImageSpec {
             name: input.name.clone(),
             // "A description for the new AMI" (`Description`): the copy's own, which the
@@ -596,23 +654,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Everything below is a fact of the image's CONTENTS, so the copy reports exactly
             // what the source reports for it, read off the stored source record rather than
             // restated here. A member the source carries nothing for is carried as nothing.
-            architecture: source.architecture.clone().unwrap_or_default(),
-            platform: source.platform.clone(),
-            platform_details: source.platform_details.clone().unwrap_or_default(),
-            usage_operation: source.usage_operation.clone().unwrap_or_default(),
-            boot_mode: source.boot_mode.clone(),
-            imds_support: source.imds_support.clone(),
-            root_device_name: source.root_device_name.clone().unwrap_or_default(),
-            root_device_type: source.root_device_type.clone().unwrap_or_default(),
-            virtualization_type: source.virtualization_type.clone().unwrap_or_default(),
-            sriov_net_support: source.sriov_net_support.clone(),
-            ena_support: source.ena_support,
-            tpm_support: source.tpm_support.clone(),
-            kernel_id: source.kernel_id.clone(),
-            ramdisk_id: source.ramdisk_id.clone(),
+            architecture: content.architecture,
+            platform: content.platform,
+            platform_details: content.platform_details,
+            usage_operation: content.usage_operation,
+            boot_mode: content.boot_mode,
+            imds_support: content.imds_support,
+            root_device_name: content.root_device_name,
+            root_device_type: content.root_device_type,
+            virtualization_type: content.virtualization_type,
+            sriov_net_support: content.sriov_net_support,
+            ena_support: content.ena_support,
+            tpm_support: content.tpm_support,
+            kernel_id: content.kernel_id,
+            ramdisk_id: content.ramdisk_id,
             // "Any product codes associated with the AMI" (`Image$ProductCodes`) are codes of
             // the image being copied, so the copy carries the source's.
-            product_codes: source.product_codes.clone().unwrap_or_default(),
+            product_codes: content.product_codes,
             // "Indicates whether the image is eligible for Amazon Web Services Free Tier"
             // (`Image$FreeTierEligible`) is derived from those codes where the record is
             // stored, so the copy reports the eligibility its own billing gives it — which,
@@ -855,6 +913,44 @@ fn requested_tags(
     operation: &str,
 ) -> Result<Vec<Tag>, CopyImageError> {
     state::tags_for_image_or_snapshot(specifications, resource_type, operation)
+}
+
+/// The facts of the image's CONTENTS a copy is computed from.
+///
+/// The stored source record's own wherever the account holds that image: a copy "initiates an
+/// AMI copy operation" of what the source holds, so the architecture, the platform and its
+/// billing strings, the boot mode, the IMDS and NitroTPM support, the root device and how it
+/// is backed, the virtualization, the enhanced networking, the kernel, the RAM disk and the
+/// product codes are read off it and a member it carries nothing for is carried as nothing.
+///
+/// For an AMI this emulator holds NO RECORD of — one of another account the caller can see,
+/// which a request naming it is served from rather than refused — those facts are the ones
+/// the crate's default EBS-backed Linux image publishes ([`crate::state::ImageSpec::default`],
+/// the row every published catalog image starts from), which is the same fallback a LAUNCH
+/// from such an AMI reads for the root device it cannot look up, rather than a set of facts
+/// invented here: the two cannot then disagree about what an unseen AMI holds.
+fn source_content_facts(source: Option<&Image>) -> state::ImageSpec {
+    let Some(source) = source else {
+        return state::ImageSpec::default();
+    };
+    state::ImageSpec {
+        architecture: source.architecture.clone().unwrap_or_default(),
+        platform: source.platform.clone(),
+        platform_details: source.platform_details.clone().unwrap_or_default(),
+        usage_operation: source.usage_operation.clone().unwrap_or_default(),
+        boot_mode: source.boot_mode.clone(),
+        imds_support: source.imds_support.clone(),
+        root_device_name: source.root_device_name.clone().unwrap_or_default(),
+        root_device_type: source.root_device_type.clone().unwrap_or_default(),
+        virtualization_type: source.virtualization_type.clone().unwrap_or_default(),
+        sriov_net_support: source.sriov_net_support.clone(),
+        ena_support: source.ena_support,
+        tpm_support: source.tpm_support.clone(),
+        kernel_id: source.kernel_id.clone(),
+        ramdisk_id: source.ramdisk_id.clone(),
+        product_codes: source.product_codes.clone().unwrap_or_default(),
+        ..state::ImageSpec::default()
+    }
 }
 
 /// The tags of `source` this copy carries over, for a request that asked for them.

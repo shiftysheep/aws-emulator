@@ -35,6 +35,12 @@
 //!    is read by (the configuration reporting `ACTIVE`, the stage's `activeSessionId` and
 //!    its session, the publishing participant and its occurrences, and the refusal of a
 //!    delete without `force`) — and the unwind of all of them when the publisher stops.
+//! 6. The authority a dialed member announces is one a client's OWN RESOLVER answers with an
+//!    address the socket answering that member accepts a connection at: the host of each
+//!    contribution endpoint is handed to this machine's resolver and the publish is opened to
+//!    an address that resolver answered with, never to one this suite worked out for itself,
+//!    so a host that only the register of the planes this emulator serves in process resolves
+//!    — a name minted by prefixing labels to a zone — fails before any publish.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -163,7 +169,7 @@ impl RealTime {
         let store = state::service_state(&*self.engine)
             .expect("the IVS RealTime store is reachable");
         let store = store.lock();
-        state::contribute_authority(&store).map(str::to_string)
+        state::contribute_socket_authority(&store).map(str::to_string)
     }
 
     /// That same address, asserting a call has opened the plane.
@@ -899,16 +905,14 @@ fn authority_port(authority: &str) -> u16 {
 /// Open a connection to the announced contribution `authority`, encrypted when the
 /// publisher dialled `rtmps://` and in the clear when it dialled `rtmp://`.
 ///
-/// The port is the one the announced value itself carries — all a publisher outside this
-/// process holds — and the host it names is this machine's own loopback interface, which is
-/// where the core binds the plane's socket.
+/// The authority is the one the announced value itself carries — all a publisher outside
+/// this process holds — and it is resolved and dialled exactly as such a publisher does
+/// ([`resolved`]): the HOST is handed to this machine's OWN resolver and the connection is
+/// opened to an address that resolver answers with, never to an address this suite worked
+/// out for itself, because a value only the emulator's in-process register resolves is a
+/// value no encoder can reach.
 async fn dial_contribute(authority: &str, encrypted: bool) -> Result<Box<dyn Dialled>, String> {
-    let port = authority_port(authority);
-    let socket = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-        .await
-        .map_err(|error| {
-            format!("the contribution socket {authority} must accept a connection: {error}")
-        })?;
+    let socket = dial_resolved(authority).await?;
     if !encrypted {
         return Ok(Box::new(socket));
     }
@@ -929,6 +933,59 @@ async fn dial_contribute(authority: &str, encrypted: bool) -> Result<Box<dyn Dia
             format!("an rtmps publisher's TLS handshake to {authority} must complete: {error}")
         })?;
     Ok(Box::new(encrypted))
+}
+
+/// Open a connection to the first address this machine's own resolver answers `authority`
+/// with that accepts one — what a client outside this process does with a published address:
+/// it resolves the host and dials what came back, trying each address in turn.
+///
+/// Every address the resolver answers with has to be one of this machine's OWN loopback
+/// addresses, which is where the core binds the plane's socket: the case asserts that and
+/// then opens the connection on that interface, in the family the resolver answered in, so a
+/// published host that resolves to anything else fails the case instead of being dialled.
+async fn dial_resolved(authority: &str) -> Result<tokio::net::TcpStream, String> {
+    let addresses = resolved(authority).await?;
+    let mut refused = Vec::new();
+    for address in &addresses {
+        assert!(
+            address.ip().is_loopback(),
+            "the announced authority {authority:?} must resolve to this machine's own loopback \
+             interface, where the core binds the plane's socket, got {address:?}"
+        );
+        let port = address.port();
+        let dialled = match address {
+            std::net::SocketAddr::V4(_) => {
+                tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await
+            }
+            std::net::SocketAddr::V6(_) => {
+                tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await
+            }
+        };
+        match dialled {
+            Ok(socket) => return Ok(socket),
+            Err(error) => refused.push(format!("{address}: {error}")),
+        }
+    }
+    Err(format!(
+        "the contribution socket {authority} must accept a connection at an address its host \
+         resolves to ({addresses:?}): {refused:?}"
+    ))
+}
+
+/// Every address THIS MACHINE'S OWN resolver answers `authority` with — `getaddrinfo`, the
+/// resolver every client outside this process hands a published host to, and never the
+/// register of the planes this emulator serves in process.
+async fn resolved(authority: &str) -> Result<Vec<std::net::SocketAddr>, String> {
+    let asked = authority.to_string();
+    tokio::task::spawn_blocking(move || {
+        std::net::ToSocketAddrs::to_socket_addrs(&asked)
+            .map(|addresses| addresses.collect::<Vec<_>>())
+            .map_err(|error| {
+                format!("{asked} must be resolved by this machine's own resolver: {error}")
+            })
+    })
+    .await
+    .map_err(|error| format!("the resolver must answer: {error}"))?
 }
 
 /// One encoder publishing to the address a stage announced, over a real socket.
@@ -1452,6 +1509,142 @@ fn presented_key(contribution: &Contribution, configuration: &Value) -> (String,
         key
     };
     (presented, participant_id)
+}
+
+/// Rule 6: the authority each CONTRIBUTION member announces is one this machine's own
+/// resolver answers with an address the plane's socket accepts a connection at — and a
+/// publish opened to an address that resolver answered with is ingested.
+///
+/// This is the leg a composed name passes nothing of: a host minted by prefixing labels to a
+/// zone (`<label>.<plane>.<zone>`) is resolved only through the register of the planes this
+/// emulator serves IN PROCESS, so `getaddrinfo` answers it with nothing and an encoder
+/// running anywhere else fails before a single byte is exchanged. The rows span both
+/// contribution members and both wires, because each is announced from the same authority and
+/// an encoder dials whichever its ingest configuration was created for.
+#[tokio::test]
+async fn an_announced_contribution_host_is_resolved_and_dialled_by_a_client_of_its_own() {
+    // The rows differ along the member an encoder was configured with, the wire it dials it
+    // over and the ingest configuration it authenticates with — the three things this rule
+    // generalises over, with the announced authority the one thing they share.
+    let rows: &[(&str, &str, bool, Value, &str)] = &[
+        (
+            "the rtmp endpoint, dialled in the clear",
+            "rtmp",
+            false,
+            json!({ "ingestProtocol": "RTMP", "insecureIngest": true }),
+            "RTMP",
+        ),
+        (
+            "the rtmps endpoint, dialled over TLS",
+            "rtmps",
+            true,
+            json!({ "ingestProtocol": "RTMPS" }),
+            "RTMPS",
+        ),
+    ];
+    for (case, name, encrypted, create, protocol) in rows {
+        let case = *case;
+        let realtime = RealTime::new();
+        let created = realtime
+            .ok(case, "CreateStage", &json!({ "name": "contributed" }))
+            .await;
+        let stage_arn = member(case, &created["stage"], "arn");
+        let announced = member(case, &created["stage"]["endpoints"], name);
+        // The read announces the same value the create did, which is what the model's
+        // "cache these values at stage creation" depends on.
+        let read = realtime
+            .ok(case, "GetStage", &json!({ "arn": stage_arn }))
+            .await;
+        assert_eq!(
+            member(case, &read["stage"]["endpoints"], name),
+            announced,
+            "case {case:?}: GetStage must announce the {name} endpoint the create did, got \
+             {read}"
+        );
+        let (authority, path) = split_url(case, name, &announced);
+        assert_eq!(
+            path, CONTRIBUTE_APPLICATION_PATH,
+            "case {case:?}: {name} must dial the application path an encoder appends its key \
+             to, got {announced:?}"
+        );
+
+        // The host, handed to the resolver every client outside this process uses: it has to
+        // answer with at least one address, and the port the announced value carries has to
+        // be the one the plane's own socket answers on — the two readings a published
+        // listener address can take differ exactly there.
+        let addresses = resolved(&authority)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        assert!(
+            !addresses.is_empty(),
+            "case {case:?}: the announced host of {announced:?} must be resolvable by a \
+             client's own resolver, got no address"
+        );
+        let socket_port = authority_port(&realtime.contribute_authority());
+        assert_eq!(
+            authority_port(&authority),
+            socket_port,
+            "case {case:?}: {name} must carry the port the contribution socket answers on, \
+             got {announced:?}"
+        );
+
+        // And a publish opened to an address that resolver answered with is ingested: the
+        // announced value is reachable AS WRITTEN, not only through the register of the
+        // planes this emulator serves in process.
+        let mut request = create.clone();
+        request["stageArn"] = json!(stage_arn);
+        let configuration = realtime
+            .ok(case, "CreateIngestConfiguration", &request)
+            .await["ingestConfiguration"]
+            .clone();
+        let configuration_arn = member(case, &configuration, "arn");
+        let participant_id = member(case, &configuration, "participantId");
+        let key = member(case, &configuration, "streamKey");
+        let mut publisher = Publisher::publishing(&authority, &key, *encrypted)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        publisher
+            .send_media()
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: {error}"));
+        poll_until(case, "the ingest configuration to report ACTIVE", || {
+            let realtime = &realtime;
+            let arn = configuration_arn.clone();
+            async move { realtime.configuration_state(case, &arn).await == PUBLISHING_STATE }
+        })
+        .await;
+
+        // The stage reports the contribution the dialled address carried, over the wire the
+        // encoder dialled it on.
+        let session_id = realtime.active_session_id(case, &stage_arn).await;
+        assert!(
+            !session_id.is_empty(),
+            "case {case:?}: a stage a publisher reached must report an active session"
+        );
+        let participant = realtime
+            .ok(
+                case,
+                "GetParticipant",
+                &json!({
+                    "stageArn": stage_arn,
+                    "sessionId": session_id,
+                    "participantId": participant_id,
+                }),
+            )
+            .await["participant"]
+            .clone();
+        assert_eq!(
+            member(case, &participant, "state"),
+            PARTICIPANT_CONNECTED,
+            "case {case:?}: the publisher must be reported connected, got {participant}"
+        );
+        assert_eq!(
+            member(case, &participant, "protocol"),
+            *protocol,
+            "case {case:?}: the participant must report the wire its encoder dialled, got \
+             {participant}"
+        );
+    }
 }
 
 /// Rule 5, first leg: a publish on the announced contribution address, authenticated by an

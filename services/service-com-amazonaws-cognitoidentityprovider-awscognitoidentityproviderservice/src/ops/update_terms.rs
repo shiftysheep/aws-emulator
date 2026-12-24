@@ -217,24 +217,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .pool_mut(&input.user_pool_id)
             .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
 
-        // The documents this call modifies, and the app client their name has to
+        // The documents this call modifies, and the app clients their name has to
         // stay unique within.
-        let (client_id, stored_name) = {
+        let (clients, stored_name) = {
             let stored = pool
                 .terms
                 .get(&input.terms_id)
                 .ok_or_else(terms_not_found)?;
-            (stored.client_id.clone(), stored.terms_name.clone())
+            (
+                stored.clients.keys().cloned().collect::<Vec<String>>(),
+                stored.terms_name.clone(),
+            )
         };
 
         // "Terms document names must be unique to the app client."
-        // (`TermsExistsException`) — so a rename onto a name that app client
-        // already holds other documents under is refused, and both stored sets are
-        // left exactly as they were. Re-applying the name these documents already
-        // carry collides with nothing: it names themselves.
+        // (`TermsExistsException`) — so a rename onto a name an app client that
+        // displays these documents already holds other documents under is
+        // refused, and both stored sets are left exactly as they were.
+        // Re-applying the name these documents already carry collides with
+        // nothing: it names themselves.
         if let Some(new_name) = input.terms_name.as_deref() {
-            if new_name != stored_name && pool.terms_for_client(&client_id, new_name).is_some() {
-                return Err(terms_exists(new_name, &client_id));
+            if new_name != stored_name {
+                if let Some(client_id) = clients
+                    .iter()
+                    .find(|client_id| pool.terms_for_client(client_id, new_name).is_some())
+                {
+                    return Err(terms_exists(new_name, client_id));
+                }
             }
         }
 

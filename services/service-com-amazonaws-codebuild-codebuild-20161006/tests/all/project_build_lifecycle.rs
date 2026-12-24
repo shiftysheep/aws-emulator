@@ -842,8 +842,13 @@ async fn create_project_persists_each_optional_member_it_was_given() {
             json!(crate::read_response_shape::managed_s3_key()),
         ),
         (
+            // A badge reports the state of the builds of a REPOSITORY, so the project that
+            // asks for one names a source that has one.
             "badge enabled",
-            json!({"badgeEnabled": true}),
+            json!({
+                "badgeEnabled": true,
+                "source": {"type": "GITHUB", "location": "https://github.com/example/repo"},
+            }),
             "badge",
             json!({"badgeEnabled": true}),
         ),

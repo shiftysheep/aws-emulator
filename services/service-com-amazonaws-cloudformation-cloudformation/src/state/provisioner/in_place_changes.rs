@@ -1365,6 +1365,17 @@ impl Provisioner {
             Self::AppFlowFlow => Box::pin(update_appflow_flow(ctx, region, resource, declared))
                 .await
                 .map(Some),
+            // `UpdateConnectorRegistration` re-points the connector the stack registered, by the
+            // label Amazon AppFlow holds it under, taking a new description and the whole
+            // `connectorProvisioningConfig` — so a changed declaration of one of those is applied
+            // to that registration rather than replacing it, and the ARN the type publishes stays
+            // the one the register answered. (The type publishes no `Tags` property, so it has no
+            // arm in [`Self::retag`].) BOXED for the reason the arm above is.
+            Self::AppFlowConnector => {
+                Box::pin(update_appflow_connector(ctx, region, resource, declared))
+                    .await
+                    .map(Some)
+            }
             // `UpdateDataIntegration` renames and re-describes the data integration the stack
             // created, by the `Identifier` Amazon AppIntegrations knows it by — so a changed
             // name or description is applied to that integration rather than replacing it.
@@ -2030,6 +2041,12 @@ impl Provisioner {
             Self::SchedulerScheduleGroup => {
                 retag_schedule_group(ctx, region, resource, declared, propagated).await
             }
+            // A RULE's tags are Amazon EventBridge's own `TagResource` and `UntagResource`:
+            // `PutRule`'s `Tags` member applies to the rule that call creates and to no rule
+            // that already exists ("if you are updating an existing rule, any tags you
+            // specify in the PutRule operation are ignored"), so this is where the set a rule
+            // is to end up carrying is reconciled.
+            Self::EventsRule => retag_rule(ctx, region, resource, declared, propagated).await,
             // A resource group's tags are Resource Groups' own `Tag` and `Untag`:
             // `CreateGroup`'s `Tags` member applies to the group that call creates and to no
             // group that already exists, so this is where the set a group is to end up

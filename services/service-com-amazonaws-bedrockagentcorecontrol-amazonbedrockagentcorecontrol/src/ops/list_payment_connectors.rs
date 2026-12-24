@@ -9,6 +9,12 @@
 //! a connector's type, how it was provisioned, the status the clock owes it or when it
 //! was last written.
 //!
+//! What a row may REPORT is decided by the manager's own customer managed key: a row's
+//! name is held under that key, so a key policy denying the manager's execution role
+//! `kms:Decrypt` for this manager leaves the service unable to read it, and the row is
+//! listed with that member masked
+//! ([`crate::state::payment_manager_key_access`]) rather than withheld or refused.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -156,65 +162,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListPaymentConnectorsErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the payment manager store is unavailable".to_string()),
             })
         })?;
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // The removal of a manager whose accepted deletion the clock has already made
-        // due was owed at this instant whether or not anybody called, so this read
-        // materialises it before it looks: the connectors of a manager that is gone are
-        // gone with it, and so is a connector whose own removal is already due. A
-        // connector still inside that window is listed and reports `DELETING`, which is
-        // how a client polling the collection tells "going away" from "gone".
-        store.expire_deleted_payment_managers(now);
-        store.expire_deleted_payment_connectors(now);
 
-        // The token is opaque on the wire: it carries the `paymentConnectorId` the
-        // previous page ended on, hex-encoded, and the next page starts strictly after
-        // it. It is read BEFORE the manager the page is OF: a cursor this service never
-        // issued resumes nothing, which is a fault of the REQUEST and reported in this
-        // plane's own fixed sentence whatever the path addresses.
-        let resume_after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListPaymentConnectorsErrorModeled::ValidationException(
-                    crate::state::unissued_page_token(),
-                )
-            })?),
+        // The page is read under the store's guard, which is DROPPED before the question
+        // the key's own policy answers below: a lock is not held across an await.
+        let (mut payment_connectors, next_token, fence) = {
+            let mut store = state.lock();
+            // The removal of a manager whose accepted deletion the clock has already
+            // made due was owed at this instant whether or not anybody called, so this
+            // read materialises it before it looks: the connectors of a manager that is
+            // gone are gone with it, and so is a connector whose own removal is already
+            // due. A connector still inside that window is listed and reports
+            // `DELETING`, which is how a client polling the collection tells "going
+            // away" from "gone".
+            store.expire_deleted_payment_managers(now);
+            store.expire_deleted_payment_connectors(now);
+
+            // The token is opaque on the wire: it carries the `paymentConnectorId` the
+            // previous page ended on, hex-encoded, and the next page starts strictly
+            // after it. It is read BEFORE the manager the page is OF: a cursor this
+            // service never issued resumes nothing, which is a fault of the REQUEST and
+            // reported in this plane's own fixed sentence whatever the path addresses.
+            let resume_after = match input.next_token.as_deref() {
+                None => None,
+                Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                    ListPaymentConnectorsErrorModeled::ValidationException(
+                        crate::state::unissued_page_token(),
+                    )
+                })?),
+            };
+
+            // `maxResults` carries the modelled range 1..100; absent, a page holds that
+            // same documented maximum. The page walk itself is `crate::state`'s, so
+            // every listing of this service pages by one rule.
+            let page_size = crate::state::page_size(input.max_results, MAX_PAGE_SIZE);
+
+            // Resolving the manager is not an input question: this operation models no
+            // not-found error and its `paymentConnectors` is required, so an id that
+            // satisfies the modelled constraints and names no payment manager of this
+            // account has no connector to report, and the answer is the modelled
+            // success — an empty page with nothing to resume. `ValidationException`
+            // stays for input that fails the modelled constraints (the id grammar, the
+            // `maxResults` range, a `nextToken` this service did not issue), so a caller
+            // can still tell a malformed request from a manager that is not there.
+            let Some(manager) = store.payment_managers.get(&input.payment_manager_id) else {
+                return Ok(ListPaymentConnectorsOutput {
+                    payment_connectors: Vec::new(),
+                    next_token: None,
+                });
+            };
+
+            // A READ: every row is the stored record as it stands, reporting the status
+            // the clock already made due, which no read performs.
+            let (payment_connectors, next_token) = crate::state::page_over(
+                manager.payment_connectors.records(),
+                resume_after.as_deref(),
+                page_size,
+                |connector| Some(connector.summary(now)),
+            );
+            (
+                payment_connectors,
+                next_token,
+                crate::state::PaymentManagerKeyFence::of(manager),
+            )
         };
 
-        // `maxResults` carries the modelled range 1..100; absent, a page holds that same
-        // documented maximum. The page walk itself is `crate::state`'s, so every listing
-        // of this service pages by one rule.
-        let page_size = crate::state::page_size(input.max_results, MAX_PAGE_SIZE);
-
-        // Resolving the manager is not an input question: this operation models no
-        // not-found error and its `paymentConnectors` is required, so an id that
-        // satisfies the modelled constraints and names no payment manager of this
-        // account has no connector to report, and the answer is the modelled success —
-        // an empty page with nothing to resume. `ValidationException` stays for input
-        // that fails the modelled constraints (the id grammar, the `maxResults` range, a
-        // `nextToken` this service did not issue), so a caller can still tell a
-        // malformed request from a manager that is not there.
-        let Some(manager) = store.payment_managers.get(&input.payment_manager_id) else {
-            return Ok(ListPaymentConnectorsOutput {
-                payment_connectors: Vec::new(),
-                next_token: None,
-            });
-        };
-
-        // A READ: every row is the stored record as it stands, reporting the status the
-        // clock already made due, which no read performs.
-        let (payment_connectors, next_token) = crate::state::page_over(
-            manager.payment_connectors.records(),
-            resume_after.as_deref(),
-            page_size,
-            |connector| Some(connector.summary(now)),
-        );
+        // Rendering a row's name is an UNWRAP of material the manager's key holds, so a
+        // key policy that denies this manager's execution role that decryption leaves
+        // the service with ciphertext it cannot read: the row stays listed, reporting
+        // the status and the metadata no decryption is needed for, and the member it
+        // could not decrypt is the mask
+        // (`crate::state::payment_manager_key_access`). A manager carrying no customer
+        // managed key, and every answer that is not KMS stating this key's policy,
+        // withhold nothing — and a page with no row on it has nothing to unwrap, so the
+        // key is not asked about at all.
+        if !payment_connectors.is_empty() && fence.withholds_members(ctx, &region).await {
+            for summary in &mut payment_connectors {
+                crate::state::withhold_summary_members(summary);
+            }
+        }
 
         Ok(ListPaymentConnectorsOutput {
             payment_connectors,

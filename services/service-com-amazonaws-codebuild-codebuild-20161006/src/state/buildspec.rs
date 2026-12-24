@@ -922,6 +922,21 @@ pub fn declared_references(
         .unwrap_or_default()
 }
 
+/// The cached paths the specification `declared` names declares in its own `cache` block
+/// ([`Buildspec::cache_paths`]), read from the same document the build will run.
+///
+/// Read before the build's commands run as well as after them, because the paths are what the
+/// cache a build RESTORES is versioned by as much as the cache it saves
+/// ([`super::build_cache::cache_object`]). Empty for a build whose specification could not be
+/// resolved or read at all: such a build declares no cached path, so it restores and saves
+/// nothing.
+#[must_use]
+pub fn declared_cache_paths(declared: Option<&str>, files: &[(String, String)]) -> Vec<String> {
+    resolved_buildspec(declared, files)
+        .map(|read| read.cache_paths)
+        .unwrap_or_default()
+}
+
 /// Whether `read` selects BASH as the shell its phase commands are run with: the
 /// buildspec's `env/shell` naming that shell, whatever case it writes it in.
 fn selects_bash(read: &Buildspec) -> bool {

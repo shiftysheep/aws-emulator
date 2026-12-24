@@ -11,9 +11,10 @@
 //!   from the ATTRIBUTE a value is stored under — so a document at the quota is stored and
 //!   reads back whole, whichever surface wrote it and whether the statement spelled it or
 //!   bound it to a `?` marker, and one level past it is refused with the quota's fixed
-//!   lead-in sentence — stated alone on the surface that runs one statement, without the
-//!   detail clause the surfaces that refuse the quota about an item's attributes name the
-//!   over-nested input with, and without the validation envelope a write's clause carries;
+//!   lead-in sentence — stated alone by a single `INSERT`, the statement that carries the item
+//!   it writes, and followed by the item-attributes detail clause wherever the quota is
+//!   refused about a STORED item's attributes, all of it without the validation envelope a
+//!   write's clause carries;
 //! * `set_add`, `set_delete` and `list_append` each take exactly two arguments
 //!   (<https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.update.html>),
 //!   and a call given any other number is refused with the function's name in upper case and
@@ -37,12 +38,18 @@ const TABLE: &str = "PartiqlValueRules";
 /// 32 levels deep" (the Developer Guide's limits page).
 const MAX_NESTING_LEVELS: usize = 32;
 
-/// AWS's sentence for a value that nests past the quota, as a SINGLE STATEMENT earns it: the
-/// quota lead-in alone, which is the whole message on the surface that runs one statement. The
-/// surfaces that refuse the quota about an ITEM's attributes follow it with `: ` and a detail
-/// clause naming them, and the item API states the result inside its validation envelope; a
-/// single statement states the quota and stops.
+/// AWS's sentence for a value that nests past the quota, as a single `INSERT` earns it: the
+/// quota lead-in alone, which is the whole message for the statement that CARRIES the item it
+/// writes. Every other refusal of the quota about an ITEM's attributes — a single statement
+/// that applies the value to a STORED item among them — follows it with `: ` and
+/// [`NESTING_DETAIL_CLAUSE`], and the item API states the result inside its validation
+/// envelope.
 const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits";
+
+/// The detail clause that follows the lead-in wherever the quota is refused about an ITEM's
+/// attributes; see [`NESTING_EXCEEDED`].
+const NESTING_DETAIL_CLAUSE: &str =
+    ": Attributes in the item have nested levels beyond supported limit";
 
 /// A value nesting `levels` levels deep: `levels - 1` wrapping maps around one scalar leaf,
 /// which is the level the leaf itself stands at.
@@ -209,14 +216,18 @@ async fn a_statement_carrying_a_document_past_the_quota_is_refused_with_the_quot
 
     let past = MAX_NESTING_LEVELS + 1;
     // The rows differ along how the statement carries the document and along the verb that
-    // writes it; every one of them is one level past the quota.
-    for (case, body) in [
+    // writes it; every one of them is one level past the quota. The verb is what decides the
+    // sentence: an `INSERT` carries the item it writes and states the quota lead-in alone,
+    // while a statement that applies the value to a STORED item follows it with the
+    // item-attributes clause.
+    for (case, body, expected) in [
         (
             "bound to an INSERT's marker",
             json!({
                 "Statement": format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': ?, 'v': ?}}"),
                 "Parameters": [{"S": "past-bound"}, nested(past)],
             }),
+            NESTING_EXCEEDED.to_string(),
         ),
         (
             "spelled inside an INSERT's tuple",
@@ -226,6 +237,7 @@ async fn a_statement_carrying_a_document_past_the_quota_is_refused_with_the_quot
                     spelled(past)
                 ),
             }),
+            NESTING_EXCEEDED.to_string(),
         ),
         (
             "bound to an UPDATE's marker",
@@ -233,6 +245,7 @@ async fn a_statement_carrying_a_document_past_the_quota_is_refused_with_the_quot
                 "Statement": format!("UPDATE \"{TABLE}\" SET v = ? WHERE pk = ?"),
                 "Parameters": [nested(past), {"S": "seed"}],
             }),
+            format!("{NESTING_EXCEEDED}{NESTING_DETAIL_CLAUSE}"),
         ),
         (
             "spelled in an UPDATE's assignment",
@@ -242,6 +255,7 @@ async fn a_statement_carrying_a_document_past_the_quota_is_refused_with_the_quot
                     spelled(past)
                 ),
             }),
+            format!("{NESTING_EXCEEDED}{NESTING_DETAIL_CLAUSE}"),
         ),
         (
             "compared against in a SELECT",
@@ -249,12 +263,13 @@ async fn a_statement_carrying_a_document_past_the_quota_is_refused_with_the_quot
                 "Statement": format!("SELECT * FROM \"{TABLE}\" WHERE v = ?"),
                 "Parameters": [nested(past)],
             }),
+            format!("{NESTING_EXCEEDED}{NESTING_DETAIL_CLAUSE}"),
         ),
     ] {
         let stated = refused(&router, case, body).await;
         assert_eq!(
-            stated, NESTING_EXCEEDED,
-            "case {case:?}: expected the quota's sentence, got {stated:?}"
+            stated, expected,
+            "case {case:?}: expected the quota's sentence {expected:?}, got {stated:?}"
         );
     }
 

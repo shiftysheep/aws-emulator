@@ -31,9 +31,9 @@
 //! a permission.
 //!
 //! The table spans the class rather than the one case the defect was found on: its rows
-//! differ along the FORM the withholding takes (no document at all, a document with no
-//! statement, an explicit `Deny` beside the grant, a grant scoped by `aws:SourceArn` to
-//! another rule, a grant of another action, a grant to another service principal) and
+//! differ along the FORM the withholding takes (no document at all, a document that admits
+//! the send nowhere, an explicit `Deny` beside the grant, a grant scoped by `aws:SourceArn`
+//! to another rule, a grant of another action, a grant to another service principal) and
 //! along whether the queue was there at all. Every row installs a SECOND queue target
 //! on the same rule that DOES grant the send, and asserts it received the event — so a
 //! row cannot pass by failing every delivery, and the two kinds of answer are told
@@ -93,9 +93,19 @@ fn grant(principal: &str, action: &str, resource: &str, condition: Option<Value>
     statement
 }
 
-/// A document carrying no statement at all, which grants nothing.
-fn no_statements(_queue_arn: &str) -> String {
-    document(json!([]))
+/// A grant of the send to this service on ANOTHER queue, so the document admits this send
+/// nowhere.
+///
+/// A document states at least one statement to be a policy at all, so "admits the send
+/// nowhere" is written as a statement about another queue rather than as an empty statement
+/// list, which Amazon SQS does not accept as a `Policy` value.
+fn granting_another_queue(queue_arn: &str) -> String {
+    document(json!([grant(
+        SERVICE_PRINCIPAL,
+        SEND_MESSAGE,
+        &format!("{queue_arn}-elsewhere"),
+        None,
+    )]))
 }
 
 /// A grant of the send with an explicit `Deny` of it beside the grant.
@@ -237,8 +247,8 @@ async fn a_queue_policy_refusal_is_dead_lettered_under_the_answer_that_service_g
             answer: Answer::NotDisclosed,
         },
         Row {
-            case: "a queue whose document states no statement",
-            setup: Setup::Queue(Some(no_statements)),
+            case: "a queue whose document admits the send nowhere",
+            setup: Setup::Queue(Some(granting_another_queue)),
             class: NO_RESOURCE,
             answer: Answer::NotDisclosed,
         },

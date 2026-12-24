@@ -544,6 +544,51 @@ pub fn volume_performance_refusal<E>(
     None
 }
 
+/// Refuse `devices` — the Amazon EBS devices ONE LAUNCH would create, as that launch resolved
+/// them — when the performance any of them would be provisioned with does not hold together.
+///
+/// "The block device mapping, which defines the EBS volumes […] to attach to the instance at
+/// launch" (`RunInstancesRequest$BlockDeviceMappings`): every such device is a volume of the
+/// account, so the relation between its size, its IOPS and its throughput
+/// ([`volume_performance_refusal`]) is the same fact of the volume it is for one a caller
+/// creates outright — a launch cannot provision a configuration `CreateVolume` is not served
+/// for, and the refusal is the sentence that one relation words, so the two cannot differ.
+///
+/// The figures judged are the ones the volume would really be created with: the device's own,
+/// and for a member it leaves out the type's own documented performance — the gp3 default and
+/// the gp2 baseline ([`default_volume_iops`]) for the IOPS, the bottom of the gp3 range
+/// ([`DEFAULT_GP3_THROUGHPUT`]) for the throughput of a type that provisions it — which is
+/// what the store gives a volume a launch materialises, so this judges the volume rather than
+/// the members the mapping happens to spell.
+///
+/// A device that names no size of its own takes the size of the snapshot it restores, which is
+/// a fact of that snapshot rather than of the device: the IOPS-per-GiB relation is then left
+/// to the device's own size alone (a size of none breaks no such bound, exactly as
+/// [`volume_performance_refusal`] reads a size of zero), while the relation between throughput
+/// and IOPS, which no size enters, is held to for every device.
+pub fn refuse_launch_device_performance<'devices, E>(
+    devices: impl IntoIterator<Item = &'devices EbsBlockDevice>,
+) -> Result<(), Scaffolded<E>> {
+    for ebs in devices {
+        let volume_type = ebs.volume_type.as_deref().unwrap_or(DEFAULT_VOLUME_TYPE);
+        let iops = ebs
+            .iops
+            .or_else(|| default_volume_iops(volume_type, ebs.volume_size));
+        let throughput = ebs
+            .throughput
+            .or_else(|| provisions_throughput(volume_type).then_some(DEFAULT_GP3_THROUGHPUT));
+        if let Some(refusal) = volume_performance_refusal(
+            volume_type,
+            ebs.volume_size.unwrap_or_default(),
+            iops,
+            throughput,
+        ) {
+            return Err(refusal);
+        }
+    }
+    Ok(())
+}
+
 /// The `VolumeAttributeName` enum's `autoEnableIO` member.
 ///
 /// Named here so the handlers and [`VolumeRecord`] spell one attribute one way; the
@@ -1458,15 +1503,14 @@ pub const VOLUME_IDS_PARAMETER: &str = "volumes";
 /// [`invalid_id_parameter_value`].
 ///
 /// It is the printed form and NOTHING beyond it that this reader asks, which is what the
-/// recorded refusals of the operations that RESOLVE a volume of this Region carry: a `vol-` id
+/// recorded refusals of most operations that RESOLVE a volume of this Region carry: a `vol-` id
 /// of the printed long form the account holds no volume under is answered
 /// `InvalidVolume.NotFound` with `The volume '<id>' does not exist.` — by the snapshot a volume
-/// is taken into, by the delete of one and by the COPY of one alike — whether or not this
-/// process's own mint ever handed that identifier out. No operation of this kind adds the
-/// decode clause a kind whose recorded refusal of a documentation-shaped long id is the
-/// malformed class carries
-/// ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`]): every volume resolver
-/// reads this one.
+/// is taken into and by the delete of one alike — whether or not this process's own mint ever
+/// handed that identifier out. An operation whose OWN recorded refusal of a fabricated
+/// long-form id is the malformed class reads the decode clause
+/// ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`]) on top of this reader,
+/// the way `CopyVolumes` does; the printed form itself has one definition either way.
 ///
 /// The rule itself is [`issued_id_is_well_formed`] — the reading `DescribeVolumes` already
 /// holds its `VolumeIds` entries to, and the one every resource kind recorded refusing a

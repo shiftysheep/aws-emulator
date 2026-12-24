@@ -259,6 +259,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state::validate_enum("storageType", storage_type, BROKER_STORAGE_TYPE_VALUES)
                 .map_err(bad_request)?;
         }
+        // `StorageSize` is "the broker's storage size in GB": a volume is attached to
+        // the host instance type the request names, so the size asked for must be one
+        // that instance type is offered with (see
+        // `state::configurable_storage_window`). Checked on the storage the broker will
+        // actually be given — the type the request named, or the one its engine comes
+        // with — and before anything is minted.
+        state::validate_storage_size(
+            &input.engine_type,
+            input
+                .storage_type
+                .as_deref()
+                .filter(|storage| !storage.is_empty())
+                .unwrap_or_else(|| state::default_storage_type(&input.engine_type)),
+            &input.host_instance_type,
+            input.storage_size,
+        )
+        .map_err(bad_request)?;
         if let Some(mode) = &input.data_replication_mode {
             state::validate_enum("dataReplicationMode", mode, DATA_REPLICATION_MODE_VALUES)
                 .map_err(bad_request)?;

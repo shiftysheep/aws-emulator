@@ -3,18 +3,18 @@
 //! The value a request names a Config rule's REMEDIATION CONFIGURATION by, end to end over
 //! the wire.
 //!
-//! The rule pinned here: **a `ConfigRuleName` member is held to the characters Config writes
-//! rule names with (`[A-Za-z0-9_-]+`, inside the `@length(1, 128)` the model declares), and
-//! the value it carries is resolved, stored and reported EXACTLY as the request sent it — so
-//! every value that character rule admits reaches the remediation-configuration lookup, a
-//! value nothing is held under is answered with the modelled
-//! `NoSuchRemediationConfigurationException` quoting that value verbatim, and a
+//! The rule pinned here: **the value a `ConfigRuleName` member carries is RESOLVED, stored and
+//! reported exactly as the request sent it, and this surface holds it to no character rule of
+//! its own — so every value the member's own modelled constraints admit reaches the
+//! remediation-configuration lookup, a value nothing is held under is answered with the
+//! modelled `NoSuchRemediationConfigurationException` quoting that value verbatim, and a
 //! configuration created under a value is found by that same value and by no rewriting of
 //! it.**
 //!
-//! The rows differ along what the admitted value is written with — both letter cases, digits,
-//! the underscore, the hyphen, one character of each kind and the longest value the member
-//! admits — which is what the character rule generalises over.
+//! The rows differ along what the value is written with — both letter cases, digits, the
+//! underscore, the hyphen, one character of each kind, the longest value the member admits, and
+//! values carrying the padding, the dots and the colons a Config rule's own name is never
+//! written with — which is what the rule generalises over.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /` through
 //! the same `MultiServiceRouter` the production router builds — reusing the `Emulator`
@@ -51,6 +51,24 @@ fn admitted_names() -> Vec<String> {
     ]
 }
 
+/// Values no rule name Config writes is spelled with, each still inside the member's own
+/// modelled constraints (a non-whitespace character, inside `@length(1, 128)`): surrounding
+/// padding, interior padding, a dot, a colon, a slash, the ARN of a rule sent where its name
+/// belongs, and a non-ASCII letter. This surface resolves each of them as the address it is.
+fn names_outside_the_character_set() -> Vec<String> {
+    vec![
+        " q ".to_string(),
+        " rule".to_string(),
+        "rule ".to_string(),
+        "my rule".to_string(),
+        "norule.dotted".to_string(),
+        "rule:one".to_string(),
+        "rule/one".to_string(),
+        "arn:aws:config:us-west-2:000000000000:config-rule/config-rule-abc123".to_string(),
+        "r\u{e8}gle".to_string(),
+    ]
+}
+
 /// A manual remediation configuration for the Config rule `rule`, carrying the role it
 /// runs as.
 fn configuration_for(rule: &str) -> Value {
@@ -83,7 +101,10 @@ async fn a_delete_naming_no_remediation_configuration_answers_the_lookup() {
     let emulator = Emulator::new();
     with_recorder_and_channel(&emulator).await;
 
-    for name in admitted_names() {
+    for name in admitted_names()
+        .into_iter()
+        .chain(names_outside_the_character_set())
+    {
         let case = format!("a delete naming {name:?}");
         // The lookup's own refusal, with the name the request carried as its one variable
         // part — the value as sent, padding and all.

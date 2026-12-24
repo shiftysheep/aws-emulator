@@ -312,6 +312,16 @@ pub const ACCESS_TOKEN_EXPIRES_IN: i64 = 3600;
 /// it.
 pub const BEARER_TOKEN_MAX_DURATION: i64 = 43_200;
 
+/// The shortest lifetime, in seconds, a token request may ask for: `TokenDuration`'s
+/// own `@range(min: 300)`, documented "Requested token lifetime in seconds, at least
+/// 300 (5 minutes)".
+///
+/// Stated here because the `/v1/token` endpoint judges the lifetime a request asks for
+/// ahead of the generic boundary walk, so that a request below the floor is refused in
+/// that endpoint's own OAuth 2.0 error vocabulary rather than in the shared AWS
+/// constraint envelope, which carries no error code a token client can branch on.
+pub const MIN_TOKEN_DURATION: i64 = 300;
+
 /// The lifetime, in seconds, of an access token
 /// `CreateOAuth2TokenWithTokenExchange` mints, when the token the grant presents
 /// does not run out sooner.

@@ -146,6 +146,13 @@ pub fn tagging_address_refusal(
             ::service_common::chime_tags::WithdrawnClass::Forbidden => {
                 TaggingAddressRefusal::Forbidden(forbidden_with_code(code, message))
             }
+            ::service_common::chime_tags::WithdrawnClass::NotFound => {
+                TaggingAddressRefusal::ResourceNotFound(tagged_resource_not_found_with_code(
+                    code,
+                    message,
+                    resource_arn,
+                ))
+            }
         },
     )
 }

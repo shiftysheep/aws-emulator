@@ -15,16 +15,18 @@
 //! `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
 //! `@httpError` 400) naming the parameter as the API addresses it and the requirement its value
-//! had to satisfy, with the value itself withheld — and the refusal is stated in ONE rendering,
-//! `The value supplied for parameter '<member>' is not valid. <requirement>`, whichever CLASS
-//! established it: a modelled constraint, a document the request carried, an opaque page token,
-//! the Amazon SNS topic a configuration names, and the instance profile the ACCOUNT has to
-//! already hold.
+//! had to satisfy, with the value itself withheld — and WHICH rendering carries them follows the
+//! CLASS that established the refusal: a requirement of the REQUEST (a modelled constraint, a
+//! document the request carried, an opaque page token, the Amazon SNS topic a configuration names)
+//! is stated in the sentence `The value supplied for parameter '<member>' is not valid.
+//! <requirement>`, while a requirement about the ACCOUNT — the instance profile it has to already
+//! hold — is stated as `Invalid parameter value for <member>: <requirement>`.
 //!
-//! What the class contributes is the REQUIREMENT behind that opening, not the opening: the SAME
-//! member, `instanceProfileName`, reports the lookup's requirement when the lookup places it and
-//! its own expression when its modelled `@pattern` does, so the requirement follows the class
-//! while the sentence follows neither the member nor the operation.
+//! What the class contributes is therefore both the REQUIREMENT and the rendering it is stated in:
+//! the SAME
+//! member, `instanceProfileName`, reports the lookup's requirement in the lookup's rendering when
+//! the lookup places it, and its own expression in the sentence when its modelled `@pattern` does,
+//! so neither follows the member or the operation.
 //!
 //! The rows span what the rule generalises over: which class established the refusal (an IAM
 //! lookup, an Amazon SNS lookup, a modelled `@pattern`, an opaque page token), which operation
@@ -93,6 +95,12 @@ const UPDATED_CONFIGURATION: &str = "rendering-probe-config";
 /// Spelled out here rather than taken from the crate, so a reworded refusal fails.
 fn sentence_rendering(member: &str, requirement: &str) -> String {
     format!("The value supplied for parameter '{member}' is not valid. {requirement}")
+}
+
+/// The rendering a requirement about the ACCOUNT is recorded in: the member the value arrived in,
+/// then the requirement that value had to satisfy. Spelled out here for the same reason.
+fn member_rendering(member: &str, requirement: &str) -> String {
+    format!("Invalid parameter value for {member}: {requirement}")
 }
 
 /// One emulator: imagebuilder, IAM and Amazon SNS on a single shared engine behind the
@@ -311,7 +319,7 @@ fn rows() -> Vec<Row> {
             method: "PUT",
             uri: "/CreateInfrastructureConfiguration",
             body: create_body("rendering-probe-row-0", ABSENT_PROFILE, None, "rtok-0"),
-            message: Some(sentence_rendering(PROFILE_MEMBER, ABSENT_PROFILE_REQUIREMENT)),
+            message: Some(member_rendering(PROFILE_MEMBER, ABSENT_PROFILE_REQUIREMENT)),
             submitted: ABSENT_PROFILE.to_string(),
         },
         Row {
@@ -319,7 +327,7 @@ fn rows() -> Vec<Row> {
             method: "PUT",
             uri: "/UpdateInfrastructureConfiguration",
             body: update_body(ABSENT_PROFILE, None, "rtok-1"),
-            message: Some(sentence_rendering(PROFILE_MEMBER, ABSENT_PROFILE_REQUIREMENT)),
+            message: Some(member_rendering(PROFILE_MEMBER, ABSENT_PROFILE_REQUIREMENT)),
             submitted: ABSENT_PROFILE.to_string(),
         },
         Row {
@@ -395,8 +403,8 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: each refusal class states its own requirement inside the one parameter-value
-/// sentence, and every class holds at once in one store — for the same member as well as for
+/// RULE: each refusal class states its own requirement in the rendering that class is recorded
+/// with, and every class holds at once in one store — for the same member as well as for
 /// different members and operations.
 #[tokio::test]
 async fn each_invalid_parameter_class_states_the_requirement_it_is_recorded_with() {
@@ -530,8 +538,8 @@ async fn a_client_recovers_the_refused_member_from_the_refusal_sentence() {
             "the instance profile the account has to already hold",
             create_body("reading-row-0", ABSENT_PROFILE, None, "rdtok-0"),
             PROFILE_MEMBER,
-            "The value supplied for parameter '",
-            "' is not valid. ",
+            "Invalid parameter value for ",
+            ": ",
         ),
         (
             "a value the member's own pattern does not admit",

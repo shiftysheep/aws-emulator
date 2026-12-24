@@ -530,24 +530,27 @@ fn assert_own_endpoint_interface(case: &str, which: &str, host: &str) {
 /// ([`assert_own_endpoint_host`]).
 ///
 /// Both members therefore name ONE interface — the core binds every listener of one resource on
-/// it — so the reader's HOST is the writer's address, and the reader carries the PORT of the
-/// second socket the read path is answered on, because the cluster's one `Port` names the write
-/// path's socket ([`assert_own_endpoint_authority`]). Every plane this emulator answers for a
-/// cluster has such a second socket: its own engine wire's read-only listener, and the document
-/// wire's.
+/// it — so the reader's HOST is the writer's, and each member carries the PORT of the socket it
+/// is answered on wherever the cluster's one `Port` does not name that socket: `Port` reports the
+/// port the cluster's engine is CONFIGURED on, so a cluster served on listeners of its own
+/// publishes an authority for each of its two sockets ([`assert_own_endpoint_authority`]), while
+/// a cluster whose plane is answered at an address whose port `Port` DOES report publishes the
+/// host alone. Every plane this emulator answers for a cluster has a second socket for its read
+/// path: its own engine wire's read-only listener, and the document wire's.
 ///
 /// `pub(crate)` so every suite that reads such a cluster's endpoints asserts the one rule rather
 /// than a copy of it. A cluster this emulator answers NO plane for publishes the names it mints
 /// from its own identifier instead ([`assert_endpoint_name_pair`]), there being no plane of this
 /// emulator's for such a name to lead a client to.
 pub(crate) fn assert_served_address_pair(case: &str, writer: &str, reader: &str) {
-    assert_own_endpoint_host(case, "writer", writer);
+    assert_own_endpoint_authority(case, "writer", writer);
     assert_own_endpoint_authority(case, "reader", reader);
     let reader_host = service_common::data_plane_addressing::host_only(reader);
+    let writer_host = service_common::data_plane_addressing::host_only(writer);
     assert_eq!(
-        reader_host, writer,
+        reader_host, writer_host,
         "case {case:?}: both paths are answered on one interface, so the reader's host is the \
-         writer's address, got {writer:?} and {reader:?}"
+         writer's, got {writer:?} and {reader:?}"
     );
 }
 

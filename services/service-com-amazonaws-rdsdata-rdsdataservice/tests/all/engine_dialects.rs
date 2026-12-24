@@ -14,9 +14,16 @@ use serde_json::{json, Value};
 use crate::call_preconditions::{Cloud, DATABASE};
 use crate::sql_data_api::{error_code, list, number, parameter, DataApi};
 
-/// RULE: the Data API runs a statement written in the dialect of either engine it
-/// serves, so an IDENTITY column is declared in that engine's own spelling — MySQL's
-/// `AUTO_INCREMENT` column attribute or PostgreSQL's `serial` family — and either way
+/// The two engines the Data API serves, as the RDS control plane names them: which one a
+/// cluster runs decides the GRAMMAR its statements are read in, so a case written in one
+/// engine's own dialect drives a cluster running that engine.
+const MYSQL: &str = "aurora-mysql";
+const POSTGRESQL: &str = "aurora-postgresql";
+
+/// RULE: a statement is read in the dialect of the engine the ADDRESSED cluster runs, so an
+/// IDENTITY column is declared in that engine's own spelling — MySQL's
+/// `AUTO_INCREMENT` column attribute on an Aurora MySQL cluster, PostgreSQL's `serial`
+/// family on an Aurora PostgreSQL one — and either way
 /// the engine assigns the column's value when an INSERT leaves it out. The value the
 /// engine generated for MySQL's `AUTO_INCREMENT` key is what `generatedFields` carries
 /// (one entry per execution, so one per `parameterSets` entry of a batch), while
@@ -30,36 +37,66 @@ use crate::sql_data_api::{error_code, list, number, parameter, DataApi};
 /// SELECT as well as off the response.
 #[tokio::test]
 async fn an_identity_column_is_declared_in_either_engines_spelling() {
-    // (case, the column's declaration, whether the engine's generated key is the one
-    //  `generatedFields` reports)
+    // (case, the column's declaration, the engine whose dialect declares it, whether the
+    //  engine's generated key is the one `generatedFields` reports)
     let cases = [
-        ("MySQL's integer identity key", "INT AUTO_INCREMENT", true),
+        (
+            "MySQL's integer identity key",
+            "INT AUTO_INCREMENT",
+            MYSQL,
+            true,
+        ),
         (
             "MySQL's identity key, spelled with the full type name",
             "INTEGER AUTO_INCREMENT",
+            MYSQL,
             true,
         ),
-        ("MySQL's wide identity key", "BIGINT AUTO_INCREMENT", true),
+        (
+            "MySQL's wide identity key",
+            "BIGINT AUTO_INCREMENT",
+            MYSQL,
+            true,
+        ),
         (
             "MySQL's narrow identity key",
             "SMALLINT AUTO_INCREMENT",
+            MYSQL,
             true,
         ),
-        ("MySQL's attribute in lower case", "int auto_increment", true),
-        ("PostgreSQL's sequence column", "serial", false),
-        ("PostgreSQL's wide sequence column", "bigserial", false),
-        ("PostgreSQL's narrow sequence column", "smallserial", false),
+        (
+            "MySQL's attribute in lower case",
+            "int auto_increment",
+            MYSQL,
+            true,
+        ),
+        ("PostgreSQL's sequence column", "serial", POSTGRESQL, false),
+        (
+            "PostgreSQL's wide sequence column",
+            "bigserial",
+            POSTGRESQL,
+            false,
+        ),
+        (
+            "PostgreSQL's narrow sequence column",
+            "smallserial",
+            POSTGRESQL,
+            false,
+        ),
     ];
 
-    for (index, (case, declared, reports_the_key)) in cases.into_iter().enumerate() {
-        let api = DataApi::new();
+    for (index, (case, declared, engine, reports_the_key)) in cases.into_iter().enumerate() {
+        let cloud = Cloud::new();
+        let call = cloud
+            .statements_on(&format!("emu-identity-{index}"), engine)
+            .await;
         let table = format!("identity_{index}");
-        let (status, created) = api
-            .execute(json!({
+        let (status, created) = cloud
+            .execute(call(json!({
                 "sql": format!(
                     "CREATE TABLE {table} (id {declared} PRIMARY KEY, name VARCHAR(32))"
                 ),
-            }))
+            })))
             .await;
         assert_eq!(
             status, 200,
@@ -69,14 +106,14 @@ async fn an_identity_column_is_declared_in_either_engines_spelling() {
         // The first row of a fresh table takes the first value of the sequence, and
         // each later row the next one.
         for expected_key in 1..=3_i64 {
-            let inserted = api
-                .run(json!({
+            let inserted = cloud
+                .run(call(json!({
                     "sql": format!("INSERT INTO {table} (name) VALUES (:name)"),
                     "parameters": [parameter(
                         "name",
                         json!({"stringValue": format!("row {expected_key}")}),
                     )],
-                }))
+                })))
                 .await;
             let expected_fields = if reports_the_key {
                 json!([{"longValue": expected_key}])
@@ -98,14 +135,14 @@ async fn an_identity_column_is_declared_in_either_engines_spelling() {
 
         // A batch runs the statement once per parameter set, so each set gets its own
         // generated key: distinct, and increasing with the sets.
-        let (status, batch) = api
-            .batch(json!({
+        let (status, batch) = cloud
+            .batch(call(json!({
                 "sql": format!("INSERT INTO {table} (name) VALUES (:name)"),
                 "parameterSets": [
                     [parameter("name", json!({"stringValue": "row 4"}))],
                     [parameter("name", json!({"stringValue": "row 5"}))],
                 ],
-            }))
+            })))
             .await;
         assert_eq!(status, 200, "case {case:?}: the batch failed with {batch}");
         let batched: Vec<Value> = list(&batch, "updateResults")
@@ -124,11 +161,11 @@ async fn an_identity_column_is_declared_in_either_engines_spelling() {
         );
 
         // And the keys the engine really assigned, read back through the engine.
-        let stored = api
-            .run(json!({
+        let stored = cloud
+            .run(call(json!({
                 "sql": format!("SELECT id FROM {table} ORDER BY id"),
                 "includeResultMetadata": true,
-            }))
+            })))
             .await;
         assert_eq!(
             stored["records"],
@@ -165,34 +202,71 @@ async fn an_identity_column_is_declared_in_either_engines_spelling() {
 /// column it reads.
 #[tokio::test]
 async fn a_result_columns_auto_increment_flag_comes_from_its_declaration() {
-    // (case, the key column's declaration, whether the declaration carries a sequence)
+    // (case, the key column's declaration, the engine whose dialect declares it, whether
+    //  the declaration carries a sequence)
     let declarations = [
-        ("PostgreSQL's sequence column", "serial", true),
-        ("PostgreSQL's wide sequence column", "bigserial", true),
-        ("PostgreSQL's narrow sequence column", "smallserial", true),
-        ("MySQL's identity attribute", "INT AUTO_INCREMENT", true),
+        ("PostgreSQL's sequence column", "serial", POSTGRESQL, true),
+        (
+            "PostgreSQL's wide sequence column",
+            "bigserial",
+            POSTGRESQL,
+            true,
+        ),
+        (
+            "PostgreSQL's narrow sequence column",
+            "smallserial",
+            POSTGRESQL,
+            true,
+        ),
+        (
+            "MySQL's identity attribute",
+            "INT AUTO_INCREMENT",
+            MYSQL,
+            true,
+        ),
         (
             "MySQL's identity attribute in lower case",
             "bigint auto_increment",
+            MYSQL,
             true,
         ),
-        ("a plain integer key", "integer", false),
-        ("a plain integer key, abbreviated", "INT", false),
-        ("a plain integer key, by catalog name", "int4", false),
-        ("a wide integer key", "bigint", false),
-        ("a narrow integer key", "smallint", false),
-        ("a character key", "varchar(16)", false),
-        ("a text key", "text", false),
-        ("a floating-point key", "double precision", false),
+        ("a plain integer key", "integer", POSTGRESQL, false),
+        (
+            "a plain integer key, abbreviated",
+            "INT",
+            POSTGRESQL,
+            false,
+        ),
+        (
+            "a plain integer key, by catalog name",
+            "int4",
+            POSTGRESQL,
+            false,
+        ),
+        ("a wide integer key", "bigint", POSTGRESQL, false),
+        ("a narrow integer key", "smallint", POSTGRESQL, false),
+        ("a character key", "varchar(16)", POSTGRESQL, false),
+        ("a text key", "text", POSTGRESQL, false),
+        (
+            "a floating-point key",
+            "double precision",
+            POSTGRESQL,
+            false,
+        ),
     ];
 
-    for (index, (case, declared, carries_a_sequence)) in declarations.into_iter().enumerate() {
-        let api = DataApi::new();
+    for (index, (case, declared, engine, carries_a_sequence)) in
+        declarations.into_iter().enumerate()
+    {
+        let cloud = Cloud::new();
+        let call = cloud
+            .statements_on(&format!("emu-flagged-{index}"), engine)
+            .await;
         let table = format!("flagged_{index}");
-        let (status, created) = api
-            .execute(json!({
+        let (status, created) = cloud
+            .execute(call(json!({
                 "sql": format!("CREATE TABLE {table} (id {declared} PRIMARY KEY, label text)"),
-            }))
+            })))
             .await;
         assert_eq!(
             status, 200,
@@ -200,11 +274,11 @@ async fn a_result_columns_auto_increment_flag_comes_from_its_declaration() {
         );
 
         for projection in ["id", "id AS pk"] {
-            let described = api
-                .run(json!({
+            let described = cloud
+                .run(call(json!({
                     "sql": format!("SELECT {projection} FROM {table}"),
                     "includeResultMetadata": true,
-                }))
+                })))
                 .await;
             let entry = list(&described, "columnMetadata")
                 .first()
@@ -219,11 +293,11 @@ async fn a_result_columns_auto_increment_flag_comes_from_its_declaration() {
         }
 
         // The column beside it declares no sequence in any of these tables.
-        let described = api
-            .run(json!({
+        let described = cloud
+            .run(call(json!({
                 "sql": format!("SELECT label FROM {table}"),
                 "includeResultMetadata": true,
-            }))
+            })))
             .await;
         let entry = list(&described, "columnMetadata")
             .first()
@@ -989,14 +1063,17 @@ async fn a_definition_carrying_mysql_table_options_defines_the_same_table() {
     ];
 
     for (index, (case, options)) in cases.into_iter().enumerate() {
-        let api = DataApi::new();
+        let cloud = Cloud::new();
+        let call = cloud
+            .statements_on(&format!("emu-options-{index}"), MYSQL)
+            .await;
         let declared = format!("options_{index}");
         let control = format!("plain_{index}");
 
-        let (status, created) = api
-            .execute(json!({
+        let (status, created) = cloud
+            .execute(call(json!({
                 "sql": format!("CREATE TABLE {declared} {OPTION_CASE_COLUMNS} {options}"),
-            }))
+            })))
             .await;
         assert_eq!(
             status, 200,
@@ -1007,31 +1084,34 @@ async fn a_definition_carrying_mysql_table_options_defines_the_same_table() {
             0,
             "case {case:?}: a definition updates no records, got {created}"
         );
-        api.run(json!({
-            "sql": format!("CREATE TABLE {control} {OPTION_CASE_COLUMNS}"),
-        }))
-        .await;
+        cloud
+            .run(call(json!({
+                "sql": format!("CREATE TABLE {control} {OPTION_CASE_COLUMNS}"),
+            })))
+            .await;
 
         // The same row, stored and read back through both tables: what the table holds, and
         // how the result set describes it, cannot depend on the options.
         for table in [&declared, &control] {
-            api.run(json!({
-                "sql": format!(
-                    "INSERT INTO {table} (id, label, hits) VALUES (:id, :label, 7)"
-                ),
-                "parameters": [
-                    parameter("id", json!({"longValue": 1})),
-                    parameter("label", json!({"stringValue": "seeded"})),
-                ],
-            }))
-            .await;
+            cloud
+                .run(call(json!({
+                    "sql": format!(
+                        "INSERT INTO {table} (id, label, hits) VALUES (:id, :label, 7)"
+                    ),
+                    "parameters": [
+                        parameter("id", json!({"longValue": 1})),
+                        parameter("label", json!({"stringValue": "seeded"})),
+                    ],
+                })))
+                .await;
         }
         let read_back = async |table: &str| {
-            api.run(json!({
-                "sql": format!("SELECT id, label, hits FROM {table} ORDER BY id"),
-                "includeResultMetadata": true,
-            }))
-            .await
+            cloud
+                .run(call(json!({
+                    "sql": format!("SELECT id, label, hits FROM {table} ORDER BY id"),
+                    "includeResultMetadata": true,
+                })))
+                .await
         };
         let from_declared = read_back(&declared).await;
         let from_control = read_back(&control).await;
@@ -1051,10 +1131,10 @@ async fn a_definition_carrying_mysql_table_options_defines_the_same_table() {
         // And the constraints the definition declared are in force in both: the NOT NULL
         // column refuses a row that leaves it out.
         for table in [&declared, &control] {
-            let (status, refused) = api
-                .execute(json!({
+            let (status, refused) = cloud
+                .execute(call(json!({
                     "sql": format!("INSERT INTO {table} (id, hits) VALUES (2, 1)"),
-                }))
+                })))
                 .await;
             assert_eq!(
                 (status, error_code(&refused)),
@@ -1073,8 +1153,9 @@ async fn a_definition_carrying_mysql_table_options_defines_the_same_table() {
 ///
 /// The rows span what the rule generalises over: starting values at the counter's own start,
 /// just above it and far above it, the option alone and inside the idiom a dump emits, both
-/// spellings of a counter column (MySQL's `AUTO_INCREMENT` attribute, which is the one
-/// `generatedFields` reports, and PostgreSQL's `serial`), and the case a definition writes the
+/// spellings of a counter column MySQL documents (its `AUTO_INCREMENT` attribute, which is
+/// the one `generatedFields` reports, and `SERIAL`, the alias its own "Numeric Data Types"
+/// documents for one), and the case a definition writes the
 /// table's name in — the name the engine then keeps the counter under.
 #[tokio::test]
 async fn a_definition_can_start_the_tables_counter_at_a_value_of_its_own() {
@@ -1110,7 +1191,7 @@ async fn a_definition_can_start_the_tables_counter_at_a_value_of_its_own() {
             42,
         ),
         (
-            "a counter declared in PostgreSQL's spelling",
+            "a counter declared in MySQL's own alias for one",
             "counted_serial",
             "serial",
             "AUTO_INCREMENT = 7",
@@ -1125,7 +1206,7 @@ async fn a_definition_can_start_the_tables_counter_at_a_value_of_its_own() {
         ),
         (
             "a table whose name the definition delimited",
-            "\"Counted Orders\"",
+            "`Counted Orders`",
             "INT AUTO_INCREMENT",
             "AUTO_INCREMENT = 9",
             9,
@@ -1139,14 +1220,17 @@ async fn a_definition_can_start_the_tables_counter_at_a_value_of_its_own() {
         ),
     ];
 
-    for (case, table, counter, options, first_key) in cases {
-        let api = DataApi::new();
-        let (status, created) = api
-            .execute(json!({
+    for (index, (case, table, counter, options, first_key)) in cases.into_iter().enumerate() {
+        let cloud = Cloud::new();
+        let call = cloud
+            .statements_on(&format!("emu-counted-{index}"), MYSQL)
+            .await;
+        let (status, created) = cloud
+            .execute(call(json!({
                 "sql": format!(
                     "CREATE TABLE {table} (id {counter} PRIMARY KEY, label VARCHAR(16)) {options}"
                 ),
-            }))
+            })))
             .await;
         assert_eq!(
             status, 200,
@@ -1156,13 +1240,14 @@ async fn a_definition_can_start_the_tables_counter_at_a_value_of_its_own() {
         // Two rows that leave the counter column out: the first takes the value the
         // definition started the counter at, the second the one after it.
         for expected in [first_key, first_key + 1] {
-            api.run(json!({
-                "sql": format!("INSERT INTO {table} (label) VALUES (:label)"),
-                "parameters": [parameter("label", json!({"stringValue": "row"}))],
-            }))
-            .await;
-            let stored = api
-                .run(json!({"sql": format!("SELECT max(id) FROM {table}")}))
+            cloud
+                .run(call(json!({
+                    "sql": format!("INSERT INTO {table} (label) VALUES (:label)"),
+                    "parameters": [parameter("label", json!({"stringValue": "row"}))],
+                })))
+                .await;
+            let stored = cloud
+                .run(call(json!({"sql": format!("SELECT max(id) FROM {table}")})))
                 .await;
             assert_eq!(
                 stored["records"],

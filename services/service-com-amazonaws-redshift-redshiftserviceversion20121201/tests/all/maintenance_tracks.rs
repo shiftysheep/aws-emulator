@@ -23,7 +23,7 @@
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::Emulator;
+use crate::cluster_lifecycle::{invalid_marker_message, Emulator};
 
 /// One `UpdateTarget` as the wire carries it.
 #[derive(Debug, PartialEq, Eq)]
@@ -416,9 +416,9 @@ async fn the_track_window_and_cursor_follow_the_documented_rules() {
         }
     }
 
-    // A cursor nobody handed out names a position past the end of the sequence:
-    // the read is SERVED with that empty last page, exactly as on the other
-    // paginated reads.
+    // A cursor nobody handed out names no position in the sequence at all: the
+    // read is REFUSED with the service's own invalid-marker sentence, exactly as
+    // on the other paginated reads.
     for (case, cursor) in [
         ("not a number", "not-a-cursor"),
         ("an invented offset", "1"),
@@ -428,10 +428,10 @@ async fn the_track_window_and_cursor_follow_the_documented_rules() {
             .call("DescribeClusterTracks", &[("Marker", cursor)])
             .await;
         assert_eq!(
-            (bogus.status, bogus.text("Marker")),
-            (200, None),
-            "case marker {case} ({cursor:?}): expected an empty last page, got {} / {:?} with \
-             body {}",
+            (bogus.status, bogus.text("Message")),
+            (400, Some(invalid_marker_message(cursor))),
+            "case marker {case} ({cursor:?}): expected the invalid-marker refusal, got {} / {:?} \
+             with body {}",
             bogus.status,
             bogus.error_code(),
             bogus.body

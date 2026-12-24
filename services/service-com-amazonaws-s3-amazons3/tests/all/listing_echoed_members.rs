@@ -36,7 +36,7 @@
 //! `continuation-token` no listing issued, whose token the document does not echo because it
 //! "is obfuscated and is not a real key". An `encoding-type` the request spells in another
 //! CASE names the one method the model declares and is served, echoed as the request spelled
-//! it, and one stated with NO value states no encoding at all.
+//! it, and one stated with NO value names no method at all and is refused with the rest.
 //!
 //! And the fourth, over every listing of this service that PAGES (the objects a bucket
 //! holds, the buckets an account holds, the annotations one object version holds): the
@@ -430,13 +430,14 @@ async fn a_listing_refuses_an_encoding_type_by_naming_the_parameter_and_the_valu
     bucket(&router, bucket_name).await;
     store_keys(&router, bucket_name, KEYS).await;
 
-    // Values an `encoding-type` may carry that name no encoding method: a word, and another
-    // encoding a client might guess at. The DECLARED value in another case is NOT among them —
-    // S3 reads the value as a mode name — and neither is the empty value, which states no
-    // encoding at all; both are served below.
+    // Values an `encoding-type` may carry that name no encoding method: a word, another
+    // encoding a client might guess at, and the parameter stated with NO value, which names no
+    // method either. The DECLARED value in another case is NOT among them — S3 reads the value
+    // as a mode name — and is served below.
     let rejected: &[(&str, &str)] = &[
         ("a word that is no encoding method", "bogus"),
         ("an encoding this service does not write", "base64"),
+        ("no value at all, which names no method", ""),
     ];
 
     for surface in SURFACES {
@@ -518,14 +519,13 @@ async fn a_listing_refuses_an_encoding_type_by_naming_the_parameter_and_the_valu
             );
         }
 
-        // And the parameter stated with NO value asks for no encoding at all: the listing is
-        // served and reports no encoding type, exactly as one that left the parameter out.
-        let case = format!("{}/encoding-type=", surface.call);
-        let unencoded = list(&router, bucket_name, surface, "&encoding-type=").await;
+        // And a listing that names no encoding type at all applies none and reports none.
+        let case = format!("{}/no encoding-type", surface.call);
+        let unencoded = list(&router, bucket_name, surface, "").await;
         assert_eq!(
             unencoded.status,
             200,
-            "case {case:?}: a parameter stated with no value states no encoding, got {} with \
+            "case {case:?}: a listing that names no encoding method is served, got {} with \
              body {:?}",
             unencoded.status,
             text(&unencoded)

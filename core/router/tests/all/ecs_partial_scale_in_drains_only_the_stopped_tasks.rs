@@ -15,8 +15,9 @@
 //! to a count above zero stops its surplus tasks and keeps the rest registered, and scaling it
 //! back out registers the tasks that replace them.
 //!
-//! The sibling suite `ecs_scale_in_drains_its_registered_target.rs` pins the drain itself over
-//! the delays the attribute admits, with every row scaled to NO tasks. This one pins the half
+//! The sibling suite `ecs_scale_in_drains_its_registered_target.rs` is retired: the drain
+//! itself, over the spans the attribute admits, is tabled by the crate that owns it (see that
+//! file's header). This one pins the half
 //! that only a PARTIAL reduction can show: that the drain is scoped to the tasks the
 //! reduction stopped. The rows differ along what the rule generalises over — how many of the
 //! service's tasks the reduction stops (one of two, two of three) and whether the group's

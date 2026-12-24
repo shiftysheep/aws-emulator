@@ -1,7 +1,8 @@
-# Ad-hoc diagnostic probes: a file whose name carries `scratch`, `probe` or
-# `dump` under `tests/all/` is a throwaway used while tracing a defect, never
-# part of the suite `tests/all/main.rs` declares, so it stays out of the
-# repository.
+# Ad-hoc diagnostic probes: a file whose name carries `scratch`, `probe`,
+# `dump` or `repro` under `tests/all/` is a throwaway used while tracing a
+# defect, never part of the suite `tests/all/main.rs` declares, so it stays out
+# of the repository.
 *scratch*.rs
 *probe*.rs
 *dump*.rs
+*repro*.rs

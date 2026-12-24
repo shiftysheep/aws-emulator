@@ -705,12 +705,14 @@ fn no_grant_for_cluster<Eng: Send + Sync + 'static>(
     ::service_common::iam_authorization::not_authorized_to_perform(&principal, action, resource)
 }
 
-/// The refusal the MANAGEMENT of a client VPC connection made over a cluster's
-/// multi-VPC private connectivity earns when this endpoint holds no cluster under
-/// the ARN it named (`RejectClientVpcConnection`).
+/// The refusal a call over the surface CLIENTS CONNECT TO a cluster OVER earns when
+/// this endpoint holds no cluster under the ARN it named: the reconfiguration of that
+/// surface (`UpdateConnectivity`) and the management of a client connection made over
+/// its multi-VPC private half (`RejectClientVpcConnection`).
 ///
-/// Multi-VPC private connectivity is the surface a cluster's own resource-based
-/// policy is attached for,
+/// That surface — a cluster's public access, the schemes its multi-VPC private
+/// connections admit, and the connections themselves — is the one a cluster's own
+/// resource-based policy is attached for,
 /// so the grant for such a call can rest on a document that lives ON the target
 /// cluster — and a cluster this service holds no record of carries no document at
 /// all. There is therefore nothing for the decision to rest on: the call reaches no
@@ -718,13 +720,13 @@ fn no_grant_for_cluster<Eng: Send + Sync + 'static>(
 /// decision no resource-based policy allowed
 /// ([`::service_common::iam_authorization::not_authorized_by_resource_policy`]),
 /// naming the ARN exactly as the request submitted it — so a caller it refuses
-/// learns nothing about what this registry holds. That call's own modelled error set
-/// declares no not-found refusal at all, so reporting the absence is not an answer
-/// within its contract; the decision is taken on the submitted ARN before the
-/// registry is resolved, which is a decision about the VALUE rather than about the
-/// stored document [`CLUSTER_POLICY_ACTIONS`] names the actions of. A call that
-/// CONFIGURES a cluster of the caller's own account instead rests on that caller's
-/// own identity-based documents, so it reports an absent target as the absence it is
+/// learns nothing about what this registry holds. The decision is taken on the
+/// submitted ARN before the registry is resolved, which is a decision about the VALUE
+/// rather than about the stored document [`CLUSTER_POLICY_ACTIONS`] names the actions
+/// of. A call that configures any OTHER part of a cluster of the caller's own account
+/// — its storage, its brokers, its monitoring, its security — rests on that caller's
+/// own identity-based documents, which are in force whether or not the cluster
+/// exists, so it reports an absent target as the absence it is
 /// ([`crate::state::resource_not_found`]).
 ///
 /// `operation` is the caller's own `Operation::NAME`, so the action can never drift

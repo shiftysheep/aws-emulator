@@ -45,6 +45,8 @@ pub mod expression_types;
 pub mod grammar;
 /// Which SNAPSHOT of a table of an open table format a read of it sees.
 pub mod iceberg_time_travel;
+/// The partition TRANSFORMS a table of the Iceberg open table format is partitioned by.
+pub mod iceberg_partition_transforms;
 /// The `ALTER TABLE` column changes Hive's DDL grammar takes beyond the general parser.
 pub mod hive_alter_table;
 /// The `CREATE DATABASE` clauses Hive's DDL grammar takes beyond the general parser.
@@ -69,6 +71,9 @@ pub mod parameterized_types;
 pub mod prepared_statement_sql;
 /// The objects a statement WRITES, and the format and layout they are written in.
 pub mod query_output;
+/// Whether a table definition writes the rows of the query it states them as, or only the
+/// schema of that query.
+pub mod schema_only_table;
 /// The SESSION IDENTIFIERS a statement reads: the catalog and the schema it is running in.
 pub mod session_identifiers;
 /// What one submitted statement is, and the plan for running it.
@@ -137,6 +142,31 @@ pub const ERROR_TYPE_MALFORMED_METADATA: i32 = 1200;
 /// RECORDED behaviour: such an execution settles FAILED with this type beside
 /// [`ERROR_CATEGORY_USER`].
 pub const ERROR_TYPE_EVALUATION: i32 = 1100;
+
+/// The `AthenaError$ErrorType` Athena publishes for a statement whose predicate CONTRADICTS a
+/// constraint the table it reads puts on it: a read of a table whose partitions are projected
+/// whose `WHERE` clause does not address a partition of it at all.
+///
+/// RECORDED behaviour: such an execution settles FAILED with this type beside
+/// [`ERROR_CATEGORY_USER`]. The same number as [`ERROR_TYPE_EVALUATION`] and a constant of its
+/// own, because the two are different classes — one is raised by the analysis of the statement
+/// against what the catalog declares, the other by its evaluation over values.
+pub const ERROR_TYPE_PARTITION_CONSTRAINT: i32 = 1100;
+
+/// What Athena's message for a statement that contradicts such a constraint opens with: the
+/// class its engine reports a violated constraint under. Fixed text.
+const CONSTRAINT_VIOLATION: &str = "CONSTRAINT_VIOLATION";
+
+/// What Athena's message for an INJECTED projected partition column says the `WHERE` clause
+/// has to carry. Fixed text, with the column the table declares written into it.
+const INJECTED_PREDICATE_REQUIRED: &str = "the WHERE clause must contain only static equality \
+                                           conditions, and at least one such condition must be \
+                                           present.";
+
+/// What the same message closes with when the statement DID write a predicate on the column and
+/// no partition can be resolved from it. Fixed text, a sentence of its own.
+const PREDICATES_NOT_CONVERTIBLE: &str =
+    "Predicates provided cannot be converted to a valid partition.";
 
 /// The `AthenaError$ErrorType` Athena publishes for a failure over an ARGUMENT a reading is
 /// not defined over: a subscript outside the collection it addresses, a key a map does not
@@ -266,6 +296,16 @@ const ICEBERG_WITHOUT_METADATA_LOCATION: &str = "GENERIC_USER_ERROR: Detected Ic
 /// How many levels of view a statement may read through: a view over a view over a table
 /// is resolved, and a chain longer than this is reported rather than followed.
 const MAX_VIEW_DEPTH: usize = 4;
+
+/// How many CONSTANT EXPRESSIONS of one statement's predicate the engine settles for the sake
+/// of narrowing the partitions a read scans ([`constant_text`]).
+///
+/// A CHOSEN bound: settling one expression is one engine run, and how many a predicate writes is
+/// the caller's own, so this is what keeps the planning of one statement from growing with the
+/// terms it was written with. Narrowing is an optimisation — an expression this resolution does
+/// not settle narrows nothing, exactly as one the engine cannot settle does — so the bound costs
+/// a read only the bytes it then scans. Far above the handful of terms a predicate carries.
+const MAX_SETTLED_CONSTANTS: usize = 32;
 
 /// What Athena's message for a write whose destination is ALREADY THERE opens with: the
 /// class a statement that would write over data already at its destination belongs to.
@@ -502,6 +542,33 @@ impl Failure {
                 "MetaException(message:Unable to drop database: \
                  InvalidOperationException(message:Database {database} is not empty.))"
             ),
+        )
+    }
+
+    /// A read of a table whose partitions are PROJECTED whose predicate does not address a
+    /// partition of it: an INJECTED projected key takes the values the statement supplies, so a
+    /// statement that supplies none — or one whose predicate on that key cannot be resolved to
+    /// a value — addresses no partition at all and reads nothing rather than every value.
+    ///
+    /// Athena's own wording for the condition: the `CONSTRAINT_VIOLATION` class, the sentence
+    /// naming what the clause must contain ([`INJECTED_PREDICATE_REQUIRED`]) with the column the
+    /// table declares written into it, and — where the statement DID write a predicate on the
+    /// column that no partition can be read from — the sentence saying so
+    /// ([`PREDICATES_NOT_CONVERTIBLE`]) after it. The statement is refused by the ANALYSIS, so
+    /// the read goes through no data at all.
+    pub fn injected_partition_predicate(column: &str, provided: bool) -> Self {
+        let mut message = format!(
+            "{CONSTRAINT_VIOLATION}: For the injected projected partition column {column}, \
+             {INJECTED_PREDICATE_REQUIRED}"
+        );
+        if provided {
+            message.push(' ');
+            message.push_str(PREDICATES_NOT_CONVERTIBLE);
+        }
+        Self::classified(
+            message,
+            ERROR_CATEGORY_USER,
+            ERROR_TYPE_PARTITION_CONSTRAINT,
         )
     }
 
@@ -1422,6 +1489,13 @@ pub fn execute<Eng: Send + Sync + 'static>(
                     );
                     completion.planning_time = planning_time;
                     classify_unresolvable_name(&mut completion, sql, &prepared.hidden_columns);
+                    // A statement that defines a table from its query's SCHEMA alone writes
+                    // none of the rows that query produced, and queries none of the data
+                    // behind them: what it leaves is the table the query describes
+                    // ([`statement::WriteDestination::writes_rows`]).
+                    if !destination.writes_rows() {
+                        completion = schema_only(completion);
+                    }
                     // A run that produced no rows to write is left exactly as the engine
                     // reported it, so the destination of such a statement is never resolved.
                     if !matches!(completion.outcome, Outcome::Succeeded { .. }) {
@@ -1500,6 +1574,47 @@ fn refused(failure: Failure, started: Instant) -> Completion {
         outcome: failure.outcome(),
         engine_time: Duration::ZERO,
         planning_time: started.elapsed(),
+    }
+}
+
+/// One run read for its SCHEMA alone: the columns the query projects, with none of its rows
+/// and none of the data behind them.
+///
+/// What a table definition that states it writes no data leaves is the table its query
+/// DESCRIBES: the columns stay, so the entry the statement registers declares them, and the
+/// rows go, so nothing is written under the table's location. Nothing of the data was queried
+/// into that answer either, which is what `DataScannedInBytes` ("the number of bytes in the
+/// data that was queried") and the rows the run processed then report.
+fn schema_only(completion: Completion) -> Completion {
+    let Completion {
+        outcome,
+        engine_time,
+        planning_time,
+    } = completion;
+    let outcome = match outcome {
+        Outcome::Succeeded {
+            result,
+            update_count,
+            written_objects,
+            ..
+        } => Outcome::Succeeded {
+            result: StoredResultSet {
+                column_info: result.column_info,
+                rows: Vec::new(),
+            },
+            update_count,
+            data_scanned_bytes: 0,
+            input_rows: 0,
+            written_objects,
+        },
+        // A run the engine reported in error produced no schema to define a table from, so
+        // it is left exactly as it reported.
+        outcome => outcome,
+    };
+    Completion {
+        outcome,
+        engine_time,
+        planning_time,
     }
 }
 
@@ -2328,6 +2443,9 @@ fn table_definition(
                 comment: None,
             })
             .collect(),
+        // A `CREATE TABLE … AS <query>` registers a HIVE table, which is partitioned by columns
+        // of its own rather than by a transform of one.
+        partition_fields: Vec::new(),
         location: Some(output.location.clone()),
         serde_library: None,
         serde_parameters: Vec::new(),
@@ -2738,6 +2856,7 @@ fn iceberg_metadata_of(
     data::iceberg_commits::minted(
         location,
         &columns,
+        &table.partition_fields,
         ddl::declared_property(table, glue_state::ICEBERG_FORMAT_VERSION_PARAMETER),
         now,
     )
@@ -2880,6 +2999,12 @@ fn defines_a_table_of_the_engines_own<Eng: Send + Sync + 'static>(
     let WriteDestination::Table(table) = &writing.destination else {
         return false;
     };
+    // A definition that writes only the SCHEMA of its query is not one of these either: the
+    // clause saying so belongs to Athena's own grammar and not to the engine's dialect, so
+    // such a statement is performed where every other table definition is.
+    if !writing.destination.writes_rows() {
+        return false;
+    }
     if table
         .external_location
         .as_deref()
@@ -3172,6 +3297,61 @@ struct Prepared {
     hidden_columns: HashSet<String>,
 }
 
+/// The TEXT the CONSTANT expression `expression` denotes, settled by the query engine itself —
+/// the engine the statement is going to run on — or `None` where it denotes no text this
+/// resolution can read.
+///
+/// Run as a projection of that expression alone, which reads no relation at all: the expression
+/// names no column ([`statement::constant_constraints`]), so what it denotes is settled without
+/// anything being materialised for it.
+fn constant_text(handle: &DatabaseHandle, expression: &str) -> Option<String> {
+    let completion = query_engine::run(handle, &format!("SELECT {expression}"), false, &[]);
+    let Outcome::Succeeded { result, .. } = completion.outcome else {
+        return None;
+    };
+    result
+        .rows
+        .first()?
+        .data
+        .as_ref()?
+        .first()?
+        .var_char_value
+        .clone()
+}
+
+/// Why a read of `source` addresses no partition of its table at all, or `None` for one that
+/// addresses one.
+///
+/// A projected partition key of the INJECTED type is declared with no values of its own — "the
+/// values are provided in the query itself" — so Athena resolves the value the statement's own
+/// predicate FIXES that key to into the partition's location and reads exactly that partition.
+/// A statement that fixes none therefore addresses no partition, and one whose predicate on the
+/// key states something a value cannot be read from (a pattern match, a comparison that is no
+/// equality) cannot be resolved to one either: both are refused by the analysis, rather than
+/// answered as though the key stood for every value.
+fn injected_partition_refusal(
+    source: &DataSource,
+    statement: &::sqlparser::ast::Statement,
+) -> Option<Failure> {
+    for key in source.injected_keys() {
+        // A statement whose predicate cannot be attributed to one relation says nothing about
+        // this key here, so nothing is refused for it.
+        let Some(used) = statement::predicate_use(statement, &key) else {
+            continue;
+        };
+        match used {
+            statement::PredicateUse::StaticEquality => {}
+            statement::PredicateUse::Absent => {
+                return Some(Failure::injected_partition_predicate(&key, false))
+            }
+            statement::PredicateUse::NotStatic => {
+                return Some(Failure::injected_partition_predicate(&key, true))
+            }
+        }
+    }
+    None
+}
+
 /// Resolve every relation one statement reads, and render the SQL the engine runs.
 ///
 /// `sql` is the text the statement was SUBMITTED as, which is where a refusal about the
@@ -3236,6 +3416,42 @@ fn resolved_sql<Eng: Send + Sync + 'static>(
         // could drop rows the statement asked for. Nothing is narrowed then, which costs a
         // read nothing but the bytes it scans.
         let constraints = statement::pruning_constraints(&statement);
+        // A value an expression over LITERALS states is settled before any row is read, so it
+        // addresses a partition exactly as a literal does. What such an expression denotes is
+        // the ENGINE's own answer, so it is settled by running it there rather than read off
+        // the text; one it cannot settle narrows nothing, which costs a read only the bytes it
+        // then scans.
+        //
+        // ONE engine run settles one expression, and how many a predicate writes is the
+        // caller's own, so the work is bounded on both counts: the statement's own deadline is
+        // charged before each run — the same charge every other unit of work this resolution
+        // does makes ([`data::Budget::charge_deadline`]) — and no more than
+        // [`MAX_SETTLED_CONSTANTS`] of them are settled at all.
+        let mut constraints = constraints;
+        let mut settled = 0usize;
+        for stated in statement::constant_constraints(&statement) {
+            let mut values: Vec<String> = Vec::with_capacity(stated.expressions.len());
+            for expression in &stated.expressions {
+                if settled >= MAX_SETTLED_CONSTANTS {
+                    break;
+                }
+                budget.charge_deadline()?;
+                settled = settled.saturating_add(1);
+                let Some(value) = constant_text(handle, expression) else {
+                    break;
+                };
+                values.push(value);
+            }
+            // A constraint narrows a read only where EVERY value it admits is settled: one
+            // whose values are only partly known would drop rows the statement asked for.
+            if values.len() == stated.expressions.len() {
+                constraints.push(statement::ColumnConstraint {
+                    qualifier: stated.qualifier,
+                    column: stated.column,
+                    values,
+                });
+            }
+        }
         let one_relation = resolution.sources.len() == 1
             && resolution.views.is_empty()
             // `objects` holds the catalog's own reporting tables at this point, and
@@ -3245,6 +3461,15 @@ fn resolved_sql<Eng: Send + Sync + 'static>(
         if !constraints.is_empty() && one_relation {
             for source in &mut resolution.sources {
                 source.pruned(&constraints);
+            }
+        }
+        // WHETHER the statement addresses a partition at all, for a table whose partitions are
+        // projected with a key whose values the STATEMENT supplies: nothing enumerates such a
+        // key's values, so a predicate that fixes it is what a partition of the table is
+        // addressed by, and a read without one addresses none.
+        for source in &resolution.sources {
+            if let Some(refusal) = injected_partition_refusal(source, &statement) {
+                return Err(refusal);
             }
         }
         let Some(state) = s3_state::service_state(engine) else {

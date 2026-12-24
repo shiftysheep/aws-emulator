@@ -11,8 +11,9 @@
 //! `Delete…`, each of the last three addressing the entity by the `…Identifier` the create
 //! answered. That identifier is the entity's ARN — the model marks each create's `…Arn`
 //! output member with the `resourceIdentifier` of the matching `…Identifier` — so the ARN
-//! that service minted becomes the resource's physical id, and the `…Id` inside it is the
-//! other value the type publishes.
+//! that service minted becomes the resource's physical id, and the `…Id` inside it is one of
+//! the other values the type publishes, beside the entity's own status
+//! ([`STATUS_ATTRIBUTE`]).
 //!
 //! A declaration's properties ARE that create's own members with their initials lower-cased
 //! ([`camel_cased`]), which is the one difference between a resource type's property names and
@@ -113,6 +114,18 @@ const PRIORITY_PROPERTY: &str = "Priority";
 /// by `ScopeResourceType` values rather than by member names.
 const SCOPE_CONFIGURATION_PROPERTY: &str = "ScopeConfiguration";
 const RESOURCE_SCOPES_MEMBER: &str = "resourceScopes";
+
+/// The property a POLICY's enforcement settings are declared in, whose member is a STRUCTURE
+/// of its own (`PolicyConfiguration`, with the firewall's own settings block inside it).
+const POLICY_CONFIGURATION_PROPERTY: &str = "PolicyConfiguration";
+
+/// The attribute every one of the four types publishes the entity's own STATE as, and the
+/// member each of that service's calls on an entity answers it in — the `EntityStatus` its
+/// creates and reads carry as a REQUIRED member ("When true, the resource is saved in
+/// published (ACTIVE) state"), which only that control plane can state and no declaration
+/// carries, so it is read off that service's own answer like the identity beside it.
+const STATUS_ATTRIBUTE: &str = "Status";
+const STATUS_MEMBER: &str = "status";
 
 /// The refusal the POLICY's resource handler words for an association entry that does not name
 /// exactly ONE of the two ARNs it may reference.
@@ -251,7 +264,13 @@ impl Entity {
                 "Priority",
                 "Tags",
             ],
-            Self::Scope => &["ScopeConfiguration", "ScopeDescription", "ScopeName", "Tags"],
+            Self::Scope => &[
+                "ScopeConfiguration",
+                "ScopeDescription",
+                "ScopeName",
+                "SpecializedScopeType",
+                "Tags",
+            ],
         }
     }
 
@@ -277,7 +296,12 @@ impl Entity {
                 "PolicyName",
                 "Priority",
             ],
-            Self::Scope => &["ScopeConfiguration", "ScopeDescription", "ScopeName"],
+            Self::Scope => &[
+                "ScopeConfiguration",
+                "ScopeDescription",
+                "ScopeName",
+                "SpecializedScopeType",
+            ],
         }
     }
 
@@ -287,7 +311,9 @@ impl Entity {
     /// Each entity's NAME is absent because no call of that service renames one
     /// ([`template::name_is_create_only`]), and so is its FIREWALL TYPE, which is why that
     /// property is one of the type's create-only ones
-    /// ([`template::replacement_properties`]) rather than a member of this request.
+    /// ([`template::replacement_properties`]) rather than a member of this request. A SCOPE's
+    /// SPECIALIZED TYPE is absent for the same reason — "This value is set when the scope is
+    /// created and can't be changed", and `UpdateScope` takes no member for it.
     fn updated_properties(self) -> &'static [&'static str] {
         match self {
             Self::Rule => &["Configuration", "RuleDescription", "RuleType"],
@@ -326,6 +352,7 @@ impl Entity {
             Self::Scope => &[
                 ("ScopeDescription", "scopeDescription"),
                 ("ScopeName", "scopeName"),
+                ("SpecializedScopeType", "specializedScopeType"),
             ],
         }
     }
@@ -509,9 +536,10 @@ async fn reported_entity(
     }
 }
 
-/// The attributes one answered entity gives the resource: the ARN that service minted and the
-/// `…Id` inside it, both read off its own answer. A member the answer does not carry falls back
-/// to the identity the resource is already addressed by, so nothing publishes an empty value.
+/// The attributes one answered entity gives the resource: the ARN that service minted, the
+/// `…Id` inside it and the entity's own status, all three read off its own answer. A member the
+/// answer does not carry falls back to the identity the resource is already addressed by, so
+/// nothing publishes an empty value.
 fn reported_attributes(entity: Entity, answered: &Value, arn: &str) -> BTreeMap<String, String> {
     let mut attributes = BTreeMap::new();
     attributes.insert(
@@ -521,12 +549,21 @@ fn reported_attributes(entity: Entity, answered: &Value, arn: &str) -> BTreeMap<
     if let Some(id) = reported_text(answered, entity.id_member()) {
         attributes.insert(entity.id_attribute().to_string(), id);
     }
+    if let Some(status) = reported_text(answered, STATUS_MEMBER) {
+        attributes.insert(STATUS_ATTRIBUTE.to_string(), status);
+    }
     attributes
 }
 
 /// The declared `properties` as the members of that entity's request: each property the
 /// member of the same name with a lower-cased initial ([`camel_cased`]), with the three
 /// property shapes that are not that written the way their own member takes them.
+///
+/// The properties whose member is a STRUCTURE or a JSON DOCUMENT — the ones named below — are
+/// read out of either spelling a template states one in ([`declared_document`]) before any of
+/// that, so a declaration that wrote the document out as JSON text reaches the member as the
+/// document it is. Every other property is carried in the spelling it was declared in: a value
+/// the member takes as TEXT is that text, whatever it happens to read as.
 fn declared_members(
     declared: &Value,
     properties: &[&str],
@@ -542,11 +579,15 @@ fn declared_members(
         let member = match *property {
             // A `JsonDocument`: its keys are the firewall's own setting names rather than
             // modelled members, so it travels exactly as declared.
-            CONFIGURATION_PROPERTY => value.clone(),
+            CONFIGURATION_PROPERTY => declared_document(value),
             // An INTEGER on the wire, read in the one spelling that member takes.
             PRIORITY_PROPERTY => declared_number(value).unwrap_or_else(|| value.clone()),
             // A structure one of whose members is a map keyed by resource TYPE.
-            SCOPE_CONFIGURATION_PROPERTY => scope_configuration_member(value)?,
+            SCOPE_CONFIGURATION_PROPERTY => {
+                scope_configuration_member(&declared_document(value))?
+            }
+            // A structure whose members are modelled ones, like any other.
+            POLICY_CONFIGURATION_PROPERTY => camel_cased(&declared_document(value), 0)?,
             _ => camel_cased(value, 0)?,
         };
         members.insert(lower_initial(property), member);
@@ -554,9 +595,34 @@ fn declared_members(
     Ok(members)
 }
 
+/// One declared value whose member is a STRUCTURE, a LIST or a JSON DOCUMENT, in the one
+/// spelling that member takes: the document itself where the declaration wrote it out as JSON
+/// TEXT, and the value exactly as declared otherwise.
+///
+/// A template states such a value either in JSON's own spelling or as the TEXT of it — `Ref` on
+/// a parameter answers that parameter's value, which a stack operation carries as a string
+/// whatever the parameter's declared type, and a declaration may write a document out as a
+/// string of its own — so both are read here, exactly as [`declared_number`] reads a number
+/// stated as text. Asked only of the properties whose MEMBER is one of those shapes (the arms
+/// of [`declared_members`] and the association lists of [`associations`]), so a property the
+/// member takes as text is never read as anything else; text that is no JSON object or array
+/// is a value of its own and is left exactly as written.
+fn declared_document(value: &Value) -> Value {
+    let Value::String(text) = value else {
+        return value.clone();
+    };
+    match ::serde_json::from_str::<Value>(text) {
+        Ok(parsed) if parsed.is_object() || parsed.is_array() => parsed,
+        _ => value.clone(),
+    }
+}
+
 /// The association member that entity's request carries, and the list it carries, or `None`
 /// for an entity whose declaration states no associations (a rule and a scope have none, and a
 /// policy's list is optional).
+///
+/// The declared list is read out of either spelling a template states one in
+/// ([`declared_document`]), as every structure-valued property of these types is.
 fn associations(
     entity: Entity,
     declared: &Value,
@@ -564,16 +630,18 @@ fn associations(
     match entity {
         Entity::Template => Ok(declared
             .get(ASSOCIATED_RULE_LIST_PROPERTY)
+            .map(declared_document)
             .map(|list| {
                 (
                     ASSOCIATED_RULE_LIST_MEMBER.to_string(),
-                    rule_references(list),
+                    rule_references(&list),
                 )
             })),
         Entity::Policy => declared
             .get(ASSOCIATED_TEMPLATE_AND_RULE_LIST_PROPERTY)
+            .map(declared_document)
             .map(|list| {
-                template_and_rule_references(list).map(|references| {
+                template_and_rule_references(&list).map(|references| {
                     (
                         ASSOCIATED_TEMPLATE_AND_RULE_LIST_MEMBER.to_string(),
                         references,

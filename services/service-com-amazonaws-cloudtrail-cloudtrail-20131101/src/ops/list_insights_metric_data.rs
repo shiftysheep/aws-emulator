@@ -294,15 +294,6 @@ fn start_time_too_old_message() -> String {
     )
 }
 
-/// The periods this service serves, for a refusal that names the rule it broke.
-fn served_periods() -> String {
-    PERIOD_RETENTION_DAYS
-        .iter()
-        .map(|(period, _)| period.to_string())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// How CloudTrail words a window whose `StartTime` is not before its `EndTime`: the fixed
 /// sentence for that error class, carrying no part of the request.
 ///
@@ -311,6 +302,17 @@ fn served_periods() -> String {
 /// no instant at all — which the service refuses rather than answering with an empty
 /// series a caller cannot tell from a quiet one.
 const START_NOT_BEFORE_END_MESSAGE: &str = "The start time must be before the end time.";
+
+/// How CloudTrail words a `Period` it does not serve: the fixed text for that error class
+/// around its one variable part, the `Period` the request asked for.
+///
+/// The model bounds the member at `@range 60..3600`, which admits 61 and 2999, while the
+/// operation's doc names the three values it serves ("Valid values are 60, 300, and 3600. If
+/// you specify any other value, you will get an error"); the sentence states the value that
+/// was asked for and not the set, exactly as the recorded refusal does.
+fn period_not_valid_message(period: i32) -> String {
+    format!("The Period {period} is not valid.")
+}
 
 /// How CloudTrail words a `StartTime` reaching further back than the requested `Period`
 /// serves: the fixed text for that error class around its one variable part, the `Period`
@@ -506,10 +508,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sit on, and — through its retention cutoff — how far back they reach.
         let requested_period = input.period.unwrap_or(DEFAULT_PERIOD);
         let Some(retention) = retention_seconds(requested_period) else {
-            return Err(invalid_parameter(format!(
-                "Period must be one of {} seconds, not {requested_period}.",
-                served_periods()
-            )));
+            return Err(invalid_parameter(period_not_valid_message(requested_period)));
         };
         let period = i64::from(requested_period);
 

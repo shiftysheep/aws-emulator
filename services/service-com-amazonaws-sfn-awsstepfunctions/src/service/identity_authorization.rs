@@ -76,6 +76,11 @@
 //! instead ([`super::request_conditions`]), so a grant of the action on a state machine
 //! covers every way of naming it.
 //!
+//! A value in that member that is NO ARN of this service names no resource at all, and
+//! nothing is decided over it ([`addresses_no_resource`]): such a request is answered by the
+//! modelled `InvalidArn` the operation declares for an ARN it cannot read, rather than by a
+//! refusal naming a "resource" the account holds no such thing as.
+//!
 //! A `SendTask*` call carries no ARN at all — the task it settles is named by the
 //! `taskToken` the service itself minted for that task — and a task token of this service
 //! NAMES the resource its task is of ([`crate::state::read_task_token`]): the activity a
@@ -517,6 +522,50 @@ fn submitted_input(req: &RtRequest) -> Option<::serde_json::Value> {
         .and_then(|body| ::serde_json::from_slice(body).ok())
 }
 
+/// Whether the ARN member `operation` addresses its resource by carries a value that is NO
+/// ARN of this service at all, so the request NAMES no resource for a decision to be taken
+/// over.
+///
+/// The decision is taken against the resource the request ADDRESSES, and a value this
+/// service cannot read as one of its own ARNs
+/// ([`crate::state::names_a_states_resource`]) addresses none: deciding the call against
+/// the value itself would refuse it as a caller who may not act on a "resource" the
+/// account holds no such thing as, when what is wrong with the request is the value —
+/// which the operation answers with the modelled `InvalidArn` it declares for an ARN it
+/// cannot read. Nothing of the account is read or written on the way to that refusal, so
+/// it discloses no more than the access denial would.
+///
+/// The FIRST member the request carries, exactly as [`addressed_in`] reads it, so the one
+/// value that decides the resource is the one judged here. An EMPTY value is read as no
+/// member at all, by that same reading: such a request never reaches a handler, because the
+/// request boundary answers it with the ARN it is not before anything is dispatched
+/// ([`super::arn_syntax`]). A request that carries none of those members is judged against
+/// every resource of its API's kind as before, and the MINTED resource of a create is no
+/// ARN of a caller's at all.
+fn addresses_no_resource(submitted: Option<&::serde_json::Value>, operation: &str) -> bool {
+    addressed_member(submitted, operation)
+        .is_some_and(|named| !crate::state::names_a_states_resource(named))
+}
+
+/// The value of the FIRST member `operation` addresses its resource by that this request
+/// carries ([`ADDRESSED_BY`]), or `None` for a request that carries none of them.
+///
+/// A member that is absent, is not a string or is EMPTY carries no value, so a request
+/// holding one of those names no resource through it. The one reading of that value, so the
+/// resource a request is judged against ([`addressed_in`]) and the question of whether it
+/// names a resource at all ([`addresses_no_resource`]) cannot read it differently.
+fn addressed_member<'a>(
+    submitted: Option<&'a ::serde_json::Value>,
+    operation: &str,
+) -> Option<&'a str> {
+    addressed_by(operation).iter().find_map(|named| {
+        submitted
+            .and_then(|body| body.get(*named))
+            .and_then(::serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+    })
+}
+
 /// The resource the submitted input `submitted` addresses, for `operation` in `region`
 /// (see the module docs).
 ///
@@ -530,10 +579,8 @@ fn addressed_in(submitted: Option<&::serde_json::Value>, operation: &str, region
             .filter(|value| !value.is_empty())
             .map(str::to_string)
     };
-    for named in addressed_by(operation) {
-        if let Some(arn) = member(named) {
-            return arn;
-        }
+    if let Some(arn) = addressed_member(submitted, operation) {
+        return arn.to_string();
     }
     // A `SendTask*` call names its resource only through the token the service minted for
     // the task: the activity the task was handed out by, or the state machine whose
@@ -634,6 +681,12 @@ fn denial<Eng: Send + Sync + 'static>(
 ) -> Option<String> {
     let submitted = submitted_input(req);
     let region = crate::state::request_region(ctx.parts());
+    // A request whose ARN member carries something this service cannot read as one of its
+    // own ARNs names NO resource to decide anything over, so nothing is decided and the
+    // value is left to the operation's own `InvalidArn` ([`addresses_no_resource`]).
+    if addresses_no_resource(submitted.as_ref(), operation) {
+        return None;
+    }
     let addressed = addressed_in(submitted.as_ref(), operation, &region);
     // A VERSION or an ALIAS of a state machine is reached only through the account that
     // holds it: such a call names its resource by an ARN whose account field is part of

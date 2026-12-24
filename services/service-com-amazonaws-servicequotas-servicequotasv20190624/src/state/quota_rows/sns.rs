@@ -119,6 +119,12 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// `ListSMSSandboxPhoneNumbers` rate is the quota published under `L-C1E19420` (ONE per
 /// second), the `CreateSMSSandboxPhoneNumber` rate the quota published under `L-7B7E3FB8`
 /// (ONE per second) and the `GetTopicAttributes` rate the quota published under `L-820458B0`.
+/// It states three further bindings once again: the `GetSMSSandboxAccountStatus` rate is the
+/// quota published under `L-2EE2434F` (TEN calls per second), the `TagResource` rate the quota
+/// published under `L-BF824DE9` (ten per second, the rate this service publishes its sibling
+/// tagging action `ListTagsForResource` at and the limit recorded under that code) and the
+/// `DeleteEndpoint` rate the quota published under `L-2FE42A3E` (900 per second, the rate this
+/// service publishes its other DELETE actions at).
 /// Those are the bindings carried here, and every member of each of those rows is that one
 /// quota's.
 ///
@@ -126,7 +132,11 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// that figure for every sandbox row whose code it binds (`VerifySMSSandboxPhoneNumber` under
 /// `L-B3509C67`, `ListSMSSandboxPhoneNumbers` under `L-C1E19420`,
 /// `CreateSMSSandboxPhoneNumber` under `L-7B7E3FB8`), beside the one call per second it
-/// publishes `SetSMSAttributes` and `ListOriginationNumbers` at. A row whose CODE that listing
+/// publishes `SetSMSAttributes` and `ListOriginationNumbers` at. The sandbox ACCOUNT-STATUS
+/// READ is not one of them: that listing publishes it at TEN calls per second under
+/// `L-2EE2434F`, the figure it also publishes this service's TAGGING and PERMISSION actions
+/// at, so that figure is the row's rather than every row's that names the sandbox.
+/// A row whose CODE that listing
 /// binds therefore carries that figure. A row published under a code whose own quota no source
 /// names keeps the limit recorded for THAT CODE instead, which is a fact of the code rather
 /// than of the plane the row carries for it.
@@ -136,10 +146,10 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// published code does — a code AWS publishes a quota under that resolved nowhere would
 /// make a quota that exists in AWS look nonexistent — and such a row carries the NAME, the
 /// SENTENCE and the LIMIT of the quota it has carried, or, where a binding above took that
-/// quota to its own code, of the quota that binding displaced (`L-21C7FFA6`, `L-A4340BCD`,
-/// `L-BCD4AAF3` and `L-BF824DE9` carry the `DeleteSMSSandboxPhoneNumber`,
-/// `PutDataProtectionPolicy`, `UntagResource` and
-/// `PublishBatch` rates, each a published SNS action whose own code no source states;
+/// quota to its own code, of the quota that binding displaced (`L-21C7FFA6`, `L-A4340BCD`
+/// and `L-BCD4AAF3` carry the `DeleteSMSSandboxPhoneNumber`,
+/// `PutDataProtectionPolicy` and `UntagResource`
+/// rates, each a published SNS action whose own code no source states;
 /// `L-6635B4C9` carries the `CheckIfPhoneNumberIsOptedOut` rate, the one the `L-038DA0E0`
 /// binding displaced; `L-A30AD1BE` the account's
 /// FIFO-TOPIC plane and `L-19F66BE5` the per-topic SUBSCRIPTION plane, the planes the
@@ -147,10 +157,10 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// bindings displaced; `L-9A72FF33` carries the `GetSMSAttributes` rate, `L-01EACE54` the
 /// `GetDataProtectionPolicy` rate and `L-9D5EC8F7` the `ListPhoneNumbersOptedOut` rate, the
 /// three the `L-C1E19420`, `L-7B7E3FB8` and `L-820458B0` bindings displaced; `L-7E62C088`
-/// carries the `GetSMSSandboxAccountStatus` rate, the one the `L-6521CF3A` binding displaced;
-/// `L-F6A3071A` carries the `TagResource` rate
-/// and `L-CC5551AD` the message ATTRIBUTE plane of one message, the two the `L-F35E8445`
-/// and `L-A05852B7` bindings displaced). Such a row is not a claim that AWS
+/// carries the `DeletePlatformApplication` rate, the one the `L-2FE42A3E` binding displaced;
+/// `L-F6A3071A` carries the `PublishBatch` rate, the one the `L-BF824DE9` binding displaced;
+/// and `L-CC5551AD` carries the message ATTRIBUTE plane of one message, the plane the
+/// `L-A05852B7` binding displaced). Such a row is not a claim that AWS
 /// publishes that quota under that code, and it is replaced the moment the quota the code
 /// publishes can be sourced.
 ///
@@ -219,8 +229,14 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
                  regions.",
             ),
         sns_transaction_rate("L-21C7FFA6", "DeleteSMSSandboxPhoneNumber", 30.0).fixed(),
-        sns_transaction_rate("L-2EE2434F", "DeleteEndpoint", 15.0).fixed(),
-        sns_transaction_rate("L-2FE42A3E", "DeletePlatformApplication", 15.0),
+        // The `GetSMSSandboxAccountStatus` rate, which the recorded listing publishes under
+        // THIS code at TEN calls per second. The `DeleteEndpoint` rate this code had carried
+        // is published under `L-2FE42A3E` below, the code the recorded listing binds it to.
+        sns_transaction_rate("L-2EE2434F", "GetSMSSandboxAccountStatus", 10.0).fixed(),
+        // The `DeleteEndpoint` rate, which the recorded listing publishes under THIS code at
+        // 900 calls per second. The `DeletePlatformApplication` rate this code had carried is
+        // published under `L-7E62C088` below, the code the `L-2EE2434F` binding vacated.
+        sns_transaction_rate("L-2FE42A3E", "DeleteEndpoint", 900.0),
         // The rates the recorded listing names, each under the code THAT listing publishes
         // it under; `ListSubscriptionsByTopic` is published as NOT adjustable.
         sns_transaction_rate("L-390AADBE", "ListSubscriptionsByTopic", 30.0).fixed(),
@@ -287,7 +303,8 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
             ),
         // The `ListOriginationNumbers` rate, which the recorded listing publishes under THIS
         // code at ONE call per second. The `GetSMSSandboxAccountStatus` rate this code had
-        // carried is published under `L-7E62C088` below, the code this binding vacated.
+        // carried is published under `L-2EE2434F` above, the code the recorded listing binds
+        // it to.
         sns_transaction_rate("L-6521CF3A", "ListOriginationNumbers", 1.0).fixed(),
         // A code whose own published quota no source available here states, carrying the
         // rate the `L-038DA0E0` binding displaced, at this code's own recorded
@@ -304,9 +321,11 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
         // `L-01EACE54` above, the code this binding vacated.
         sns_transaction_rate("L-7B7E3FB8", "CreateSMSSandboxPhoneNumber", 1.0).fixed(),
         // A code whose own published quota no source available here states, carrying the
-        // rate the `L-6521CF3A` binding displaced, at this code's own recorded
-        // adjustability (see the header).
-        sns_transaction_rate("L-7E62C088", "GetSMSSandboxAccountStatus", 30.0).fixed(),
+        // rate the `L-2FE42A3E` binding displaced — the `DeletePlatformApplication` rate — at
+        // this code's own recorded adjustability and the limit recorded for THIS code (see the
+        // header). The `GetSMSSandboxAccountStatus` rate this code had carried is published
+        // under `L-2EE2434F` above, the code the recorded listing binds it to.
+        sns_transaction_rate("L-7E62C088", "DeletePlatformApplication", 30.0).fixed(),
         // The `GetTopicAttributes` rate, which the recorded listing publishes under THIS code.
         // Its published figure is not among the data available here, so the row carries the
         // figure of this service's ATTRIBUTE-API rate rows — the 900 calls per second its
@@ -377,10 +396,12 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
         sns_transaction_rate("L-B98ECD3E", "DeleteTopic", 900.0),
         sns_transaction_rate("L-BBD4D2FF", "Subscribe", 100.0).fixed(),
         sns_transaction_rate("L-BCD4AAF3", "UntagResource", 100.0),
-        // A code whose own published quota no source available here states, carrying the
-        // plane the `L-B3509C67` binding displaced, at this code's own recorded
-        // adjustability (see the header).
-        sns_transaction_rate("L-BF824DE9", "PublishBatch", 30_000.0).fixed(),
+        // The `TagResource` rate, which the recorded listing publishes under THIS code at TEN
+        // calls per second — the rate this service publishes its sibling tagging action
+        // `ListTagsForResource` at and the limit recorded under this code. The `PublishBatch`
+        // rate this code had carried is published under `L-F6A3071A` below, the code this
+        // binding vacated.
+        sns_transaction_rate("L-BF824DE9", "TagResource", 10.0).fixed(),
         // The `ListSMSSandboxPhoneNumbers` rate, which the recorded listing publishes under
         // THIS code at the ONE call per second it publishes every sandbox rate at (see the
         // header). The `GetSMSAttributes` rate this code had carried is published under
@@ -400,9 +421,11 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
         // published under `L-C1E19420` above, the code this binding vacated.
         sns_transaction_rate("L-F514C636", "SetTopicAttributes", 900.0),
         // A code whose own published quota no source available here states, carrying the
-        // rate the `L-F35E8445` binding displaced, at this code's own recorded
-        // adjustability (see the header).
-        sns_transaction_rate("L-F6A3071A", "TagResource", 100.0).fixed(),
+        // rate the `L-BF824DE9` binding displaced — the `PublishBatch` rate — at this code's
+        // own recorded adjustability and the limit recorded for THIS code (see the header).
+        // The `TagResource` rate this code had carried is published under `L-BF824DE9` above,
+        // the code the recorded listing binds it to.
+        sns_transaction_rate("L-F6A3071A", "PublishBatch", 100.0).fixed(),
         // The account's PUBLISHED-MESSAGE rate, the one rate of this catalog SNS publishes
         // as a count of MESSAGES over the second rather than as a count of one action's
         // calls: the recorded listing names and describes it that way, publishes it over

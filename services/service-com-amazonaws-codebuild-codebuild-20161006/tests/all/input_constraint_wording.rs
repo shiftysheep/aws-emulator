@@ -244,11 +244,12 @@ const QUEUED_TIMEOUT_SENTENCE: &str =
 ///
 /// The rows span both waits and every operation that sets either with a sentence of
 /// CodeBuild's own (a project's `timeoutInMinutes` and `queuedTimeoutInMinutes` on create and
-/// on update, a build's `timeoutInMinutesOverride` and `queuedTimeoutInMinutesOverride`, and a
-/// batch build's `queuedTimeoutInMinutesOverride`), each with values below its minimum and past
-/// its own maximum, and with each published bound accepted. The wait a BATCH build gives each
-/// of its builds is not among them: recorded behaviour refuses it with the shared constraint
-/// envelope instead, which is `start_build_batch_build_timeout_window`'s subject.
+/// on update, and a build's `timeoutInMinutesOverride` and `queuedTimeoutInMinutesOverride`),
+/// each with values below its minimum and past its own maximum, and with each published bound
+/// accepted. Two waits a BATCH build's start carries are not among them: recorded behaviour
+/// refuses each with the shared constraint envelope instead, which is
+/// `a_batch_builds_queued_wait_states_the_shared_constraint_envelope`'s and
+/// `crate::state::batch_build_timeout`'s subject.
 #[tokio::test]
 async fn a_timeout_outside_its_window_is_refused_in_codebuilds_own_words() {
     let router = emulator();
@@ -256,7 +257,7 @@ async fn a_timeout_outside_its_window_is_refused_in_codebuilds_own_words() {
 
     // (operation, the member that carries the wait, the sentence it is refused with, the
     // maximum of that member's own window) — every operation that sets either wait.
-    let waits: [(&str, &str, &str, i64); 7] = [
+    let waits: [(&str, &str, &str, i64); 6] = [
         (
             "CreateProject",
             "timeoutInMinutes",
@@ -293,12 +294,6 @@ async fn a_timeout_outside_its_window_is_refused_in_codebuilds_own_words() {
             QUEUED_TIMEOUT_SENTENCE,
             480,
         ),
-        (
-            "StartBuildBatch",
-            "queuedTimeoutInMinutesOverride",
-            QUEUED_TIMEOUT_SENTENCE,
-            480,
-        ),
     ];
 
     for (operation, member, expected, maximum) in waits {
@@ -325,13 +320,7 @@ async fn a_timeout_outside_its_window_is_refused_in_codebuilds_own_words() {
             }
         }
 
-        // Both published bounds of that member's own window are accepted. A batch build's
-        // own start is left out: its 200 needs a batch-enabled project and a buildspec
-        // declaring the batch, which is the subject of `start_build_batch_validation` —
-        // the bounds of both windows are accepted here on three other operations.
-        if operation == "StartBuildBatch" {
-            continue;
-        }
+        // Both published bounds of that member's own window are accepted.
         for minutes in [5, maximum] {
             let case = format!("{operation} with {member} {minutes}");
             let (status, answer) = call(
@@ -345,6 +334,54 @@ async fn a_timeout_outside_its_window_is_refused_in_codebuilds_own_words() {
                 "case {case:?}: a published bound must be accepted, got {status} with {answer}"
             );
         }
+    }
+}
+
+/// RULE: the waits a BATCH build's start carries are judged at the FRONT DOOR, so a value
+/// outside the window the model pins on either is reported through the shared constraint
+/// envelope — the member named, the value the request sent quoted and the model's own bound
+/// stated — where the same override on a single build's start, and the waits a project is
+/// stored with, get CodeBuild's own sentence for that wait.
+///
+/// The rows span both sides of that window. The sentence a member gets is decided by the
+/// member of the INPUT it arrived on, which is what this pins against its sibling above: the
+/// same `queuedTimeoutInMinutesOverride`, the same values, the other operation. The wait a
+/// batch gives each of its BUILDS is refused with the same envelope, by the window that
+/// operation's own handler enforces (`crate::state::batch_build_timeout_override_violation`,
+/// whose own suite drives it).
+#[tokio::test]
+async fn a_batch_builds_queued_wait_states_the_shared_constraint_envelope() {
+    let router = emulator();
+    create_project(&router, "timeout-proj", json!({})).await;
+
+    /// The member that carries the wait a batch build may sit queued for.
+    const MEMBER: &str = "queuedTimeoutInMinutesOverride";
+    // (the bound of its window the value breaks, the value, the comparison the clause states)
+    let waits: [(i64, i64, &str); 4] = [
+        (480, 481, "less than or equal to"),
+        (480, 100_480, "less than or equal to"),
+        (5, 4, "greater than or equal to"),
+        (5, 0, "greater than or equal to"),
+    ];
+
+    for (bound, minutes, comparison) in waits {
+        let case = format!("StartBuildBatch with {MEMBER} {minutes}");
+        let stated = refusal(
+            &router,
+            &case,
+            "StartBuildBatch",
+            timeout_request("StartBuildBatch", MEMBER, minutes),
+        )
+        .await;
+        assert_eq!(
+            stated,
+            format!(
+                "1 validation error detected: Value '{minutes}' at '{MEMBER}' failed to \
+                 satisfy constraint: Member must have value {comparison} {bound}"
+            ),
+            "case {case:?}: expected the envelope naming the member and the model's bound, got \
+             {stated:?}"
+        );
     }
 }
 

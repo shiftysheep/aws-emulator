@@ -110,9 +110,11 @@ impl From<ListAbuseReportStatusesErrorModeled> for ListAbuseReportStatusesError 
     }
 }
 
-/// How this listing words a `nextToken` it did not issue.
-const INVALID_NEXT_TOKEN: &str =
-    "The nextToken value is not a pagination token that this service issued.";
+/// How this listing words a `nextToken` it did not issue. The model constrains `nextToken`
+/// and declares `ValidationException` for the operation but states no text for it, so the
+/// wording is the one AWS answers a stale or forged cursor with: entirely fixed text, with
+/// no variable part and no member pointer.
+const INVALID_NEXT_TOKEN: &str = "Invalid next token";
 
 /// The `ListAbuseReportStatuses` operation.
 ///
@@ -172,10 +174,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(store.resume_cursor(token, correlation_id).ok_or_else(|| {
                 ListAbuseReportStatusesErrorModeled::ValidationException(ValidationException {
                     message: INVALID_NEXT_TOKEN.to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        path: "nextToken".to_string(),
-                        message: INVALID_NEXT_TOKEN.to_string(),
-                    }]),
+                    // No `fieldList`: this refusal is not about a modelled constraint on
+                    // the member — the token satisfies every one of them — but about the
+                    // position it claims to name, so there is no member clause to carry
+                    // and the refusal AWS answers with carries `message` alone.
+                    field_list: None,
                 })
             })?),
             None => None,

@@ -94,13 +94,22 @@ const RESOURCE_TYPE_VALUES: &[&str] = &[
 /// The prefix an alias reference carries, from `CreatePolicyStoreAliasInput$aliasName`.
 const ALIAS_PREFIX: &str = "policy-store-alias/";
 
-/// The one message every `ConflictException` of this service carries.
+/// The message every CONCURRENT-MODIFICATION `ConflictException` of this
+/// service carries.
 ///
 /// Written out here rather than imported, for the same reason as the constants
 /// above. It is the text the recordings show the service emitting for two
 /// structurally different conflict causes on `CreatePolicyStoreAlias`, which is
 /// what establishes it as fixed rather than request-derived.
 const CONFLICT_MESSAGE: &str = "Conflict occurred during the processing of this request";
+
+/// The message the `ConflictException` of an IDEMPOTENCY-TOKEN replay carries:
+/// the other class of conflict this API raises, which every `@idempotencyToken`
+/// member's own documentation describes ("If you retry the operation with the
+/// same ClientToken, but with different parameters, the retry fails with an
+/// ConflictException error").
+const TOKEN_CONFLICT_MESSAGE: &str =
+    "Resource was already created using this clientToken but with a different request payload";
 
 /// The one message every `TooManyTagsException` of this service carries.
 const TOO_MANY_TAGS_MESSAGE: &str = "The request exceeds the maximum number of user tags allowed";
@@ -730,6 +739,8 @@ struct Conflict {
     case: &'static str,
     operation: &'static str,
     request: Value,
+    /// The constant the CLASS of this conflict is worded with.
+    message: &'static str,
     /// Values of the request, or of the state it collided with, that must not
     /// appear anywhere in the message.
     absent: Vec<String>,
@@ -762,8 +773,9 @@ fn resource_entries(body: &Value) -> Vec<(String, String)> {
 /// does not also carry the first policy's text.
 const OTHER_STATEMENT: &str = "forbid(principal, action, resource);";
 
-/// Every conflicting path of this service answers ONE constant message, with
-/// the collision reported in the required `resources` list.
+/// Every conflicting path of this service answers the constant message of its
+/// CLASS — the concurrent-modification sentence, or the idempotency-token
+/// sentence — with the collision reported in the required `resources` list.
 ///
 /// The rows differ along the operation (`CreatePolicyStoreAlias`,
 /// `CreatePolicyStore`, `CreatePolicy`, `CreatePolicyTemplate`,
@@ -916,6 +928,7 @@ async fn every_conflict_path_answers_the_same_constant_message() {
             case: "CreatePolicyStoreAlias, a name a live alias of another store holds",
             operation: "CreatePolicyStoreAlias",
             request: json!({ "aliasName": held_alias, "policyStoreId": store_b }),
+            message: CONFLICT_MESSAGE,
             absent: vec![
                 held_alias.clone(),
                 held_name.to_string(),
@@ -931,6 +944,7 @@ async fn every_conflict_path_answers_the_same_constant_message() {
             case: "CreatePolicyStoreAlias, a name awaiting deletion, same store",
             operation: "CreatePolicyStoreAlias",
             request: json!({ "aliasName": pending_alias, "policyStoreId": store_a }),
+            message: CONFLICT_MESSAGE,
             absent: vec![
                 pending_alias.clone(),
                 pending_name.to_string(),
@@ -946,6 +960,7 @@ async fn every_conflict_path_answers_the_same_constant_message() {
             case: "CreatePolicyStoreAlias, a name awaiting deletion, another store",
             operation: "CreatePolicyStoreAlias",
             request: json!({ "aliasName": pending_alias, "policyStoreId": store_b }),
+            message: CONFLICT_MESSAGE,
             absent: vec![
                 pending_alias.clone(),
                 pending_name.to_string(),
@@ -965,6 +980,7 @@ async fn every_conflict_path_answers_the_same_constant_message() {
                 "description": "second",
                 "clientToken": store_token,
             }),
+            message: TOKEN_CONFLICT_MESSAGE,
             absent: vec![store_token.to_string(), tokened_store_id.clone()],
             resources: vec![(tokened_store_id.clone(), "POLICY_STORE")],
         },
@@ -976,6 +992,7 @@ async fn every_conflict_path_answers_the_same_constant_message() {
                 "name": policy_name,
                 "definition": { "static": { "statement": OTHER_STATEMENT } },
             }),
+            message: CONFLICT_MESSAGE,
             absent: vec![
                 policy_name.to_string(),
                 named_policy_id.clone(),
@@ -993,6 +1010,7 @@ async fn every_conflict_path_answers_the_same_constant_message() {
                     "static": { "statement": OTHER_STATEMENT, "description": "second" },
                 },
             }),
+            message: TOKEN_CONFLICT_MESSAGE,
             absent: vec![policy_token.to_string(), tokened_policy_id.clone()],
             resources: vec![(tokened_policy_id.clone(), "POLICY")],
         },
@@ -1004,6 +1022,7 @@ async fn every_conflict_path_answers_the_same_constant_message() {
                 "name": template_name,
                 "statement": TEMPLATE_STATEMENT,
             }),
+            message: CONFLICT_MESSAGE,
             absent: vec![
                 template_name.to_string(),
                 named_template_id.clone(),
@@ -1020,6 +1039,7 @@ async fn every_conflict_path_answers_the_same_constant_message() {
                 "description": "second",
                 "clientToken": template_token,
             }),
+            message: TOKEN_CONFLICT_MESSAGE,
             absent: vec![template_token.to_string(), tokened_template_id.clone()],
             resources: vec![(tokened_template_id.clone(), "POLICY_TEMPLATE")],
         },
@@ -1032,6 +1052,7 @@ async fn every_conflict_path_answers_the_same_constant_message() {
                 "principalEntityType": "MyCorp::Employee",
                 "clientToken": source_token,
             }),
+            message: TOKEN_CONFLICT_MESSAGE,
             absent: vec![source_token.to_string(), tokened_source_id.clone()],
             resources: vec![(tokened_source_id.clone(), "IDENTITY_SOURCE")],
         },
@@ -1042,6 +1063,7 @@ async fn every_conflict_path_answers_the_same_constant_message() {
         case,
         operation,
         request,
+        message: expected_message,
         absent,
         resources,
     } in &rows
@@ -1059,8 +1081,8 @@ async fn every_conflict_path_answers_the_same_constant_message() {
 
         let message = fault_message(&body);
         assert_eq!(
-            message, CONFLICT_MESSAGE,
-            "case {case:?}: expected the constant message {CONFLICT_MESSAGE:?}, got {message:?}"
+            &message, expected_message,
+            "case {case:?}: expected the constant message {expected_message:?}, got {message:?}"
         );
         for value in absent {
             assert!(
@@ -1094,16 +1116,17 @@ async fn every_conflict_path_answers_the_same_constant_message() {
         seen_messages.push((*case, message));
     }
 
-    // One text across every row: the point of the rule is that a client keys on
-    // the code and reads the specifics from `resources`.
+    // Two texts across every row, one per CLASS of conflict: a client keys on
+    // the code, tells a token replay from a concurrent modification by the
+    // sentence, and reads the specifics from `resources`.
     let distinct: std::collections::BTreeSet<&str> = seen_messages
         .iter()
         .map(|(_, message)| message.as_str())
         .collect();
     assert_eq!(
-        distinct.len(),
-        1,
-        "the conflict message must be ONE constant across every path, got {seen_messages:?}"
+        distinct,
+        std::collections::BTreeSet::from([CONFLICT_MESSAGE, TOKEN_CONFLICT_MESSAGE]),
+        "each class of conflict must answer ONE constant, got {seen_messages:?}"
     );
 }
 

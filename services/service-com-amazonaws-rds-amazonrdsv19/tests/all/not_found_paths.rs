@@ -13,7 +13,7 @@
 //! "nothing named" and "nothing stored" are different answers.
 //!
 //! `ApplyPendingMaintenanceAction` is here for one part of that rule — a resource is
-//! addressable only in its own region, which for that operation is the parameter refusal its
+//! addressable only in its own region, which for that operation is the absent-resource report its
 //! `ResourceIdentifier` earns when the ARN it carries resolves to nothing — while the shapes
 //! that identifier can take are covered by the sibling suite
 //! `all/maintenance_action_resource_guard.rs`.
@@ -354,9 +354,9 @@ async fn a_name_that_resolves_to_nothing_answers_that_resources_not_found_fault(
         // ARN rather than a bare identifier, and which resource that ARN ADDRESSES decides the
         // class, so the sibling suites `all/maintenance_action_resource_guard.rs` and
         // `all/maintenance_action_absent_resource.rs` assert its answers over the shapes such an
-        // identifier can take — the modelled not-found fault for an ARN addressing a DB instance
-        // or a DB cluster the account does not hold, and a 400 echoing the value for one that
-        // addresses no such resource at all.
+        // identifier can take — the modelled not-found fault for an ARN of this service naming a
+        // resource the endpoint does not hold, and a 400 echoing the value for one that
+        // addresses no resource of this service at all.
         (
             "DescribeGlobalClusters for a global cluster that was never created",
             "DescribeGlobalClusters",
@@ -483,10 +483,10 @@ async fn a_resource_is_addressable_only_in_the_region_it_was_created_in() {
     }
 
     // And the instance's own ARN resolves to no resource in the other region either: the
-    // maintenance-action front door refuses a `ResourceIdentifier` that resolves to nothing as the
-    // parameter value it is (see `all/maintenance_action_resource_guard.rs` for
-    // the rule), echoing the value whole — still a statement about the REGION and
-    // not about the name.
+    // maintenance-action front door reports a `ResourceIdentifier` naming a resource of this
+    // service that the endpoint does not hold as that absent resource (see
+    // `all/maintenance_action_resource_guard.rs` for the rule), naming the identifier the ARN
+    // carries — still a statement about the REGION and not about the name.
     expect_error(
         "ApplyPendingMaintenanceAction from another region",
         call_in(
@@ -503,8 +503,8 @@ async fn a_resource_is_addressable_only_in_the_region_it_was_created_in() {
             ],
         )
         .await,
-        400,
-        "InvalidParameterValue",
+        404,
+        "ResourceNotFoundFault",
     );
 
     // In its own region the same name resolves, which is what makes the rows above a

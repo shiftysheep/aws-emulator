@@ -24,8 +24,8 @@
 //! BOTH the create answer and the later `DescribeVpcEndpoints` read, so the create reply and
 //! the inventory read cannot disagree.
 //!
-//! What the siblings cover: `vpc_endpoint_announced_dns_entries.rs` owns the HOST each entry
-//! announces, and `create_vpc_endpoint.rs` the order and hosted zones of the entries. This
+//! What the siblings cover: `vpc_endpoint_announced_dns_entries.rs` owns the NAME each entry
+//! carries, and `create_vpc_endpoint.rs` the order and hosted zones of the entries. This
 //! suite is about WHEN there is an entry at all.
 
 use smithy_server_runtime::MultiServiceRouter;
@@ -48,9 +48,15 @@ const SERVICE_NAME: &str = "com.amazonaws.us-west-2.ssm";
 /// intercepts, which is how many entries it carries beyond its own.
 const INTERCEPTED: usize = 2;
 
-/// The host an emulator served on no port at all announces, which is what every entry of an
-/// endpoint created in this in-process suite names.
-const UNSERVED_HOST: &str = "emulator.invalid";
+/// The names of this service's endpoint entries: the endpoint's own names sit under the
+/// service's label in the Region's PrivateLink domain, and the names its private hosted zones
+/// answer are the service's own published names
+/// (`vpc_endpoint_announced_dns_entries.rs` owns that rule).
+const ENDPOINT_NAME_SUFFIX: &str = ".ssm.us-west-2.vpce.amazonaws.com";
+
+/// The names the service publishes, which an endpoint with a private hosted zone answers on.
+const PUBLISHED_NAMES: [&str; INTERCEPTED] =
+    ["ssm.us-west-2.amazonaws.com", "ssm.us-west-2.api.aws"];
 
 /// One `action` call that has to succeed, and the body it answered.
 async fn ok(case: &str, router: &MultiServiceRouter, action: &str, params: &[Param]) -> String {
@@ -249,13 +255,14 @@ async fn an_endpoints_dns_entries_follow_the_interfaces_it_is_served_through() {
             "case {case:?}: expected the create to report {expected} DNS entries in a present \
              dnsEntrySet, got {announced:?} in {created}"
         );
-        // Whatever entries there are announce the host this emulator is reached at, so no row's
-        // expectation is met by a set of entries that name nothing reachable.
+        // Whatever entries there are are the endpoint's own names or the service's, so no row's
+        // expectation is met by a set of entries naming something else.
         for name in announced.iter().flatten() {
-            assert_eq!(
-                name, UNSERVED_HOST,
-                "case {case:?}: expected every entry to announce {UNSERVED_HOST:?}, got \
-                 {announced:?}"
+            assert!(
+                name.starts_with(&format!("{endpoint_id}-")) && name.ends_with(ENDPOINT_NAME_SUFFIX)
+                    || PUBLISHED_NAMES.contains(&name.as_str()),
+                "case {case:?}: expected a name of the endpoint or of its service, got {name:?} \
+                 among {announced:?}"
             );
         }
         // The describe reports the record the create answered rather than a set assembled per
@@ -332,10 +339,11 @@ async fn adding_and_removing_the_last_interface_moves_the_entries_with_it() {
              {reported:?}"
         );
         for name in reported.iter().flatten() {
-            assert_eq!(
-                name, UNSERVED_HOST,
-                "case {step:?}: expected every rebuilt entry to announce {UNSERVED_HOST:?}, got \
-                 {reported:?}"
+            assert!(
+                name.starts_with(&format!("{endpoint_id}-")) && name.ends_with(ENDPOINT_NAME_SUFFIX)
+                    || PUBLISHED_NAMES.contains(&name.as_str()),
+                "case {step:?}: expected every rebuilt entry to be a name of the endpoint or of \
+                 its service, got {reported:?}"
             );
         }
     }

@@ -1147,11 +1147,11 @@ async fn a_deleted_directory_is_gone_and_its_alias_stays_reserved() {
     crate::directory_deletion::await_teardown(&router, &doomed, case).await;
 
     // Every reader of the deleted id now reports it does not exist, and a second
-    // delete does too — with ONE exception, the reporting call whose `DirectoryIds` is a
-    // FILTER: an id this account HAD and deleted narrows `DescribeDirectories` to nothing
-    // and is answered 200 with an empty page, which is what a client polling for its own
-    // deletion reads it off (`crate::refusal_classification_rules` is the rule's own
-    // suite). Every MUTATION of the id still refuses.
+    // delete does too: once the teardown has run out the account holds no directory under the
+    // id, so the reporting call whose `DirectoryIds` is a FILTER refuses it as an unresolved
+    // filter value exactly as it refuses one the account was never issued
+    // (`crate::refusal_classification_rules` is the rule's own suite), and every MUTATION of
+    // the id refuses too.
     for (operation, body) in [
         ("ListTagsForResource", json!({ "ResourceId": &doomed })),
         ("DeleteDirectory", json!({ "DirectoryId": &doomed })),
@@ -1173,18 +1173,14 @@ async fn a_deleted_directory_is_gone_and_its_alias_stays_reserved() {
         )
         .await;
     }
-    let polled = ok(
+    refused(
         &router,
         "DescribeDirectories",
         json!({ "DirectoryIds": [&doomed] }),
+        "EntityDoesNotExistException",
         "DescribeDirectories after delete",
     )
     .await;
-    assert_eq!(
-        polled["DirectoryDescriptions"],
-        json!([]),
-        "case {case:?}: expected the deleted id to narrow the page to nothing, got {polled}"
-    );
 
     // The surviving directory is untouched, and the alias the deleted directory held
     // stays reserved: "After an alias has been created, it cannot be deleted or

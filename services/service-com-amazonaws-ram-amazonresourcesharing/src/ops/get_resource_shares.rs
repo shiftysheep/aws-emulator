@@ -195,10 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !crate::ops::types::RESOURCE_OWNER_VALUES.contains(&input.resource_owner.as_str()) {
             return Err(GetResourceSharesErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: format!(
-                        "resourceOwner must be one of [{}]",
-                        crate::ops::types::RESOURCE_OWNER_VALUES.join(", ")
-                    ),
+                    message: crate::state::invalid_resource_owner_message(&input.resource_owner),
                 },
             )
             .into());
@@ -217,6 +214,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(GetResourceSharesErrorModeled::MalformedArnException(
                 MalformedArnException { message: why },
+            )
+            .into());
+        }
+
+        // Two filters this read does not take together: a request naming the shares it is
+        // about cannot also filter them by status
+        // ([`crate::state::share_arns_with_status_rejection`], the one rule both reads that
+        // take the pair apply).
+        if let Some(why) = crate::state::share_arns_with_status_rejection(
+            crate::state::SHARE_STATUS_PARAMETER,
+            &requested_arns,
+            input.resource_share_status.as_deref(),
+        ) {
+            return Err(GetResourceSharesErrorModeled::InvalidParameterException(
+                InvalidParameterException { message: why },
             )
             .into());
         }

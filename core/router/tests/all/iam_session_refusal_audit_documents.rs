@@ -4,13 +4,15 @@
 //! back the way a client reads event history: `cloudtrail:LookupEvents`.
 //!
 //! RULE: a call a service's permission check stops BEFORE dispatch is recorded with no
-//! request parameters and no response elements — `requestParameters` and
-//! `responseElements` are both JSON `null` — because those documents report what a call
-//! that was authorized and DISPATCHED carried. A call that WAS dispatched records the
-//! parameters it was dispatched with, whether the operation then served it or refused it of
-//! its own. So a reader of event history tells a call whose body reached the service from
-//! one stopped at the permission check, and no member of a denied request reaches the audit
-//! trail.
+//! request parameters, no response elements and NO referenced resources —
+//! `requestParameters` and `responseElements` are both JSON `null` and the lookup's envelope
+//! lists an empty `Resources` — because those documents report what a call that was
+//! authorized and DISPATCHED carried, and such a call reached no operation and so referenced
+//! nothing. A call that WAS dispatched records the parameters it was dispatched with and
+//! names the resources its request identified, whether the operation then served it or
+//! refused it of its own. So a reader of event history tells a call whose body reached the
+//! service from one stopped at the permission check, and neither a member of a denied
+//! request nor a resource it asked for reaches the audit trail.
 //!
 //! Only a cross-service suite can pin it on a SESSION caller, which is the caller a client
 //! audits denials of: the role and its one grant are written by `iam:CreateRole` and
@@ -227,9 +229,10 @@ fn session_arn() -> String {
     format!("arn:aws:sts::{ACCOUNT}:assumed-role/{ROLE}/{SESSION}")
 }
 
-/// `cloudtrail:LookupEvents` for one event name, answering each matching event's parsed
-/// `CloudTrailEvent` document — the way a client reads a record back.
-async fn lookup(router: &MultiServiceRouter, event_name: &str) -> Vec<Value> {
+/// `cloudtrail:LookupEvents` for one event name, answering each matching event as the
+/// ENVELOPE the lookup reports beside its parsed `CloudTrailEvent` document — the way a
+/// client reads a record back.
+async fn lookup(router: &MultiServiceRouter, event_name: &str) -> Vec<(Value, Value)> {
     let (status, body) = dispatch(
         router,
         AMBIENT_KEY,
@@ -261,8 +264,9 @@ async fn lookup(router: &MultiServiceRouter, event_name: &str) -> Vec<Value> {
             let document = event["CloudTrailEvent"]
                 .as_str()
                 .unwrap_or_else(|| panic!("an event carries its CloudTrailEvent: {event}"));
-            serde_json::from_str(document)
-                .unwrap_or_else(|error| panic!("CloudTrailEvent is JSON ({error}): {document}"))
+            let record = serde_json::from_str(document)
+                .unwrap_or_else(|error| panic!("CloudTrailEvent is JSON ({error}): {document}"));
+            (event.clone(), record)
         })
         .collect()
 }
@@ -288,6 +292,10 @@ struct Case {
     /// A value the request carried that the recorded documents may not hold, for a call
     /// stopped at the permission check.
     withheld: Option<&'static str>,
+    /// The `(ResourceType, ResourceName)` pairs the lookup's envelope must list under
+    /// `Resources`: the resources the call REFERENCED, which a call stopped at the permission
+    /// check has none of.
+    named: Vec<(&'static str, &'static str)>,
 }
 
 impl Case {
@@ -324,6 +332,7 @@ fn cases() -> Vec<Case> {
             refused_action: Some("iam:CreateUser"),
             recorded: Vec::new(),
             withheld: Some("audited-session-user"),
+            named: Vec::new(),
         },
         // A request that carries NO member at all: its record carries `null` rather than
         // an empty document, which is what tells it from the dispatched listing below.
@@ -336,6 +345,7 @@ fn cases() -> Vec<Case> {
             refused_action: Some("iam:ListUsers"),
             recorded: Vec::new(),
             withheld: None,
+            named: Vec::new(),
         },
         // A request carrying a nested LIST of members: none of it is recorded either.
         Case {
@@ -351,6 +361,7 @@ fn cases() -> Vec<Case> {
             refused_action: Some("iam:TagUser"),
             recorded: Vec::new(),
             withheld: Some("audited-session-tag"),
+            named: Vec::new(),
         },
         // A removal stopped at the same check: the kind of call differs, the record does
         // not.
@@ -363,6 +374,7 @@ fn cases() -> Vec<Case> {
             refused_action: Some("iam:DeleteUser"),
             recorded: Vec::new(),
             withheld: Some(ABSENT_USER),
+            named: Vec::new(),
         },
         // The other side of the rule, and the contrast a monitoring rule is written
         // against: the SAME session's authorized read records the member its request
@@ -376,6 +388,7 @@ fn cases() -> Vec<Case> {
             refused_action: None,
             recorded: vec![("/requestParameters/roleName", json!(ROLE))],
             withheld: None,
+            named: vec![("AWS::IAM::Role", ROLE)],
         },
         // A dispatched call whose request carries no member either: it still records a
         // document, which is what the refused listing above records none of.
@@ -388,6 +401,7 @@ fn cases() -> Vec<Case> {
             refused_action: None,
             recorded: Vec::new(),
             withheld: None,
+            named: Vec::new(),
         },
         // A dispatched write carrying the nested list: every member of it is recorded.
         Case {
@@ -410,6 +424,7 @@ fn cases() -> Vec<Case> {
                 ),
             ],
             withheld: None,
+            named: vec![("AWS::IAM::Role", ROLE)],
         },
         // A call the grant admits and the OPERATION then refused: the parameters stay,
         // because the request did reach the service.
@@ -422,6 +437,7 @@ fn cases() -> Vec<Case> {
             refused_action: None,
             recorded: vec![("/requestParameters/userName", json!(ABSENT_USER))],
             withheld: None,
+            named: vec![("AWS::IAM::User", ABSENT_USER)],
         },
     ]
 }
@@ -464,7 +480,31 @@ async fn a_session_call_stopped_at_authorization_is_audited_without_its_paramete
             case.case,
             case.action
         );
-        let record = &found[0];
+        let (envelope, record) = &found[0];
+        // The resources the EVENT refers to, which a client reads off the lookup's envelope:
+        // a call the permission check stopped referenced none, because it reached no
+        // operation, while a dispatched call names what its request identified.
+        let named: Vec<(String, String)> = envelope["Resources"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {:?}: an event lists its Resources, got {envelope}", case.case))
+            .iter()
+            .map(|resource| {
+                (
+                    resource["ResourceType"].as_str().unwrap_or_default().to_string(),
+                    resource["ResourceName"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        let expected_resources: Vec<(String, String)> = case
+            .named
+            .iter()
+            .map(|(resource_type, name)| (resource_type.to_string(), name.to_string()))
+            .collect();
+        assert_eq!(
+            named, expected_resources,
+            "case {:?}: expected the envelope to list {expected_resources:?}, got {named:?}",
+            case.case
+        );
         assert_eq!(
             record.get("errorCode"),
             case.error_code.map(|code| json!(code)).as_ref(),

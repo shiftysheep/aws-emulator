@@ -233,10 +233,10 @@ async fn an_update_replaces_the_members_it_states_and_settles_by_the_clock() {
             .unwrap_or_else(|| panic!("case {label:?}: the create answers an ARN"));
 
         // A create is accepted rather than applied, so what it answers is the transitional
-        // state whatever polling it asked for. What this row then drives is the update of the
-        // mapping once the clock has
+        // state where it left something to stand up. What this row then drives is the update of
+        // the mapping once the clock has
         // settled it, so the state the settled mapping reports is waited for rather than raced.
-        let created_as = created_state(&case.create_extras);
+        let created_as = created_state(Some(case.event_source), &case.create_extras);
         assert_eq!(
             created.string("State"),
             Some(created_as.to_string()),

@@ -637,11 +637,25 @@ pub fn new_data_quality_rule_recommendation_run_id() -> String {
 /// ([`new_data_quality_rule_recommendation_run_id`]) and a ruleset evaluation run's
 /// ([`new_data_quality_ruleset_evaluation_run_id`]) alike.
 ///
-/// It is the spelling this store MINTS an id in, and nothing more: the operations that
-/// address a run by id publish no grammar of their own, so a `RunId` the member's modelled
-/// `@pattern` admits is resolved against the store and an id nothing was minted under is
-/// reported as that run's absence rather than as a malformed request.
+/// It is the spelling this store MINTS an id in, and the grammar every operation that
+/// addresses a run by id holds a `RunId` to ([`is_data_quality_run_id`]): a value without it
+/// names no run that could ever exist, so such a request is refused as malformed rather than
+/// answered as that run's absence.
 pub const DATA_QUALITY_RUN_ID_PREFIX: &str = "dqrun-";
+
+/// Whether `run_id` has the grammar every data quality run id this service mints has
+/// ([`DATA_QUALITY_RUN_ID_PREFIX`]).
+///
+/// The question every operation that addresses a RUN by id asks before it looks anything up: a
+/// value outside the grammar names no run that could ever exist, so it is a malformed request
+/// ([`super::messages::invalid_data_quality_run_id`]) rather than a miss, exactly as the
+/// profile and statistic ids of the same surface are read
+/// ([`super::is_data_quality_profile_id`]). One prefix, read by the mint and by every read, so
+/// a minted id can never be one the reads reject.
+#[must_use]
+pub fn is_data_quality_run_id(run_id: &str) -> bool {
+    run_id.starts_with(DATA_QUALITY_RUN_ID_PREFIX)
+}
 
 /// How many 64-bit words a data quality run id carries: two, i.e. 128 bits rendered as 32
 /// lowercase hexadecimal characters.

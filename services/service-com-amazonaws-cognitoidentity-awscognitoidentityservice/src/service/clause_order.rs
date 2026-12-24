@@ -45,14 +45,20 @@ struct ExpressionFirst {
 /// Every member of every operation whose recorded refusals state that member's `@pattern`
 /// clause BEFORE the `@length` clause the same value broke.
 ///
-/// Two rows, each from one recorded refusal: the lookup of a developer identity, whose
-/// refusal of an empty `NextToken` states the expression `PaginationKey` declares and then its
-/// floor of 1; and the setting of a pool's roles, whose refusal of an empty rule `Claim`
-/// states the expression `ClaimName` declares and then ITS floor of 1.
+/// Each row is one recorded refusal of an EMPTY value: the lookup of a developer identity,
+/// whose refusal of an empty `NextToken` states the expression `PaginationKey` declares and
+/// then its floor of 1; the setting of a pool's roles, whose refusal of an empty rule `Claim`
+/// states the expression `ClaimName` declares and then ITS floor of 1; the resolution of an
+/// identity, whose refusals of an empty `AccountId` and of an empty `IdentityPoolId` each
+/// state the expression that member declares and then its floor; the merge and the unlink of
+/// a developer identity, each stating the
+/// expression `DeveloperProviderName` declares ahead of its floor; and the update of a pool,
+/// stating the expression `IdentityPoolName` declares ahead of its floor.
 ///
 /// Every other member of every other operation states the floor first, which is what this
-/// endpoint's other recorded refusals carry — the create of a pool with an empty
-/// `DeveloperProviderName` among them.
+/// endpoint's other recorded refusals carry — the CREATE of a pool with an empty
+/// `DeveloperProviderName` among them, which is why the pair and not the member is the key:
+/// the same shape is recorded both ways on two operations.
 const EXPRESSION_STATED_BEFORE_THE_BOUNDS: &[ExpressionFirst] = &[
     ExpressionFirst {
         operation: "LookupDeveloperIdentity",
@@ -61,6 +67,26 @@ const EXPRESSION_STATED_BEFORE_THE_BOUNDS: &[ExpressionFirst] = &[
     ExpressionFirst {
         operation: "SetIdentityPoolRoles",
         member: "claim",
+    },
+    ExpressionFirst {
+        operation: "GetId",
+        member: "accountId",
+    },
+    ExpressionFirst {
+        operation: "GetId",
+        member: "identityPoolId",
+    },
+    ExpressionFirst {
+        operation: "MergeDeveloperIdentities",
+        member: "developerProviderName",
+    },
+    ExpressionFirst {
+        operation: "UnlinkDeveloperIdentity",
+        member: "developerProviderName",
+    },
+    ExpressionFirst {
+        operation: "UpdateIdentityPool",
+        member: "identityPoolName",
     },
 ];
 
@@ -197,6 +223,49 @@ mod tests {
                     ("developerProviderName", false),
                     ("developerProviderName", true),
                 ],
+            ),
+            (
+                "the SAME member on the MERGE of a developer identity: the expression leads, \
+                 the pair being what is recorded and not the shape",
+                "MergeDeveloperIdentities",
+                vec![floor("developerProviderName"), expression("developerProviderName")],
+                vec![
+                    ("developerProviderName", true),
+                    ("developerProviderName", false),
+                ],
+            ),
+            (
+                "the same member on the unlink of a developer identity: the expression leads",
+                "UnlinkDeveloperIdentity",
+                vec![floor("developerProviderName"), expression("developerProviderName")],
+                vec![
+                    ("developerProviderName", true),
+                    ("developerProviderName", false),
+                ],
+            ),
+            (
+                "an empty account id on the identity resolution: the expression leads",
+                "GetId",
+                vec![floor("accountId"), expression("accountId")],
+                vec![("accountId", true), ("accountId", false)],
+            ),
+            (
+                "an empty pool id on the identity resolution: the expression leads",
+                "GetId",
+                vec![floor("identityPoolId"), expression("identityPoolId")],
+                vec![("identityPoolId", true), ("identityPoolId", false)],
+            ),
+            (
+                "an empty pool name on the UPDATE of a pool: the expression leads",
+                "UpdateIdentityPool",
+                vec![floor("identityPoolName"), expression("identityPoolName")],
+                vec![("identityPoolName", true), ("identityPoolName", false)],
+            ),
+            (
+                "the same member on the CREATE of a pool: the floor leads",
+                "CreateIdentityPool",
+                vec![floor("identityPoolName"), expression("identityPoolName")],
+                vec![("identityPoolName", false), ("identityPoolName", true)],
             ),
             (
                 "ANOTHER member of the operation whose page token leads with its expression: \

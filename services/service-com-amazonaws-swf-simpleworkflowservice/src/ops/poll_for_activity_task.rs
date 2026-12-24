@@ -336,12 +336,12 @@ fn answer_poll(
     Ok(Some(PollForActivityTaskOutput {
         // The handle on THIS task: derived from the run and the started event, so it
         // names the task the worker was just given and nothing else.
-        task_token: crate::state::activity_task_token(
+        task_token: Some(crate::state::activity_task_token(
             &input.domain,
             &execution.workflow_id,
             &execution.run_id,
             started_event_id,
-        ),
+        )),
         activity_id: Some(scheduled.activity_id.clone()),
         started_event_id,
         workflow_execution: Some(execution.execution()),
@@ -354,16 +354,18 @@ fn answer_poll(
 /// result, in this context, means that an ActivityTask is returned, but that the value of
 /// taskToken is an empty string".
 ///
-/// That empty `taskToken` is the one zero value the doc states, and `startedEventId` takes
-/// its own modelled default of `0`. Every other member IDENTIFIES a task, and the empty
-/// answer identifies none, so each is left ABSENT rather than zero-filled: `activityId` is
-/// `@length(min: 1)` and the `activityType` and `workflowExecution` structures are built
-/// from members that are, so a zero-length value is outside what the member may carry and
-/// a client testing for its presence would read an idle poll as a real task. Nothing here
-/// comes from the request — no task was polled out of the list.
+/// The answer hands no task over, so it carries NOTHING of one: `startedEventId` takes its
+/// own modelled default of `0` — the only member a task-less answer puts on the wire — and
+/// every member that would say WHICH task this is, `taskToken` included, is left ABSENT
+/// rather than filled with a zero value. `taskToken` and `activityId` are `@length(min: 1)`
+/// and the `activityType` and `workflowExecution` structures are built from members that
+/// are, so a zero-length value is outside what each may carry, and a worker that
+/// distinguishes an idle poll from a handed-out task by the PRESENCE of `taskToken` would
+/// read every idle poll as a real task. Nothing here comes from the request — no task was
+/// polled out of the list.
 fn empty_activity_task() -> PollForActivityTaskOutput {
     PollForActivityTaskOutput {
-        task_token: String::new(),
+        task_token: None,
         activity_id: None,
         started_event_id: 0,
         workflow_execution: None,

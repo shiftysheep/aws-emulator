@@ -131,7 +131,10 @@ async fn get_domain(emulator: &Emulator, app_id: &str, domain_name: &str) -> Rep
 ///
 /// The wait is for the CONDITION and not for a span: each pass looks again, and the pass count
 /// is generous enough that only a record the service never publishes ends the loop.
-async fn reported_subdomain_records(
+///
+/// `pub(crate)` so the sibling suite that follows the published target to the ADDRESSES it
+/// resolves to reads the reported record the same way rather than writing a second poll loop.
+pub(crate) async fn reported_subdomain_records(
     emulator: &Emulator,
     case: &str,
     app_id: &str,

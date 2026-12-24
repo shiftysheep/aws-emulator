@@ -247,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         ) {
             // Owned, so the per-request walk below can write through the same guard.
-            Ok(campaign) => campaign.channel_subtypes(),
+            Ok(campaign) => campaign.channel_subtype_config.clone(),
             Err(rejected) => {
                 return Err(match &rejected {
                     crate::state::DialRejected::NotFound { .. } => {
@@ -305,14 +305,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A campaign dials only the channels its `channelSubtypeConfig`
             // configures; a request for any other channel is one this campaign
             // cannot serve. The channel a request asks for is the union's own member,
-            // read through the store's shared `requested_channel_subtype` so this
-            // check and the stored record cannot disagree about it.
-            let channel_subtype =
-                crate::state::requested_channel_subtype(&request.channel_subtype_parameters);
+            // weighed against the stored config through the store's shared
+            // `dials_requested_channel`, so this check and the record it reads cannot
+            // disagree about which channels a campaign dials.
+            //
             // `InvalidInput` and `BufferLimitExceeded` below are both from the model's
             // own `FailureCode` catalog (`FAILURE_CODE_VALUES` in
             // `crate::ops::types`).
-            if !configured.iter().any(|subtype| subtype == channel_subtype) {
+            if !crate::state::dials_requested_channel(
+                configured.as_ref(),
+                &request.channel_subtype_parameters,
+            ) {
                 failed_requests.push(FailedRequest {
                     client_token: Some(request.client_token.clone()),
                     id: None,

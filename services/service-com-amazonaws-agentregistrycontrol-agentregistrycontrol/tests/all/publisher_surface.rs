@@ -1705,3 +1705,199 @@ async fn verification_restarts_only_for_a_publisher_whose_verification_settled()
         after.body
     );
 }
+
+/// How this service denies a caller a read it is not entitled to make. Fixed text with no
+/// variable parts, so the refusal names neither what was addressed nor whether it exists
+/// (`smithy_query(query="shape", shape="AccessDeniedException")` models the member; the
+/// wording is the service's).
+const ACCESS_DENIED: &str = "Access denied.";
+
+/// An account id that is not the one this emulator serves, for the row whose publisher ARN
+/// names a publisher of another account.
+const OTHER_ACCOUNT: &str = "210987654321";
+
+/// The same publisher ARN in another account: only the account field differs, so that row
+/// isolates the field the entitlement turns on. `PublisherIdentifierArn` names a global
+/// resource, so its fields are `arn:<partition>:<service>::<account>:<resource>`.
+fn in_another_account(publisher_arn: &str) -> String {
+    let fields: Vec<&str> = publisher_arn.splitn(6, ':').collect();
+    assert_eq!(
+        fields.len(),
+        6,
+        "case {:?}: a publisher ARN carries six fields, got {publisher_arn:?}",
+        "the ARN the row rewrites"
+    );
+    format!(
+        "arn:{}:{}::{OTHER_ACCOUNT}:{}",
+        fields[1], fields[2], fields[5]
+    )
+}
+
+#[tokio::test]
+async fn a_publisher_association_listing_is_authorized_against_the_publisher_it_names() {
+    // "Pass publisherArn to list only the associations for that publisher": a listing
+    // narrowed that way is a read OF that publisher, and this operation models no
+    // `ResourceNotFoundException` at all — `AccessDeniedException` (403),
+    // `InternalServerException`, `ThrottlingException` and `ValidationException` are the
+    // whole set (`smithy_query(query="operation", operation="ListPublisherAssociations")`).
+    // So a filter naming a publisher this account does not hold is DENIED, opaquely, rather
+    // than answered with a page: an empty page would disclose exactly what a not-found would.
+    let case = "association listing entitlement";
+    let router = router();
+    let registry_id = ready_registry(&router, case, "association-entitlement").await;
+    let publisher = active_publisher(&router, case, "holder.example").await;
+    let record_arn = approved_record(&router, case, &registry_id, "checkout", "MCP").await;
+    let associated = call(
+        &router,
+        "POST",
+        "/associations",
+        Some(json!({ "recordArn": record_arn, "publisherArn": publisher })),
+    )
+    .await;
+    assert_eq!(
+        associated.status, 201,
+        "case {case:?}: AssociatePublisher answers 201, got {} {:?} with {:?}",
+        associated.status, associated.code, associated.body
+    );
+    // A second publisher this account holds, which holds no association of its own.
+    let empty_holder = active_publisher(&router, case, "quiet.example").await;
+    // And one it held and deleted: the removal is the clock's, so the test waits for it on
+    // the CONDITION rather than for a span.
+    let removed = active_publisher(&router, case, "gone.example").await;
+    let deleted = call(
+        &router,
+        "DELETE",
+        &format!("/publishers/{}", encode_label(&removed)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status, 204,
+        "case {case:?}: DeletePublisher answers 204, got {} {:?} with {:?}",
+        deleted.status, deleted.code, deleted.body
+    );
+    let started = std::time::Instant::now();
+    loop {
+        let read = call(
+            &router,
+            "GET",
+            &format!("/publishers/{}", encode_label(&removed)),
+            None,
+        )
+        .await;
+        if read.status == 404 {
+            break;
+        }
+        assert!(
+            started.elapsed() < TRANSITION_DEADLINE,
+            "case {case:?}: a deleted publisher is removed, last answer {} {:?} with {:?}",
+            read.status,
+            read.code,
+            read.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+
+    // The rows differ along WHY the publisher the filter names is not one this account holds
+    // — never created, created and removed, a held domain named with another publisher id, the
+    // held publisher's own ARN in another account, an ARN of this namespace that names no
+    // publisher resource at all — and along the other query parameters the request carries,
+    // because the entitlement is decided before any paging is.
+    let unknown = unknown_publisher_arn("nowhere.example");
+    let denied: Vec<(&str, String)> = vec![
+        (
+            "a domain no publisher was ever created for",
+            format!("/associations?publisherArn={}", encode_label(&unknown)),
+        ),
+        (
+            "a publisher this account held and removed",
+            format!("/associations?publisherArn={}", encode_label(&removed)),
+        ),
+        (
+            "a held domain named with a publisher id the account does not hold",
+            format!(
+                "/associations?publisherArn={}",
+                encode_label(&unknown_publisher_arn("holder.example"))
+            ),
+        ),
+        (
+            "the held publisher's own ARN in another account",
+            format!(
+                "/associations?publisherArn={}",
+                encode_label(&in_another_account(&publisher))
+            ),
+        ),
+        (
+            "an ARN of this namespace that names no publisher resource",
+            format!(
+                "/associations?publisherArn={}",
+                encode_label(&::engine::emulator_arn(ARN_NAMESPACE, "", "holder.example"))
+            ),
+        ),
+        (
+            "a denied publisher with a page size asked for as well",
+            format!(
+                "/associations?maxResults=1&publisherArn={}",
+                encode_label(&unknown)
+            ),
+        ),
+        (
+            "a denied publisher with a token this service never issued",
+            format!(
+                "/associations?publisherArn={}&nextToken=notatoken",
+                encode_label(&unknown)
+            ),
+        ),
+    ];
+
+    for (row, path) in denied {
+        let refused = call(&router, "GET", &path, None).await;
+        assert_eq!(
+            (
+                refused.status,
+                refused.code.as_str(),
+                refused.str_field("message")
+            ),
+            (403, "AccessDeniedException", ACCESS_DENIED),
+            "case {row:?}: the listing is denied at 403 with the opaque refusal, got {} {:?} \
+             with {:?}",
+            refused.status,
+            refused.code,
+            refused.body
+        );
+        assert!(
+            refused.field("items").is_null(),
+            "case {row:?}: a denied listing reports no associations at all, got {:?}",
+            refused.body
+        );
+    }
+
+    // The listings this account IS entitled to are the listings it was: the publisher that
+    // holds the association, a held publisher that holds none, and no filter at all. The
+    // denials above wrote nothing, so each still reports what the association created.
+    let allowed: Vec<(&str, Option<&str>, Vec<&str>)> = vec![
+        (
+            "the publisher that holds the association",
+            Some(publisher.as_str()),
+            vec![record_arn.as_str()],
+        ),
+        (
+            "a held publisher that holds none",
+            Some(empty_holder.as_str()),
+            vec![],
+        ),
+        ("no filter at all", None, vec![record_arn.as_str()]),
+    ];
+    for (row, filter, wanted) in allowed {
+        let listed = listed_associations(&router, row, filter).await;
+        let got: Vec<&str> = listed
+            .iter()
+            .map(|association| association["recordArn"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            got, wanted,
+            "case {row:?}: the listing reports the associations the publisher holds, got \
+             {listed:?}"
+        );
+    }
+}

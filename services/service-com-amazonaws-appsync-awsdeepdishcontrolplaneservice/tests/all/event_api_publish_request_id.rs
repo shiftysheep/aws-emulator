@@ -47,6 +47,11 @@ const PUBLISH_PATH: &str = "/event";
 const REQUEST_SUMMARY: &str = "Request Summary: ";
 const HANDLER_SUMMARY: &str = "Handler Summary: ";
 
+/// The `logType` the summary of the handler a publish ran carries — the NAME of that handler,
+/// which is what a reader filters one handler's executions by; the service's own copy is
+/// `service::event_api::logs::handler_log_type`.
+const PUBLISH_HANDLER_LOG_TYPE: &str = "OnPublishHandler";
+
 #[tokio::test]
 async fn every_answer_the_publish_endpoint_writes_names_the_request_it_answers() {
     let router = emulator();
@@ -376,8 +381,8 @@ async fn what_an_api_logs_about_a_publish_is_what_its_log_level_states() {
                  {summary}"
             );
 
-            // And ONE summary of the handler the namespace ran, stating which handler it was,
-            // what it did with the events and what it refused any of them with.
+            // And ONE summary of the handler the namespace ran, whose own `logType` NAMES that
+            // handler, beside what it did with the events and what it refused any of them with.
             let handlers: Vec<&&str> = texts
                 .iter()
                 .filter(|text| text.starts_with(HANDLER_SUMMARY))
@@ -399,12 +404,14 @@ async fn what_an_api_logs_about_a_publish_is_what_its_log_level_states() {
                 });
             assert_eq!(
                 (
+                    handler["logType"].as_str(),
                     handler["channel"].as_str(),
                     handler["inEvents"].as_u64(),
                     handler["outEvents"].as_u64(),
                     handler["errors"].as_array().map(Vec::len),
                 ),
                 (
+                    Some(PUBLISH_HANDLER_LOG_TYPE),
                     Some(channel),
                     Some(1),
                     Some(u64::from(expected_out_events)),

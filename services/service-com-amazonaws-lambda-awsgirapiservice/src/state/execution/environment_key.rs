@@ -165,7 +165,13 @@ fn key_state_reason(key_arn: &str, key_state: &str) -> String {
 /// A `KeyState` value as prose: its camel-case words, lowercased and separated by spaces,
 /// so a state this slice does not name explicitly is worded the same way without a case for
 /// it.
-fn key_state_prose(key_state: &str) -> String {
+///
+/// Shared, because every refusal this service words about a key's own state names that state
+/// the way the key service words it — the key a function's environment variables are encrypted
+/// with here, and the one its durable executions' payload data is encrypted under in
+/// [`crate::state::durable_config_key`].
+#[must_use]
+pub fn key_state_prose(key_state: &str) -> String {
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
     for letter in key_state.chars() {
@@ -268,14 +274,16 @@ fn default_code(class: FaultClass) -> &'static str {
 ///
 /// `separator` is what stands between the class and the relayed sentence, which differs
 /// between the two places AWS states this clause (see [`relayed_call_message`] and
-/// [`report_message`]).
+/// [`report_message`]). What stands between Lambda's own sentence and this clause belongs to
+/// the sentence, because it too differs between the places AWS states it, so it is each
+/// caller's own.
 fn relay_clause(answer: &RelayedKeyAnswer, separator: &str) -> String {
     match &answer.reason {
         Some(reason) => format!(
-            " KMS Exception: {code}{separator}KMS Message: {reason}",
+            "KMS Exception: {code}{separator}KMS Message: {reason}",
             code = answer.code
         ),
-        None => format!(" KMS Exception: {code}", code = answer.code),
+        None => format!("KMS Exception: {code}", code = answer.code),
     }
 }
 
@@ -286,7 +294,7 @@ fn relay_clause(answer: &RelayedKeyAnswer, separator: &str) -> String {
 /// (`service_common::relayed_refusal`).
 fn relayed_call_message(sentence: &str, answer: &RelayedKeyAnswer) -> String {
     format!(
-        "{sentence}{clause}{envelope}",
+        "{sentence} {clause}{envelope}",
         clause = relay_clause(answer, ""),
         envelope = ::service_common::relayed_refusal::relay_envelope(
             ::service_common::relayed_refusal::RelayedCall::once(
@@ -301,8 +309,35 @@ fn relayed_call_message(sentence: &str, answer: &RelayedKeyAnswer) -> String {
 /// reports on `EnvironmentError`, and what a request that configures the key is refused with:
 /// the same two parts without the relay envelope, because the control plane states the error
 /// about the environment itself rather than one call's own answer.
+///
+/// The one rendering of those parts is [`relayed_answer_message`]; this is it with the lead AWS
+/// states between the two in every such statement but one.
 fn report_message(sentence: &str, answer: &RelayedKeyAnswer) -> String {
-    format!("{sentence}{clause}", clause = relay_clause(answer, " "))
+    relayed_answer_message(sentence, CLAUSE_AFTER_A_SPACE, answer)
+}
+
+/// What stands between Lambda's own sentence and the relayed clause where AWS states the two
+/// APART: one space.
+///
+/// Part of the fixed text of the class being stated, and not the same for every class: AWS
+/// states these refusals from several places, and each is reproduced as it is stated.
+const CLAUSE_AFTER_A_SPACE: &str = " ";
+
+/// See [`CLAUSE_AFTER_A_SPACE`]: where AWS runs the sentence straight into the clause, nothing
+/// stands between them.
+const CLAUSE_RUN_ON: &str = "";
+
+/// Lambda's own sentence, what the class states between it and the relayed clause (`lead`),
+/// and the key service's answer: the exception class that service stated the refusal under and
+/// the sentence it stated about the key.
+///
+/// The ONE rendering of a relayed answer the control plane states, so the only thing that
+/// differs between the places it is stated is the lead.
+fn relayed_answer_message(sentence: &str, lead: &str, answer: &RelayedKeyAnswer) -> String {
+    format!(
+        "{sentence}{lead}{clause}",
+        clause = relay_clause(answer, " ")
+    )
 }
 
 /// Why the environment variables of a function configured with `kms_key_arn` cannot be
@@ -405,23 +440,36 @@ pub async fn absent_environment_key_refusal(
 /// the operation AWS names in this refusal — the counterpart of the decrypt sentences above,
 /// and worded per class exactly as those are: a DISABLED key is named as disabled, and a key in
 /// one of the states a key passes THROUGH or ends in as a state the encryption cannot be
-/// performed from. The key service's own answer is relayed after it in the form every
-/// control-plane statement of that answer takes ([`report_message`]): the exception class that
-/// service stated the refusal under and the sentence it stated about the key.
+/// performed from. The key service's own answer is relayed after it
+/// ([`configure_refusal_message`]): the exception class that service stated the refusal under
+/// and the sentence it stated about the key.
 ///
 /// Recorded behaviour: the refusal of an `UpdateFunctionConfiguration` naming a key the key
-/// service reports as disabled carries exactly this sentence and that clause, with the key's own
-/// ARN as its only variable part (corpus `simparity-behavioral-aws-v1`, check
+/// service reports as disabled carries exactly this sentence, one space
+/// ([`CLAUSE_AFTER_A_SPACE`]) and that clause, with the key's own ARN as its only variable
+/// part (corpus `simparity-behavioral-aws-v1`, check
 /// `lambda.update-function-configuration-naming-a-disabled-kms-key-rejected`).
 const CONFIGURE_DISABLED_MESSAGE: &str = "Lambda was unable to encrypt your environment \
                                           variables because the KMS key used is disabled. \
                                           Please check your KMS key settings.";
 
 /// See [`CONFIGURE_DISABLED_MESSAGE`]; the state the key is in admits no encryption.
+///
+/// Recorded behaviour: the refusal of a `CreateFunction` naming a key the key service reports
+/// as awaiting deletion carries exactly this sentence, run STRAIGHT into the relayed clause
+/// ([`CLAUSE_RUN_ON`]), with the key's own ARN as its only variable part (corpus
+/// `simparity-behavioral-aws-v1`, check
+/// `kms__lambda.create-function-with-a-kms-key-pending-deletion-rejected-until-deletion-is-cancelled`).
 const CONFIGURE_INVALID_STATE_MESSAGE: &str = "Lambda was unable to encrypt your environment \
                                                variables because the KMS key used is an \
                                                invalid state for Encrypt. Please check your \
                                                KMS key settings.";
+
+/// What stands between Lambda's own sentence and the relayed clause when a DISABLED key is
+/// refused at configuration time: one space, as that refusal is recorded (see
+/// [`CONFIGURE_DISABLED_MESSAGE`]) — where a key whose STATE admits no encryption is refused
+/// with the sentence running straight into the clause ([`CLAUSE_RUN_ON`]).
+const CONFIGURE_DISABLED_LEAD: &str = CLAUSE_AFTER_A_SPACE;
 
 /// Why a request that configures `kms_key_arn` as a function's environment key cannot be
 /// applied because of the STATE that key is in, or `None` when its state says nothing against
@@ -460,17 +508,16 @@ pub async fn unusable_environment_key_refusal(
     let key_arn = named_key(kms_key_arn)?;
     // Boxed for the reason [`environment_key_fault`] states.
     let answer = Box::pin(relayed_key_answer(callback, region, key_arn)).await?;
-    let sentence = match answer.class {
-        FaultClass::Disabled => CONFIGURE_DISABLED_MESSAGE,
-        FaultClass::InvalidState => CONFIGURE_INVALID_STATE_MESSAGE,
+    let (sentence, lead) = match answer.class {
+        FaultClass::Disabled => (CONFIGURE_DISABLED_MESSAGE, CONFIGURE_DISABLED_LEAD),
+        FaultClass::InvalidState => (CONFIGURE_INVALID_STATE_MESSAGE, CLAUSE_RUN_ON),
         // Every other answer about the key is a different refusal, or none at all.
         FaultClass::NotFound | FaultClass::AccessDenied => return None,
     };
     // Lambda states its own sentence for the encryption it could not perform and then RELAYS
-    // the key service's answer, in the form every CONTROL-PLANE statement of that answer takes
-    // ([`report_message`]) — with no envelope of one call's own, because what is stated is the
-    // configuration this call could not apply rather than one call's own failure.
-    Some(report_message(sentence, &answer))
+    // the key service's answer, with no envelope of one call's own around it, because what is
+    // stated is the configuration this call could not apply rather than one call's own failure.
+    Some(relayed_answer_message(sentence, lead, &answer))
 }
 
 /// The encryption algorithm Lambda's own encryption of a function's environment variables
@@ -685,7 +732,10 @@ pub async fn report_environment_key_fault(
 /// key that data is encrypted under is named.
 ///
 /// The four classes are worded as [`invocation_sentence`] and [`report_sentence`] word the
-/// same four for a function's environment variables, said of the data a read reports. Every
+/// same four for a function's environment variables, said of the data a read reports — except
+/// that the denial of ACCESS to the key is worded in the present tense here, which is how AWS
+/// states this one (corpus `simparity-behavioral-aws-v1`, check
+/// `kms__lambda.durable-execution-data-refused-to-a-caller-without-kms-decrypt`). Every
 /// word of the sentence is fixed: the only variable part of the whole message is the key the
 /// relayed clause after it names ([`relay_clause`]), which is the key the function's
 /// `DurableConfig` carries.
@@ -710,7 +760,7 @@ fn durable_data_sentence(class: FaultClass) -> &'static str {
              found. Check the KMS key configured in the function's durable config."
         }
         FaultClass::AccessDenied => {
-            "Lambda was unable to access your execution data because KMS access was denied. \
+            "Lambda was unable to access your execution data because KMS access is denied. \
              Check the KMS key configured in the function's durable config."
         }
     }
@@ -929,6 +979,74 @@ mod tests {
         );
     }
 
+    /// RULE: a request that CONFIGURES a function's environment key under a key whose own key
+    /// state admits no encryption is refused with the fixed text of that class, then the key
+    /// service's answer — the class it stated the refusal under and the sentence it stated
+    /// about the key — with the key the request named as the only variable part.
+    ///
+    /// One row per class a configuration is refused under, because the text of each is its
+    /// own, down to what stands between Lambda's sentence and the relayed clause: a space for
+    /// a disabled key, nothing at all for a key whose state admits no encryption. Every word
+    /// is written out here rather than read from the implementation, so a wrong constant
+    /// there cannot make this pass.
+    #[test]
+    fn every_configure_refusal_states_the_encryption_it_could_not_perform() {
+        let key_arn = "arn:aws:kms:us-east-1:000000000000:key/a-key";
+        // (the class, the class the key service stated it under, the state it reported, the
+        //  whole message the refusal carries)
+        let rows: &[(FaultClass, &str, &str, String)] = &[
+            (
+                FaultClass::Disabled,
+                KMS_DISABLED_CODE,
+                STATE_DISABLED,
+                format!(
+                    "Lambda was unable to encrypt your environment variables because the KMS \
+                     key used is disabled. Please check your KMS key settings. KMS Exception: \
+                     {KMS_DISABLED_CODE} KMS Message: {key_arn} is disabled."
+                ),
+            ),
+            (
+                FaultClass::InvalidState,
+                KMS_INVALID_STATE_CODE,
+                "PendingDeletion",
+                format!(
+                    "Lambda was unable to encrypt your environment variables because the KMS \
+                     key used is an invalid state for Encrypt. Please check your KMS key \
+                     settings.KMS Exception: {KMS_INVALID_STATE_CODE} KMS Message: {key_arn} \
+                     is pending deletion."
+                ),
+            ),
+            (
+                FaultClass::InvalidState,
+                KMS_INVALID_STATE_CODE,
+                "Unavailable",
+                format!(
+                    "Lambda was unable to encrypt your environment variables because the KMS \
+                     key used is an invalid state for Encrypt. Please check your KMS key \
+                     settings.KMS Exception: {KMS_INVALID_STATE_CODE} KMS Message: {key_arn} \
+                     is unavailable."
+                ),
+            ),
+        ];
+        for (class, code, key_state, expected) in rows {
+            let answered = RelayedKeyAnswer {
+                class: *class,
+                code: (*code).to_string(),
+                reason: Some(key_state_reason(key_arn, key_state)),
+            };
+            let (sentence, lead) = match answered.class {
+                FaultClass::Disabled => (CONFIGURE_DISABLED_MESSAGE, CONFIGURE_DISABLED_LEAD),
+                FaultClass::InvalidState => (CONFIGURE_INVALID_STATE_MESSAGE, CLAUSE_RUN_ON),
+                FaultClass::NotFound | FaultClass::AccessDenied => unreachable!(),
+            };
+            let message = relayed_answer_message(sentence, lead, &answered);
+            assert_eq!(
+                &message, expected,
+                "case {key_state:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
     /// A `KMSKeyArn` member names a key only when it carries one: the empty string its own
     /// pattern admits names none, so every entry point here asks the key service nothing
     /// about it — one row per form the member takes.
@@ -1052,7 +1170,7 @@ mod tests {
                 FaultClass::AccessDenied,
                 "AccessDeniedException",
                 "may not be used by this caller.",
-                "Lambda was unable to access your execution data because KMS access was \
+                "Lambda was unable to access your execution data because KMS access is \
                  denied. Check the KMS key configured in the function's durable config.",
             ),
         ];

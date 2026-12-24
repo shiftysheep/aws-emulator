@@ -37,6 +37,9 @@ mod registered_connectors;
 /// The Lambda a custom connector is deployed as: whether a registration names a function at
 /// all, and whether that function is there to be called.
 mod custom_connector_lambda;
+/// What a custom connector PUBLISHES about itself: the configuration its own Lambda answers
+/// AppFlow with while the connector is being registered.
+mod connector_publication;
 /// Which URL properties of a connector profile's configuration AppFlow accepts, asked before
 /// either operation that stores one writes anything.
 mod connector_profile_urls;
@@ -69,6 +72,7 @@ pub use caller_identity::*;
 pub use connector_profiles::*;
 pub use registered_connectors::*;
 pub use custom_connector_lambda::*;
+pub use connector_publication::*;
 pub use connector_profile_urls::*;
 pub use managed_credentials_secret::*;
 pub use service_principal_call::*;
@@ -488,6 +492,19 @@ impl FlowExecution {
         )
     }
 
+    /// `true` while the `StartFlow` call that recorded this run is STILL BEING SERVED.
+    ///
+    /// A run is recorded before its transfer begins and is handed to the clock only once
+    /// that work is done ([`Flow::attach_run_outcome`] is what sets `settles_at`), so an
+    /// `InProgress` run that the clock does not yet owe a terminal status is exactly one
+    /// whose starting request has not answered yet.
+    ///
+    /// That — and not a run that merely has not finished — is what a second `StartFlow` of
+    /// the same flow collides with: the collision is between two CALLS on one flow record.
+    pub fn is_start_in_flight(&self) -> bool {
+        self.execution_status == ExecutionStatus::InProgress && self.settles_at.is_none()
+    }
+
     /// Begin cancelling this run, answering whether it was eligible at all.
     ///
     /// "When you send your request, the status for each run becomes CancelStarted. When
@@ -786,6 +803,17 @@ impl Flow {
         self.executions.iter().any(FlowExecution::is_active)
     }
 
+    /// `true` while a `StartFlow` of this flow is still being served — see
+    /// [`FlowExecution::is_start_in_flight`].
+    ///
+    /// Distinct from [`Flow::has_running_execution`], which is about a run that has not
+    /// reached a terminal status whether or not anything is still working on it.
+    pub fn has_start_in_flight(&self) -> bool {
+        self.executions
+            .iter()
+            .any(FlowExecution::is_start_in_flight)
+    }
+
     /// Begin cancelling the run `execution_id`, answering what this flow did with it: a
     /// run that belongs to some OTHER flow, or to no flow at all, is not this flow's to
     /// cancel, and nor is one that has already finished — and which of the two it was is
@@ -980,6 +1008,21 @@ impl ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
         self.registered_connectors
             .values()
             .find(|registration| registration.client_token.as_deref() == Some(client_token))
+    }
+
+    /// The connector profile of this account that is an INSTANCE of the registered connector
+    /// `connector_label` names, if any: the first one whose record names it.
+    ///
+    /// What `UnregisterConnector`'s `forceDelete` is about — "indicates whether Amazon AppFlow
+    /// should unregister the connector, even if it is currently in use in one or more connector
+    /// profiles" — so the unforced unregister of a connector a profile is still an instance of
+    /// is refused with the profile it would have broken. Read the way the profile's own in-use
+    /// question is ([`Self::flow_using_connector_profile`]).
+    pub fn connector_profile_using_connector(&self, connector_label: &str) -> Option<&str> {
+        self.connector_profiles
+            .values()
+            .find(|profile| profile.connector_label.as_deref() == Some(connector_label))
+            .map(|profile| profile.connector_profile_name.as_str())
     }
 
     /// The flow of this account that USES the connector profile `connector_profile_name`
@@ -1370,10 +1413,18 @@ pub fn decode_cursor(kind: &str, token: &str) -> Option<String> {
 /// The listing a `DescribeConnectors` cursor belongs to.
 pub const CONNECTOR_CURSOR: &str = "connectors";
 
+/// The listing a `ListConnectors` cursor belongs to: its own, since that operation pages
+/// over the REGISTRATIONS of an account — keyed by `connectorLabel` — where
+/// `DescribeConnectors` pages over connector TYPES, so a token of one resumes at no position
+/// in the other.
+pub const REGISTERED_CONNECTOR_CURSOR: &str = "registered-connectors";
+
 /// The page `DescribeConnectors` serves a caller that names no `maxResults`
 /// (`smithy_query(query="doc", shape="DescribeConnectorsRequest", member="maxResults")`:
 /// "The maximum number of items that should be returned in the result set. The default
-/// is 20.").
+/// is 20."), which is also the page `ListConnectors` serves one
+/// (`smithy_query(query="doc", shape="ListConnectorsRequest", member="maxResults")`: "the
+/// default for `maxResults` is 20 (for all paginated API operations)").
 pub const DEFAULT_CONNECTOR_PAGE_SIZE: usize = 20;
 
 /// The `connectorType` of a connector a caller registered themselves, rather than one
@@ -1954,6 +2005,14 @@ pub fn registered_connector_configuration(
                 .collect()
         }),
         supported_data_transfer_types: detail.supported_data_transfer_types.clone(),
+        // What the CONNECTOR published that no listing of the registration reports, so only
+        // this projection carries it (`PublishedConnectorContract`): the API versions it
+        // publishes — which is also what `isSupportedApiVersionsRequired` follows from
+        // ([`with_derived_members`]) — the credentials it takes and the runtime settings it
+        // needs.
+        supported_api_versions: registration.published.supported_api_versions.clone(),
+        authentication_config: registration.published.authentication_config.clone(),
+        connector_runtime_settings: registration.published.connector_runtime_settings.clone(),
         ..capability_configuration(
             can_use_as_source,
             can_use_as_destination,

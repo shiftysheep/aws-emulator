@@ -19,7 +19,7 @@
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Answer, Emulator};
 
 /// The Region the shared harness signs every request for, which is the Region
 /// the ARNs this suite names and reads are built from.
@@ -1292,16 +1292,15 @@ async fn describe_tags_pages_inside_its_documented_max_records_window() {
         "case the walked pages: expected every tag once, in order, got {walked:?}"
     );
 
-    // A cursor this service did not hand out names a position past the end of
-    // the sequence rather than a mid-page offset: the read is SERVED with that
-    // empty last page.
+    // A cursor this service did not hand out names no position in the sequence
+    // at all: the read is REFUSED with the service's own invalid-marker sentence.
     let bogus = emulator
         .call("DescribeTags", &[("Marker", "7.not-a-marker")])
         .await;
     assert_eq!(
-        (bogus.status, bogus.text("Marker")),
-        (200, None),
-        "case a forged cursor: expected an empty last page, got {} / {:?} with body {}",
+        (bogus.status, bogus.text("Message")),
+        (400, Some(invalid_marker_message("7.not-a-marker"))),
+        "case a forged cursor: expected the invalid-marker refusal, got {} / {:?} with body {}",
         bogus.status,
         bogus.error_code(),
         bogus.body

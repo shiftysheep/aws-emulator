@@ -623,6 +623,9 @@ async fn an_absent_sandbox_is_refused_in_codebuilds_own_words() {
 /// `@length(min: 0, max: 50)`).
 const MOST_TAGS: usize = 50;
 
+/// The sentence CodeBuild states for a request carrying more tags than a resource may have.
+const TOO_MANY_TAGS: &str = "Too many tags provided.";
+
 /// `count` distinct tags, as a request carries them.
 fn tags(count: usize) -> Value {
     Value::Array(
@@ -643,13 +646,21 @@ fn tagged(mut body: Value, count: usize) -> Value {
 /// RULE: a request carrying more tags than a resource may have is refused with 400
 /// `InvalidInputException` worded `Too many tags provided.` — wholly fixed text, the trailing
 /// period included, which states neither the tags the request sent, nor how many it sent, nor
-/// the maximum. The rule holds wherever this service takes tags, so the table drives every
-/// operation whose input carries a tag list, each one tag past the maximum and well past it —
-/// and the maximum ITSELF is accepted, which is what makes the bound the model's rather than
-/// this emulator's.
+/// the maximum. The rule holds wherever this service takes tags EXCEPT where recorded
+/// behaviour reports that refusal through the shared constraint envelope instead (the create of
+/// a report group, whose row asserts that envelope), so the table drives every operation whose
+/// input carries a tag list, each one tag past the maximum and well past it — and the maximum
+/// ITSELF is accepted, which is what makes the bound the model's rather than this emulator's.
 #[tokio::test]
 async fn more_tags_than_a_resource_may_have_is_refused_in_codebuilds_own_words() {
     let router = emulator();
+
+    /// What the shared constraint envelope states for a tag list past the model's bound: the
+    /// member and the requirement, with no value at all — a list of tags has no rendering of
+    /// its own, and this service discloses none.
+    const ENVELOPED_TAGS: &str = "1 validation error detected: Value at 'tags' failed to \
+                                  satisfy constraint: Member must have length less than or \
+                                  equal to 50";
 
     // An export configuration and the ARNs the update operations address: a request refused
     // for its tags is refused before anything is resolved, so these name resources the store
@@ -658,44 +669,50 @@ async fn more_tags_than_a_resource_may_have_is_refused_in_codebuilds_own_words()
     let report_group_arn = expected_arn("report-group/tagged-group");
     let fleet_arn = expected_arn("fleet/tagged-fleet:1");
 
-    // (case, the operation, the request without its tags)
-    let operations: [(&str, &str, Value); 6] = [
+    // (case, the operation, the request without its tags, the sentence it is refused with)
+    let operations: [(&str, &str, Value, &str); 6] = [
         (
             "a project being created",
             "CreateProject",
             create_project_body("tag-limit-create", json!({})),
+            TOO_MANY_TAGS,
         ),
         (
             "a project being changed",
             "UpdateProject",
             json!({"name": "tag-limit-update"}),
+            TOO_MANY_TAGS,
         ),
         (
             "a report group being created",
             "CreateReportGroup",
             create_report_group_body("tag-limit-group", "TEST", export_config.clone(), None),
+            ENVELOPED_TAGS,
         ),
         (
             "a report group being changed",
             "UpdateReportGroup",
             json!({"arn": report_group_arn}),
+            TOO_MANY_TAGS,
         ),
         (
             "a fleet being created",
             "CreateFleet",
             create_fleet_body("tag-limit-fleet", json!({})),
+            TOO_MANY_TAGS,
         ),
         (
             "a fleet being changed",
             "UpdateFleet",
             json!({"arn": fleet_arn}),
+            TOO_MANY_TAGS,
         ),
     ];
 
-    // One past the maximum, and far past it: the count is no part of the sentence, so a
+    // One past the maximum, and far past it: the count is no part of either sentence, so a
     // request that sent one tag too many reads exactly as one that sent hundreds.
     for count in [MOST_TAGS + 1, MOST_TAGS + 2, MOST_TAGS * 4] {
-        for (case, operation, body) in &operations {
+        for (case, operation, body, expected) in &operations {
             let case = format!("{case} with {count} tags");
             let stated = refusal(
                 &router,
@@ -706,10 +723,10 @@ async fn more_tags_than_a_resource_may_have_is_refused_in_codebuilds_own_words()
             )
             .await;
             assert_eq!(
-                stated, "Too many tags provided.",
-                "case {case:?}: expected CodeBuild's tag-limit sentence, got {stated:?}"
+                stated, *expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
-            for named in ["limit-00", &count.to_string(), &MOST_TAGS.to_string()] {
+            for named in ["limit-00", &count.to_string()] {
                 assert!(
                     !stated.contains(named),
                     "case {case:?}: the sentence must not state {named:?}, got {stated:?}"

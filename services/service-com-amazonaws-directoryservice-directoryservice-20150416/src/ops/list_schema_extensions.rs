@@ -177,13 +177,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(::std::time::SystemTime::now());
 
-        // The listing is of ONE directory's extensions, and an extension record is what it
-        // reads: a directory this account HAD and has since deleted took its extensions
-        // with it, so that id resolves to no records and the page is served empty (HTTP
-        // 200) — which is what lets a client confirm the teardown removed them. Only an id
-        // this account never held names nothing to list at all, and that is what the
-        // not-found refusal is reserved for.
-        if store.never_held_directory(&input.directory_id) {
+        // The listing is of ONE directory's extensions, so the id is resolved against the
+        // directories the account holds NOW: an id whose directory is gone — the teardown
+        // took the directory's own records with it — names no directory to list the
+        // extensions of, and is refused with the modelled "specified entity could not be
+        // found" exactly as an id this account was never issued is. This service remembers
+        // nothing of a deleted id that would make the two answer differently.
+        if !store.directories.contains_key(&input.directory_id) {
             return Err(
                 ListSchemaExtensionsErrorModeled::EntityDoesNotExistException(
                     crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),

@@ -176,15 +176,18 @@ const CLASSES: &[Class] = &[
     },
     // The same service's rate published under the `Throttle rate limit for <api>` name
     // form, which names the throttled operation after the phrase rather than before it;
-    // its sentence states the operation's own per-second rate without the `API` qualifier
-    // its name does not carry, over the same window and with the same call count.
+    // its sentence states the operation's own per-second, per-account rate, with the Region
+    // named in lower case after a comma and no closing stop, over the same window and with
+    // the same call count.
     Class {
         service_code: "acm",
         name_prefix: "Throttle rate limit for ",
         name_suffix: "",
         name_plane: "",
-        sentence: "The maximum number of {} requests per second.",
-        fixed_sentence: "The maximum number of {} requests per second.",
+        sentence: "The maximum number of {} requests you can make per second per account, in \
+                   the current region",
+        fixed_sentence: "The maximum number of {} requests you can make per second per \
+                         account, in the current region",
         period: Some((1, "SECOND")),
         metered: true,
         usage_service: "Certificate Manager",
@@ -464,9 +467,34 @@ const CARVE_OUT_ROWS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// The whole sentence a row of a class publishes: the class's own, and the carve-out clause
-/// for a row that carries one.
+/// The rows of a class whose published sentence is NOT the class's template around the
+/// subject their own name states: `(ServiceCode, QuotaName, the sentence AWS publishes)`.
+///
+/// A row lands here only where the evidence behind the catalog states that row's own
+/// sentence and that sentence words the quota differently from its class — which the class
+/// rule allows, because the sentence a service publishes belongs to the quota rather than to
+/// the shape of its name.
+///
+/// SOURCE: AWS's published Service Quotas data for the service code, as
+/// `src/state/quota_rows/agent_registry.rs` carries it: the row the registry counts the
+/// KEYWORD searches of its MCP invocation against states that search in its own NAME, so its
+/// sentence names the operation alone and then the tool the counted searches are run with.
+const OWN_SENTENCE_ROWS: &[(&str, &str, &str)] = &[(
+    "agent-registry",
+    "InvokeRegistryMcp KEYWORD search requests per second",
+    "The maximum number of InvokeRegistryMcp requests per second per account per Region that \
+     run a KEYWORD search with the search_discoverable_registry_records_paginated tool",
+)];
+
+/// The whole sentence a row of a class publishes: the row's own where the evidence states
+/// one, otherwise the class's, and the carve-out clause for a row that carries one.
 fn published_sentence(class: &Class, quota_name: &str, subject: &str, adjustable: bool) -> String {
+    if let Some((_, _, own)) = OWN_SENTENCE_ROWS
+        .iter()
+        .find(|(code, name, _)| *code == class.service_code && *name == quota_name)
+    {
+        return (*own).to_string();
+    }
     let opening = sentence(class, subject, adjustable);
     match CARVE_OUT_ROWS
         .iter()

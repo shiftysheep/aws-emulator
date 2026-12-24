@@ -61,18 +61,24 @@ const DEPRECATED: &str = ecr_state::IMAGE_STATUS_DEPRECATED;
 const ACTIVE: &str = ecr_state::IMAGE_STATUS_ACTIVE;
 
 /// The message this service states for a request that asked to set an image status in the
-/// free tier: the rule the model states for `repositoryType`.
-const FREE_TIER_REFUSAL: &str = "You can set the image status only in a PREMIUM repository.";
+/// free tier: the rule the model states for `repositoryType`, in the service's
+/// `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'` template, with
+/// the rejected tier quoted from the request.
+const FREE_TIER_REFUSAL: &str =
+    "Invalid parameter at 'repositoryType' failed to satisfy constraint: 'repositoryType \
+     'FREE' does not support setting image status; only 'PREMIUM' does'";
 
 /// What a `DEPRECATED` request that named no deprecation period is told.
 const PERIOD_REQUIRED: &str =
-    "Invalid parameter at 'deprecationPeriodDays' failed to satisfy constraint: 'Member must \
-     not be null when status is DEPRECATED'";
+    "Invalid parameter at 'deprecationPeriodDays' failed to satisfy constraint: \
+     'deprecationPeriodDays is required when status is 'DEPRECATED'. Add \
+     deprecationPeriodDays and retry.'";
 
 /// What an `ACTIVE` request that named one anyway is told.
 const PERIOD_NOT_FOR_ACTIVE: &str =
-    "Invalid parameter at 'deprecationPeriodDays' failed to satisfy constraint: 'Member must \
-     be null when status is ACTIVE'";
+    "Invalid parameter at 'deprecationPeriodDays' failed to satisfy constraint: \
+     'deprecationPeriodDays can't be specified when status is 'ACTIVE'. Remove \
+     deprecationPeriodDays and retry.'";
 
 /// The published bounds of `DeprecationPeriodDays` (`range 90..365`), from the model via
 /// `smithy_query(query="operation", operation="SetImageStatus")`.

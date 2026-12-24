@@ -778,19 +778,22 @@ async fn msk_placement_subnets_resolve_against_ec2() {
     }
 }
 
-/// RULE: a create's own REQUEST is admitted before the account's network is asked about
-/// it, so a create that is wrong in both ways at once — an Apache Kafka version the
-/// service does not publish AND subnets EC2 holds none of — is answered about the
-/// version. The order is observable only with EC2 beside Amazon MSK, which is why it is
-/// asserted here: without one the placement gate never fires at all.
+/// RULE: WHICH of two faults a create that is wrong in both ways at once — an Apache Kafka
+/// version the service does not publish AND subnets EC2 holds none of — is answered about is a
+/// fact of the OPERATION. `CreateCluster`'s recorded refusal of such a request blames the
+/// broker node group, so that surface admits the GROUP it would place the brokers in (its
+/// client subnets, resolved against EC2) before the broker software it asks to run on it;
+/// `CreateClusterV2` answers its own request-only rules first, which is the order it is
+/// recorded in and nothing about the model tells the two apart. Either order is observable
+/// only with EC2 beside Amazon MSK, which is why it is asserted here: without one the
+/// placement gate never fires at all.
 #[tokio::test]
 async fn a_requests_own_rules_are_answered_before_the_subnets_are_resolved() {
     let router = emulator();
     let network = ec2_network(&router).await;
 
-    // Rows differ along the operation (the v1 create and the v2 provisioned one) and
-    // along how many of the subnets EC2 holds: none of them, and one of two. Neither
-    // changes the answer, because the version is settled first.
+    // Rows differ along how many of the subnets EC2 holds: none of them, and one of two.
+    // Neither changes which member the refusal names, because the order is the operation's.
     let unknown = "subnet-0f1e2d3c4b5a69780".to_string();
     let subnet_rows = [
         ("no subnet EC2 holds", vec![unknown.clone()]),
@@ -801,16 +804,18 @@ async fn a_requests_own_rules_are_answered_before_the_subnets_are_resolved() {
     ];
 
     for (index, (subnet_case, subnets)) in subnet_rows.iter().enumerate() {
-        for (operation, uri, body) in [
+        for (operation, uri, body, blamed) in [
             (
                 "CreateCluster",
                 "/v1/clusters",
                 v1_body(&format!("order-v1-{index}"), 2, subnets),
+                "brokerNodeGroupInfo",
             ),
             (
                 "CreateClusterV2",
                 "/api/v2/clusters",
                 v2_provisioned_body(&format!("order-v2-{index}"), 2, subnets),
+                "kafkaVersion",
             ),
         ] {
             let case = format!("{operation} with an unknown version and {subnet_case}");
@@ -832,14 +837,26 @@ async fn a_requests_own_rules_are_answered_before_the_subnets_are_resolved() {
             );
             assert_eq!(
                 refused.invalid_parameter(),
-                "kafkaVersion",
-                "case {case:?}: expected the refusal to be about the version, got {}",
+                blamed,
+                "case {case:?}: expected the refusal to name {blamed} at fault, got {}",
                 refused.body
             );
+            // The surface that answers about the group states the sentence it words for a
+            // client subnet it could not resolve, and the one that answers about the version
+            // resolves no subnet at all — so each row shows WHICH question was asked first
+            // rather than only which member was named.
+            let about_the_subnets = refused.message() == SUBNETS_ABSENT_MESSAGE;
+            assert_eq!(
+                about_the_subnets,
+                blamed == "brokerNodeGroupInfo",
+                "case {case:?}: expected the refusal to be the one the named member earns, got \
+                 {}",
+                refused.body
+            );
+            // No refusal of either order echoes an id of the request.
             assert!(
-                !refused.message().contains(unknown.as_str())
-                    && refused.message() != SUBNETS_ABSENT_MESSAGE,
-                "case {case:?}: the subnets must not be resolved at all, got {}",
+                !refused.message().contains(unknown.as_str()),
+                "case {case:?}: no subnet id of the request is echoed back, got {}",
                 refused.body
             );
         }

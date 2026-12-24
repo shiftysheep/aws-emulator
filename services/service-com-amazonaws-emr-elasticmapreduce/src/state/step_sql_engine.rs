@@ -178,6 +178,23 @@ pub(super) fn catalog_references(
     references
 }
 
+/// Every relation `statement` names, in the order the statement carries them.
+///
+/// The ONE walk of a statement's relations this crate makes: `sqlparser`'s own
+/// `visit_relations` is generic over the closure it is handed, so each place that called it
+/// with a closure of its own compiled another copy of the walk over every node of the
+/// statement tree. Collecting the names once, here, leaves one copy for all of them — and a
+/// caller that decides something per name reads this list instead, which is the same order
+/// and the same names the walk reached.
+pub(super) fn relation_names(statement: &Statement) -> Vec<ObjectName> {
+    let mut names: Vec<ObjectName> = Vec::new();
+    let _: ::std::ops::ControlFlow<()> = visit_relations(statement, |name| {
+        names.push(name.clone());
+        ::std::ops::ControlFlow::Continue(())
+    });
+    names
+}
+
 /// The references the session's own views answer for, as [`statement_tables`] renders them.
 fn view_references(
     statement: &Statement,
@@ -186,16 +203,15 @@ fn view_references(
 ) -> Vec<TableReference> {
     let defined = cte_names(statement);
     let mut held: Vec<TableReference> = Vec::new();
-    let _: ::std::ops::ControlFlow<()> = visit_relations(statement, |name| {
-        if session_view_named(name, &defined, views).is_some() {
-            if let Some(reference) = table_reference(name, database, &defined) {
+    for name in relation_names(statement) {
+        if session_view_named(&name, &defined, views).is_some() {
+            if let Some(reference) = table_reference(&name, database, &defined) {
                 if !held.contains(&reference) {
                     held.push(reference);
                 }
             }
         }
-        ::std::ops::ControlFlow::Continue(())
-    });
+    }
     held
 }
 
@@ -265,14 +281,13 @@ impl<'a> SessionRelations<'a> {
         }
         let defined = cte_names(statement);
         let mut named: Vec<usize> = Vec::new();
-        let _: ::std::ops::ControlFlow<()> = visit_relations(statement, |name| {
-            if let Some(index) = session_view_named(name, &defined, views) {
+        for name in relation_names(statement) {
+            if let Some(index) = session_view_named(&name, &defined, views) {
                 if !named.contains(&index) {
                     named.push(index);
                 }
             }
-            ::std::ops::ControlFlow::Continue(())
-        });
+        }
         if named.len() > MAX_RELATIONS_PER_STATEMENT {
             return Err(SqlFault::NotPerformed);
         }

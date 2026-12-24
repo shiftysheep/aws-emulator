@@ -387,6 +387,254 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
     },
 ];
 
+/// `Parameter$DataType` of a setting whose value is text the engine reads as a whole: a
+/// configuration document, an endpoint, a role ARN, or one of the words the entry's own
+/// `allowed_values` publishes.
+const DATA_TYPE_STRING: &str = "string";
+
+/// `Parameter$DataType` of a setting whose value is a whole number.
+const DATA_TYPE_INTEGER: &str = "integer";
+
+/// The two values the graph engine publishes for a SWITCH, as its `AllowedValues` column: off
+/// and on, in that order.
+const SWITCH_VALUES: &str = "0,1";
+
+/// The value a switch the engine ships turned OFF publishes as its default.
+const SWITCH_OFF: &str = "0";
+
+/// The description the graph engine publishes for its query timeout, the one text its control
+/// plane reports for that parameter at either level a group carries it — a DB parameter
+/// group's and a DB cluster parameter group's — so it lives in one place.
+///
+/// A catalog description is FIXED text belonging to the parameter in that engine's catalog,
+/// reported byte for byte, including the terminating period the graph engine writes.
+pub const NEPTUNE_QUERY_TIMEOUT_DESCRIPTION: &str = "Graph query timeout (ms).";
+
+/// The CLUSTER parameters the graph engine publishes — what a DB CLUSTER parameter group of
+/// one of its families carries — in `ParameterName` order, which is the order its reports
+/// publish them in.
+///
+/// Amazon RDS and Amazon Neptune are two views of ONE front door (see this module's header),
+/// so this is the one catalog both of them answer a cluster-level engine-default report and a
+/// cluster parameter group's own listing from.
+///
+/// Source: the "DB cluster parameter group parameters" section of the Amazon Neptune User
+/// Guide, which lists each parameter with its data type, allowed values, default and apply
+/// type, together with the RECORDED cluster-level engine-default report of a family, which is
+/// what the API itself publishes for them — the recorded report is what settles a column the
+/// two disagree about (`neptune_autoscaling_config` is reported `static`) and which LEVEL
+/// publishes a parameter (its `neptune_dfe_query_engine` and `neptune_result_cache` are
+/// reported by the DB-parameter report, [`NEPTUNE_DB_PARAMETERS`], and not here).
+///
+/// Unlike the relational engines' catalogs this is the WHOLE published list rather than a
+/// sample of it: the graph engine's settings are the ones its managed service defines and the
+/// guide publishes all of them in one table, which is what lets a name outside this list be
+/// refused as no cluster parameter of the family. An entry missing from it would refuse a
+/// parameter a caller really has.
+///
+/// A setting the engine bounds by no published domain — a configuration document, an endpoint,
+/// a role ARN, a feature list, a cache whose default is per DB instance class — publishes
+/// empty `allowed_values` and `default_value` columns and reports those two members as absent,
+/// the same reading the relational catalogs' role-ARN entries get.
+pub const NEPTUNE_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
+    neptune_parameter(
+        // The read replicas a cluster scales out to are configured by a configuration
+        // DOCUMENT (their capacity range and schedule), which no published domain bounds and
+        // which the engine runs without until a caller sets one. The configuration is read as
+        // the instances start, so a change takes a reboot, which is the apply type the
+        // recorded report carries for it.
+        "neptune_autoscaling_config",
+        APPLY_TYPE_STATIC,
+        DATA_TYPE_STRING,
+        "",
+        "",
+        "Autoscaling configuration for the read replicas of the cluster",
+    ),
+    neptune_parameter(
+        "neptune_enable_audit_log",
+        APPLY_TYPE_STATIC,
+        DATA_TYPE_BOOLEAN,
+        SWITCH_VALUES,
+        SWITCH_OFF,
+        "Toggle audit logging for Neptune",
+    ),
+    neptune_parameter(
+        // Whether the engine accepts an edge id the SERVER generates inline for an edge a
+        // request writes without one. It is settled as the engine starts, so the switch takes
+        // a reboot, and the engine ships it turned off.
+        "neptune_enable_inline_server_generated_edge_id",
+        APPLY_TYPE_STATIC,
+        DATA_TYPE_BOOLEAN,
+        SWITCH_VALUES,
+        SWITCH_OFF,
+        "Toggle inline server generated edge ids",
+    ),
+    neptune_parameter(
+        // The engine starts writing the slow-query log as soon as the parameter changes, so
+        // the change needs no reboot; the guide publishes the three levels below, with logging
+        // off by default.
+        "neptune_enable_slow_query_log",
+        APPLY_TYPE_DYNAMIC,
+        DATA_TYPE_STRING,
+        "disabled,info,debug",
+        "disabled",
+        "Enable Slow query logs for Neptune",
+    ),
+    neptune_parameter(
+        // The lab-mode features are chosen as the instances start, so a change takes a reboot.
+        // The value is the `<feature>=enabled` list the guide describes, whose entries are the
+        // experimental features of the release the family runs: no closed domain is published
+        // for it, and the engine runs with no feature turned on until a caller names one.
+        "neptune_lab_mode",
+        APPLY_TYPE_STATIC,
+        DATA_TYPE_STRING,
+        "",
+        "",
+        "Toggle Neptune lab mode features",
+    ),
+    neptune_parameter(
+        // The cache is built as an instance starts, so turning it on or off takes a reboot.
+        // The guide publishes its default per DB instance class rather than as one value for
+        // the engine — the cache is on where the class has the storage for it — so this entry
+        // publishes no engine default.
+        "neptune_lookup_cache",
+        APPLY_TYPE_STATIC,
+        DATA_TYPE_STRING,
+        "",
+        "",
+        "Enable or disable the Neptune lookup cache",
+    ),
+    neptune_parameter(
+        // The endpoint a model is served from is reached per inference request, so a change to
+        // it needs no reboot; an endpoint name is bounded by no published domain and the engine
+        // has no default one.
+        "neptune_ml_endpoint",
+        APPLY_TYPE_DYNAMIC,
+        DATA_TYPE_STRING,
+        "",
+        "",
+        "Neptune ML inference endpoint",
+    ),
+    neptune_parameter(
+        // The role the cluster assumes for a machine-learning call is read per call, so a
+        // change to it needs no reboot. A role ARN is bounded by no published domain and has no
+        // engine default.
+        "neptune_ml_iam_role",
+        APPLY_TYPE_DYNAMIC,
+        DATA_TYPE_STRING,
+        "",
+        "",
+        "IAM role ARN used for integration with Neptune ML",
+    ),
+    neptune_parameter(
+        // The threshold is read as each query finishes, so a change to it takes effect without
+        // a reboot; the guide publishes the engine's own threshold as 5000 ms and bounds the
+        // setting by no published range.
+        "neptune_slow_query_log_threshold",
+        APPLY_TYPE_DYNAMIC,
+        DATA_TYPE_INTEGER,
+        "",
+        "5000",
+        "Slow query log threshold in milliseconds",
+    ),
+    neptune_parameter(
+        "neptune_streams",
+        APPLY_TYPE_STATIC,
+        DATA_TYPE_BOOLEAN,
+        SWITCH_VALUES,
+        SWITCH_OFF,
+        "Enable or disable Neptune Streams feature",
+    ),
+    neptune_parameter(
+        // The retention of a stream record is a property of the stream the engine is already
+        // serving, so a change to it needs no reboot; the guide publishes its valid range as 1
+        // to 90 days, with 7 the engine's own default.
+        "neptune_streams_expiry_days",
+        APPLY_TYPE_DYNAMIC,
+        DATA_TYPE_INTEGER,
+        "1-90",
+        "7",
+        "The number of days the cluster keeps the change-log records of its graph.",
+    ),
+];
+
+/// The DB (instance) parameters the graph engine publishes — what a DB PARAMETER GROUP of one
+/// of its families carries — in `ParameterName` order; see [`NEPTUNE_CLUSTER_PARAMETERS`] for
+/// the source of the columns and for what the catalog does and does not claim.
+///
+/// These are the settings that configure ONE DB instance of a cluster rather than the cluster
+/// as a whole: which engine runs a query, how long a query may take, and whether query results
+/// are cached on the instance. The two levels publish DISJOINT parameters — a setting belongs
+/// to the level whose group carries it — so neither table reports the other's.
+///
+/// Source: the "Neptune DB parameters" section of the Amazon Neptune User Guide together with
+/// the RECORDED DB-parameter engine-default report of a family, which publishes these three
+/// rows: the query engine (`enabled,viaQueryHint`, run only where a query asks for it by
+/// default), the query timeout, and the result cache (a switch the engine ships off).
+pub const NEPTUNE_DB_PARAMETERS: &[ClusterParameterSpec] = &[
+    neptune_parameter(
+        // Which engine runs a query is settled when the instance starts, so the switch takes a
+        // reboot.
+        "neptune_dfe_query_engine",
+        APPLY_TYPE_STATIC,
+        DATA_TYPE_STRING,
+        "enabled,viaQueryHint",
+        "viaQueryHint",
+        "Toggle DFE query engine",
+    ),
+    neptune_parameter(
+        // A change to it takes effect only once the DB instance is rebooted, which is what
+        // `static` tells a caller: the engine's parameter reference lists the parameter as one
+        // whose change requires a reboot. The bounds are the smallest timeout the engine
+        // accepts and the largest whole number it reads, and it runs at two minutes until a
+        // caller sets one.
+        "neptune_query_timeout",
+        APPLY_TYPE_STATIC,
+        DATA_TYPE_INTEGER,
+        "10-2147483647",
+        "120000",
+        NEPTUNE_QUERY_TIMEOUT_DESCRIPTION,
+    ),
+    neptune_parameter(
+        // The result cache is allocated as the instance starts, so the switch takes a reboot,
+        // and the engine ships it turned off.
+        "neptune_result_cache",
+        APPLY_TYPE_STATIC,
+        DATA_TYPE_BOOLEAN,
+        SWITCH_VALUES,
+        SWITCH_OFF,
+        "Enable or disable caching of query results",
+    ),
+];
+
+/// One entry of the graph engine's catalogs, so the two tables above read as tables. Columns,
+/// in order: the parameter name, when a change to it takes effect, its data type, the domain
+/// the engine publishes for it, the value the engine runs it at, and the engine's own catalog
+/// text for it.
+///
+/// Every parameter those tables carry is modifiable, and the engine publishes no
+/// `MinimumEngineVersion` for one — its parameter table states a setting's own introduction
+/// nowhere — so the member is reported as absent rather than guessed at.
+const fn neptune_parameter(
+    name: &'static str,
+    apply_type: &'static str,
+    data_type: &'static str,
+    allowed_values: &'static str,
+    default_value: &'static str,
+    description: &'static str,
+) -> ClusterParameterSpec {
+    ClusterParameterSpec {
+        name,
+        apply_type,
+        data_type,
+        allowed_values,
+        default_value,
+        is_modifiable: true,
+        minimum_engine_version: "",
+        description,
+    }
+}
+
 /// The earliest engine version `family` publishes, or `None` for a family this catalog
 /// does not cover.
 ///

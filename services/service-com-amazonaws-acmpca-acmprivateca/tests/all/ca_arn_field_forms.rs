@@ -6,7 +6,7 @@
 //! The rule under test: an operation that addresses a private CA by an ARN reads that value
 //! as the ARN form this service publishes for an authority —
 //! `arn:<partition>:acm-pca:<Region code>:<12-digit account>:certificate-authority/<id>`,
-//! whose id is no wider than the id form Private CA writes — and a value whose fields are
+//! whose id is any text at all — and a value whose fields are
 //! not written that way carries no authority to look up: HTTP 400 `InvalidArnException` with
 //! the service's ARN sentence, decided before the CA store is read. A value that IS of that
 //! form is resolved against the store, so one no CA of this service answers to is the
@@ -14,11 +14,15 @@
 //! sentence.
 //!
 //! The rows differ along what the rule generalises over: which FIELD of the value is not
-//! written the way that field is (the authority's id, the Region, the account, the resource
-//! type), which operation carries the value and under which of the two member names it
-//! carries it, and — on the other side of the rule — which way a value that IS of the form
-//! answers to no authority (a fresh id, an id at the width of the form, a path under the id,
+//! written the way that field is (the Region, the account, the resource type), which
+//! operation carries the value and under which of the two member names it carries it, and —
+//! on the other side of the rule — which way a value that IS of the form answers to no
+//! authority (a fresh id, an id at the width of the form, a wider one, a path under the id,
 //! another account, Region or partition).
+//!
+//! How WIDE the id may be is `crate::ca_arn_id_width`'s subject: the modelled `Arn` bounds are
+//! the only width the member carries, so the rows here place the id INSIDE them and vary the
+//! other fields.
 //!
 //! `crate::ca_arn_absence_before_form` and `crate::ca_arn_resolution_stages` table the two
 //! RESOLUTION stages of the same member; this suite is about the FORM the first stage reads.
@@ -116,16 +120,7 @@ async fn created_ca(emulator: &Emulator, common_name: &str) -> String {
 /// Values inside the modelled `Arn` constraints whose FIELDS are not written the way a
 /// private CA's ARN writes them, as `(case, value)`.
 fn values_of_no_private_ca() -> Vec<(&'static str, String)> {
-    let head = format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/");
     vec![
-        (
-            "an id one character wider than the id form",
-            format!("{head}{}", filler(ID_CHARACTERS + 1)),
-        ),
-        (
-            "an id grown to the modelled ARN ceiling",
-            format!("{head}{}", filler(ARN_CHARACTERS - head.chars().count())),
-        ),
         (
             "a Region field with no Region code in it",
             format!(
@@ -188,6 +183,18 @@ fn values_of_an_absent_private_ca(neighbour: &str) -> Vec<(&'static str, String)
                 filler(ID_CHARACTERS)
             ),
         ),
+        (
+            "an id one character wider than the id form",
+            format!(
+                "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/{}",
+                filler(ID_CHARACTERS + 1)
+            ),
+        ),
+        ("an id grown to the modelled ARN ceiling", {
+            let head = format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/");
+            let width = ARN_CHARACTERS - head.chars().count();
+            format!("{head}{}", filler(width))
+        }),
         (
             "an id narrower than the form, of another shape entirely",
             format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/not-a-uuid"),

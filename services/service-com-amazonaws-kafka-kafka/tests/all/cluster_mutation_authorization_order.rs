@@ -22,10 +22,11 @@
 //!   of this account that this endpoint's region holds no cluster for is
 //!   `NotFoundException` (HTTP 404) in the service's one sentence for a resource it
 //!   cannot resolve, and the cluster it DOES hold has the update accepted. The calls
-//!   that MANAGE the connections made over the surface clients reach a cluster over
-//!   are the one exception — only a document attached to the target cluster can grant
-//!   one of those, and their own modelled error set declares no not-found refusal —
-//!   which `client_vpc_connection_target_grant.rs` drives.
+//!   over the surface clients CONNECT TO a cluster over are the exception — only a
+//!   document attached to the target cluster can grant one of those, and a cluster
+//!   this endpoint holds no record of carries none — so a permitted caller still
+//!   reaches no grant there, which the table's connectivity row asserts beside the
+//!   rows that are told about the target.
 //!
 //! The rows differ along what the rule generalises over: the document in force on
 //! the calling principal (a deny of exactly this action, a deny of every action of
@@ -94,6 +95,12 @@ struct Mutation {
     /// What follows the `ClusterArn` path label in the operation's URI.
     suffix: &'static str,
     members: Value,
+    /// Whether a grant for this call can rest on a document attached to the TARGET
+    /// cluster — true for the calls over the surface clients connect to a cluster
+    /// over, which a cluster policy is attached for. For those, a caller its own
+    /// documents permit still reaches no grant over an ARN this endpoint holds no
+    /// cluster under, there being no document on it to allow the call.
+    granted_by_the_targets_own_document: bool,
 }
 
 impl Mutation {
@@ -129,26 +136,31 @@ fn mutations() -> Vec<Mutation> {
             method: "PUT",
             suffix: "/storage",
             members: json!({ "volumeSizeGB": 2000 }),
+            granted_by_the_targets_own_document: false,
         },
         Mutation {
             operation: "UpdateBrokerCount",
             method: "PUT",
             suffix: "/nodes/count",
             members: json!({ "targetNumberOfBrokerNodes": 6 }),
+            granted_by_the_targets_own_document: false,
         },
         Mutation {
             operation: "UpdateMonitoring",
             method: "PUT",
             suffix: "/monitoring",
             members: json!({ "enhancedMonitoring": "PER_BROKER" }),
+            granted_by_the_targets_own_document: false,
         },
         // The call that CONFIGURES the surface clients REACH the cluster over, which
-        // rests on the caller's own documents exactly as the broker mutations above do.
+        // IAM refuses the same way ahead of the service — and whose grant, once the
+        // caller is permitted, can still rest on a document attached to the target.
         Mutation {
             operation: "UpdateConnectivity",
             method: "PUT",
             suffix: "/connectivity",
             members: json!({ "connectivityInfo": { "publicAccess": { "type": "DISABLED" } } }),
+            granted_by_the_targets_own_document: true,
         },
     ]
 }
@@ -287,19 +299,33 @@ async fn an_unauthorized_caller_is_refused_before_the_cluster_is_resolved() {
         // for a cluster mutation of the caller's own account rests on that caller's
         // own documents, which hold whether or not the cluster is there, so a
         // well-formed ARN this endpoint holds no cluster for is answered as the
-        // absence it is.
+        // absence it is — except where the only document that could grant the call is
+        // one attached to that very cluster, which an absent cluster carries none of.
         given_role_inline_policy(&emulator.engine, ROLE, Some(&document("Allow", &action)));
         let missed = call_as(&emulator, SESSION_KEY_ID, &mutation, &absent, &version).await;
-        assert_eq!(
-            (missed.status, missed.error_code(), missed.error_message()),
+        let expected_missed = if mutation.granted_by_the_targets_own_document {
+            (
+                ACCESS_DENIED_STATUS,
+                ACCESS_DENIED_CODE,
+                no_resource_policy_message(&principal, &action, &absent),
+            )
+        } else {
             (
                 NOT_FOUND_STATUS,
                 NOT_FOUND_CODE,
-                RESOURCE_NOT_FOUND_MESSAGE
+                RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+            )
+        };
+        assert_eq!(
+            (missed.status, missed.error_code(), missed.error_message()),
+            (
+                expected_missed.0,
+                expected_missed.1,
+                expected_missed.2.as_str()
             ),
             "case \"an allow of this action\" / \"an ARN it holds nothing for\" / {operation}: \
-             expected {NOT_FOUND_STATUS} {NOT_FOUND_CODE} {RESOURCE_NOT_FOUND_MESSAGE:?}, \
-             got {} {}",
+             expected {:?}, got {} {}",
+            expected_missed,
             missed.status,
             missed.body
         );

@@ -7,18 +7,19 @@
 //! Two rules, one question — what a caller is told about a resource that is not
 //! there — asserted over tables rather than over one request:
 //!
-//! 1. The refusal CLASS follows what the operation's own model declares and what could
-//!    GRANT the call. A call on a cluster of the caller's OWN account rests on the
-//!    caller's own identity-based documents, which are in force whether or not the
-//!    cluster exists, so an operation whose model declares the not-found refusal
-//!    reports the absence as the absence it is. The MANAGEMENT of a client connection
-//!    made over a cluster's multi-VPC private connectivity is the one cluster-scoped
-//!    call whose modelled error set declares no not-found refusal at all — the surface
-//!    a cluster's own resource-based policy is attached for, and a cluster this
-//!    endpoint holds no record of carries no document at all — so that call reaches no
-//!    grant and is refused by the IAM layer (HTTP 403, `AccessDeniedException`, the
-//!    sentence naming the calling principal, the action and the ARN as submitted,
-//!    closing on the clause for a decision no resource-based policy allowed).
+//! 1. The refusal CLASS follows what could GRANT the call. The surface clients
+//!    CONNECT TO a cluster over — its public access, the schemes its multi-VPC private
+//!    connections admit, and those connections themselves — is the surface a cluster's
+//!    own resource-based policy is attached for, so the grant for a call over it can
+//!    rest on a document attached to the target cluster, and a cluster this endpoint
+//!    holds no record of carries no document at all: configuring that surface, and
+//!    managing a client connection made over it, therefore reach no grant and are
+//!    refused by the IAM layer (HTTP 403, `AccessDeniedException`, the sentence naming
+//!    the calling principal, the action and the ARN as submitted, closing on the clause
+//!    for a decision no resource-based policy allowed). A call on any OTHER part of a
+//!    cluster of the caller's OWN account rests on the caller's own identity-based
+//!    documents, which are in force whether or not the cluster exists, so it reports
+//!    the absence as the absence it is.
 //! 2. That report is ONE answer for every resource family of this service whose
 //!    reader models it: HTTP 404 `NotFoundException` whose message states the
 //!    service's single fixed sentence, with the input
@@ -139,20 +140,20 @@ fn assert_reaches_no_grant(reply: &Reply, case: &str, action: &str, target: &str
 }
 
 /// One cluster-scoped call: the operation, how the model binds it under the cluster
-/// path label, the body it carries, and whether its own modelled error set leaves it
-/// unable to report an absence, so that an unresolvable target reaches no grant
-/// instead.
+/// path label, the body it carries, and whether the only document that could grant it
+/// is one attached to the TARGET cluster, so that an unresolvable target reaches no
+/// grant instead of being reported absent.
 struct ClusterCall {
     operation: &'static str,
     method: &'static str,
     suffix: &'static str,
     body: Option<Value>,
-    models_no_not_found_refusal: bool,
+    granted_only_by_the_targets_own_document: bool,
 }
 
-/// The calls rule 1 is driven over: the management of a client connection made over
-/// the multi-VPC connectivity surface, against the mutations and reads of every
-/// other part of a cluster — that surface's own configuration included.
+/// The calls rule 1 is driven over: the configuration of the surface clients connect
+/// to a cluster over and the management of a connection made over its multi-VPC half,
+/// against the mutations and reads of every other part of a cluster.
 fn cluster_calls() -> Vec<ClusterCall> {
     vec![
         ClusterCall {
@@ -163,9 +164,9 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "currentVersion": VERSION_TOKEN,
                 "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
             })),
-            // Its model declares `NotFoundException` at 404 — and no authorization
-            // code at all — so the absence is an answer within its contract.
-            models_no_not_found_refusal: false,
+            // It reconfigures the surface a cluster policy is attached for, so that
+            // document is what a grant for it can rest on.
+            granted_only_by_the_targets_own_document: true,
         },
         ClusterCall {
             operation: "RejectClientVpcConnection",
@@ -180,21 +181,21 @@ fn cluster_calls() -> Vec<ClusterCall> {
                     "ghost/vpc-0a1b2c3d",
                 ),
             })),
-            models_no_not_found_refusal: true,
+            granted_only_by_the_targets_own_document: true,
         },
         ClusterCall {
             operation: "DescribeCluster",
             method: "GET",
             suffix: "",
             body: None,
-            models_no_not_found_refusal: false,
+            granted_only_by_the_targets_own_document: false,
         },
         ClusterCall {
             operation: "UpdateStorage",
             method: "PUT",
             suffix: "/storage",
             body: Some(json!({ "currentVersion": VERSION_TOKEN, "volumeSizeGB": 200 })),
-            models_no_not_found_refusal: false,
+            granted_only_by_the_targets_own_document: false,
         },
         ClusterCall {
             operation: "UpdateBrokerType",
@@ -204,23 +205,24 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "currentVersion": VERSION_TOKEN,
                 "targetInstanceType": "kafka.m5.xlarge",
             })),
-            models_no_not_found_refusal: false,
+            granted_only_by_the_targets_own_document: false,
         },
         ClusterCall {
             operation: "ListClusterOperations",
             method: "GET",
             suffix: "/operations",
             body: None,
-            models_no_not_found_refusal: false,
+            granted_only_by_the_targets_own_document: false,
         },
     ]
 }
 
-/// RULE 1: for one and the same absent target, the refusal class follows the call's
-/// own contract — the reported absence wherever the operation models it, and no grant
-/// for the one client-connection call whose model declares no not-found refusal.
+/// RULE 1: for one and the same absent target, the refusal class follows what could
+/// have granted the call — no grant for the calls over the cluster's connection
+/// surface, whose only grant could come from a document attached to that cluster, and
+/// the reported absence for every call that rests on the caller's own documents.
 #[tokio::test]
-async fn the_refusal_for_an_absent_cluster_follows_the_calls_own_contract() {
+async fn the_refusal_for_an_absent_cluster_follows_what_could_grant_the_call() {
     let emulator = Emulator::new();
     // A cluster this endpoint really holds, so the rows are answers about the
     // target they name rather than about a service refusing everything, and so the
@@ -293,7 +295,7 @@ async fn the_refusal_for_an_absent_cluster_follows_the_calls_own_contract() {
                     call.body.clone(),
                 )
                 .await;
-            if call.models_no_not_found_refusal {
+            if call.granted_only_by_the_targets_own_document {
                 assert_reaches_no_grant(
                     &reply,
                     &case,

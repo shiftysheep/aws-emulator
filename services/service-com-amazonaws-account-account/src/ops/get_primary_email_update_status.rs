@@ -205,6 +205,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_at: Some(::aws_smithy_types::DateTime::from(
                 update.settled_updated_at(now),
             )),
+            // "Present only when the update required multi-party approval": the
+            // session the acceptance started, with the status the clock settles
+            // it to, and absent for every update that needed none.
+            mpa_status: update.settled_mpa_status(now),
         })
     }
 }

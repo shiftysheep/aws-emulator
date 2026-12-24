@@ -14,6 +14,16 @@
 //! A result's `PostalCodeDetails` are the details of the postal code the result's
 //! own address holds ([`crate::state::postal_code_details`]).
 //!
+//! One request member this catalog cannot distinguish on:
+//!
+//! * `Heading` is "the heading in degrees from true north in a navigation
+//!   context" — the direction a caller is facing while travelling. The catalog
+//!   holds each place as a point or an area, with no road network and no sides of
+//!   a street, so the places that COVER a position are the same whichever way the
+//!   caller faces and every heading reports the same results. The degrees it
+//!   models are still a contract: a value outside them is refused rather than
+//!   ignored ([`crate::state::REVERSE_GEOCODE_HEADING`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -215,6 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for invalid in [
             crate::state::REVERSE_GEOCODE_MAX_RESULTS.check(input.max_results),
             crate::state::QUERY_RADIUS.check(input.query_radius),
+            crate::state::REVERSE_GEOCODE_HEADING.check_decimal(input.heading),
             crate::state::check_language(input.language.as_deref()),
             crate::state::check_political_view(input.political_view.as_deref()),
         ] {

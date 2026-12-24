@@ -262,14 +262,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 _ => return Err(invalid(crate::state::INVALID_RULE_MESSAGE.to_string())),
             };
 
-        // The same ARN gate the ARN-addressed operations run, for every resource this
-        // create REFERENCES: the value's FORM, then whose account it names — both decided
-        // from the request alone, so they run before any ARN is looked up and before the
-        // request's idempotency token is honoured. An ARN naming another account is refused
-        // without the answer saying what that account holds.
-        crate::state::read_resource_arn(Self::NAME, &panel_arn).map_err(arn_refused)?;
+        // The same ARN gate the other ARN-taking operations run, for every resource this
+        // create REFERENCES: the value's FORM, the KIND of resource it names — a safety
+        // rule is scoped to a control panel and guards routing controls, so an ARN naming
+        // anything else is malformed input — then whose account it names. All of it is
+        // decided from the request alone, so it runs before any ARN is looked up and before
+        // the request's idempotency token is honoured. An ARN naming another account is
+        // refused without the answer saying what that account holds.
+        crate::state::read_resource_arn_naming(
+            Self::NAME,
+            &panel_arn,
+            &[crate::state::ResourceKind::ControlPanel],
+        )
+        .map_err(arn_refused)?;
         for referenced in controls.referenced() {
-            crate::state::read_resource_arn(Self::NAME, referenced).map_err(arn_refused)?;
+            crate::state::read_resource_arn_naming(
+                Self::NAME,
+                referenced,
+                &[crate::state::ResourceKind::RoutingControl],
+            )
+            .map_err(arn_refused)?;
         }
 
         // The `Tags` a create stores are the whole tag set of the new resource, so the two

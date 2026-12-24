@@ -920,6 +920,37 @@ async fn export_fixture(bucket: &str, role_name: &str) -> ExportFixture {
     }
 }
 
+/// Poll `task` to the status it has STOPPED in — through `DescribeExportTasks`, the call a
+/// client polls an export with — and answer the report it settled on.
+///
+/// "The export process runs in the background", so the objects an export writes are written by
+/// the EXPORT as it runs rather than by the call that accepted it: a suite that reads what one
+/// wrote waits for the task to stop first, exactly as a client does, and only a transition this
+/// service's clock owes can end the loop.
+///
+/// `pub(crate)` so every export suite of this target waits through this one loop rather than
+/// growing a copy of it.
+pub(crate) async fn settled_export(
+    router: &MultiServiceRouter,
+    case: &str,
+    task: &str,
+) -> String {
+    // The statuses an export task has stopped in, as `ExportTask$Status` publishes them
+    // ("CANCELED CANCELING COMPLETE FAILED IN_PROGRESS STARTING"). AWS publishes these
+    // values, so they are written out here rather than read from the crate under test.
+    const STOPPED: [&str; 3] = ["CANCELED", "COMPLETE", "FAILED"];
+
+    let request = [("ExportTaskIdentifier", task.to_string())];
+    let (body, _polls) = poll_until(
+        case,
+        "the export task reaching a status it has stopped in",
+        || call(router, "DescribeExportTasks", &request),
+        |status, body| status == 200 && STOPPED.contains(&text(body, "Status").as_str()),
+    )
+    .await;
+    body
+}
+
 /// The keys the destination bucket holds under `prefix`, read through Amazon S3's own
 /// `ListObjectsV2`.
 async fn listed_keys(fixture: &ExportFixture, prefix: &str) -> Vec<String> {
@@ -1052,7 +1083,15 @@ async fn an_export_writes_its_objects_and_completes() {
 
         // The objects the export wrote, read back through Amazon S3's own listing: one part
         // file per exported table under `<prefix>/<task>/<db>/<schema>.<table>/`, and the
-        // file that says what was exported beside them.
+        // file that says what was exported beside them. The export writes them while it RUNS,
+        // so the task is polled to the status it stopped in first — the point at which it
+        // reports having finished writing.
+        let settled = settled_export(&fixture.router, case, identifier).await;
+        assert_eq!(
+            text(&settled, "Status"),
+            st::EXPORT_TASK_STATUS_COMPLETE,
+            "case {case:?}: an export that was performed stops at COMPLETE, got {settled}"
+        );
         //
         // An export that names no `ExportOnly` covers the WHOLE source, and a MySQL source's
         // storage includes the server's own `mysql` schema

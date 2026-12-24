@@ -29,24 +29,30 @@
 //! submitted, before anything is resolved ([`crate::state::authorization`]).
 //!
 //! A `ClusterArn` of the caller's own account that this endpoint's Region holds no
-//! cluster for is reported as the ABSENCE it is: the grant for a call on a cluster
-//! of that account rests on the caller's own identity-based documents, which are in
-//! force whether or not the cluster exists, so nothing about the decision waits on
-//! its existence and the operation answers the error its own model declares for a
-//! reference it cannot resolve — HTTP 404 `NotFoundException` in the service's one
-//! fixed not-found sentence, naming the member that carried the reference
-//! ([`crate::state::resource_not_found`]), as every other operation of this service
-//! that models that refusal does. A cluster of another REGION resolves to nothing
-//! here either, so it draws the same answer. An ARN of another ACCOUNT is the target
-//! nothing this endpoint holds could grant a call over, and the gate below refuses
-//! it before anything is resolved ([`crate::state::authorization`]).
+//! cluster for reaches no grant: the surface this call reconfigures — how clients
+//! reach the brokers, the cluster's public access and its multi-VPC private
+//! connectivity among them — is the surface a cluster's own resource-based policy is
+//! attached for, so the grant for a call over it can rest on a document that lives ON
+//! the target cluster, and a cluster this endpoint holds no record of carries no
+//! document at all. There is therefore nothing for the decision to rest on, and the
+//! answer is the authorization refusal in the sentence AWS words a decision no
+//! resource-based policy allowed, naming the ARN exactly as the request submitted it
+//! ([`crate::state::authorization::no_resource_policy_for_cluster`]) — taken before
+//! anything about the registry is reported, so a caller it refuses learns nothing
+//! about what this endpoint holds. A cluster of another REGION resolves to nothing
+//! here either, so it draws the same answer, and an ARN of another ACCOUNT is refused
+//! by the gate below before anything is resolved
+//! ([`crate::state::authorization`]).
 //!
-//! The MANAGEMENT of a client connection made over a cluster's multi-VPC surface
-//! (`RejectClientVpcConnection`) is the one cluster-scoped call that cannot report
-//! such an absence: its own modelled error set declares no not-found refusal at all,
-//! so an unresolvable target leaves it with the authorization refusal
-//! ([`crate::state::authorization::no_resource_policy_for_cluster`]). Which actions
-//! a RESOLVED cluster's stored document is evaluated for is the separate question
+//! The MANAGEMENT of a client connection made over that same surface
+//! (`RejectClientVpcConnection`) answers an unresolvable target the same way, for the
+//! same reason. A call that configures any OTHER part of a cluster — its storage, its
+//! brokers, its monitoring — rests on the caller's own identity-based documents,
+//! which are in force whether or not the cluster exists, so those operations report an
+//! unresolvable target as the absence it is (HTTP 404 `NotFoundException`, the
+//! service's one fixed not-found sentence naming the member that carried the
+//! reference, [`crate::state::resource_not_found`]). Which actions a RESOLVED
+//! cluster's stored document is evaluated for is the separate question
 //! [`crate::state::authorization::CLUSTER_POLICY_ACTIONS`] answers.
 //!
 //! The authorization decision over the target still comes before any member of the
@@ -225,9 +231,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Request-only refusals first, so the registry lock below is held for
         // the state-dependent work alone. A value that is not an MSK cluster ARN
-        // is a request this service cannot parse, which is the distinction every
-        // reader in this crate draws between `BadRequestException` and
-        // `NotFoundException`.
+        // is no cluster reference at all — a request this service cannot parse,
+        // which every operation of this crate answers as the parameter refusal it
+        // is rather than as a decision about a resource.
         if !crate::state::is_cluster_arn(&input.cluster_arn) {
             return Err(UpdateConnectivityErrorModeled::BadRequestException(
                 crate::state::malformed_arn(crate::state::CLUSTER_ARN_MEMBER),
@@ -241,15 +247,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // settling lookup every other operation uses, so the transitions the clock
         // already owed this cluster are materialised before its state and version
         // are judged. An ARN this endpoint's Region holds no cluster for — absent,
-        // or belonging to another Region — resolves to nothing, and this call rests
-        // on the caller's own identity-based documents, which hold whether or not
-        // the cluster is there: it is reported as the absence it is, in the error
-        // this operation's own model declares for a reference it cannot resolve.
+        // or belonging to another Region — resolves to nothing, and a call that
+        // reconfigures the surface clients reach a cluster over is one a document
+        // attached to THAT cluster can grant: there being no cluster, there is no
+        // document, so the call reaches no grant and is refused as unauthorized
+        // before anything about the registry is reported
+        // ([`crate::state::authorization::no_resource_policy_for_cluster`]).
         let Some(cluster) = state.settled_cluster_in_mut(&region, &input.cluster_arn, now) else {
-            return Err(UpdateConnectivityErrorModeled::NotFoundException(
-                crate::state::resource_not_found(crate::state::CLUSTER_ARN_MEMBER),
-            )
-            .into());
+            return Err(crate::state::authorization::no_resource_policy_for_cluster(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &input.cluster_arn,
+            ));
         };
 
         // Both members the operation can change are optional in the model, so a

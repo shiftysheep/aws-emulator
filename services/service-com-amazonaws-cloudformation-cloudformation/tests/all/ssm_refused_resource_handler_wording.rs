@@ -20,9 +20,11 @@
 //! none of those fields.
 //!
 //! The rows differ along what the rule generalises over: which TYPE was refused, which property
-//! earned the refusal (a reserved document-name prefix, a schedule expression of no supported
-//! form), and which value of that property — the reserved prefix and the unusable expression
-//! each appearing in more than one spelling, so nothing is keyed to one recorded declaration.
+//! earned the refusal (a reserved document-name prefix, a document body declaring none of the
+//! steps its schema requires, a schedule expression of no supported form), which CALL of that
+//! service was refused it, and which value of that property — the reserved prefix, the
+//! step-less body and the unusable expression each appearing in more than one spelling, so
+//! nothing is keyed to one recorded declaration.
 //!
 //! Nothing here waits out a span: every case waits for the CONDITION — the stack settled, the
 //! event recorded — so what it observes never depends on how fast the host runs.
@@ -30,7 +32,10 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_cloudformation_cloudformation::state::status;
-use service_com_amazonaws_ssm_amazonssm::state::{associations, invalid_document_name_message};
+use service_com_amazonaws_ssm_amazonssm::state::{
+    associations, invalid_document_name_message, missing_document_member_message,
+    DOCUMENT_MAIN_STEPS, DOCUMENT_RUNTIME_CONFIG,
+};
 
 use crate::harness::{
     assert_sdk_diagnostic_with_attempts, failed_resource_reason, quoted_and_class,
@@ -95,6 +100,28 @@ const OTHER_RESERVED_NAME: &str = "AWSSupport-refused-document";
 const PROSE_SCHEDULE: &str = "every 30 minutes";
 const UNWRAPPED_CRON_SCHEDULE: &str = "0 2 ? * * *";
 
+/// A document body declaring NONE of the steps its schema requires: the member a step document
+/// states its steps in is mandatory in every generation of that schema, so a body carrying only
+/// the schema version and a description is refused whichever generation it declares.
+fn body_without_steps(schema_version: &str) -> Value {
+    json!({"schemaVersion": schema_version, "description": "no steps here"})
+}
+
+/// The schema generations the step-less rows declare, one per spelling of the mandatory member:
+/// the 2.x and 0.3 generations state a step document's steps as `mainSteps` and the legacy 1.2
+/// generation as `runtimeConfig`.
+///
+/// Source: the owning service's own catalogue of the generations each document type is written
+/// in and of the member each generation requires
+/// (`service_com_amazonaws_ssm_amazonssm::state::{supported_schema_versions,
+/// required_steps_member}`), read against `CreateDocument$Content`
+/// (`smithy_query(operation="CreateDocument", model_path="services/\
+/// service-com-amazonaws-ssm-amazonssm/smithy-model/com-amazonaws-ssm-amazonssm.json")`), which
+/// is the member the content reaches that service as.
+const COMMAND_SCHEMA: &str = "2.2";
+const LEGACY_COMMAND_SCHEMA: &str = "1.2";
+const AUTOMATION_SCHEMA: &str = "0.3";
+
 const ROWS: &[Row] = &[
     Row {
         case: "a document whose declared Name carries a prefix that service reserves",
@@ -117,6 +144,48 @@ const ROWS: &[Row] = &[
             })
         },
         sentence: || invalid_document_name_message(OTHER_RESERVED_NAME),
+    },
+    Row {
+        case: "a command document whose declared Content states no mainSteps",
+        stack: "ssm-refused-stepless-document",
+        declaration: || {
+            json!({
+                "Type": "AWS::SSM::Document",
+                "Properties": {
+                    "DocumentType": "Command",
+                    "Content": body_without_steps(COMMAND_SCHEMA),
+                },
+            })
+        },
+        sentence: || missing_document_member_message(DOCUMENT_MAIN_STEPS),
+    },
+    Row {
+        case: "a command document on the legacy schema whose Content states no runtimeConfig",
+        stack: "ssm-refused-stepless-legacy-document",
+        declaration: || {
+            json!({
+                "Type": "AWS::SSM::Document",
+                "Properties": {
+                    "DocumentType": "Command",
+                    "Content": body_without_steps(LEGACY_COMMAND_SCHEMA),
+                },
+            })
+        },
+        sentence: || missing_document_member_message(DOCUMENT_RUNTIME_CONFIG),
+    },
+    Row {
+        case: "an Automation runbook whose declared Content states no mainSteps",
+        stack: "ssm-refused-stepless-runbook",
+        declaration: || {
+            json!({
+                "Type": "AWS::SSM::Document",
+                "Properties": {
+                    "DocumentType": "Automation",
+                    "Content": body_without_steps(AUTOMATION_SCHEMA),
+                },
+            })
+        },
+        sentence: || missing_document_member_message(DOCUMENT_MAIN_STEPS),
     },
     Row {
         case: "an association whose ScheduleExpression is prose",

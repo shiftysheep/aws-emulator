@@ -1519,6 +1519,46 @@ const fn docdb_default_level(
     }
 }
 
+/// The catalogue row of the graph engine version `version`, read from the SHARED catalog of
+/// that engine ([`::service_common::neptune_engine_catalog::published_row`]).
+///
+/// The version string, its major line, that line's parameter-group family and which default the
+/// release is designated all come from there, so this view and the Amazon Neptune view of the
+/// same front door publish one version list rather than two — and cannot disagree about which
+/// release a request naming no version, or only a line, provisions. What stays here is the
+/// capability PROFILE this report projects a row through. The row is keyed by the VERSION
+/// rather than by a position in that catalog, so a version added there cannot silently
+/// re-assign another version's profile.
+const fn neptune_row(
+    version: &'static str,
+    profile: &'static VersionProfile,
+) -> CatalogVersion {
+    let published = ::service_common::neptune_engine_catalog::published_row(version);
+    row(
+        ::service_common::neptune_engine_catalog::ENGINE,
+        published.version,
+        published.line,
+        published.family,
+        STATUS_AVAILABLE,
+        neptune_default_level(published.default_of),
+        profile,
+    )
+}
+
+/// The [`DefaultLevel`] of a graph engine release, read from the designation the shared catalog
+/// of that engine carries for it: the engine's own default version, the default of its major
+/// line only, or neither.
+const fn neptune_default_level(
+    designation: ::service_common::neptune_engine_catalog::VersionDefault,
+) -> DefaultLevel {
+    use ::service_common::neptune_engine_catalog::VersionDefault;
+    match designation {
+        VersionDefault::Engine => DefaultLevel::Engine,
+        VersionDefault::Line => DefaultLevel::Major,
+        VersionDefault::Neither => DefaultLevel::Neither,
+    }
+}
+
 /// The DB engine versions this service reports.
 ///
 /// Reference data, like the engine facts above: AWS publishes an engine-version list per
@@ -2467,226 +2507,34 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         &MYSQL_8,
     ),
     // --- Amazon Neptune ---------------------------------------------------
-    // The Amazon Neptune engine versions this front door publishes. Neptune writes the
-    // parameter group family of its 1.1 versions as `neptune1`, and from 1.2 on as the
-    // major version itself (`neptune1.2`).
-    //
-    // Neptune publishes its engine as a four-part release number and ships a release of
-    // every maintained minor family, so the rows of a family are that family's releases in
-    // ascending order rather than one sample of it: a client reads this report to pick the
-    // version it creates a cluster with, and to walk the upgrade chain from the version it
-    // runs, so a family that publishes one row would offer no minor upgrade at all.
-    row(
-        "neptune",
-        "1.1.1.0",
-        "1.1",
-        "neptune1",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE_WITHOUT_GLOBAL_DATABASE,
-    ),
-    row(
-        "neptune",
-        "1.1.2.0",
-        "1.1",
-        "neptune1",
-        STATUS_AVAILABLE,
-        DefaultLevel::Major,
-        &NEPTUNE_WITHOUT_GLOBAL_DATABASE,
-    ),
-    row(
-        "neptune",
-        "1.2.0.0",
-        "1.2",
-        "neptune1.2",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        // The release before the one Neptune Serverless is offered from.
-        &NEPTUNE_BEFORE_SERVERLESS,
-    ),
-    row(
-        "neptune",
-        "1.2.0.1",
-        "1.2",
-        "neptune1.2",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.2.0.2",
-        "1.2",
-        "neptune1.2",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.2.1.0",
-        "1.2",
-        "neptune1.2",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.2.1.1",
-        "1.2",
-        "neptune1.2",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.2.1.2",
-        "1.2",
-        "neptune1.2",
-        STATUS_AVAILABLE,
-        DefaultLevel::Major,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.3.0.0",
-        "1.3",
-        "neptune1.3",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.3.1.0",
-        "1.3",
-        "neptune1.3",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.3.2.0",
-        "1.3",
-        "neptune1.3",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    // The patch release the 1.3 line published after `1.3.2.0`: a family's rows are its
-    // releases, so a release it published inside a line belongs here rather than being
-    // reachable only as the line it is a release of.
-    row(
-        "neptune",
-        "1.3.2.1",
-        "1.3",
-        "neptune1.3",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.3.3.0",
-        "1.3",
-        "neptune1.3",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.3.4.0",
-        "1.3",
-        "neptune1.3",
-        STATUS_AVAILABLE,
-        DefaultLevel::Major,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.4.0.0",
-        "1.4",
-        "neptune1.4",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.4.1.0",
-        "1.4",
-        "neptune1.4",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.4.2.0",
-        "1.4",
-        "neptune1.4",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.4.3.0",
-        "1.4",
-        "neptune1.4",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.4.4.0",
-        "1.4",
-        "neptune1.4",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.4.5.0",
-        "1.4",
-        "neptune1.4",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.4.6.0",
-        "1.4",
-        "neptune1.4",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.4.7.0",
-        "1.4",
-        "neptune1.4",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &NEPTUNE,
-    ),
-    row(
-        "neptune",
-        "1.4.8.0",
-        "1.4",
-        "neptune1.4",
-        STATUS_AVAILABLE,
-        DefaultLevel::Engine,
-        &NEPTUNE,
-    ),
+    // The graph engine's releases, read from the SHARED catalog of that engine
+    // ([`neptune_row`]): the Amazon Neptune view of this same front door publishes them from
+    // there too, so the two views cannot answer different version lists. What each row carries
+    // here is the capability PROFILE this report projects it through.
+    neptune_row("1.1.1.0", &NEPTUNE_WITHOUT_GLOBAL_DATABASE),
+    neptune_row("1.1.2.0", &NEPTUNE_WITHOUT_GLOBAL_DATABASE),
+    // The release before the one Neptune Serverless is offered from.
+    neptune_row("1.2.0.0", &NEPTUNE_BEFORE_SERVERLESS),
+    neptune_row("1.2.0.1", &NEPTUNE),
+    neptune_row("1.2.0.2", &NEPTUNE),
+    neptune_row("1.2.1.0", &NEPTUNE),
+    neptune_row("1.2.1.1", &NEPTUNE),
+    neptune_row("1.2.1.2", &NEPTUNE),
+    neptune_row("1.3.0.0", &NEPTUNE),
+    neptune_row("1.3.1.0", &NEPTUNE),
+    neptune_row("1.3.2.0", &NEPTUNE),
+    neptune_row("1.3.2.1", &NEPTUNE),
+    neptune_row("1.3.3.0", &NEPTUNE),
+    neptune_row("1.3.4.0", &NEPTUNE),
+    neptune_row("1.4.0.0", &NEPTUNE),
+    neptune_row("1.4.1.0", &NEPTUNE),
+    neptune_row("1.4.2.0", &NEPTUNE),
+    neptune_row("1.4.3.0", &NEPTUNE),
+    neptune_row("1.4.4.0", &NEPTUNE),
+    neptune_row("1.4.5.0", &NEPTUNE),
+    neptune_row("1.4.6.0", &NEPTUNE),
+    neptune_row("1.4.7.0", &NEPTUNE),
+    neptune_row("1.4.8.0", &NEPTUNE),
     // --- Oracle -----------------------------------------------------------
     row(
         "oracle-ee",
@@ -3943,7 +3791,8 @@ fn valid_upgrade_targets(
 /// take the step for it. Every other engine here publishes its minor releases as the versions
 /// an automatic minor version upgrade moves between, so one of them IS that destination.
 fn engine_applies_a_published_version_automatically(engine: &str) -> bool {
-    engine != crate::state::NEPTUNE_ENGINE
+    engine != ::service_common::neptune_engine_catalog::ENGINE
+        || ::service_common::neptune_engine_catalog::APPLIES_A_PUBLISHED_VERSION_AUTOMATICALLY
 }
 
 /// Whether `entry` can be upgraded IN PLACE to `target`, both rows of one engine.
@@ -3956,52 +3805,22 @@ fn engine_applies_a_published_version_automatically(engine: &str) -> bool {
 ///   plane publishes ([`::service_common::docdb_engine_catalog::upgrade_targets`]), so this
 ///   report's upgrade path for a DocumentDB version is the one the DocumentDB view of the
 ///   same front door reports, rather than every later row of the table;
-/// * the GRAPH engine, whose major version upgrade is a step onto the NEXT published major
-///   version line rather than a jump across lines ([`graph_engine_upgrades_in_place`]).
+/// * the GRAPH engine — the shared catalog of that engine holds its chain in the same way
+///   ([`::service_common::neptune_engine_catalog::upgrade_targets`]): the next release of the
+///   line and the first release of the line published after it, so this report's upgrade path
+///   for a graph release is the one the Amazon Neptune view of the same front door reports.
 fn upgrades_in_place(entry: &CatalogVersion, target: &CatalogVersion) -> bool {
     if entry.engine == ::service_common::docdb_engine_catalog::ENGINE {
         return ::service_common::docdb_engine_catalog::upgrade_targets(entry.engine_version)
             .iter()
             .any(|reachable| reachable.version == target.engine_version);
     }
-    if entry.engine == crate::state::NEPTUNE_ENGINE {
-        return graph_engine_upgrades_in_place(entry, target);
+    if entry.engine == ::service_common::neptune_engine_catalog::ENGINE {
+        return ::service_common::neptune_engine_catalog::upgrade_targets(entry.engine_version)
+            .iter()
+            .any(|reachable| reachable.version == target.engine_version);
     }
     true
-}
-
-/// Whether the GRAPH engine offers an in-place upgrade from `entry` onto `target`.
-///
-/// That control plane upgrades a cluster's major version ONE published major version line at
-/// a time: a release can be upgraded to the later releases of its own line (a minor upgrade)
-/// and to the releases of the line published after it (a major upgrade), and a line two steps
-/// on is reached by taking the step between them first. So the upgrade targets of a release
-/// are those two groups rather than every later release the engine publishes, and a client
-/// walking `ValidUpgradeTarget` to plan an upgrade is offered the path the service performs
-/// instead of a jump across lines it does not offer.
-///
-/// Which line comes after `entry`'s is read off the catalogue itself
-/// ([`next_published_major_version`]), so a line added to the table moves the path with it.
-fn graph_engine_upgrades_in_place(entry: &CatalogVersion, target: &CatalogVersion) -> bool {
-    if target.major_engine_version == entry.major_engine_version {
-        return true;
-    }
-    next_published_major_version(entry.engine, entry.major_engine_version)
-        .is_some_and(|next| next == target.major_engine_version)
-}
-
-/// The major version line `engine` publishes AFTER `major_engine_version`, or `None` for its
-/// latest line.
-///
-/// Read off [`CATALOG`], whose rows of one engine ascend by version and so name that engine's
-/// lines in the order it published them.
-fn next_published_major_version(engine: &str, major_engine_version: &str) -> Option<&'static str> {
-    CATALOG
-        .iter()
-        .filter(|entry| entry.engine.eq_ignore_ascii_case(engine))
-        .map(|entry| entry.major_engine_version)
-        .skip_while(|major| !major.eq_ignore_ascii_case(major_engine_version))
-        .find(|major| !major.eq_ignore_ascii_case(major_engine_version))
 }
 
 /// Whether the engine version `engine_version` is a release of the major version LINE
@@ -4059,19 +3878,14 @@ fn version_description(facts: &EngineFacts, engine_version: &str) -> String {
         // for both views of this front door.
         return ::service_common::docdb_engine_catalog::ENGINE_DESCRIPTION.to_string();
     }
-    if facts.engine == crate::state::NEPTUNE_ENGINE {
+    if facts.engine == ::service_common::neptune_engine_catalog::ENGINE {
         // The GRAPH engine numbers a version (`1.4.8.0`) and ships RELEASES of it
         // (`1.4.8.0.R1`, a later build for a version patched after it shipped), so its
-        // version description names the release rather than the version alone — the same
-        // release the engine's own status report names for a cluster running that version,
-        // read from the one shared table of published builds
-        // (`::service_common::neptune_engine_releases`) so the two planes cannot name
-        // different releases of one version.
-        return format!(
-            "{} {}",
-            facts.product,
-            ::service_common::neptune_engine_releases::release(engine_version)
-        );
+        // version description names the release rather than the version alone. It is read
+        // from the shared catalog of that engine, which the Amazon Neptune view of this same
+        // front door describes a version from too, so the two views — and the engine's own
+        // status report, which names the release a cluster runs — cannot disagree.
+        return ::service_common::neptune_engine_catalog::version_description(engine_version);
     }
     if facts.engine == "aurora-postgresql" {
         return format!(
@@ -4219,12 +4033,17 @@ fn to_wire(
     let profile = entry.profile;
     let character_sets = character_set_members(facts, input);
     // The log types a version can export are the VERSION's where the engine's own control
-    // plane publishes them per version — the document engine's are read from its shared
-    // catalog, so an early version does not claim a log export its cluster has no parameter
-    // to switch on — and the engine's otherwise.
+    // plane publishes them per version — the document and graph engines' are read from their
+    // shared catalogs, so an early version does not claim a log export its cluster has no
+    // parameter to switch on — and the engine's otherwise.
     let exportable: Vec<String> =
         if entry.engine == ::service_common::docdb_engine_catalog::ENGINE {
             ::service_common::docdb_engine_catalog::exportable_log_types(entry.engine_version)
+                .into_iter()
+                .map(|log_type| log_type.to_string())
+                .collect()
+        } else if entry.engine == ::service_common::neptune_engine_catalog::ENGINE {
+            ::service_common::neptune_engine_catalog::exportable_log_types(entry.engine_version)
                 .into_iter()
                 .map(|log_type| log_type.to_string())
                 .collect()

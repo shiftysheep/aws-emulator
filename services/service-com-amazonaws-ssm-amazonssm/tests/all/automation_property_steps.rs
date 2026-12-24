@@ -30,7 +30,9 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::automation_step_actions::{at_rest, pick_up, runbook, started, step, text};
+use crate::automation_step_actions::{
+    at_rest, listed_executions, pick_up, runbook, started, step, text,
+};
 use crate::parameter_store::{call, router_with_engine};
 
 /// The parameter every case below reads the property of.
@@ -331,6 +333,192 @@ async fn a_wait_for_property_step_holds_the_execution_until_the_property_matches
             "Success".to_string()
         ),
         "case {case:?}: expected the released wait to reach Success, got {released}"
+    );
+}
+
+/// RULE: a wait step is decided by the PROPERTY it reads, and its `timeoutSeconds` only ends
+/// a wait the property never satisfies — so two runs of ONE runbook over the same action
+/// diverge on the value the watched resource holds: the run whose property already reads a
+/// desired value reaches `Success` as soon as it is picked up, and only the run whose property
+/// never reaches one ends `TimedOut` with that step `TimedOut`.
+///
+/// The rows differ along what the rule generalises over: whether the watched property is at a
+/// desired value, how the step's own API parameter was named (a document PARAMETER resolved
+/// per run, so the two runs read different resources through one runbook) and whether the
+/// step declares a `timeoutSeconds` at all.
+#[tokio::test]
+async fn a_wait_step_is_decided_by_the_property_and_only_then_by_its_timeout() {
+    let (router, engine) = router_with_engine();
+
+    // The two watched parameters one runbook is pointed at per run.
+    let ready = "/property/watched-ready";
+    let pending = "/property/watched-pending";
+    put(&router, ready, "ready").await;
+    put(&router, pending, "pending").await;
+
+    // (case, the parameter the run watches, the step's timeoutSeconds, the status the run
+    //  must end at, the status its step must end at)
+    let rows: Vec<(&str, &str, Option<i64>, &str, &str)> = vec![
+        (
+            "a parameter that already reads the desired value",
+            ready,
+            Some(10),
+            "Success",
+            "Success",
+        ),
+        (
+            "a parameter that never reaches it",
+            pending,
+            Some(10),
+            "TimedOut",
+            "TimedOut",
+        ),
+        (
+            "a satisfied wait with no timeoutSeconds of its own",
+            ready,
+            None,
+            "Success",
+            "Success",
+        ),
+    ];
+
+    for (index, (case, watched, timeout, expected_run, expected_step)) in
+        rows.into_iter().enumerate()
+    {
+        let mut wait_step = serde_json::Map::new();
+        wait_step.insert("name".to_string(), json!("awaitReady"));
+        wait_step.insert("action".to_string(), json!("aws:waitForAwsResourceProperty"));
+        if let Some(timeout) = timeout {
+            wait_step.insert("timeoutSeconds".to_string(), json!(timeout));
+        }
+        wait_step.insert(
+            "inputs".to_string(),
+            json!({
+                "Service": "ssm",
+                "Api": "GetParameter",
+                // The API parameter is named by a document parameter, as a runbook that
+                // watches a resource the caller names does.
+                "Name": "{{ Watched }}",
+                "PropertySelector": "$.Parameter.Value",
+                "DesiredValues": ["ready"],
+            }),
+        );
+        let name = format!("WaitWatched-{index}");
+        runbook(
+            &router,
+            &name,
+            &json!({
+                "schemaVersion": "0.3",
+                "parameters": { "Watched": { "type": "String" } },
+                "mainSteps": [Value::Object(wait_step)],
+            }),
+        )
+        .await;
+
+        let id = started(
+            &router,
+            case,
+            &json!({"DocumentName": name, "Parameters": {"Watched": [watched]}}),
+        )
+        .await;
+        pick_up(&engine);
+        let execution = at_rest(&router, case, &id).await;
+
+        assert_eq!(
+            text(&execution, "AutomationExecutionStatus"),
+            expected_run,
+            "case {case:?}: expected the run to end {expected_run}, got {execution}"
+        );
+        assert_eq!(
+            text(&step(&execution, "awaitReady"), "StepStatus"),
+            expected_step,
+            "case {case:?}: expected the wait step to end {expected_step}, got {execution}"
+        );
+    }
+}
+
+/// RULE (the same rule, over TWO runs of ONE runbook started together): what a wait step
+/// comes to is a fact about the run's OWN watched property — so a satisfied run reaches
+/// `Success` while its twin, started from the same document against a property that never
+/// reaches a desired value, is the only one that ends `TimedOut` and the only one the
+/// `ExecutionStatus` filter lists under that status.
+#[tokio::test]
+async fn two_runs_of_one_wait_runbook_are_decided_separately() {
+    let (router, engine) = router_with_engine();
+
+    let ready = "/property/twin-ready";
+    let pending = "/property/twin-pending";
+    put(&router, ready, "ready").await;
+    put(&router, pending, "pending").await;
+
+    let name = "WaitTwins";
+    runbook(
+        &router,
+        name,
+        &json!({
+            "schemaVersion": "0.3",
+            "parameters": { "Watched": { "type": "String" } },
+            "mainSteps": [{
+                "name": "awaitReady",
+                "action": "aws:waitForAwsResourceProperty",
+                "timeoutSeconds": 10,
+                "inputs": {
+                    "Service": "ssm",
+                    "Api": "GetParameter",
+                    "Name": "{{ Watched }}",
+                    "PropertySelector": "$.Parameter.Value",
+                    "DesiredValues": ["ready"],
+                },
+            }],
+        }),
+    )
+    .await;
+
+    // Both runs are started BEFORE either is read, so neither run's outcome can be the
+    // other's.
+    let satisfied = started(
+        &router,
+        "the satisfied twin",
+        &json!({"DocumentName": name, "Parameters": {"Watched": [ready]}}),
+    )
+    .await;
+    let unmet = started(
+        &router,
+        "the unmet twin",
+        &json!({"DocumentName": name, "Parameters": {"Watched": [pending]}}),
+    )
+    .await;
+    pick_up(&engine);
+
+    let satisfied_run = at_rest(&router, "the satisfied twin", &satisfied).await;
+    assert_eq!(
+        text(&satisfied_run, "AutomationExecutionStatus"),
+        "Success",
+        "case \"the satisfied twin\": the run whose parameter already reads the desired value \
+         must end Success, got {satisfied_run}"
+    );
+    let unmet_run = at_rest(&router, "the unmet twin", &unmet).await;
+    assert_eq!(
+        (
+            text(&unmet_run, "AutomationExecutionStatus"),
+            text(&step(&unmet_run, "awaitReady"), "StepStatus"),
+        ),
+        ("TimedOut".to_string(), "TimedOut".to_string()),
+        "case \"the unmet twin\": only the unmet wait may time out, got {unmet_run}"
+    );
+
+    // ... and the status-filtered listing follows the same two verdicts.
+    let timed_out: Vec<String> =
+        listed_executions(&router, "the status filter", "ExecutionStatus", "TimedOut")
+            .await
+            .iter()
+            .map(|row| text(row, "AutomationExecutionId"))
+            .collect();
+    assert_eq!(
+        timed_out,
+        vec![unmet.clone()],
+        "case \"the status filter\": expected only the unmet run listed under TimedOut, got \
+         {timed_out:?}"
     );
 }
 

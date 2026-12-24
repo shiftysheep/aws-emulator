@@ -68,13 +68,14 @@ const DOMAIN_NAME_MAX: usize = 253;
 /// it.
 const HOSTED_ZONE_ID_PATTERN: &str = "Z[A-Z0-9]+";
 
-/// The `@pattern` of `com.amazonaws.acm#DomainName`, unanchored, as a clause reports it
-/// (`smithy_query(query="shape", shape="com.amazonaws.acm#DomainName")`): a name of at least
-/// two labels, each at most 63 characters and none of them opening with a hyphen — the
-/// negative lookahead that spells the last of those is what the validating walk's own regex
-/// engine cannot compile.
+/// The expression a clause about `CreateAcmeDomainValidation`'s `DomainName` reports,
+/// unanchored as a clause states it: ACM's GENERAL domain-name grammar, which its validator
+/// holds that member to \u2014 labels of lower-case letters and digits that may carry interior
+/// hyphens, joined by dots. The published model narrows that member to an ACME-specific
+/// expression spelled with a negative lookahead, which is not the requirement a refusal of it
+/// states (`crate::declared_pattern_enforcement` drives that grammar over the wire).
 const DOMAIN_NAME_PATTERN: &str =
-    r"((?!-)[a-z0-9-]{0,62}[a-z0-9]\.)+(?!-)[a-z0-9-]{1,62}[a-z0-9]";
+    r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?";
 
 /// A domain name of exactly `octets` characters that `DomainName`'s expression ADMITS, so a
 /// row about its `@length` bound states that bound alone: labels of at most 20 characters,

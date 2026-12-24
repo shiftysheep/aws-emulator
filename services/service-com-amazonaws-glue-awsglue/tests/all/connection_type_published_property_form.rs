@@ -569,7 +569,7 @@ async fn the_type_of_a_value_is_the_type_of_that_value() {
     // And the catalog's own shared descriptors, for two ways of reaching a source.
     for (connection_type, property) in [
         ("JDBC", "JDBC_ENFORCE_SSL"),
-        ("MYSQL", "JDBC_ENFORCE_SSL"),
+        ("MYSQL", "ENFORCE_SSL"),
     ] {
         let read = describe(&router, connection_type).await;
         let descriptor = &read["ConnectionProperties"][property];

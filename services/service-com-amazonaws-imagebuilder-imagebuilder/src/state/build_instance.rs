@@ -38,10 +38,20 @@
 //! ([`super::ImageBuildVersionRecord::output_resources`]), which is several stages after the
 //! instance is imageable.
 //!
-//! The tasks in flight are CAPPED ([`MAX_CONCURRENT_BUILD_IMAGINGS`]): a slot is taken before
-//! one is spawned and held until it ends, so the work this leaves behind cannot grow with the
-//! rate builds are queued at. A build that finds no slot produces no AMI and says so in the
-//! log, which is the same answer a build whose AMI EC2 did not create already gets.
+//! That task is also what GIVES the instance back. An infrastructure configuration is "the
+//! environment in which your image will be built and tested", so the instance it describes
+//! exists for as long as that image creation does, and "Image Builder terminates build and test
+//! instances when image creation ENDS" — not when the AMI has been made, which is one stage of
+//! several. So the task waits for the build to reach one of the end states a build ends in and
+//! terminates the instance then, and only where the configuration asks for that
+//! ([`give_back_the_build_instance`]).
+//!
+//! The work in flight is CAPPED ([`MAX_CONCURRENT_BUILD_IMAGINGS`]): one slot is taken per build
+//! and held for the WHOLE of it — the imaging and the giving back of the instance alike — so the
+//! work this leaves behind cannot grow with the rate builds are queued at. A build that finds
+//! every slot taken waits for one rather than losing the AMI it produced, and the number of
+//! builds waiting is itself bounded: a task belongs to a build this store still holds, and a
+//! store holds at most [`super::MAX_IMAGES`] of them.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -71,10 +81,12 @@ pub const CREATED_BY_VALUE: &str = "EC2 Image Builder";
 /// handed to the launch in that form and resolved by the service that owns the parameter.
 const EC2_SSM_IMAGE_REFERENCE_PREFIX: &str = "resolve:ssm:";
 
-/// How many build instances this process images at once.
+/// How many builds this process runs the EC2 work of at once: imaging the build instance and
+/// giving it back.
 const MAX_CONCURRENT_BUILD_IMAGINGS: usize = 16;
 
-/// The slots those imagings take, one each, held until the imaging ends.
+/// The slots that work takes, one per build, held until the build's instance has been given
+/// back.
 static IMAGING_SLOTS: ::tokio::sync::Semaphore =
     ::tokio::sync::Semaphore::const_new(MAX_CONCURRENT_BUILD_IMAGINGS);
 
@@ -87,6 +99,32 @@ const EC2_READINESS_DEADLINE: Duration = Duration::from_secs(120);
 
 /// How long the imaging waits between two looks at that resource.
 const EC2_READINESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Whether the build and test instances of a build that ended WITHOUT a failure are terminated
+/// where the infrastructure configuration states nothing.
+///
+/// `terminateInstanceOnCompletion` is nullable and the model gives it no default, so a
+/// configuration no request set it on states nothing about keeping its instances — and keeping
+/// them is what a configuration asks for by setting the member, as the failure side's own
+/// documentation says it is for ("When `false`, Image Builder retains the instance so that you
+/// can debug it"). So the instances of such a build are given back, as
+/// [`super::DEFAULT_TERMINATE_INSTANCE_ON_FAILURE`] has them be on the other ending.
+const DEFAULT_TERMINATE_INSTANCE_ON_COMPLETION: bool = true;
+
+/// How long the task that gives a build instance back waits for the build it runs to END.
+///
+/// Generous on purpose, like the EC2 wait above: what is waited for is the CONDITION — a build
+/// that has reached one of its end states — and the deadline is only there so a task cannot
+/// outlive the emulator waiting for an end that will never come.
+const BUILD_END_DEADLINE: Duration = Duration::from_secs(600);
+
+/// How long that task waits between two looks at the build.
+///
+/// A whole second, unlike the EC2 wait above: the build's own stages are spans of seconds
+/// ([`super::IMAGE_BUILD_SPAN`]), so this is the granularity the end of one is observable at, and
+/// a build that is still running costs this store's guard one acquisition a second rather than
+/// ten.
+const BUILD_END_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How many instance types one build tries before giving up on launching its instance.
 ///
@@ -129,6 +167,16 @@ pub struct PlannedImageBuild {
     /// The OTHER target Regions the build's distribution configuration names, each of which
     /// gets a copy of the AMI this build registers ([`super::PlannedDistribution`]).
     pub distributions: Vec<super::PlannedDistribution>,
+    /// Whether "Image Builder terminates build and test instances when image creation ends
+    /// without a failure", as the build's infrastructure configuration holds it — `None` for a
+    /// configuration no request set it on
+    /// ([`super::InfrastructureConfigurationRecord::terminate_instance_on_completion`]).
+    pub terminate_instance_on_completion: Option<bool>,
+    /// Whether Image Builder "terminates the build and test instances when the image build
+    /// fails", as that configuration holds it — a configuration that set it to `false` keeps the
+    /// instance of a failed build, which is what that member says: "When `false`, Image Builder
+    /// retains the instance so that you can debug it."
+    pub terminate_instance_on_failure: bool,
 }
 
 /// Run the build `planned` describes: launch its instance with Amazon EC2 and record the AMI
@@ -384,22 +432,18 @@ fn image_the_build_instance_when_it_is_running(
     planned: PlannedImageBuild,
     instance_id: String,
 ) {
-    let Ok(slot) = IMAGING_SLOTS.try_acquire() else {
-        ::tracing::warn!(
-            instance = %instance_id,
-            "this process is already imaging {MAX_CONCURRENT_BUILD_IMAGINGS} build instances, \
-             so this build produces no AMI"
-        );
-        return;
-    };
     let callback = callback.clone();
     // DETACHED on purpose: the work outlives the call that queued the build, exactly as the
-    // build it belongs to does. Nothing of it is unbounded — one slot, one bounded wait per
-    // resource it waits for, and one AMI.
+    // build it belongs to does. Nothing of it is unbounded — one slot held for all of it, one
+    // bounded wait per resource it waits for, one AMI, and one instance given back.
     ::tokio::spawn(async move {
-        // Held for the whole imaging and given back when this task ends, however it ends, so the
-        // cap above counts what is really in flight.
-        let _slot = slot;
+        // One slot per build, taken before any of this build's EC2 work and held until the last
+        // of it — so the cap bounds the WHOLE of what this task does, not just the imaging. A
+        // build that finds every slot taken WAITS for one: its work is queued behind the builds
+        // in flight, never dropped, so no build silently loses the AMI it produced.
+        let Ok(_slot) = IMAGING_SLOTS.acquire().await else {
+            return;
+        };
         let Some(client) = super::ec2_client_for(&callback, &planned.region) else {
             return;
         };
@@ -416,22 +460,121 @@ fn image_the_build_instance_when_it_is_running(
                 .lock()
                 .record_output_amis(&planned.build_version_arn, amis);
         }
-        // "Terminate the build and test instances": the build instance exists for the build, so
-        // it is given back once the image has been made of it, whether or not one was.
-        if let Err(error) = client
-            .terminate_instances()
-            .instance_ids(&instance_id)
-            .send()
-            .await
-        {
-            ::tracing::warn!(
-                instance = %instance_id,
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "the build instance of an image build could not be terminated with the \
-                 emulator's EC2"
-            );
-        }
+        // The instance is the one the build is RUN on, so it is given back when that build
+        // ends, and only when the configuration it ran under asks for it. What is left to do
+        // for it is this store's own clock and one call per build instance
+        // ([`give_back_the_build_instance`]), bounded by its own deadline and by the slot this
+        // task still holds.
+        give_back_the_build_instance(&client, &state, &planned, &instance_id).await;
     });
+}
+
+/// How a build ENDED, which is what decides whether the instance it ran on is given back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuildEnd {
+    /// It reached one of the end states a build that did not fail ends in — the available
+    /// status of a build that produced its image, and the cancelled status of one something
+    /// stopped — which is the ending `terminateInstanceOnCompletion` states the answer for
+    /// ("when image creation ends without a failure").
+    WithoutFailure,
+    /// Its work could not be done, which is the ending `terminateInstanceOnFailure` states the
+    /// answer for.
+    WithFailure,
+    /// It had not ended by the time this task stopped waiting for it, so nothing is established
+    /// about how it ends and the instance is left exactly as it stands.
+    Outstanding,
+}
+
+/// Give the build instance `instance_id` back once the build it runs has ENDED, if the
+/// configuration that build ran under asks for that.
+///
+/// "Image Builder terminates build and test instances when image creation ends" — the instance
+/// is the environment the image is "built and tested" in, so it exists for as long as that image
+/// creation does and is terminated at its END, not when one stage of it is behind the build. The
+/// two members that state it are read per ENDING: a build that did not fail answers to
+/// `terminateInstanceOnCompletion`, one whose work could not be done to
+/// `terminateInstanceOnFailure`, whose own documentation says what retaining it is for — "When
+/// `false`, Image Builder retains the instance so that you can debug it."
+async fn give_back_the_build_instance(
+    client: &::aws_sdk_ec2::Client,
+    state: &::engine::ServiceState<ComAmazonawsImagebuilderImagebuilderState>,
+    planned: &PlannedImageBuild,
+    instance_id: &str,
+) {
+    let ended = awaited_build_end(state, &planned.build_version_arn).await;
+    let terminates = match ended {
+        BuildEnd::WithoutFailure => planned
+            .terminate_instance_on_completion
+            .unwrap_or(DEFAULT_TERMINATE_INSTANCE_ON_COMPLETION),
+        BuildEnd::WithFailure => planned.terminate_instance_on_failure,
+        BuildEnd::Outstanding => false,
+    };
+    if !terminates {
+        ::tracing::debug!(
+            instance = %instance_id,
+            ended = ?ended,
+            "the build instance of an image build is kept, as the infrastructure configuration \
+             it ran under asks"
+        );
+        return;
+    }
+    if let Err(error) = client
+        .terminate_instances()
+        .instance_ids(instance_id)
+        .send()
+        .await
+    {
+        ::tracing::warn!(
+            instance = %instance_id,
+            error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+            "the build instance of an image build could not be terminated with the \
+             emulator's EC2"
+        );
+    }
+}
+
+/// How the build `build_version_arn` names ended, waited for until it HAS ended.
+///
+/// The status a build reports is its own clock's ([`super::ImageBuildVersionRecord::status_at`])
+/// and nothing materialises it, so the instant it ends is looked for rather than slept to: this
+/// store is read until the build reports one of the end states a build ends in
+/// ([`super::TERMINAL_IMAGE_STATUSES`]), which is also the instant a build something CANCELLED
+/// ends on. A build version this store no longer holds has no build left to run, so the instance
+/// it ran on is nothing's to keep.
+async fn awaited_build_end(
+    state: &::engine::ServiceState<ComAmazonawsImagebuilderImagebuilderState>,
+    build_version_arn: &str,
+) -> BuildEnd {
+    let deadline = Instant::now() + BUILD_END_DEADLINE;
+    loop {
+        let status = {
+            let store = state.lock();
+            store.images.get(build_version_arn).map(|record| {
+                record
+                    .status_at(::std::time::SystemTime::now())
+                    .to_string()
+            })
+        };
+        match status.as_deref() {
+            None => return BuildEnd::WithoutFailure,
+            Some(super::IMAGE_STATUS_FAILED) => return BuildEnd::WithFailure,
+            Some(reported)
+                if super::TERMINAL_IMAGE_STATUSES.contains(&reported) =>
+            {
+                return BuildEnd::WithoutFailure
+            }
+            Some(_) => {}
+        }
+        if Instant::now() >= deadline {
+            ::tracing::warn!(
+                build_version = %build_version_arn,
+                "an image build had not ended within {BUILD_END_DEADLINE:?}, so its build \
+                 instance is left as it stands"
+            );
+            return BuildEnd::Outstanding;
+        }
+        ::tokio::time::sleep(BUILD_END_POLL_INTERVAL).await;
+    }
 }
 
 /// The AMI Amazon EC2 made of the build instance `instance_id`, as this service holds an AMI an

@@ -1,0 +1,43 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.bedrock#EvaluationDatasetMetricConfig": {
+      "type": "structure",
+      "members": {
+        "taskType": {
+          "target": "com.amazonaws.bedrock#EvaluationTaskType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "dataset": {
+          "target": "com.amazonaws.bedrock#EvaluationDataset",
+          "traits": { "smithy.api#required": {} }
+        },
+        "metricNames": {
+          "target": "com.amazonaws.bedrock#EvaluationMetricNames",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.bedrock#EvaluationTaskType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 63 },
+        "smithy.api#pattern": "^[A-Za-z0-9]+$"
+      }
+    },
+    "com.amazonaws.bedrock#EvaluationDataset": { "type": "structure", "members": {} },
+    "com.amazonaws.bedrock#EvaluationMetricNames": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.bedrock#EvaluationMetricName" },
+      "traits": { "smithy.api#length": { "min": 1, "max": 25 } }
+    },
+    "com.amazonaws.bedrock#EvaluationMetricName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 63 },
+        "smithy.api#pattern": "^[0-9a-zA-Z-_.]+$",
+        "smithy.api#sensitive": {}
+      }
+    }
+  }
+}

@@ -2019,6 +2019,17 @@ pub fn budget_as_read(budget: &Budget, at: SystemTime) -> Budget {
 /// model bounds it nowhere, and an epoch the platform's clock type cannot hold
 /// ([`instant_at`]) is still an instant this projection answers for.
 pub fn budget_as_read_at_epoch(budget: &Budget, at: i64) -> Budget {
+    let mut budget = budget_projected_at_epoch(budget, at);
+    report_amounts(&mut budget);
+    budget
+}
+
+/// [`budget_as_read_at_epoch`] WITHOUT the respelling of its amounts: the projection as the
+/// record holds it, each `Spend$Amount` still the numeric string that was stored for it.
+///
+/// What the performance history reports its figures from ([`amounts_in_period`]), which
+/// reproduces a stored amount character for character.
+fn budget_projected_at_epoch(budget: &Budget, at: i64) -> Budget {
     let mut budget = budget.clone();
     if budget.budget_limit.is_none() {
         if let Some(planned) = selection(&budget.planned_budget_limits) {
@@ -2033,7 +2044,6 @@ pub fn budget_as_read_at_epoch(budget: &Budget, at: i64) -> Budget {
     budget.budget_limit_dimensions = Some(budget.budget_limit_dimensions.unwrap_or_default());
     budget.calculated_spend = calculated_spend(&budget);
     budget.spend_summary = spend_summary(&budget);
-    report_amounts(&mut budget);
     budget
 }
 
@@ -2041,9 +2051,11 @@ pub fn budget_as_read_at_epoch(budget: &Budget, at: i64) -> Budget {
 /// ([`reported_numeric_value`]): the fixed limit, each planned entry, the figures the
 /// service computed for the period in progress.
 ///
-/// Applied once, on the projection every read goes through, so one amount has one spelling
-/// in every answer — the budget's own read, the account-wide listing, the spend reads that
-/// state the same limit and the performance history that compares against it.
+/// Applied once, on the projection every READ of the budget goes through, so one amount has
+/// one spelling in every such answer — the budget's own read, the account-wide listing and
+/// the spend reads that state the same limit. The performance history is NOT one of them: it
+/// reports the amount recorded for a period character for character
+/// ([`amounts_in_period`]).
 fn report_amounts(budget: &mut Budget) {
     if let Some(limit) = budget.budget_limit.take() {
         budget.budget_limit = Some(reported_spend(limit));
@@ -2739,6 +2751,40 @@ pub fn covered_periods(budget: &Budget, now: SystemTime) -> Vec<TimePeriod> {
 /// A string that is no `NumericValue` at all names no decimal value to respell, so it is left
 /// exactly as it is.
 pub fn reported_numeric_value(amount: &str) -> String {
+    let Some((whole, fraction)) = significant_digits(amount) else {
+        return amount.to_string();
+    };
+    // A value with no significant fractional digit is still reported in decimal form, which
+    // is the `.0` of `25.0`.
+    let fraction = if fraction.is_empty() { "0" } else { fraction };
+    format!("{whole}.{fraction}")
+}
+
+/// `amount` in the SHORTEST exact decimal that names the value: the same respelling as
+/// [`reported_numeric_value`] with no fractional part written where the value has none, so an
+/// amount of two hundred and fifty reads `250` however it was spelled and a half still reads
+/// `0.5`.
+///
+/// What a PERFORMANCE HISTORY reports its budgeted amount in ([`amounts_in_period`]), where a
+/// budget's own read states the same value with a fractional part.
+pub fn shortest_numeric_value(amount: &str) -> String {
+    let Some((whole, fraction)) = significant_digits(amount) else {
+        return amount.to_string();
+    };
+    match fraction.is_empty() {
+        true => whole.to_string(),
+        false => format!("{whole}.{fraction}"),
+    }
+}
+
+/// The significant integer and fractional digits of `amount`, or `None` when `amount` is no
+/// `NumericValue` at all and so names no decimal value to respell.
+///
+/// The reading is done on the DIGITS, never through a numeric type, so it is exact for an
+/// amount of any length or precision — including one carrying more significant digits than a
+/// binary floating-point number holds. Every digit of the integer part can be an insignificant
+/// zero, and the value then still has an integer part: the zero itself.
+fn significant_digits(amount: &str) -> Option<(&str, &str)> {
     let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
     let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
     // The pattern admits an empty integer part (`.5`) but never an empty fractional one, so
@@ -2749,16 +2795,11 @@ pub fn reported_numeric_value(amount: &str) -> String {
         && !fraction.is_empty() == amount.contains('.')
         && !(whole.is_empty() && fraction.is_empty());
     if !numeric {
-        return amount.to_string();
+        return None;
     }
     let whole = whole.trim_start_matches('0');
     let fraction = fraction.trim_end_matches('0');
-    // Every digit of the integer part can be an insignificant zero, and the value then
-    // still has an integer part: the zero itself. A value with no significant fractional
-    // digit is still reported in decimal form, which is the `.0` of `25.0`.
-    let whole = if whole.is_empty() { "0" } else { whole };
-    let fraction = if fraction.is_empty() { "0" } else { fraction };
-    format!("{whole}.{fraction}")
+    Some((if whole.is_empty() { "0" } else { whole }, fraction))
 }
 
 /// `spend` as a READ reports it: the same unit of measurement, and the amount in the decimal
@@ -2802,9 +2843,8 @@ fn validate_budget_limit_dimensions(budget: &Budget) -> Result<(), String> {
 /// amount of cost or usage that you created the budget for, compared to your actual costs
 /// or usage" (`BudgetedAndActualAmounts`).
 ///
-/// Both figures are the ones a read of the budget reports AS OF that period
-/// ([`budget_as_read_at_epoch`]), so a performance history cannot disagree with
-/// `DescribeBudget`:
+/// Both figures are the ones recorded for that period, so a performance history cannot
+/// disagree with the record `DescribeBudget` reads:
 ///
 /// * `BudgetedAmount` is "the amount of cost or usage that you created the budget for" —
 ///   the limit in force while the period ran, which for a `PlannedBudgetLimits` budget is
@@ -2814,10 +2854,13 @@ fn validate_budget_limit_dimensions(budget: &Budget) -> Result<(), String> {
 ///   this emulator has attributed to the budget ([`ATTRIBUTED_SPEND_AMOUNT`]), measured in
 ///   the unit that limit names.
 ///
-/// Both are figures this record MEASURES over a period that has run, not echoes of a
-/// `Spend$Amount` a request spelled — the record is "the amount of cost or usage that you
-/// created the budget for, COMPARED TO your actual costs or usage" — so each is reported in
-/// the decimal form every amount a read reports takes ([`reported_numeric_value`]).
+/// `Spend$Amount` is a `NumericValue`, a STRING, and one value can be written many ways; the
+/// BUDGETED amount of a record is reported in the SHORTEST exact decimal that names the value
+/// ([`shortest_numeric_value`]) — insignificant zeros dropped on both sides and no fractional
+/// part written where the value has none — so a limit of two hundred and fifty reads `250`
+/// whether it was written `250` or `250.0`, where the budget's own read states the same value
+/// as `250.0` ([`report_amounts`]). The MEASURED spend is the figure this service computed
+/// ([`ATTRIBUTED_SPEND_AMOUNT`]) and is reported as it stands.
 ///
 /// Neither is reported for a budget whose read reports no limit at all (the auto-adjusting
 /// budget of [`calculated_spend`]): nothing in such a record names a unit of measurement,
@@ -2832,12 +2875,15 @@ pub fn amounts_in_period(stored: &StoredBudget, period: &TimePeriod) -> Budgeted
     // earliest epoch there is — which reports the earliest planned entry, the entry a
     // budget whose planned periods have all still to start reports.
     let at = period.start.as_ref().map_or(i64::MIN, |start| start.secs());
-    let projected = budget_as_read_at_epoch(&stored.budget, at);
+    let projected = budget_projected_at_epoch(&stored.budget, at);
     BudgetedAndActualAmounts {
-        budgeted_amount: projected.budget_limit.clone().map(reported_spend),
+        budgeted_amount: projected.budget_limit.clone().map(|limit| Spend {
+            amount: shortest_numeric_value(&limit.amount),
+            unit: limit.unit,
+        }),
         actual_amount: projected
             .calculated_spend
-            .map(|spend| reported_spend(spend.actual_spend)),
+            .map(|spend| spend.actual_spend),
         time_period: Some(period.clone()),
     }
 }

@@ -130,6 +130,10 @@ service-com-amazonaws-codebuild-codebuild-20161006 = { workspace = true }
 # key an artifact store declares is a key of that service: without it mounted there is no
 # key for an artifact's encryption to be taken from.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# CloudTrail is mounted beside codepipeline in the audited-approval suites, because the
+# management events this service records are read back through `cloudtrail:LookupEvents`:
+# without it mounted there is no reader for the records a served call leaves.
+service-com-amazonaws-cloudtrail-cloudtrail-20131101 = { workspace = true }
 # AWS Glue is mounted beside codepipeline in the custom-job launcher suite, because the
 # function an Invoke/Lambda action runs starts a Glue job run before it reports the job's
 # result: without it mounted the launcher's own call has nothing to reach.

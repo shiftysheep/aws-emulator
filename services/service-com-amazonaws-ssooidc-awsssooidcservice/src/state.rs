@@ -28,8 +28,9 @@ mod trusted_identity;
 pub use trusted_identity::*;
 
 /// The FORM of the credential pair a registration is issued: an `_`-prefixed,
-/// Region-tagged client id and a long base64url secret carrying the protected header of
-/// the key it was authenticated under. Each kind of value this service hands out is minted
+/// Region-tagged client id and a long secret vended in the compact serialization of a JWS,
+/// leading with the protected header of the key it was authenticated under. Each kind of
+/// value this service hands out is minted
 /// in the form AWS vends for THAT kind, so the two members of a registration's credential
 /// are not one another's shape, and neither is the shape of a device code or a token.
 mod client_credentials;
@@ -707,14 +708,19 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
     ///
     /// Minted HERE rather than in the handler because the secret is authenticated under a
     /// key the store holds — the one key every secret of this service names — and the pair
-    /// is what the registration is then persisted with.
+    /// is what the registration is then persisted with. The window the secret's own claims
+    /// state is the one the registration response reports for it: `now` and
+    /// [`CLIENT_SECRET_LIFETIME`] past it, the instants the handler reports as
+    /// `clientIdIssuedAt` and `clientSecretExpiresAt`.
     pub fn mint_client_credentials(
         &mut self,
         region: &str,
         now: SystemTime,
     ) -> ClientCredentials {
         let client_id = mint_client_id(region);
-        let client_secret = self.client_secret_key(now).mint_secret(&client_id);
+        let client_secret =
+            self.client_secret_key(now)
+                .mint_secret(&client_id, now, now + CLIENT_SECRET_LIFETIME);
         ClientCredentials {
             client_id,
             client_secret,

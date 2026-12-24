@@ -5,9 +5,10 @@
 //! Deletes tags from the resource group its `Arn` addresses: every key the request
 //! names is dropped from the group's stored tag map, together with the value that
 //! key carried, and a key the request does not name keeps the value it had. The
-//! response reports the stored ARN and the keys whose tag this call actually
-//! removed, read back out of the record — so a key the group did not carry removes
-//! nothing and is reported in nothing, which makes repeating the call idempotent.
+//! response reports the stored ARN beside the keys the REQUEST named, so a key the
+//! group did not carry removes nothing and is still echoed — the call is idempotent
+//! over a key that is not set, and a caller reconciling the echo against what it
+//! asked to remove finds the whole list.
 //!
 //! A request whose ARN addresses no stored group is `NotFoundException` (404), and
 //! one naming a tag key a caller may not change is `BadRequestException` (400),
@@ -191,9 +192,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let key = store.lookup(&region, &input.arn).ok_or_else(not_found)?;
         let record = store.groups.get_mut(&key).ok_or_else(not_found)?;
-        // The removal lives on the record: the keys that come back are the ones the
-        // stored map actually LOST, so a key the group did not carry is reported in
-        // nothing and an empty batch is a no-op success.
+        // The removal lives on the record: it reports the keys the stored map
+        // actually LOST, which is what the audit record below counts, while an
+        // empty batch is a no-op success.
         let removed = record.remove_tags(input.keys.iter().map(String::as_str));
         let arn = record.group_arn.clone();
         // Everything below is owned, so the store lock is released before the
@@ -215,7 +216,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         Ok(UntagOutput {
             arn: Some(arn),
-            keys: Some(removed),
+            // `Keys` echoes what the request asked to remove, every key of it:
+            // removing a key the group does not carry is not an error and leaves the
+            // asked-for end state, so the echo reports the whole batch rather than
+            // the part of it that happened to be stored.
+            keys: Some(input.keys),
         })
     }
 }

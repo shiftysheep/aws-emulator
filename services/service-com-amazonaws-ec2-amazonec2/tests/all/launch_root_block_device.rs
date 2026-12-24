@@ -44,7 +44,10 @@ const REGION: &str = "us-west-2";
 
 /// An AMI id of the right FORM that this account holds no image for: the launch is still
 /// served, and its root device is the one the image this crate publishes by default carries.
-const UNHELD_AMI: &str = "ami-00000000000000001";
+///
+/// Shared with the suites that drive a launch's block device mapping over the same AMI, so
+/// one launch form is spelled once.
+pub(crate) const UNHELD_AMI: &str = "ami-00000000000000001";
 
 /// The refusal a launch that cannot hibernate is answered with.
 const UNSUPPORTED_HIBERNATION: &str = "UnsupportedHibernationConfiguration";
@@ -81,7 +84,10 @@ async fn ok(router: &MultiServiceRouter, case: &str, action: &str, params: &[Par
 
 /// The `BlockDeviceMapping.1` fields that name `device` with the Amazon EBS members
 /// `members` carries.
-fn mapping(device: &str, members: &[(&str, &str)]) -> Vec<Param> {
+///
+/// Shared with the other launch suites, so a mapping is spelled one way whatever a suite
+/// provisions through it.
+pub(crate) fn mapping(device: &str, members: &[(&str, &str)]) -> Vec<Param> {
     let mut params = vec![p("BlockDeviceMapping.1.DeviceName", device)];
     for (member, value) in members {
         params.push(p(&format!("BlockDeviceMapping.1.Ebs.{member}"), value));
@@ -90,7 +96,9 @@ fn mapping(device: &str, members: &[(&str, &str)]) -> Vec<Param> {
 }
 
 /// One `RunInstances` of a single instance from `image_id` with `extra` beside it.
-async fn launch(
+///
+/// Shared with the other launch suites, so every one of them launches the same way.
+pub(crate) async fn launch(
     router: &MultiServiceRouter,
     image_id: &str,
     extra: &[Param],
@@ -106,7 +114,13 @@ async fn launch(
 
 /// The root device name an instance launched from `image_id` reports, read off the launch
 /// itself rather than written here: it is the AMI's own `rootDeviceName`.
-async fn root_device_of_a_launch(router: &MultiServiceRouter, case: &str, image_id: &str) -> String {
+///
+/// Shared with the other launch suites, so no suite writes down a device the service owns.
+pub(crate) async fn root_device_of_a_launch(
+    router: &MultiServiceRouter,
+    case: &str,
+    image_id: &str,
+) -> String {
     let (status, body) = launch(router, image_id, &[]).await;
     assert_eq!(
         status, 200,
@@ -123,7 +137,10 @@ async fn root_device_of_a_launch(router: &MultiServiceRouter, case: &str, image_
 
 /// How many instances and volumes the account holds — what a refused launch must leave
 /// untouched.
-async fn held_counts(router: &MultiServiceRouter, case: &str) -> (usize, usize) {
+///
+/// Shared with the other launch suites, so "a refused launch stores nothing" means one thing
+/// wherever it is asserted.
+pub(crate) async fn held_counts(router: &MultiServiceRouter, case: &str) -> (usize, usize) {
     let instances = ok(router, case, "DescribeInstances", &[]).await;
     let volumes = ok(router, case, "DescribeVolumes", &[]).await;
     (

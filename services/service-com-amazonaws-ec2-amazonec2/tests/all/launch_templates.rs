@@ -1190,9 +1190,9 @@ mod describe_launch_template_versions {
             ),
             ("one number", versions(&["2"]), vec![2]),
             (
-                "numbers out of order are reported newest first",
+                "numbers out of order are reported in the order they were named",
                 versions(&["2", "4"]),
-                vec![4, 2],
+                vec![2, 4],
             ),
             (
                 "a number repeated names one version",
@@ -1202,7 +1202,7 @@ mod describe_launch_template_versions {
             (
                 "a number and an alias",
                 versions(&["1", "$Latest"]),
-                vec![5, 1],
+                vec![1, 5],
             ),
             // "The version number after which to describe launch template versions"
             // (`MinVersion`) against "the version number up to which to describe launch
@@ -1629,8 +1629,8 @@ mod describe_launch_template_versions {
             2,
         );
 
-        // Paged in (template id, DESCENDING version number) order, and the ids are minted
-        // in creation order, so the expected rows are written in that order.
+        // Paged in (template id, the position the request named the alias at) order, and the
+        // ids are minted in creation order, so the expected rows are written in that order.
         let rows: Vec<AccountRow> = vec![
             (
                 "the latest version of every template",

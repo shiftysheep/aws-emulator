@@ -1315,3 +1315,413 @@ async fn the_listings_report_only_the_entities_the_owning_service_still_holds() 
         );
     }
 }
+
+/// One row of [`every_entity_type_publishes_the_status_the_owning_service_reports`]: one of the
+/// four declared entities, the outputs its published return values are read through, and the
+/// members that service's own read answers them in.
+struct Published {
+    case: &'static str,
+    /// The collection that service addresses the entity under.
+    collection: &'static str,
+    /// The outputs reading `Ref`, the ARN attribute, the id attribute and the status attribute.
+    ref_output: &'static str,
+    arn_output: &'static str,
+    id_output: &'static str,
+    status_output: &'static str,
+    /// The members that service reports those values in.
+    arn_member: &'static str,
+    id_member: &'static str,
+}
+
+/// The member every one of that service's reads answers the entity's own state in, which is
+/// the `EntityStatus` each `Create…` and `Get…` carries as a required member.
+const STATUS_MEMBER: &str = "status";
+
+/// Each of the four types publishes the entity's own STATUS, beside the ARN that service minted
+/// and the id inside that ARN — the values that service ASSIGNS the entity and reports back for
+/// it, none of which a declaration states.
+///
+/// RULE: a type publishes as an `Fn::GetAtt` attribute what the owning service reports for the
+/// resource, so a template reading one of those values deploys and the value it publishes is
+/// the one that service's own read answers — never a value CloudFormation made up, and never a
+/// failed resource reporting that the attribute is not in the type's schema.
+///
+/// The rows differ along WHICH of the four entity types the status is read off, all four
+/// declared in ONE stack so every row is compared against the same service's answers, and each
+/// read both through the stack's output and through that service's own `Get…` of the entity.
+#[tokio::test]
+async fn every_entity_type_publishes_the_status_the_owning_service_reports() {
+    let router = router();
+    let case = "the whole estate, each entity's status read as an output";
+    let stack_name = "nsm-published-status";
+    let template = json!({
+        "Resources": {
+            "Rule": {
+                "Type": RULE,
+                "Properties": {
+                    "RuleName": "nsm-status-rule",
+                    "FirewallType": WAF,
+                    "RuleType": CONFIGURATION,
+                    "Configuration": waf_configuration(),
+                }
+            },
+            "Template": {
+                "Type": TEMPLATE,
+                "Properties": {
+                    "TemplateName": "nsm-status-template",
+                    "FirewallType": WAF,
+                    "AssociatedRuleList": [{"RuleArn": {"Fn::GetAtt": ["Rule", "RuleArn"]}}],
+                }
+            },
+            "Policy": {
+                "Type": POLICY,
+                "Properties": {
+                    "PolicyName": "nsm-status-policy",
+                    "FirewallType": WAF,
+                    "Priority": 20,
+                    "AssociatedTemplateAndRuleList": [
+                        {"TemplateArn": {"Fn::GetAtt": ["Template", "TemplateArn"]}}
+                    ],
+                    "PolicyConfiguration": policy_configuration(),
+                }
+            },
+            "Scope": {
+                "Type": SCOPE,
+                "Properties": {
+                    "ScopeName": "nsm-status-scope",
+                    "ScopeConfiguration": {
+                        "ResourceScopes": {"AWS::EC2::EIP": {"IncludeAll": true}}
+                    },
+                }
+            }
+        },
+        "Outputs": {
+            "RuleRef": {"Value": {"Ref": "Rule"}},
+            "RuleArn": {"Value": {"Fn::GetAtt": ["Rule", "RuleArn"]}},
+            "RuleId": {"Value": {"Fn::GetAtt": ["Rule", "RuleId"]}},
+            "RuleStatus": {"Value": {"Fn::GetAtt": ["Rule", "Status"]}},
+            "TemplateRef": {"Value": {"Ref": "Template"}},
+            "TemplateArn": {"Value": {"Fn::GetAtt": ["Template", "TemplateArn"]}},
+            "TemplateId": {"Value": {"Fn::GetAtt": ["Template", "TemplateId"]}},
+            "TemplateStatus": {"Value": {"Fn::GetAtt": ["Template", "Status"]}},
+            "PolicyRef": {"Value": {"Ref": "Policy"}},
+            "PolicyArn": {"Value": {"Fn::GetAtt": ["Policy", "PolicyArn"]}},
+            "PolicyId": {"Value": {"Fn::GetAtt": ["Policy", "PolicyId"]}},
+            "PolicyStatus": {"Value": {"Fn::GetAtt": ["Policy", "Status"]}},
+            "ScopeRef": {"Value": {"Ref": "Scope"}},
+            "ScopeArn": {"Value": {"Fn::GetAtt": ["Scope", "ScopeArn"]}},
+            "ScopeId": {"Value": {"Fn::GetAtt": ["Scope", "ScopeId"]}},
+            "ScopeStatus": {"Value": {"Fn::GetAtt": ["Scope", "Status"]}},
+        }
+    })
+    .to_string();
+
+    // The stack REACHES CREATE_COMPLETE: a read of a value the type publishes is not a failed
+    // resource, whichever of the four entities it is read off.
+    let described = deployed(&router, case, stack_name, &template).await;
+
+    let rows = [
+        Published {
+            case: "the rule's status",
+            collection: "/rules",
+            ref_output: "RuleRef",
+            arn_output: "RuleArn",
+            id_output: "RuleId",
+            status_output: "RuleStatus",
+            arn_member: "ruleArn",
+            id_member: "ruleId",
+        },
+        Published {
+            case: "the template's status",
+            collection: "/templates",
+            ref_output: "TemplateRef",
+            arn_output: "TemplateArn",
+            id_output: "TemplateId",
+            status_output: "TemplateStatus",
+            arn_member: "templateArn",
+            id_member: "templateId",
+        },
+        Published {
+            case: "the policy's status",
+            collection: "/policies",
+            ref_output: "PolicyRef",
+            arn_output: "PolicyArn",
+            id_output: "PolicyId",
+            status_output: "PolicyStatus",
+            arn_member: "policyArn",
+            id_member: "policyId",
+        },
+        Published {
+            case: "the scope's status",
+            collection: "/scopes",
+            ref_output: "ScopeRef",
+            arn_output: "ScopeArn",
+            id_output: "ScopeId",
+            status_output: "ScopeStatus",
+            arn_member: "scopeArn",
+            id_member: "scopeId",
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let referenced = output(case, &described, row.ref_output);
+        let (status, _, held) = get_entity(&router, row.collection, &referenced).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected that service to hold the entity the stack published, got \
+             {status} with {held}"
+        );
+        let reported = |member: &str| {
+            held.get(member)
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("case {case:?}: no {member} in {held}"))
+                .to_string()
+        };
+        // The published values are the owning service's own: the ARN it minted — what `Ref`
+        // answers as well — the id inside it, and the entity's state.
+        assert_eq!(
+            output(case, &described, row.arn_output),
+            reported(row.arn_member),
+            "case {case:?}: expected the published ARN to be the one that service reports, got \
+             {held}"
+        );
+        assert_eq!(
+            output(case, &described, row.id_output),
+            reported(row.id_member),
+            "case {case:?}: expected the published id to be the one that service reports, got \
+             {held}"
+        );
+        let published_status = output(case, &described, row.status_output);
+        assert_eq!(
+            published_status,
+            reported(STATUS_MEMBER),
+            "case {case:?}: expected the published status to be the one that service reports, \
+             got {held}"
+        );
+        // An entity a stack created is saved PUBLISHED, so that is the state both report.
+        assert_eq!(
+            published_status, ACTIVE,
+            "case {case:?}: expected a stack-created entity to be published, got {held}"
+        );
+    }
+}
+
+/// The two spellings a template may state a structure- or document-valued property in, and what
+/// the owning service must report for each.
+struct Spelled {
+    case: &'static str,
+    /// The resources the stack declares, and the output that publishes the entity's identity.
+    resources: Value,
+    collection: &'static str,
+    ref_output: &'static str,
+    /// The member that service reports the stated document under, and the document it must be.
+    reported_member: &'static str,
+    reported_document: Value,
+}
+
+/// One declared document, in both spellings: `AWS::EC2::EIP` selected by a scope whose
+/// configuration is stated as JSON, and the same configuration stated as the TEXT of it.
+fn scope_configuration() -> Value {
+    json!({"ResourceScopes": {"AWS::EC2::EIP": {"IncludeAll": true}}})
+}
+
+/// A property whose member is a STRUCTURE or a JSON DOCUMENT reaches the owning service as that
+/// document, whether the declaration wrote it in JSON's own spelling or as the TEXT of it.
+///
+/// RULE: a template states such a value either as JSON or as the text of it — `Ref` on a
+/// parameter answers a string whatever the parameter's declared type, and a declaration may
+/// write a document out as a string of its own — so CloudFormation reads it into the one
+/// spelling the member takes before the request is sent, exactly as it reads a number stated as
+/// text. What that service then reports for the entity is the document either spelling asked
+/// for, never the quoted text.
+///
+/// The rows differ along WHICH property is stated as text (a rule's firewall configuration
+/// document, a scope's selection structure, a policy's settings structure) and along the
+/// spelling itself, so each property is pinned in both.
+#[tokio::test]
+async fn a_document_property_reaches_the_service_in_either_spelling() {
+    let router = router();
+    let rule_configuration = waf_configuration();
+    let rule_of = |name: &str, configuration: Value| {
+        json!({
+            "Rule": {
+                "Type": RULE,
+                "Properties": {
+                    "RuleName": name,
+                    "FirewallType": WAF,
+                    "RuleType": CONFIGURATION,
+                    "Configuration": configuration,
+                }
+            }
+        })
+    };
+    let scope_of = |name: &str, configuration: Value| {
+        json!({
+            "Scope": {
+                "Type": SCOPE,
+                "Properties": {"ScopeName": name, "ScopeConfiguration": configuration}
+            }
+        })
+    };
+    let policy_of = |name: &str, configuration: Value| {
+        json!({
+            "Rule": {
+                "Type": RULE,
+                "Properties": {
+                    "RuleName": format!("{name}-rule"),
+                    "FirewallType": WAF,
+                    "RuleType": CONFIGURATION,
+                    "Configuration": waf_configuration(),
+                }
+            },
+            "Policy": {
+                "Type": POLICY,
+                "Properties": {
+                    "PolicyName": name,
+                    "FirewallType": WAF,
+                    "Priority": 7,
+                    "AssociatedTemplateAndRuleList": [
+                        {"RuleArn": {"Fn::GetAtt": ["Rule", "RuleArn"]}}
+                    ],
+                    "PolicyConfiguration": configuration,
+                }
+            }
+        })
+    };
+
+    let rows = [
+        Spelled {
+            case: "a rule configuration stated as JSON",
+            resources: rule_of("nsm-json-rule", rule_configuration.clone()),
+            collection: "/rules",
+            ref_output: "Rule",
+            reported_member: "configuration",
+            reported_document: rule_configuration.clone(),
+        },
+        Spelled {
+            case: "a rule configuration stated as the text of it",
+            resources: rule_of(
+                "nsm-text-rule",
+                Value::String(rule_configuration.to_string()),
+            ),
+            collection: "/rules",
+            ref_output: "Rule",
+            reported_member: "configuration",
+            reported_document: rule_configuration.clone(),
+        },
+        Spelled {
+            case: "a scope configuration stated as JSON",
+            resources: scope_of("nsm-json-scope", scope_configuration()),
+            collection: "/scopes",
+            ref_output: "Scope",
+            reported_member: "scopeConfiguration",
+            reported_document: json!({"resourceScopes": {"AWS::EC2::EIP": {"includeAll": true}}}),
+        },
+        Spelled {
+            case: "a scope configuration stated as the text of it",
+            resources: scope_of(
+                "nsm-text-scope",
+                Value::String(scope_configuration().to_string()),
+            ),
+            collection: "/scopes",
+            ref_output: "Scope",
+            reported_member: "scopeConfiguration",
+            reported_document: json!({"resourceScopes": {"AWS::EC2::EIP": {"includeAll": true}}}),
+        },
+        Spelled {
+            case: "a policy configuration stated as the text of it",
+            resources: policy_of(
+                "nsm-text-policy",
+                Value::String(policy_configuration().to_string()),
+            ),
+            collection: "/policies",
+            ref_output: "Policy",
+            reported_member: "policyConfiguration",
+            reported_document: json!({
+                "remediationEnabled": false,
+                "resourcesCleanUp": true,
+                "wafConfig": {
+                    "existingCustomerWebACLResolution": "RETROFIT",
+                    "conflictResolution": "MERGE_WHERE_APPLICABLE",
+                }
+            }),
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let stack_name = format!("nsm-spelling-{index}");
+        let template = json!({
+            "Resources": row.resources,
+            "Outputs": {"EntityRef": {"Value": {"Ref": row.ref_output}}}
+        })
+        .to_string();
+        let described = deployed(&router, case, &stack_name, &template).await;
+        let referenced = output(case, &described, "EntityRef");
+        let (status, _, held) = get_entity(&router, row.collection, &referenced).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected that service to hold the entity the stack published, got \
+             {status} with {held}"
+        );
+        assert_eq!(
+            held.get(row.reported_member),
+            Some(&row.reported_document),
+            "case {case:?}: expected the stated document to reach that service under {}, got \
+             {held}",
+            row.reported_member
+        );
+    }
+}
+
+/// Every member a create of one of these entities takes is a property the type carries onto it:
+/// a scope's SPECIALIZED TYPE is one of them, so a declaration stating it is created with it and
+/// that service reports it back.
+///
+/// RULE: the properties an `AWS::NetworkSecurityManager::*` type carries onto the owning API are
+/// that entity's create's own members, re-cased — the whole set, so no declaration that states a
+/// modelled member is refused as a property the emulator does not apply.
+#[tokio::test]
+async fn a_scopes_specialized_type_reaches_the_service_that_owns_it() {
+    let router = router();
+    let case = "a scope built for one specific purpose";
+    let stack_name = "nsm-specialized-scope";
+    // The one `SpecializedScopeType` that model publishes
+    // (`smithy_query(query="shape",shape="SpecializedScopeType")`).
+    let specialized = "IGW_FIREWALL_SUBNET_CONNECTIVITY_OVERRIDE";
+    let template = json!({
+        "Resources": {
+            "Scope": {
+                "Type": SCOPE,
+                "Properties": {
+                    "ScopeName": "nsm-specialized-scope",
+                    "ScopeDescription": "the override scope",
+                    "ScopeConfiguration": scope_configuration(),
+                    "SpecializedScopeType": specialized,
+                }
+            }
+        },
+        "Outputs": {"ScopeRef": {"Value": {"Ref": "Scope"}}}
+    })
+    .to_string();
+
+    let described = deployed(&router, case, stack_name, &template).await;
+    let referenced = output(case, &described, "ScopeRef");
+    let (status, _, held) = get_entity(&router, "/scopes", &referenced).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected that service to hold the scope the stack published, got {status} \
+         with {held}"
+    );
+    assert_eq!(
+        held.get("specializedScopeType").and_then(Value::as_str),
+        Some(specialized),
+        "case {case:?}: expected the declared specialized type to reach that service, got {held}"
+    );
+    assert_eq!(
+        held.get("scopeDescription").and_then(Value::as_str),
+        Some("the override scope"),
+        "case {case:?}: expected the declared description to reach that service, got {held}"
+    );
+}

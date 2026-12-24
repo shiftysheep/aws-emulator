@@ -91,8 +91,9 @@ impl ContainerInstanceRecord {
     /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::remaining_instance_resources`]),
     /// so the remainder cannot drift from the task records that exist.
     ///
-    /// `healthStatus` stays absent: nothing runs an agent health check here, so there is
-    /// no check result to report. `agentUpdateStatus` is reported only once an update was
+    /// `healthStatus` is carried where the request SELECTED it ([`ContainerInstanceFields`]),
+    /// read off what the agent on this machine reports ([`Self::health`]).
+    /// `agentUpdateStatus` is reported only once an update was
     /// requested ("If an update wasn't ever requested, this value is NULL").
     pub(super) fn view(
         &self,
@@ -132,11 +133,51 @@ impl ContainerInstanceRecord {
             } else {
                 None
             },
-            health_status: None,
+            health_status: fields.health.then(|| self.health()),
             // "This field is present only for container instances that support GPU
             // sharing": nothing here shares a GPU between containers, so a registered
             // instance reports no GPU state rather than an empty list.
             gpu_devices: None,
+        }
+    }
+
+    /// `ContainerInstance$healthStatus`: "an object representing the health status of the
+    /// container instance", whose `overallStatus` is "an aggregate status of all container
+    /// instance health checks".
+    ///
+    /// The checks are the AGENT's own: it runs them on the machine it runs on and reports what
+    /// they say, so what this service holds about that agent is what the status is read off.
+    /// A host whose agent is reporting in is one whose CONTAINER RUNTIME is running the
+    /// containers of the tasks placed on it, which is that check's `OK`; a host whose agent is
+    /// not reporting — a machine that has stopped, one whose connection has timed out — leaves
+    /// every check of it without a reading at all, which is `INSUFFICIENT_DATA` over no details
+    /// rather than a verdict nothing produced.
+    ///
+    /// Only the check this emulator can show is reported: a host it holds no accelerator and no
+    /// agent-reported daemon for has no result of those kinds, and naming one would report a
+    /// check nothing ran.
+    ///
+    /// The instants are the ones the reading was established at — the registration this host's
+    /// agent made, which is when it began reporting — so two reads at one instant answer
+    /// identically and a read moves nothing.
+    fn health(&self) -> crate::ops::types::ContainerInstanceHealthStatus {
+        if !self.agent_connected {
+            return crate::ops::types::ContainerInstanceHealthStatus {
+                overall_status: Some(INSTANCE_HEALTH_INSUFFICIENT_DATA.to_string()),
+                details: Some(Vec::new()),
+            };
+        }
+        crate::ops::types::ContainerInstanceHealthStatus {
+            overall_status: Some(INSTANCE_HEALTH_OK.to_string()),
+            details: Some(vec![crate::ops::types::InstanceHealthCheckResult {
+                r#type: Some(INSTANCE_HEALTH_CHECK_CONTAINER_RUNTIME.to_string()),
+                status: Some(INSTANCE_HEALTH_OK.to_string()),
+                // "The reason for the container instance health status": a check that is `OK`
+                // reports no reason, since there is nothing about it to explain.
+                status_reason: None,
+                last_updated: Some(self.registered_at),
+                last_status_change: Some(self.registered_at),
+            }]),
         }
     }
 
@@ -175,32 +216,57 @@ impl ContainerInstanceRecord {
     }
 }
 
+/// The `ContainerInstanceField` value that selects the instance's tags.
+const FIELD_TAGS: &str = "TAGS";
+
+/// The `ContainerInstanceField` value that selects its health status.
+const FIELD_CONTAINER_INSTANCE_HEALTH: &str = "CONTAINER_INSTANCE_HEALTH";
+
+/// `InstanceHealthCheckType$CONTAINER_RUNTIME`: the container runtime check the agent on a
+/// host reports.
+const INSTANCE_HEALTH_CHECK_CONTAINER_RUNTIME: &str = "CONTAINER_RUNTIME";
+
+/// `InstanceHealthCheckState$OK` and `$INSUFFICIENT_DATA`: a check that reported, and a check
+/// nothing has reported for.
+const INSTANCE_HEALTH_OK: &str = "OK";
+const INSTANCE_HEALTH_INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
+
 /// Which optional container-instance fields a response carries, as
 /// `DescribeContainerInstances$include` (the `ContainerInstanceField` enum: `TAGS`,
 /// `CONTAINER_INSTANCE_HEALTH`) selects them.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ContainerInstanceFields {
     pub tags: bool,
+    /// Whether `ContainerInstance$healthStatus` is carried, which
+    /// `CONTAINER_INSTANCE_HEALTH` is what selects.
+    pub health: bool,
 }
 
 impl ContainerInstanceFields {
-    /// Every optional field — what the operation that REGISTERED the instance returns,
-    /// since the caller just supplied them and `RegisterContainerInstance` has no
-    /// `include` member to narrow them with.
+    /// The optional fields the CALLER of a registration supplied — its tags — which the
+    /// operation that registered the instance returns, since `RegisterContainerInstance` has
+    /// no `include` member to narrow them with.
+    ///
+    /// The health status is not among them: it is no value a caller supplies but what the
+    /// agent reports about the host afterwards, which `include` is what asks for ("if this
+    /// field is omitted, tags and container instance health status aren't included in the
+    /// response").
     pub fn all() -> Self {
-        Self { tags: true }
+        Self {
+            tags: true,
+            health: false,
+        }
     }
 
     /// The fields the `include` list of a describe request asks for. Unknown entries
     /// cannot reach here: `include` targets the closed `ContainerInstanceField` enum.
-    ///
-    /// `CONTAINER_INSTANCE_HEALTH` selects nothing: no health check runs in this
-    /// emulator, so `ContainerInstance$healthStatus` has no result to carry.
     pub fn from_include(include: Option<&Vec<String>>) -> Self {
         let mut fields = Self::default();
         for field in include.into_iter().flatten() {
-            if field == "TAGS" {
-                fields.tags = true;
+            match field.as_str() {
+                FIELD_TAGS => fields.tags = true,
+                FIELD_CONTAINER_INSTANCE_HEALTH => fields.health = true,
+                _ => {}
             }
         }
         fields

@@ -4,7 +4,8 @@
 //! Adds tags to the resource an ARN names.
 //!
 //! A `ResourceArn` that names no resource this service holds is refused with the
-//! modelled `NotFoundException` (HTTP 404) and nothing is tagged; otherwise the tags
+//! modelled `BadRequestException` (HTTP 400) naming the ARN and nothing is tagged;
+//! otherwise the tags
 //! are recorded on that resource and the modelled 204 is answered, so a following
 //! `ListTags` reports them.
 //!
@@ -176,13 +177,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The ARN is resolved against this service's own resources BEFORE
         // anything is written: tagging a resource that does not exist is a
-        // refusal the real service makes on state alone.
+        // refusal the real service makes on state alone, and the tagging path
+        // states it as a bad request naming the ARN it could not resolve rather
+        // than as the resource's own not-found failure.
         let Some(tags) = store.tags_of_mut(&input.resource_arn) else {
-            return Err(CreateTagsErrorModeled::NotFoundException(NotFoundException {
-                error_attribute: None,
-                message: Some(state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
-                resource_share_errors: None,
-            })
+            return Err(CreateTagsErrorModeled::BadRequestException(
+                BadRequestException {
+                    // The `ResourceArn` the request sent is the value at fault, and
+                    // it is the path label this operation binds.
+                    error_attribute: Some(state::RESOURCE_ARN_ATTRIBUTE.to_string()),
+                    message: Some(state::resource_arn_does_not_exist_message(
+                        &input.resource_arn,
+                    )),
+                    resource_share_errors: None,
+                },
+            )
             .into());
         };
 

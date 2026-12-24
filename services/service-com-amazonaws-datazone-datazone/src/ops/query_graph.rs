@@ -329,7 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => true,
         })
-        .map(|hit| (graph_page_key(&hit), lineage_node_item(hit.node, hit.version)))
+        .map(|hit| (graph_page_key(&hit), lineage_node_item(&hit)))
         .collect();
 
         // Resume AFTER the key the previous page ended on — located by comparison, so an

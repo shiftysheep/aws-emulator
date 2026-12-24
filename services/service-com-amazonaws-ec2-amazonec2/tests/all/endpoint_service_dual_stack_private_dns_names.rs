@@ -245,9 +245,9 @@ async fn a_published_service_reports_every_name_assigned_to_it() {
 /// Rule: an interface endpoint's private hosted zones answer the service's DEFAULT public name
 /// on each domain the service answers it — the FIRST of the names assigned to the service and
 /// its dual-stack sibling — so the endpoint carries one entry per such name beside its own
-/// regional and zonal entries, and the names themselves stay the SERVICE's (they are its own
-/// hosts, never an address the endpoint announces: every entry announces the host this emulator
-/// is reached at, which is `vpc_endpoint_announced_dns_entries.rs`'s rule).
+/// regional and zonal entries, each entry carrying that name exactly as the service publishes it
+/// (the name the endpoint's own two kinds of entry carry is
+/// `vpc_endpoint_announced_dns_entries.rs`'s rule).
 #[tokio::test]
 async fn an_interface_endpoint_answers_on_the_services_first_assigned_name() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -316,23 +316,37 @@ async fn an_interface_endpoint_answers_on_the_services_first_assigned_name() {
         // dual-stack `api.aws` sibling too where Amazon Web Services publishes a dual-stack
         // endpoint for the service, while a name already under that domain, or a service
         // published for IPv4 alone, has the one domain.
-        let intercepted = if primary.ends_with(".api.aws") || !entry.dual_stack {
-            1
+        let intercepted: Vec<String> = if primary.ends_with(".api.aws") || !entry.dual_stack {
+            vec![primary.clone()]
         } else {
-            2
+            vec![
+                primary.clone(),
+                primary.replace(&format!(".{SERVICE_DOMAIN}"), &format!(".{DUAL_STACK_DOMAIN}")),
+            ]
         };
-        let expected_entries = 2 + intercepted;
+        let expected_entries = 2 + intercepted.len();
         assert_eq!(
             names.len(),
             expected_entries,
             "case {case:?}: expected {expected_entries} entries for the service's default name \
              {primary:?} beside the endpoint's own, got {names:?}"
         );
+        // Each of those entries carries the name the endpoint's private hosted zone answers,
+        // which is the SERVICE's own name exactly as the catalogue publishes it; a name the
+        // catalogue assigns the service beyond its default name's domains is answered by no zone
+        // of this endpoint, so it is not among them.
+        assert_eq!(
+            names[2..],
+            intercepted[..],
+            "case {case:?}: expected an entry per domain the service's default name is answered \
+             on, got {names:?}"
+        );
         for assigned in &expected {
-            assert!(
-                !names.contains(assigned),
-                "case {case:?}: the assigned name {assigned:?} is the service's own host and \
-                 must not be announced as an address, got {names:?}"
+            assert_eq!(
+                names.contains(assigned),
+                intercepted.contains(assigned),
+                "case {case:?}: expected the assigned name {assigned:?} among the entries only \
+                 where a private hosted zone of this endpoint answers it, got {names:?}"
             );
         }
     }

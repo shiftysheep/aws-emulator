@@ -61,7 +61,10 @@ const WHOLE_REPORT: usize = 1_000;
 /// capability rather than to the prefix (`autoscaling`), the service whose AGENT prefix the
 /// data does not cover (`discovery`), the two rows that show the name cannot be derived from
 /// the prefix either way — the product's SHORT name where the prefix spells it out (`ec2`) and
-/// its LONG one where the prefix abbreviates it (`elasticmapreduce`) — and two rows from far
+/// its LONG one where the prefix abbreviates it (`elasticmapreduce`) — a name carrying the
+/// open-source API the service is compatible with in parentheses (`cassandra`), two of the
+/// several prefixes one appliance family publishes (`elemental-appliances-software`,
+/// `elemental-inference`), and two rows from far
 /// later in the order (`mediatailor`, `xray`) so the rows are not one alphabetical
 /// neighbourhood.
 const COVERED: &[(&str, &str)] = &[
@@ -74,9 +77,16 @@ const COVERED: &[(&str, &str)] = &[
     ("athena", "Amazon Athena"),
     ("auditmanager", "AWS Audit Manager"),
     ("autoscaling", "Amazon EC2 Auto Scaling"),
+    ("cassandra", "Amazon Keyspaces (for Apache Cassandra)"),
     ("discovery", "AWS Application Discovery Service"),
     ("ec2", "Amazon EC2"),
     ("elasticmapreduce", "Amazon Elastic MapReduce"),
+    (
+        "elemental-appliances-software",
+        "AWS Elemental Appliances and Software",
+    ),
+    ("elemental-inference", "AWS Elemental Inference"),
+    ("emr-serverless", "Amazon EMR Serverless"),
     ("mediatailor", "AWS Elemental MediaTailor"),
     ("xray", "AWS X-Ray"),
 ];
@@ -93,7 +103,11 @@ const COVERED: &[(&str, &str)] = &[
 /// (`appintegrations`), and six more each published beside the prefix of its own service,
 /// which stays covered: the marketplace subscription prefix, the data-interchange prefix, the
 /// directory-data prefix beside `ds`, the EBS direct-API prefix beside `ec2`, the
-/// instance-connect prefix beside `ec2` and the EKS authentication prefix beside `eks`. That
+/// instance-connect prefix beside `ec2` and the EKS authentication prefix beside `eks` — plus
+/// the prefix one product's cases capability is published under (`cases`, beside the
+/// `connect` prefix of the service itself), the elastic-cluster deployment option of a
+/// database (`docdb-elastic`), and the activation and support prefixes of the appliance family
+/// whose own two services ARE covered. That
 /// is why the published set and the reported set are not one set.
 const UNCOVERED: &[(&str, &str)] = &[
     ("amplifybackend", "AWS Amplify Admin"),
@@ -106,10 +120,18 @@ const UNCOVERED: &[(&str, &str)] = &[
     ("arsenal", "Application Discovery Arsenal"),
     ("aws-marketplace", "AWS Marketplace"),
     ("b2bi", "AWS B2B Data Interchange"),
+    ("cases", "Amazon Connect Cases"),
+    ("docdb-elastic", "Amazon DocumentDB Elastic Clusters"),
     ("ds-data", "AWS Directory Service Data"),
     ("ebs", "Amazon Elastic Block Store"),
     ("ec2-instance-connect", "Amazon EC2 Instance Connect"),
     ("eks-auth", "Amazon EKS Auth"),
+    (
+        "elemental-activations",
+        "AWS Elemental Appliances and Software Activation Service",
+    ),
+    ("elemental-support-cases", "AWS Elemental Support Cases"),
+    ("elemental-support-content", "AWS Elemental Support Content"),
 ];
 
 /// A run of prefixes whose entries are CONSECUTIVE in the report, in this order.

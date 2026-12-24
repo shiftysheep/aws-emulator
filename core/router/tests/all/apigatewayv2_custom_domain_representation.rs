@@ -5,16 +5,20 @@
 //!
 //! RULE: **every `DomainNameConfigurations` entry a reader of a custom domain name reports
 //! carries the Route 53 hosted zone id AWS publishes for that KIND of endpoint beside an
-//! `ApiGatewayDomainName` that is the DNS NAME of the endpoint this emulator answers the record
-//! at — so an ALIAS a caller writes in its OWN zone from the published pair resolves to the
-//! interface that endpoint is answered on, and a pair whose zone holds another service's names is
-//! refused as an alias target outside the zone it was declared under.**
+//! `ApiGatewayDomainName` that is the ADDRESS this emulator answers the record at — while the
+//! NAME that endpoint is known by, kept beside it, is what an ALIAS a caller writes in its OWN
+//! zone targets, so that alias resolves to the interface the endpoint is answered on, and a pair
+//! whose zone holds another service's names is refused as an alias target outside the zone it was
+//! declared under.**
 //!
 //! `DomainNameConfiguration$HostedZoneId` is "the Amazon Route 53 Hosted Zone ID of the
-//! endpoint", `$ApiGatewayDomainName` is "a domain name for the API" — the value a caller points
-//! its own DNS record at, which is a portless name because an alias target carries neither a port
-//! nor an address literal — and `AliasTarget$HostedZoneId` fixes the CloudFront zone ("CloudFront
-//! distribution: Specify `Z2FDTNDATAQYW2`"). Two crates have to agree for the rule to hold (API
+//! endpoint", `$ApiGatewayDomainName` is "a domain name for the API" — the value a caller is
+//! handed to REACH the record, which this emulator publishes as the `host:port` of the socket it
+//! serves the record on, since nothing on a client's machine resolves a name of this emulator's
+//! own — and `AliasTarget$HostedZoneId` fixes the CloudFront zone ("CloudFront
+//! distribution: Specify `Z2FDTNDATAQYW2`"). An alias target carries neither a port nor an
+//! address literal, so what a caller points its own record at is the endpoint's NAME. Two crates
+//! have to agree for the rule to hold (API
 //! Gateway v2 publishes the pair and answers the name, Route 53 holds the record a caller writes
 //! from it and resolves it), so the suite lives here rather than in either of them.
 //!
@@ -72,9 +76,9 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(25);
 /// `core/router/src/lib.rs` mounts them — and that engine, so the suite can read the
 /// `host:port` this emulator SERVES a custom domain name at.
 ///
-/// What API Gateway PUBLISHES for the record is the NAME of its endpoint
-/// (`DomainNameConfiguration$ApiGatewayDomainName`); the socket that name stands for is the one
-/// the create opened, which the suite reads out of the store so a case can dial it.
+/// What API Gateway PUBLISHES for the record is the ADDRESS of its endpoint
+/// (`DomainNameConfiguration$ApiGatewayDomainName`); the NAME that endpoint is known by is kept
+/// beside it in the store, which the suite reads so a case can write an alias from it.
 fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -90,7 +94,7 @@ fn build_router() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// The `host:port` this emulator SERVES the custom domain name `domain` at, read out of the
 /// shared engine's own store, where the handle that keeps that socket open is held — which is the
-/// address the NAME the record publishes stands for.
+/// address the record PUBLISHES for its endpoint.
 fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> String {
     let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
         .expect("the engine carries API Gateway v2's store");
@@ -100,6 +104,34 @@ fn served_authority(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> Strin
         .authority(domain)
         .unwrap_or_else(|| panic!("expected a socket to be open for {domain}"))
 }
+
+/// The NAME API Gateway gives the endpoint that serves `domain`, composed from the record's own
+/// parts the way the create composed it — the crate's own composer over the id this store minted
+/// for the record, its Region, and the zone an emulator reached in process announces its own names
+/// in.
+///
+/// No operation of this model reports it — the control plane publishes the ADDRESS a client
+/// dials — so a caller writing a Route 53 ALIAS, whose target may carry neither a port nor an
+/// address literal, targets this name, which this emulator announces as one it answers at.
+fn endpoint_name(engine: &Arc<engine::InMemoryEngine>, domain: &str) -> String {
+    let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
+        .expect("the engine carries API Gateway v2's store");
+    let store = state.lock();
+    let record = store
+        .domain_names
+        .get(domain)
+        .unwrap_or_else(|| panic!("expected a record for {domain}"));
+    service_com_amazonaws_apigatewayv2_apigatewayv2::state::published_regional_endpoint_host(
+        &record.domain_name_id,
+        &record.region,
+        ANNOUNCED_ZONE,
+    )
+}
+
+/// The zone an emulator reached IN PROCESS announces its own names in: the name RFC 6761
+/// reserves for the loopback interface the core binds its listeners on, which is where a
+/// resolver of this emulator answers a name it announced.
+const ANNOUNCED_ZONE: &str = "localhost";
 
 /// A SigV4 `Authorization` header whose credential scope names `service` and `region`, which
 /// is what routes the request. The signature is never checked: this router runs with request
@@ -290,10 +322,11 @@ async fn exchange(case: &str, served: &str, host: &str) -> (u16, String) {
 }
 
 /// The record leg: the value the representation publishes for the endpoint this emulator SERVES
-/// the domain name at is that endpoint's own DNS name, the ALIAS a caller writes in its OWN zone
-/// from it resolves to the interface that endpoint is answered on, and the pair of an EDGE-fronted
-/// entry, whose zone id is CloudFront's own and therefore holds distribution names, is refused as
-/// an alias target outside the zone it was declared under.
+/// the domain name at is the ADDRESS a client dials, the NAME that endpoint is known by is what an
+/// ALIAS a caller writes in its OWN zone targets, that alias resolves to the interface the endpoint
+/// is answered on, and the pair of an EDGE-fronted entry, whose zone id is CloudFront's own and
+/// therefore holds distribution names, is refused as an alias target outside the zone it was
+/// declared under.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_written_from_the_published_pair_resolves_to_the_served_address() {
     let (router, engine) = build_router();
@@ -321,16 +354,23 @@ async fn a_record_written_from_the_published_pair_resolves_to_the_served_address
             .position(|endpoint_type| *endpoint_type == REGIONAL)
             .unwrap_or_else(|| panic!("case {case:?}: every aliased row carries a regional entry"));
         let (hosted_zone_id, published) = pairs[regional].clone();
-        // The published value is the NAME of the endpoint serving the record, which is what an
-        // alias target may carry: a portless, multi-label name and never an address literal.
-        assert!(
-            !published.contains(':') && published.parse::<std::net::IpAddr>().is_err(),
-            "case {case:?}: expected apiGatewayDomainName to be the DNS name of the record's \
-             endpoint, got {published:?}"
-        );
-        // And the socket that name stands for is the one this emulator serves the record at,
-        // whose port the control plane is where a client of this machine reads.
+        // The published value is the ADDRESS of the endpoint serving the record — what a client
+        // DIALS — and the NAME that endpoint is known by is what an alias target may carry: a
+        // portless, multi-label name and never an address literal.
         let served = served_authority(&engine, row.domain);
+        assert_eq!(
+            published, served,
+            "case {case:?}: expected apiGatewayDomainName to be the address this emulator serves \
+             the record at, got {published:?}"
+        );
+        let endpoint_host = endpoint_name(&engine, row.domain);
+        assert!(
+            !endpoint_host.contains(':') && endpoint_host.parse::<std::net::IpAddr>().is_err(),
+            "case {case:?}: expected the endpoint's own name to be a DNS name an alias target may \
+             carry, got {endpoint_host:?}"
+        );
+        // And that name stands for the socket this emulator serves the record at, whose port the
+        // control plane is where a client of this machine reads.
         let authority: std::net::SocketAddr = served.parse().unwrap_or_else(|error| {
             panic!(
                 "case {case:?}: expected the record to be served at an address a client can \
@@ -371,7 +411,7 @@ async fn a_record_written_from_the_published_pair_resolves_to_the_served_address
             if *endpoint_type != EDGE {
                 continue;
             }
-            let (edge_zone_id, edge_published) = pairs[index].clone();
+            let (edge_zone_id, _edge_published) = pairs[index].clone();
             let (status, refused) = route53(
                 &router,
                 row.region,
@@ -383,7 +423,7 @@ async fn a_record_written_from_the_published_pair_resolves_to_the_served_address
                      <Changes><Change><Action>CREATE</Action><ResourceRecordSet>\
                      <Name>edge.{zone_name}</Name><Type>A</Type><AliasTarget>\
                      <HostedZoneId>{edge_zone_id}</HostedZoneId>\
-                     <DNSName>{edge_published}</DNSName>\
+                     <DNSName>{endpoint_host}</DNSName>\
                      <EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget>\
                      </ResourceRecordSet></Change></Changes></ChangeBatch>\
                      </ChangeResourceRecordSetsRequest>"
@@ -403,10 +443,10 @@ async fn a_record_written_from_the_published_pair_resolves_to_the_served_address
             );
         }
 
-        // The record the caller writes in its OWN zone from the published pair: the ALIAS the
-        // member exists for — `AliasTarget$DNSName` the published name, `AliasTarget$HostedZoneId`
-        // the zone id published beside it — which is the record a caller cannot write at all for a
-        // value carrying a port.
+        // The record the caller writes in its OWN zone: the ALIAS the published pair exists for
+        // — `AliasTarget$DNSName` the NAME the endpoint is known by, `AliasTarget$HostedZoneId`
+        // the zone id published beside the address — which is the record a caller cannot write at
+        // all for a value carrying a port, and so the leg that says the two are kept apart.
         let (status, changed) = route53(
             &router,
             row.region,
@@ -418,7 +458,7 @@ async fn a_record_written_from_the_published_pair_resolves_to_the_served_address
                  <Changes><Change><Action>CREATE</Action><ResourceRecordSet>\
                  <Name>{record_name}</Name><Type>A</Type><AliasTarget>\
                  <HostedZoneId>{hosted_zone_id}</HostedZoneId>\
-                 <DNSName>{published}</DNSName>\
+                 <DNSName>{endpoint_host}</DNSName>\
                  <EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget>\
                  </ResourceRecordSet></Change></Changes></ChangeBatch>\
                  </ChangeResourceRecordSetsRequest>"

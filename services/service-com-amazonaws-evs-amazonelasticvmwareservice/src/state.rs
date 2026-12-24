@@ -4309,6 +4309,45 @@ where
         .ok_or_else(invalid_next_token)
 }
 
+/// The PAGE a `@paginated` operation of this service reports, and the `nextToken` that
+/// resumes the listing after it: at most `page_size` items taken off `scan` and
+/// projected to the wire by `to_wire`, followed by a token minted from the FIRST item
+/// the page did not report — and no token at all when the scan held no such item.
+///
+/// "If nextToken is returned, there are more results available" (the `nextToken` doc
+/// every `@paginated` operation of this service carries), so a token is minted exactly
+/// when one more item is left over, and a page that exhausted its scan reports none: the
+/// absent token is how a caller learns the listing is finished.
+///
+/// This is the CLOSING half of the rule whose two opening halves are [`page_size`] — how
+/// many items one page reports — and [`page_cursor`] — which tokens resume a listing and
+/// where. It lives beside them for the same reason they live beside each other, so no two
+/// paginated operations of this service can disagree about when a token is minted or
+/// about which item the position it names is.
+///
+/// `cursor_of` is the one part a listing brings: the key of the collection it pages over,
+/// read off the leftover item. `Cursor` is that key's own type, rendered to the token's
+/// text here exactly as [`page_cursor`] parses it back out, so a listing keyed by a
+/// number resumes at a number without any handler spelling the rendering out.
+pub fn page_of<Scan, Wire, Cursor>(
+    mut scan: Scan,
+    page_size: usize,
+    key: &PageTokenKey,
+    scope: &PageScope,
+    to_wire: impl FnMut(Scan::Item) -> Wire,
+    cursor_of: impl FnOnce(Scan::Item) -> Cursor,
+) -> (Vec<Wire>, Option<String>)
+where
+    Scan: Iterator,
+    Cursor: ::std::fmt::Display,
+{
+    let page: Vec<Wire> = scan.by_ref().take(page_size).map(to_wire).collect();
+    let next_token = scan
+        .next()
+        .map(|leftover| encode_page_token(key, scope, &cursor_of(leftover).to_string()));
+    (page, next_token)
+}
+
 // =============================================================================
 // How this service STATES a request its modelled constraints refuse
 // =============================================================================

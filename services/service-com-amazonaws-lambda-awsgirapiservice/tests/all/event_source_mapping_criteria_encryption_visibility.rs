@@ -301,9 +301,9 @@ async fn clearing_the_criteria_key_is_what_makes_the_listing_report_them_again()
         .await;
         assert_eq!(
             (created.status, created.string("State").as_deref()),
-            (202, Some(created_state(&extras))),
+            (202, Some(created_state(Some(&event_source), &extras))),
             "case {case:?}: the create must answer 202 in {}, got {} {}",
-            created_state(&extras),
+            created_state(Some(&event_source), &extras),
             created.status,
             created.text()
         );

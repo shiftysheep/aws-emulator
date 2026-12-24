@@ -3,7 +3,10 @@
 //! @op GetSchedule
 //!
 //! Reads the persisted `Schedule` out of [`crate::state`] and renders it
-//! field-for-field. A pure read: it writes nothing.
+//! field-for-field. A pure read: it writes nothing — the one call it makes beside the
+//! store is the cryptographic operation that OPENS a schedule sealed under a customer
+//! managed key, performed for the caller asking for it
+//! (`crate::state::kms_key_authorization`), which leaves nothing behind either.
 //!
 //! ## Shape of an operation
 //!
@@ -190,6 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let group_name = crate::state::effective_group_name(input.group_name.as_deref());
+        let region = crate::state::request_region(ctx.parts());
         // AWS decides authorization at the IAM layer, ahead of the service looking at
         // what the request asks for: this read is served only where the calling
         // principal's own policies allow it `scheduler:GetSchedule` on the schedule the
@@ -200,61 +204,95 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::schedule_arn(
-                &crate::state::request_region(ctx.parts()),
-                &group_name,
-                &input.name,
-            ),
+            &crate::state::schedule_arn(&region, &group_name, &input.name),
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(message));
         }
-        let mut store = state.lock();
-        // Materialise any group deletion the clock has already made due, so a
-        // schedule that went with a deleted group is not reported as live.
-        store.settle(::std::time::SystemTime::now());
+        // The store is read under a guard of its own, which ends with this block: the
+        // cryptographic operation below is awaited, and no guard is held across it.
+        let (answer, kms_key_arn, sealed_data_key, schedule_arn) = {
+            let mut store = state.lock();
+            // Materialise any group deletion the clock has already made due, so a
+            // schedule that went with a deleted group is not reported as live.
+            store.settle(::std::time::SystemTime::now());
 
-        // The GROUP named by the request is resolved BEFORE the schedule inside it,
-        // exactly as the operations that write a schedule resolve it: a read naming a
-        // group this account does not hold — including one a cascade delete has taken
-        // away — reports THAT group as missing rather than the schedule, which is the
-        // resource the group would have held. A group still in `DELETING` does exist,
-        // so the schedules it has not yet lost are read from it as usual.
-        if !store.group_exists(&group_name) {
-            return Err(GetScheduleErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::group_does_not_exist(&group_name),
-                },
-            )
-            .into());
-        }
+            // The GROUP named by the request is resolved BEFORE the schedule inside it,
+            // exactly as the operations that write a schedule resolve it: a read naming a
+            // group this account does not hold — including one a cascade delete has taken
+            // away — reports THAT group as missing rather than the schedule, which is the
+            // resource the group would have held. A group still in `DELETING` does exist,
+            // so the schedules it has not yet lost are read from it as usual.
+            if !store.group_exists(&group_name) {
+                return Err(GetScheduleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::group_does_not_exist(&group_name),
+                    },
+                )
+                .into());
+            }
 
-        let Some(record) = store.schedules.get(&(group_name.clone(), input.name.clone())) else {
-            return Err(GetScheduleErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::schedule_does_not_exist(&input.name),
-                },
+            let Some(record) = store.schedules.get(&(group_name.clone(), input.name.clone()))
+            else {
+                return Err(GetScheduleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::schedule_does_not_exist(&input.name),
+                    },
+                )
+                .into());
+            };
+
+            let answer = GetScheduleOutput {
+                arn: Some(record.arn.clone()),
+                group_name: Some(record.group_name.clone()),
+                name: Some(record.name.clone()),
+                schedule_expression: Some(record.schedule_expression.clone()),
+                start_date: record.start_date,
+                end_date: record.end_date,
+                description: record.description.clone(),
+                schedule_expression_timezone: record.schedule_expression_timezone.clone(),
+                state: Some(record.state.clone()),
+                creation_date: Some(crate::state::to_wire_timestamp(record.creation_date)),
+                last_modification_date: Some(crate::state::to_wire_timestamp(
+                    record.last_modification_date,
+                )),
+                kms_key_arn: record.kms_key_arn.clone(),
+                target: Some(record.target.clone()),
+                flexible_time_window: Some(record.flexible_time_window.clone()),
+                action_after_completion: record.action_after_completion.clone(),
+            };
+            (
+                answer,
+                record.kms_key_arn.clone(),
+                record.sealed_data_key.clone(),
+                // The schedule is identified by the ARN it was SEALED under, which is the
+                // one it carries.
+                record.arn.clone(),
             )
-            .into());
         };
 
-        Ok(GetScheduleOutput {
-            arn: Some(record.arn.clone()),
-            group_name: Some(record.group_name.clone()),
-            name: Some(record.name.clone()),
-            schedule_expression: Some(record.schedule_expression.clone()),
-            start_date: record.start_date,
-            end_date: record.end_date,
-            description: record.description.clone(),
-            schedule_expression_timezone: record.schedule_expression_timezone.clone(),
-            state: Some(record.state.clone()),
-            creation_date: Some(crate::state::to_wire_timestamp(record.creation_date)),
-            last_modification_date: Some(crate::state::to_wire_timestamp(
-                record.last_modification_date,
-            )),
-            kms_key_arn: record.kms_key_arn.clone(),
-            target: Some(record.target.clone()),
-            flexible_time_window: Some(record.flexible_time_window.clone()),
-            action_after_completion: record.action_after_completion.clone(),
-        })
+        // A schedule sealed under a customer managed key is "encrypt[ed] and decrypt[ed]" under
+        // it (`KmsKeyArn`), so reporting its data means having the key service OPEN the data key
+        // it was sealed under — and that operation is performed for the caller that asked, under
+        // the encryption context naming this very schedule, exactly as the write's own was
+        // (`crate::state::kms_key_authorization`). A caller the key's authorities do not let
+        // open it is refused with the sentence this service words for a key it cannot use — the
+        // one a write naming such a key is refused with — and is told nothing of the schedule.
+        if let Some(message) = crate::state::schedule_unsealing_denial(
+            &*self.engine,
+            ctx,
+            &region,
+            kms_key_arn.as_deref(),
+            sealed_data_key.as_ref(),
+            &schedule_arn,
+        )
+        .await
+        {
+            return Err(
+                GetScheduleErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
+        }
+
+        Ok(answer)
     }
 }

@@ -203,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "An S3 link to the job document": reported for a job created from one,
             // and left out for a job whose document the request carried inline.
             document_source: job.document_source.clone(),
-            job: Some(crate::state::to_job(job, &pending)),
+            job: Some(crate::state::to_job(job, &pending, now)),
         })
     }
 }

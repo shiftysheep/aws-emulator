@@ -7,7 +7,8 @@
 //! load-balances connections across the Aurora Replicas that are available in a DB cluster"
 //! (`smithy_query(query="shape",shape="DBCluster")`). Both are HOSTS and neither carries a
 //! port: the cluster has ONE `Port` member, "the port that the database engine is listening
-//! on", so `Endpoint` + `Port` and `ReaderEndpoint` + `Port` are the two pairs a client dials.
+//! on", so `Endpoint` + `Port` and `ReaderEndpoint` + `Port` are the two pairs a client dials
+//! — which is the form AWS publishes, and the form every name composed HERE keeps.
 //!
 //! A name composed here is minted by the CLUSTER, from its own identifier and the one
 //! server-assigned label it was created with:

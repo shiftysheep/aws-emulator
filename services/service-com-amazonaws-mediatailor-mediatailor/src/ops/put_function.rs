@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutFunction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutFunction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutFunction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -65,11 +56,16 @@
 //! * `CustomOutputConfiguration` (CustomOutputConfiguration) — The configuration for a
 //!   CUSTOM_OUTPUT function. Specifies the runtime and output expressions. Required when
 //!   FunctionType is CUSTOM_OUTPUT.
+//! * `DashNodeProcessorConfiguration` (DashNodeProcessorConfiguration) — The runtime, node
+//!   filter, optional run condition, and output expressions that define how this
+//!   DASH_NODE_PROCESSOR function evaluates nodes. You need to configure this when
+//!   FunctionType is DASH_NODE_PROCESSOR.
 //! * `Description` (__string) — A description of the function.
 //! * `FunctionId` (__string) **required** — The identifier of the function. The identifier
 //!   must be unique within your account.
 //! * `FunctionType` (FunctionType, one of: AWS_SERVICE_REQUEST | CONCURRENT_EXECUTOR |
-//!   CUSTOM_OUTPUT | HTTP_REQUEST | SEQUENTIAL_EXECUTOR | VAST_REQUEST) **required** — The
+//!   CUSTOM_OUTPUT | DASH_NODE_PROCESSOR | HLS_TAG_PROCESSOR | HTTP_REQUEST |
+//!   SEQUENTIAL_EXECUTOR | VAST_REQUEST) **required** — The
 //!   type of the function, which determines what the function can do at runtime. Valid
 //!   values: CUSTOM_OUTPUT – Evaluates expressions and produces output bindings with no
 //!   external calls. HTTP_REQUEST – Makes an HTTP call to an external service and evaluates
@@ -79,6 +75,9 @@
 //!   response as VAST, and makes the parsed ads available to output expressions.
 //!   SEQUENTIAL_EXECUTOR – Runs a sequence of child functions in order, passing data between
 //!   steps through temporary …
+//! * `HlsTagProcessorConfiguration` (HlsTagProcessorConfiguration) — The configuration for an
+//!   HLS_TAG_PROCESSOR function. Specifies the runtime, tag filter, optional run condition,
+//!   and output expressions. Required when FunctionType is HLS_TAG_PROCESSOR.
 //! * `HttpRequestConfiguration` (HttpRequestConfiguration) — The configuration for an
 //!   HTTP_REQUEST function. Specifies the HTTP method, URL, headers, body, timeout, and
 //!   output expressions. Required when FunctionType is HTTP_REQUEST.
@@ -104,11 +103,16 @@
 //!   for a CONCURRENT_EXECUTOR function.
 //! * `CustomOutputConfiguration` (CustomOutputConfiguration) — The configuration for a
 //!   CUSTOM_OUTPUT function.
+//! * `DashNodeProcessorConfiguration` (DashNodeProcessorConfiguration) — The configuration
+//!   for a DASH_NODE_PROCESSOR function.
 //! * `Description` (__string) — A description of the function.
 //! * `FunctionId` (__string) **required** — The identifier of the function.
 //! * `FunctionType` (FunctionType, one of: AWS_SERVICE_REQUEST | CONCURRENT_EXECUTOR |
-//!   CUSTOM_OUTPUT | HTTP_REQUEST | SEQUENTIAL_EXECUTOR | VAST_REQUEST) **required** — The
+//!   CUSTOM_OUTPUT | DASH_NODE_PROCESSOR | HLS_TAG_PROCESSOR | HTTP_REQUEST |
+//!   SEQUENTIAL_EXECUTOR | VAST_REQUEST) **required** — The
 //!   type of the function.
+//! * `HlsTagProcessorConfiguration` (HlsTagProcessorConfiguration) — The configuration for an
+//!   HLS_TAG_PROCESSOR function.
 //! * `HttpRequestConfiguration` (HttpRequestConfiguration) — The configuration for an
 //!   HTTP_REQUEST function.
 //! * `SequentialExecutorConfiguration` (SequentialExecutorConfiguration) — The configuration
@@ -120,8 +124,14 @@
 //! * `VastRequestConfiguration` (VastRequestConfiguration) — The configuration for a
 //!   VAST_REQUEST function.
 
+use std::collections::{BTreeMap, HashMap};
+
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{
+    request_region, tag_set_violation, FunctionConfiguration, FunctionConfigurationMembers,
+    FunctionRecord, FunctionView,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -129,14 +139,21 @@ use super::types::*;
 // `PutFunctionError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mediatailor-mediatailor.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `PutFunctionError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mediatailor#PutFunction")]
+// This operation's modelled failures.
+//
+// The model lists no error on `PutFunction` itself, so `BadRequestException` —
+// the one client error this SERVICE declares ("A request contains unexpected
+// data", HTTP 400) — is widened in with `extra_errors` to refuse a request that
+// defines no function: one whose `FunctionId` can address none, one that does
+// not carry the configuration its `FunctionType` names, one that carries
+// another type's, or one whose tag set cannot be held.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mediatailor#PutFunction",
+    extra_errors = ["BadRequestException"]
+)]
 #[derive(Debug)]
 pub enum PutFunctionErrorModeled {
+    BadRequestException(BadRequestException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -190,18 +207,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutFunction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutFunctionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutFunction"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the router builds one
+            // `InMemoryEngine` and hands it to every operation. Without the
+            // store there is no function to persist or report, so answer the
+            // scaffold's 501 rather than a response nothing backs.
+            return Err(crate::scaffolded::Scaffolded::not_implemented("PutFunction"));
+        };
+
+        // `FunctionId` is this function's identifier: it keys the store, it is
+        // the last segment of the ARN, and it is the `@httpLabel` of every other
+        // function route. A value that is empty, or that carries the URI path
+        // separator, can therefore address no function.
+        if input.function_id.is_empty() || input.function_id.contains('/') {
+            return Err(bad_request(format!(
+                "FunctionId must be a non-empty identifier that contains no '/': {}",
+                input.function_id
+            )));
+        }
+
+        // The function's type names the ONE configuration that defines it, so
+        // the request defines a function only when it carries that
+        // configuration and no other type's.
+        let configuration = match FunctionConfiguration::select(
+            &input.function_type,
+            FunctionConfigurationMembers {
+                http_request_configuration: input.http_request_configuration,
+                aws_service_request_configuration: input.aws_service_request_configuration,
+                custom_output_configuration: input.custom_output_configuration,
+                concurrent_executor_configuration: input.concurrent_executor_configuration,
+                sequential_executor_configuration: input.sequential_executor_configuration,
+                vast_request_configuration: input.vast_request_configuration,
+                hls_tag_processor_configuration: input.hls_tag_processor_configuration,
+                dash_node_processor_configuration: input.dash_node_processor_configuration,
+            },
+        ) {
+            Ok(configuration) => configuration,
+            Err(violation) => return Err(bad_request(violation)),
+        };
+
+        // Everything the function would store is bounded before any of it is
+        // stored: the members whose documentation gives a maximum are held to
+        // it.
+        if let Some(violation) = configuration.stored_size_violation() {
+            return Err(bad_request(violation));
+        }
+
+        // The tag set this request would leave on the function: `Tags` replaces
+        // the stored set, and a request that omits the member says nothing about
+        // tags, so the function keeps the ones it has.
+        let replacement_tags: Option<BTreeMap<String, String>> = input
+            .tags
+            .as_ref()
+            .map(|tags| tags.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        if let Some(violation) = replacement_tags.as_ref().and_then(tag_set_violation) {
+            return Err(bad_request(violation));
+        }
+
+        let region = request_region(ctx);
+        let arn = ::engine::emulator_arn(
+            "mediatailor",
+            &region,
+            &format!("function/{}", input.function_id),
+        );
+
+        let mut store = state.lock();
+
+        // The store holds a bounded number of functions, so a caller cannot grow
+        // it without end on request-chosen identifiers. Replacing one that is
+        // already stored consumes no further capacity; `DeleteFunction` releases
+        // it.
+        if !store.can_hold_function(&input.function_id) {
+            return Err(bad_request(format!(
+                "this emulator holds at most {} functions; delete one before creating {}",
+                crate::state::MAX_FUNCTIONS,
+                input.function_id
+            )));
+        }
+
+        // Create-or-update, keyed by `FunctionId`: a second Put under the same
+        // identifier replaces the function in place. The ARN a function reports
+        // carries the region its request was signed for, so a replacement signed
+        // for another region re-mints it, and the tags belong to the function
+        // rather than to the string that addresses it — they move with it and the
+        // old key is released, leaving nothing behind under an ARN no resource
+        // reports.
+        let previous_arn = store
+            .functions
+            .get(&input.function_id)
+            .map(|existing| existing.arn.clone())
+            .filter(|previous| previous != &arn);
+        if let Some(previous_arn) = previous_arn {
+            if let Some(tags) = store.tags_by_arn.remove(&previous_arn) {
+                store.tags_by_arn.insert(arn.clone(), tags);
+            }
+            if let Some(alerts) = store.alerts.remove(&previous_arn) {
+                let moved = alerts
+                    .into_iter()
+                    .map(|(code, mut held)| {
+                        held.resource_arn = arn.clone();
+                        (code, held)
+                    })
+                    .collect();
+                store.alerts.insert(arn.clone(), moved);
+            }
+        }
+
+        // Tags are stored once, under the resource's ARN, so `TagResource` and
+        // the function reads see one tag set. An EMPTY `Tags` map is a tag set
+        // with nothing in it, so it clears the function's tags.
+        if let Some(tags) = replacement_tags {
+            if tags.is_empty() {
+                store.tags_by_arn.remove(&arn);
+            } else {
+                store.tags_by_arn.insert(arn.clone(), tags);
+            }
+        }
+
+        let record = FunctionRecord {
+            function_id: input.function_id.clone(),
+            arn: arn.clone(),
+            configuration,
+            description: input.description,
+        };
+        store.functions.insert(input.function_id.clone(), record.clone());
+        let tags: HashMap<String, String> = store.tags_of(&arn);
+
+        Ok(PutFunctionOutput::from_record(&record, tags))
     }
+}
+
+/// Refuse the request with the one client error this service models, carrying
+/// `message`: the request is well formed and carries data the service cannot
+/// accept, which is what `BadRequestException` ("A request contains unexpected
+/// data", HTTP 400) states.
+fn bad_request(message: impl Into<String>) -> PutFunctionError {
+    PutFunctionErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message.into()),
+    })
+    .into()
 }

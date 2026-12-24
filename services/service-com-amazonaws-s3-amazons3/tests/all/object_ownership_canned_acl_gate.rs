@@ -13,11 +13,13 @@
 //!   requests that specify bucket owner full control ACLs … PUT requests that contain other
 //!   ACLs … fail and return a 400 error with the error code `AccessControlListNotSupported`"
 //!   (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says the same of a copy) — so the
-//!   setting that disables ACLs admits an ACL that leaves the bucket owner in full control of
-//!   the object and grants nobody else anything, and refuses every other. Which grantees and
-//!   permissions a canned value names comes from the published *Canned ACL* table (Amazon S3
-//!   User Guide), whose values are the ones `ObjectCannedACL` publishes
-//!   (`smithy_query(query="shape",shape="ObjectCannedACL")`).
+//!   setting that disables ACLs admits a write naming NO ACL and one naming a CANNED value
+//!   whose ACL leaves the bucket owner in full control of the object and grants nobody else
+//!   anything, and refuses every other, the explicit grant headers included: the sentence's
+//!   remaining form is "an equivalent form of this ACL expressed in the XML format", a document
+//!   an object write carries none of. Which grantees and permissions a canned value names comes
+//!   from the published *Canned ACL* table (Amazon S3 User Guide), whose values are the ones
+//!   `ObjectCannedACL` publishes (`smithy_query(query="shape",shape="ObjectCannedACL")`).
 //! * The gate belongs to the WRITE, not to one operation: `CreateMultipartUpload`'s own `ACL`
 //!   member is the same `x-amz-acl` header targeting the same enum, and "when you initiate a
 //!   multipart upload, you specify the options you want on the finished object" — so an
@@ -69,13 +71,13 @@ type AclRow = (&'static str, Vec<(&'static str, String)>, bool);
 ///
 /// The grant-header rows are the member's other form — "specify access permissions explicitly
 /// to … grant access permissions to specific Amazon Web Services accounts or groups"
-/// (`PutObjectRequest$GrantRead`) — and a bucket whose ownership setting disables ACLs judges
-/// them by the ACL they DESCRIBE, exactly as it judges a canned value: it "only accept[s] PUT
-/// requests that don't specify an ACL or PUT requests that specify bucket owner full control
-/// ACLs, such as the bucket-owner-full-control canned ACL or an equivalent form of this ACL"
-/// (`PutObjectRequest$ACL`), so the header naming the owner's `FULL_CONTROL` — that same ACL,
-/// spelled out — is admitted, and one that grants to anyone else, or that leaves the owner less
-/// than `FULL_CONTROL`, is not.
+/// (`PutObjectRequest$GrantRead`) — and a bucket whose ownership setting disables ACLs takes no
+/// ACL in that form at all: it "only accept[s] PUT requests that don't specify an ACL or PUT
+/// requests that specify bucket owner full control ACLs, such as the bucket-owner-full-control
+/// canned ACL or an equivalent form of this ACL expressed in the XML format"
+/// (`PutObjectRequest$ACL`), and an object WRITE carries no XML document — its payload is the
+/// object's bytes — so the owner's `FULL_CONTROL` spelled out in a header is refused exactly as
+/// a grant to anyone else is.
 fn acl_rows() -> Vec<AclRow> {
     let owner = canonical_user_id();
     let mut rows: Vec<AclRow> = vec![
@@ -116,7 +118,7 @@ fn acl_rows() -> Vec<AclRow> {
         (
             "the explicit grant of the owner's FULL_CONTROL",
             vec![("x-amz-grant-full-control", format!("id={owner}"))],
-            true,
+            false,
         ),
         (
             "the explicit grant of the owner's READ alone, which is not full control",
@@ -322,8 +324,9 @@ async fn a_bucket_with_acls_disabled_admits_only_a_bucket_owner_full_control_acl
                 assert_eq!(
                     attempted.answer.status,
                     200,
-                    "case {case:?} on {route}: an ACL leaving the bucket owner in full control \
-                     and granting nobody else anything must be served, got {} with body {:?}",
+                    "case {case:?} on {route}: a write naming no ACL, or a canned value whose \
+                     ACL leaves the bucket owner in full control and grants nobody else \
+                     anything, must be served, got {} with body {:?}",
                     attempted.answer.status,
                     text(&attempted.answer)
                 );

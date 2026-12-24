@@ -103,14 +103,32 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         collaboration_id: &str,
         name: &str,
     ) -> Option<&ConfiguredTableAssociation> {
+        self.schema_sources(collaboration_id)
+            .find(|association| association.name == name)
+    }
+
+    /// EVERY relation `collaboration_id` holds, in creation order — the same resolution
+    /// [`Self::schema_source`] takes for one name, asked of the whole collaboration.
+    ///
+    /// One source, so what a listing reports and what a read resolves are the same set of
+    /// relations: a relation leaves the collaboration the moment the association that
+    /// contributes it does, for both. A name identifies ONE relation of a collaboration ("the
+    /// schema relation is referred to by this name when queried by a protected query"), so
+    /// where two of its memberships hold an association under one alias this yields the one
+    /// that reached the collaboration first — exactly the one a read of that name resolves.
+    pub fn schema_sources<'state>(
+        &'state self,
+        collaboration_id: &str,
+    ) -> impl Iterator<Item = &'state ConfiguredTableAssociation> {
+        let collaboration_id = collaboration_id.to_string();
+        let mut named = HashSet::new();
         self.configured_table_associations_in_order()
-            .find(|association| {
-                association.name == name
-                    && self
-                        .memberships
-                        .get(&association.membership_id)
-                        .is_some_and(|membership| membership.collaboration_id == collaboration_id)
+            .filter(move |association| {
+                self.memberships
+                    .get(&association.membership_id)
+                    .is_some_and(|membership| membership.collaboration_id == collaboration_id)
             })
+            .filter(move |association| named.insert(association.name.clone()))
     }
 
     /// Whether `collaboration_id` holds a relation under ANY of `names`.
@@ -210,6 +228,35 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
                     configured_table_association_id: association.id.clone(),
                 },
             )),
+        }
+    }
+
+    /// The modelled `SchemaSummary` for the relation `association` contributes to `record`:
+    /// the relation's own schema, reported without the members a listing does not carry.
+    ///
+    /// Every member is read off [`Self::schema_view`] rather than resolved a second time, so
+    /// a relation cannot report one value through a listing and another through a read. A
+    /// summary carries no columns, so the dataset behind the configured table is not reached
+    /// for it — the column types that projection takes are what a listing leaves unread.
+    pub fn schema_summary_view(
+        &self,
+        record: &CollaborationRecord,
+        association: &ConfiguredTableAssociation,
+        region: &str,
+    ) -> SchemaSummary {
+        let schema = self.schema_view(record, association, region, &HashMap::new());
+        SchemaSummary {
+            name: schema.name,
+            r#type: schema.r#type,
+            creator_account_id: schema.creator_account_id,
+            create_time: schema.create_time,
+            update_time: schema.update_time,
+            collaboration_id: schema.collaboration_id,
+            collaboration_arn: schema.collaboration_arn,
+            analysis_rule_types: schema.analysis_rule_types,
+            analysis_method: schema.analysis_method,
+            resource_arn: schema.resource_arn,
+            selected_analysis_methods: schema.selected_analysis_methods,
         }
     }
 

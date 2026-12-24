@@ -366,37 +366,6 @@ pub fn image_not_updatable_message(image_arn: &str) -> String {
 /// `DeleteMicrovmImageVersion`), so the form matters as much as the ordering.
 pub const FIRST_IMAGE_VERSION: &str = "1.0";
 
-/// Whether `image_version` is a label in the form every version of a MicroVM image is
-/// NAMED in — not whether any image holds it, which is what the lookup answers.
-///
-/// A version of a MicroVM image is a `major.minor` pair of generation counters
-/// ([`FIRST_IMAGE_VERSION`]): two decimal components, neither empty, separated by one
-/// `.`. `NonBlankString`'s own `@length` 1..2048 and `@pattern ^[^\s]+$` admit far more
-/// than that form, so the boundary passes labels that name no generation this API can
-/// ever hold — those are a bad REQUEST rather than a resource that happens to be
-/// missing. The components are NOT bounded in width: a label is judged on its form
-/// alone, so a `major.minor` with a hundred-digit component is a version this API
-/// addresses and simply finds nothing under (recorded AWS behaviour).
-pub fn is_addressable_image_version(image_version: &str) -> bool {
-    let Some((major, minor)) = image_version.split_once('.') else {
-        return false;
-    };
-    [major, minor]
-        .iter()
-        .all(|part| !part.is_empty() && part.bytes().all(|digit| digit.is_ascii_digit()))
-}
-
-/// The `message` of the 400 a version-addressed call answers for an `imageVersion` label
-/// in no form a version is named in, built from the label the request carried.
-///
-/// The fixed text is AWS's own for this refusal — `Invalid microVMImageVersion '` and the
-/// closing quote — and the label is quoted in the form the request spelled it (recorded
-/// AWS behaviour). It is the version half's counterpart to the identifier half's own
-/// bad-request wording ([`invalid_arn_format_message`]).
-pub fn invalid_image_version_message(image_version: &str) -> String {
-    format!("Invalid microVMImageVersion '{image_version}'")
-}
-
 /// The `message` of the 404 a MicroVM-image lookup answers, built from the
 /// `imageIdentifier` the request carried.
 pub fn image_not_found_message(identifier: &str) -> String {

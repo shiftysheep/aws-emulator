@@ -245,6 +245,28 @@ pub fn header_shape_named(raw: &str) -> &str {
         .trim()
 }
 
+/// The bare error SHAPE an ANSWERED response names, read from the two places a JSON failure
+/// carries it: the header a REST client resolves the shape from ([`ERROR_TYPE_HEADER`]) and,
+/// where the answer carries none, the body's own discriminator ([`SHAPE_DISCRIMINATOR`]).
+///
+/// `None` when the answer names no shape in either place — a success, or a failure whose renderer
+/// wrote neither. The ONE reading of those two locations for a service that has to tell WHICH
+/// refusal another emulated service answered an in-process call with, so no caller of this crate
+/// resolves the shape its own way.
+#[must_use]
+pub fn answered_error_shape(resp: &RtResponse) -> Option<String> {
+    let raw = match resp.headers().get(ERROR_TYPE_HEADER) {
+        Some(header) => header.to_string(),
+        None => serde_json::from_slice::<Value>(resp.body().bytes()?)
+            .ok()?
+            .get(SHAPE_DISCRIMINATOR)?
+            .as_str()?
+            .to_string(),
+    };
+    let named = header_shape_named(&raw);
+    (!named.is_empty()).then(|| named.to_string())
+}
+
 /// `resp` with the error shape its [`ERROR_TYPE_HEADER`] names qualified by `locator` (see
 /// [`shape_locator`]).
 ///

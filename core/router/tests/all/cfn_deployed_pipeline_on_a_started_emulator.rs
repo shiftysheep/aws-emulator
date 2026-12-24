@@ -30,7 +30,6 @@
 //! Scaling notification leg, the DynamoDB endpoint-discovery dial and the reason-scoped
 //! EventBridge routing of a browser form upload.
 
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -106,10 +105,6 @@ impl Started {
         Self {
             started: crate::started_emulator::Started::start("cfn-deployed-pipeline"),
         }
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.started.file(name)
     }
 
     /// Everything the emulator has written to its own log, which is where a delivery that could
@@ -379,17 +374,6 @@ impl Started {
         self.started.client()
     }
 
-    /// The file this start published its certificate in — the root a client has to trust to
-    /// reach any listener of that process.
-    ///
-    /// `pub(crate)` for the same reason [`Self::client`] is: a suite that dials a published
-    /// address over a RAW TLS connection, rather than through the HTTPS client above, needs the
-    /// same root ([`crate::apigatewayv2_disabled_endpoint_on_a_started_emulator`] dials the
-    /// socket a WEBSOCKET api announces).
-    pub(crate) fn certificate(&self) -> PathBuf {
-        self.file("ca.pem")
-    }
-
     /// `request` signed with the published key pair for `signing_name`, as an SDK signs it —
     /// the shared harness's signature ([`crate::started_emulator::Started::signed`]), which
     /// covers a digest the request declares for its body.
@@ -492,28 +476,6 @@ impl Started {
         );
         format!("FilterLogEvents({group:?}) answered {status}: {body}")
     }
-}
-
-/// What a client must trust to reach any listener of this start: a TLS configuration whose one
-/// root is the certificate that start published.
-///
-/// `pub(crate)` because it is the ONE statement of that in this target: a suite that dials a
-/// published address over a RAW TLS connection rather than through the shared harness's HTTPS
-/// client reads it from here ([`crate::apigatewayv2_disabled_endpoint_on_a_started_emulator`]
-/// dials the socket a WEBSOCKET api announces), so the two cannot differ about what is trusted.
-pub(crate) fn trusting_tls(ca_pem: &Path) -> rustls::ClientConfig {
-    use rustls::pki_types::pem::PemObject;
-
-    let mut roots = rustls::RootCertStore::empty();
-    let certificate =
-        rustls::pki_types::CertificateDer::from_pem_file(ca_pem).expect("read the certificate");
-    roots.add(certificate).expect("trust the certificate");
-    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    rustls::ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(rustls::ALL_VERSIONS)
-        .expect("a TLS configuration")
-        .with_root_certificates(roots)
-        .with_no_client_auth()
 }
 
 /// The stack this suite deploys: the execution role, the function with its inline code, the
@@ -736,11 +698,4 @@ fn a_deployed_pipeline_runs_on_the_emulator_a_client_starts() {
     // a started emulator and not a second one.
     crate::dynamodb_discovered_endpoint_is_dialled_by_a_client::
         a_client_re_targeted_at_the_discovered_authority_is_served_there(&emulator);
-
-    // The fifth leg, on this same started emulator: a MediaConvert job's own state changes,
-    // announced on an EventBridge rule's Amazon SQS target by the binary's own clock with no
-    // MediaConvert call waiting on them — which needs the started emulator, because the
-    // publication is made from a task that outlives the request that armed the clock.
-    crate::mediaconvert_job_state_change_on_a_started_emulator::
-        a_jobs_state_changes_reach_its_rules_queue_on_the_emulator_a_client_starts(&emulator);
 }

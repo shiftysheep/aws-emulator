@@ -10,6 +10,12 @@
 //! of anything: a character is reported only because the ink the page carries is shaped
 //! like that character's.
 //!
+//! What is NOT named at all is ink that is no character's: a character of every face is drawn
+//! with STROKES, runs of ink a fraction of a capital across, so a mark whose ink stands clear of
+//! the ground around it is a filled AREA — a patch of a picture, a solid shape — and is read as
+//! nothing, however closely its grid happens to meet the characters a face lays the most ink
+//! down for ([`solid_of`], [`drawn_as_an_area`]).
+//!
 //! The families are what a document is really set in, because a mark is named after the
 //! template it is shaped most like and nothing else: an 8x8 bitmap font, a pre-rasterised
 //! sans-serif face at several weights and rasters, the X11 fixed faces at every raster they
@@ -300,6 +306,31 @@ const EDGE_NOTCH: f32 = 0.15;
 /// the ink tells the two apart; a mark measured over fewer cells than this is therefore read as it
 /// stands, with ground that reaches its edge at all taken for the ground around it.
 const NOTCH_MEASURED: usize = 10;
+
+/// How much of the most ink any cell of a grid carries a cell must carry to count as INKED when
+/// that grid is measured for how SOLID its ink stands ([`solid_of`]): half, which is the middle
+/// of a stroke rather than the cell its anti-aliased edge falls part way into.
+const SOLID_CELL_INK: f32 = 0.5;
+
+/// How much more of its own ink than the character's own cut a mark may lay down CLEAR OF ITS
+/// OWN GROUND and still be read as that character ([`solid_of`], [`Mark::solid_apart`]).
+///
+/// A typeface draws a character with STROKES: runs of ink a fraction of a capital across, so
+/// every cell of the frame its ink reaches stands within a cell of the ground around that
+/// stroke, whatever size the page was drawn at and however heavy the weight it was set in. Ink
+/// that stands further from its own ground than that is an AREA rather than a stroke — a filled
+/// shape, a shadow, the dark part of a picture — and no face of the bank draws any character as
+/// one, so such ink is not the character its grid happens to agree with however closely the two
+/// overlap.
+///
+/// Where the line between the two sits: a cell of the frame covers a fraction of a capital
+/// ([`FRAME_WIDE`] of them across [`FINE`] cells), so a stroke of any weight a face cuts reaches
+/// one or two of them and leaves nothing clear of its own ground, while the smallest marks a
+/// face really does draw as a small filled shape — the point of a full stop, the bar of a hyphen
+/// — cover two or three cells on their shorter side and leave a cell or so of their own ink
+/// clear. An area several cells across leaves most of its ink clear of its ground and stands
+/// far past this.
+const SOLID_APART: f32 = 0.2;
 
 /// How far a SIDE is measured as straying at all ([`sides_of`]): half a capital height, which is
 /// as far from a stem as the side of a letter can turn. Ink that strays further than that across
@@ -618,6 +649,9 @@ struct Mark {
     top: f32,
     /// How much ink it carries, in capital heights squared.
     mass: f32,
+    /// How much of the ink standing in its frame — its own and its neighbours' — stands CLEAR
+    /// OF THE GROUND around it, rather than within a cell of it: see [`solid_of`].
+    solid: f32,
     /// How many SEPARATE strokes its ink falls into, and how many holes they enclose: see
     /// [`shape_of`].
     shape: Shape,
@@ -893,6 +927,29 @@ impl Mark {
     /// the frame `line` sets around it.
     fn measure(
         coverage: &impl Fn(isize, isize) -> f32,
+        rect: (usize, usize, usize, usize),
+        line: Line,
+    ) -> Self {
+        Self::measure_among(coverage, coverage, rect, line)
+    }
+
+    /// The same, with the ink of the page AROUND the mark stated separately from the mark's
+    /// own: `coverage` is the ink of this mark alone and `among` the ink of everything standing
+    /// in its frame, its neighbours included.
+    ///
+    /// Everything a mark is compared against a character by is measured off its OWN ink, since a
+    /// frame reaches a capital's width either side of the mark it is around and a mark would
+    /// otherwise be named after its neighbours ([`own_ink`]). The one exception is whether the
+    /// ink is STROKES or an AREA ([`solid_of`]): what makes ink a stroke is the GROUND beside
+    /// it, and ground is a property of the page rather than of the rectangle a mark was
+    /// assigned. A sliver taken out of the middle of a filled patch is a bar inside its own
+    /// rectangle and nothing but more of that patch on the page, so it is measured for this
+    /// where it really stands.
+    ///
+    /// A template has no neighbours: the two are the same ink for every cut of the bank.
+    fn measure_among(
+        coverage: &impl Fn(isize, isize) -> f32,
+        among: &impl Fn(isize, isize) -> f32,
         (x0, x1, y0, y1): (usize, usize, usize, usize),
         line: Line,
     ) -> Self {
@@ -901,6 +958,9 @@ impl Mark {
         let mut fine = [0f32; FINE * FINE];
         sample(&own, centre, line, FINE, &mut fine);
         let sharp = fine;
+        let mut around = [0f32; FINE * FINE];
+        sample(among, centre, line, FINE, &mut around);
+        let solid = solid_of(&around);
         blur(FINE, &mut fine);
         // The proportions are measured off the PIXELS rather than off the grid: a grid cell
         // covers a tenth of a capital height, and rounding a mark's extent to whole cells
@@ -929,6 +989,7 @@ impl Mark {
             height: (y1.saturating_sub(y0) + 1) as f32 / line.cap,
             top: (line.baseline - y0 as f32) / line.cap,
             mass: ink * sampled / (line.cap * line.cap),
+            solid,
             shape: shape_of(coverage, (x0, x1, y0, y1)),
             sides: sides_of(coverage, (x0, x1, y0, y1), line.cap),
             profile: profile_of(coverage, (x0, x1, y0, y1), line.cap),
@@ -1004,6 +1065,19 @@ impl Mark {
     /// [`shape_of`].
     fn shape_apart(&self, other: &Self) -> f32 {
         self.shape.apart(&other.shape)
+    }
+
+    /// How much more of its own ink than `other` this mark lays down CLEAR OF ITS OWN GROUND
+    /// ([`solid_of`]), and zero where it lays down no more of it than `other` does.
+    ///
+    /// ONE WAY ROUND, as what a mark's ink is MADE of is charged one way round
+    /// ([`Shape::gained_over`]): ink that stands clear of its own ground is an AREA rather than
+    /// a stroke, and no stroke of the character accounts for it — while a character whose own
+    /// cut lays ink clear of its ground and a mark that does not is a page drawing that
+    /// character's small filled shape thinner than the cut does, which is what every rendering
+    /// of a page does to the ink it draws.
+    fn solid_apart(&self, other: &Self) -> f32 {
+        (self.solid - other.solid).max(0.0)
     }
 
     /// How far this mark's ink stands from `other`'s in how straight its two SIDES run: see
@@ -1207,6 +1281,57 @@ fn sample(
 /// stroke is still a whole pixel of ink.
 fn stroke(ink: f32) -> f32 {
     ((ink - super::INK_FLOOR) / (1.0 - super::INK_FLOOR)).clamp(0.0, 1.0)
+}
+
+/// How much of the ink a grid holds stands CLEAR OF ITS OWN GROUND: the share of its inked
+/// cells every one of whose eight neighbours is inked too.
+///
+/// What it measures is whether the ink is STROKES or an AREA. A typeface draws every character
+/// it cuts with strokes a fraction of a capital across, and a cell of the frame covers a
+/// fraction of a capital as well ([`FRAME_WIDE`] of them over [`FINE`] cells), so each cell such
+/// a stroke inks has ground within a cell of it on one side or the other — at any size the page
+/// was drawn at and in any weight it was set in, because the frame is scaled by the line's own
+/// capitals. Ink that fills a patch several cells across has most of its cells surrounded by its
+/// own ink instead, which is a filled shape and no character of any face.
+///
+/// Taken on the grid BEFORE it was blurred, since the blur spreads every stroke over the cells
+/// beside it and would report the strokes of a character as ink standing clear of its ground.
+/// Measured over the EIGHT neighbours, so ink that merely runs past a cell at a diagonal does
+/// not enclose it. A cell at the edge of the grid has neighbours outside it, which hold no ink:
+/// ink reaching the edge of the frame therefore stands against the ground beyond it, which is
+/// the ground the mark's own rectangle bounds it with ([`own_ink`]).
+///
+/// Both sides of the comparison are measured this way, the marks of a page and the bank's own
+/// cuts alike, so what the two are held apart by is how solidly each lays its ink down and not
+/// which of them is a template ([`Mark::solid_apart`]).
+fn solid_of(cells: &[f32; FINE * FINE]) -> f32 {
+    let peak = cells.iter().copied().fold(0.0f32, f32::max);
+    if peak <= 0.0 {
+        return 0.0;
+    }
+    let floor = SOLID_CELL_INK * peak;
+    let inked = |x: isize, y: isize| -> bool {
+        (0..FINE as isize).contains(&x)
+            && (0..FINE as isize).contains(&y)
+            && cells[y as usize * FINE + x as usize] >= floor
+    };
+    let (mut ink, mut solid) = (0usize, 0usize);
+    for y in 0..FINE as isize {
+        for x in 0..FINE as isize {
+            if !inked(x, y) {
+                continue;
+            }
+            ink += 1;
+            if (-1..=1).all(|down| (-1..=1).all(|across| inked(x + across, y + down))) {
+                solid += 1;
+            }
+        }
+    }
+    if ink == 0 {
+        0.0
+    } else {
+        solid as f32 / ink as f32
+    }
 }
 
 /// What the ink inside `x0..=x1` by `y0..=y1` is made of, as the two counts that survive
@@ -2062,8 +2187,12 @@ fn measured(
             0.0
         }
     };
-    Some(Mark::measure(
+    // Whether the ink is STROKES or an AREA is measured over the page's own ink around the
+    // mark rather than over the rectangle it was assigned ([`Mark::measure_among`]).
+    let among = |x: isize, y: isize| ink.coverage(x, y);
+    Some(Mark::measure_among(
         &page,
+        &among,
         (glyph.x0, glyph.x1, glyph.y0, glyph.y1),
         line,
     ))
@@ -2704,6 +2833,13 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
     if best.score < MIN_MATCH {
         return None;
     }
+    // And the ink has to be STROKES, which is what every character of every face is drawn with:
+    // a mark that lays its ink down clear of its own ground where the character it was named is
+    // drawn with strokes is a filled AREA, and no closeness of the two grids accounts for it
+    // ([`drawn_as_an_area`]).
+    if drawn_as_an_area(mark, &best) {
+        return None;
+    }
     // Where the mark's ink carries a STROKE OF ITS OWN beside its stem and the character it was
     // named is cut as a bare stem there, the character that draws that stroke
     // ([`drawing_the_marks_spur`]).
@@ -2834,6 +2970,35 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
         alike,
         face: best.face,
     })
+}
+
+/// Whether a mark's ink is a filled AREA where the character it was named is drawn with
+/// STROKES: ink standing further clear of its own ground than any cut of that character's does
+/// ([`solid_of`], [`SOLID_APART`]).
+///
+/// What it is FOR: a frame carrying no text at all still carries ink — the dark part of a
+/// picture, a filled shape, a shadow — and that ink falls into marks of its own exactly as a
+/// page's characters do. Measured over the whole of either grid, such a mark can agree closely
+/// with the characters a face lays the most ink down for: a filled patch covers the cells the
+/// strokes of an `M`, an `N`, a `W` or a `#` ink and the ground between them alike, and twice
+/// the ink shared over the ink both hold is high for any ink that merely COVERS a character's.
+/// What separates them is not how much of the character's ink the mark carries but what the
+/// mark's own ink is: a stroke stands against ground within a cell of it, an area does not.
+///
+/// Held against the character's OWN cuts rather than against a figure of its own, because the
+/// bank itself holds characters a face draws as a small filled shape — the point of a full
+/// stop, the bar of a hyphen, the stem of a bar drawn heavy — and a mark that is the ink of one
+/// of those is that character. Over EVERY face that cuts the character: a page is set in one
+/// face and the bank holds a few dozen, so what is asked is whether any face draws this
+/// character with ink this solid, not whether the one face whose blurred grid the mark happened
+/// to meet best does.
+fn drawn_as_an_area(mark: &Mark, best: &Candidate) -> bool {
+    let drawn = bank()[best.held]
+        .faces
+        .iter()
+        .map(|cut| mark.solid_apart(&cut.ink))
+        .fold(f32::INFINITY, f32::min);
+    drawn > SOLID_APART
 }
 
 /// Which of `named` a mark that carries a STROKE OF ITS OWN beside its stem is, where the

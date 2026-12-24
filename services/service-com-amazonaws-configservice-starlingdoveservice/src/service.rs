@@ -73,10 +73,14 @@
 //!
 //! 1. a `@pattern` is advertised as the expression a value must satisfy, WITHOUT the
 //!    whole-value `^`/`$` anchors the public model spells it with ([`unanchored`]) — and a
-//!    member carrying a Config RULE NAME advertises the published whole-value spelling of
+//!    member carrying a Config RULE NAME advertises an expression the public model does not
+//!    spell at all: the REMEDIATION surface advertises the published whole-value spelling of
 //!    the `@pattern` that shape declares, which the model carries reduced to the fragment a
-//!    value has to contain ([`CONFIG_RULE_NAME_EXPRESSION`]), at a MEMBER carrying
-//!    one and in the ELEMENT set of a collection of them alike;
+//!    value has to contain ([`CONFIG_RULE_NAME_EXPRESSION`], over
+//!    [`NON_BLANK_RULE_NAME_INPUTS`]), while every other operation carrying such a name
+//!    advertises the CHARACTER SET Config writes rule names with
+//!    ([`crate::state::CONFIG_RULE_NAME_EXPRESSION`]) — at a MEMBER carrying one and in the
+//!    ELEMENT set of a collection of them alike;
 //! 2. a member refused by Config's OWN request validation rather than at the protocol
 //!    boundary is named by its declared name, read off the model's schema — `QueryName`,
 //!    not the path `storedQuery.queryName`, and `MaxResults`, not `maxResults` — with the
@@ -104,7 +108,11 @@
 //! 7. a clause of a refusal Config's own validation states quotes a modelled STRUCTURE the
 //!    way the AWS SDKs print one, `<Shape>(<member>=<value>, …)` ([`printing_walk`]), where
 //!    one the protocol boundary states prints the object the request was read into
-//!    ([`structure_element_identity`]).
+//!    ([`structure_element_identity`]);
+//! 8. a `@length` MAXIMUM narrower than the bound the wire applies to a value naming a
+//!    Config rule is stated as the wire's, at such a member and in the ELEMENT set of a
+//!    collection of those names alike ([`wire_rule_name_bound`]) — and a value inside the
+//!    wire's bound breaks no requirement at all, so the request is served past the walk.
 //!
 //! The status (400) and the error code ([`VALIDATION_EXCEPTION`]) are the framework's
 //! own choice for a constraint failure and are unchanged; only the sentence differs.
@@ -142,7 +150,9 @@
 //! two.
 //!
 //! The grouping itself is `services/common`'s: the element set is read off the model with
-//! [`::service_common::validation_message::element_constraint_set`], nested with
+//! [`::service_common::validation_message::element_constraint_set`] — except at the one
+//! member whose set the WIRE states rather than the model ([`wire_rule_name_bound`]) —
+//! nested with
 //! `element_set_requirement`, and the element path recognised with
 //! [`::service_common::validation::list_of_element`] — the seam a service that words its
 //! own sentences is meant to use. The LOOP that assembles the clauses stays here, and that
@@ -168,13 +178,19 @@ use std::sync::Arc;
 // every operation of this service (see the module docs below).
 pub mod authorization;
 mod enum_value_sets;
-// The one modelled bound this service does not apply at the wire, and the two steps that
-// serve a request whose only fault is that bound past the walk that would refuse it.
+// The seam a request whose only faults are requirements this service does not apply at the
+// wire is served through, past the walk that would refuse it.
+mod serving_past_the_walk;
+// The modelled bound on how many aggregator names one request may carry, which this service
+// does not apply at the wire.
 mod unapplied_name_count;
 // This service's request-DESERIALIZATION layer: a body value the modelled member it is
 // bound to cannot be read from is the PROTOCOL's own marshalling failure rather than a
 // constraint break, and is answered under its own error class.
 pub mod unreadable_values;
+// The length bound the WIRE applies to a value naming ONE Config rule, where this model
+// carries that value against a narrower alias.
+mod wire_rule_name_bound;
 
 /// The error code this service answers a request its caller is not authorized to perform
 /// with, and the status that refusal carries.
@@ -492,12 +508,18 @@ fn constraint_clause(
         // `@pattern` printed as the model declares it.
         Some(member) => (
             member.to_string(),
-            advertised_rule_name_expression(&violation.kind)
+            advertised_rule_name_expression(&violation.kind, input_schema)
                 .unwrap_or_else(|| violation.kind.clone()),
         ),
         // A member refused at the boundary: the framework's own path spelling, with a
-        // `@pattern` advertised without the model's whole-value anchors.
-        None => (violation.path.clone(), advertised(&violation.kind)),
+        // `@pattern` advertised without the model's whole-value anchors, and a `@length`
+        // maximum narrower than the one the wire applies to a Config rule name stated as the
+        // wire's ([`wire_rule_name_bound`]).
+        None => {
+            let stated = wire_rule_name_bound::stated_bound(violation)
+                .unwrap_or_else(|| violation.kind.clone());
+            (violation.path.clone(), advertised(&stated, input_schema))
+        }
     };
     if is_withheld(violation) {
         let requirement = requirement(&kind)?;
@@ -534,8 +556,11 @@ fn constraint_clause(
 /// already been through [`enum_value_sets::in_stated_order`], and a set read off the MODEL
 /// is ordered where it is read ([`element_requirements`]) — so neither path can order one
 /// twice.
-fn advertised(kind: &ViolationKind) -> ViolationKind {
-    if let Some(stated) = advertised_rule_name_expression(kind) {
+fn advertised(
+    kind: &ViolationKind,
+    input_schema: Option<&::aws_smithy_schema::Schema>,
+) -> ViolationKind {
+    if let Some(stated) = advertised_rule_name_expression(kind, input_schema) {
         return stated;
     }
     match kind {
@@ -560,26 +585,77 @@ const CONFIG_RULE_NAME_PATTERN: &str = r"\S";
 /// same rule, spelled as the layer that applies it spells it. RECORDED behaviour of this
 /// boundary states it this way.
 ///
-/// It is NOT [`crate::state::CONFIG_RULE_NAME_EXPRESSION`], and the difference is the LAYER
-/// rather than the position: this one is the shape's own `@pattern`, judged at the request
-/// boundary, while that one is the character rule Config's own validator applies to a value
-/// this pattern ADMITS (a name carrying a dot, a colon or interior padding). A value broken
-/// both ways never reaches the second layer, so the two cannot both answer one request.
+/// It is the expression the REMEDIATION surface quotes ([`NON_BLANK_RULE_NAME_INPUTS`]).
+/// Every other operation carrying a rule name quotes the character set Config writes rule
+/// names with instead ([`crate::state::CONFIG_RULE_NAME_EXPRESSION`]), which is also the set
+/// those operations ENFORCE on a value this pattern ADMITS (a name carrying a dot, a colon or
+/// interior padding) — so for them one expression answers at both layers.
 ///
 /// Keyed on the `@pattern` the violation carries, which IS the rule-name shape's own
 /// ([`implied_account_id_length`] keys the same way), so the expression holds wherever a
 /// member targeting that shape travels — directly on an input, inside a wrapper, and in the
-/// ELEMENT set of a collection of those names — rather than being a property of one
-/// operation's input or of one request.
+/// ELEMENT set of a collection of those names — rather than being a property of one request.
 const CONFIG_RULE_NAME_EXPRESSION: &str = r".*\S.*";
+
+/// The operation inputs whose Config-rule-name member advertises the NON-BLANK rule the shape
+/// declares ([`CONFIG_RULE_NAME_EXPRESSION`]) rather than the CHARACTER SET Config writes rule
+/// names with ([`crate::state::CONFIG_RULE_NAME_EXPRESSION`]): the REMEDIATION surface, all of
+/// it.
+///
+/// Which expression the wire quotes for a rule name is a property of the OPERATION, not of the
+/// shape, and the split runs along that surface: the remediation operations quote the
+/// non-blank rule and let a name outside the character set reach their own lookup, while every
+/// other operation carrying a rule name quotes the set. So the exclusion is stated here, by the
+/// operation whose refusal is being worded and read off the model's own schemas, and the
+/// character set is what every input NOT listed advertises — rather than a list of the
+/// operations a recording happened to cover, which would leave the rest of the class answering
+/// a rule this service does not hold them to.
+///
+/// Every input of that surface is listed, including the three whose rule name arrives inside
+/// a wrapper or a list (`PutRemediationConfigurations`, `PutRemediationExceptions`,
+/// `DescribeRemediationConfigurations`), so the surface cannot answer two ways depending on
+/// which of its operations was called. Source: `grep -l remediation src/ops/*.rs`, the eight
+/// operations the model declares for it.
+static NON_BLANK_RULE_NAME_INPUTS: &[&::aws_smithy_schema::Schema] = &[
+    crate::ops::types::DELETE_REMEDIATION_CONFIGURATION_INPUT_SCHEMA,
+    crate::ops::types::DELETE_REMEDIATION_EXCEPTIONS_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_REMEDIATION_CONFIGURATIONS_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_REMEDIATION_EXCEPTIONS_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_REMEDIATION_EXECUTION_STATUS_INPUT_SCHEMA,
+    crate::ops::types::PUT_REMEDIATION_CONFIGURATIONS_INPUT_SCHEMA,
+    crate::ops::types::PUT_REMEDIATION_EXCEPTIONS_INPUT_SCHEMA,
+    crate::ops::types::START_REMEDIATION_EXECUTION_INPUT_SCHEMA,
+];
+
+/// The expression a rule-name clause of the request against `input_schema` advertises: the
+/// non-blank rule for the remediation surface ([`NON_BLANK_RULE_NAME_INPUTS`]), else the
+/// character set Config writes rule names with.
+///
+/// A refusal raised with NO input shape in hand — one worded outside an operation's run — keeps
+/// the non-blank rule the shape itself declares, which is the fail-safe direction.
+fn rule_name_expression(input_schema: Option<&::aws_smithy_schema::Schema>) -> &'static str {
+    let Some(schema) = input_schema else {
+        return CONFIG_RULE_NAME_EXPRESSION;
+    };
+    let states_the_shapes_pattern = NON_BLANK_RULE_NAME_INPUTS.iter().any(|listed| {
+        listed.shape_id().shape_name() == schema.shape_id().shape_name()
+    });
+    match states_the_shapes_pattern {
+        true => CONFIG_RULE_NAME_EXPRESSION,
+        false => crate::state::CONFIG_RULE_NAME_EXPRESSION,
+    }
+}
 
 /// [`CONFIG_RULE_NAME_EXPRESSION`] as the constraint a clause states, for a violation of the
 /// rule-name shape's own `@pattern`; `None` for every other constraint, which is advertised
 /// as the model declares it.
-fn advertised_rule_name_expression(kind: &ViolationKind) -> Option<ViolationKind> {
+fn advertised_rule_name_expression(
+    kind: &ViolationKind,
+    input_schema: Option<&::aws_smithy_schema::Schema>,
+) -> Option<ViolationKind> {
     match kind {
         ViolationKind::Pattern(pattern) if pattern == CONFIG_RULE_NAME_PATTERN => Some(
-            ViolationKind::Pattern(CONFIG_RULE_NAME_EXPRESSION.to_string()),
+            ViolationKind::Pattern(rule_name_expression(input_schema).to_string()),
         ),
         _ => None,
     }
@@ -788,10 +864,13 @@ fn with_implied_account_id_lengths(declared: &[ViolationKind]) -> Vec<ViolationK
 /// over: it is listed here in the order this service lists a value set
 /// ([`enum_value_sets`], whose own derivation is the one home for that order), which is
 /// where the clauses the WALK reports get it.
-fn element_requirements(declared: &[ViolationKind]) -> Option<Vec<String>> {
+fn element_requirements(
+    declared: &[ViolationKind],
+    input_schema: Option<&::aws_smithy_schema::Schema>,
+) -> Option<Vec<String>> {
     with_implied_account_id_lengths(declared)
         .iter()
-        .map(|kind| requirement(&advertised(&enum_value_sets::as_stated(kind))))
+        .map(|kind| requirement(&advertised(&enum_value_sets::as_stated(kind), input_schema)))
         .collect()
 }
 
@@ -824,11 +903,17 @@ fn element_set<'v>(
     let member = collection
         .rsplit_once('.')
         .map_or(collection, |(_, member)| member);
-    let declared = ::service_common::validation_message::element_constraint_set(
-        &element_set_shapes(input_schema?),
-        member,
-    )?;
-    let requirements = element_requirements(&declared)?;
+    let input_schema = input_schema?;
+    // A member whose element set the WIRE states rather than the model
+    // ([`wire_rule_name_bound`]) states it; every other member's set is read off the model.
+    let declared = wire_rule_name_bound::conformance_pack_filter_set(input_schema, collection)
+        .or_else(|| {
+            ::service_common::validation_message::element_constraint_set(
+                &element_set_shapes(input_schema),
+                member,
+            )
+        })?;
+    let requirements = element_requirements(&declared, Some(input_schema))?;
     Some((
         collection,
         ::service_common::validation_message::element_set_requirement(&requirements),
@@ -1250,12 +1335,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             delete_conformance_pack::DeleteConformancePack,
             delete_connector::DeleteConnector,
             delete_delivery_channel::DeleteDeliveryChannel,
-            delete_evaluation_results::DeleteEvaluationResults,
             delete_organization_config_rule::DeleteOrganizationConfigRule,
             delete_organization_conformance_pack::DeleteOrganizationConformancePack,
             delete_pending_aggregation_request::DeletePendingAggregationRequest,
             delete_remediation_configuration::DeleteRemediationConfiguration,
-            delete_remediation_exceptions::DeleteRemediationExceptions,
             delete_resource_config::DeleteResourceConfig,
             delete_retention_configuration::DeleteRetentionConfiguration,
             delete_service_linked_configuration_recorder::DeleteServiceLinkedConfigurationRecorder,
@@ -1270,7 +1353,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             describe_configuration_aggregator_sources_status::DescribeConfigurationAggregatorSourcesStatus,
             describe_configuration_recorder_status::DescribeConfigurationRecorderStatus,
             describe_configuration_recorders::DescribeConfigurationRecorders,
-            describe_conformance_pack_compliance::DescribeConformancePackCompliance,
             describe_conformance_pack_status::DescribeConformancePackStatus,
             describe_conformance_packs::DescribeConformancePacks,
             describe_delivery_channel_status::DescribeDeliveryChannelStatus,
@@ -1288,7 +1370,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             get_aggregate_conformance_pack_compliance_summary::GetAggregateConformancePackComplianceSummary,
             get_aggregate_discovered_resource_counts::GetAggregateDiscoveredResourceCounts,
             get_aggregate_resource_config::GetAggregateResourceConfig,
-            get_compliance_details_by_config_rule::GetComplianceDetailsByConfigRule,
             get_compliance_details_by_resource::GetComplianceDetailsByResource,
             get_compliance_summary_by_config_rule::GetComplianceSummaryByConfigRule,
             get_compliance_summary_by_resource_type::GetComplianceSummaryByResourceType,
@@ -1321,7 +1402,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             put_organization_config_rule::PutOrganizationConfigRule,
             put_organization_conformance_pack::PutOrganizationConformancePack,
             put_remediation_configurations::PutRemediationConfigurations,
-            put_remediation_exceptions::PutRemediationExceptions,
             put_resource_config::PutResourceConfig,
             put_retention_configuration::PutRetentionConfiguration,
             put_service_linked_configuration_recorder::PutServiceLinkedConfigurationRecorder,
@@ -1341,8 +1421,42 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         wrap_operation_served_past_the_walk!(
             table,
             &gate,
-            unapplied_name_count::PastTheWalk::resolving_the_names_first(&engine_for_the_seam),
+            unapplied_name_count::resolving_the_names_first(&engine_for_the_seam),
             describe_configuration_aggregators::DescribeConfigurationAggregators,
+        );
+        // The operations whose Config RULE NAME this model carries against a narrower alias
+        // than the bound the wire applies to such a name ([`wire_rule_name_bound`]): a name
+        // past the alias and inside the published bound is RESOLVED against state, so each is
+        // served through the same seam over that one rule.
+        wrap_operation_served_past_the_walk!(
+            table,
+            &gate,
+            wire_rule_name_bound::resolving_the_compliance_details_rule_first(
+                &engine_for_the_seam
+            ),
+            get_compliance_details_by_config_rule::GetComplianceDetailsByConfigRule,
+        );
+        wrap_operation_served_past_the_walk!(
+            table,
+            &gate,
+            wire_rule_name_bound::resolving_the_evaluation_results_rule_first(
+                &engine_for_the_seam
+            ),
+            delete_evaluation_results::DeleteEvaluationResults,
+        );
+        wrap_operation_served_past_the_walk!(
+            table,
+            &gate,
+            wire_rule_name_bound::resolving_the_compliance_pack_first(&engine_for_the_seam),
+            describe_conformance_pack_compliance::DescribeConformancePackCompliance,
+        );
+        wrap_operation_served_past_the_walk!(
+            table,
+            &gate,
+            wire_rule_name_bound::resolving_the_compliance_details_pack_first(
+                &engine_for_the_seam
+            ),
+            get_conformance_pack_compliance_details::GetConformancePackComplianceDetails,
         );
         // The STORED QUERY surface, whose refusals Config states from its own request
         // validation: the same wrapper over the walk that renders the value a clause quotes
@@ -1355,19 +1469,21 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // key as the modelled structure it is rather than as the object the request was read
         // into, which is what that walk renders. Its input is NOT one
         // [`SERVICE_VALIDATED_INPUTS`] names, so its clauses keep the boundary's own member
-        // spelling. The two remediation-exception/execution READS are there for the same
-        // rendering and on the same recorded evidence, each quoting its own element shape —
-        // `RemediationExceptionResourceKey` on the exception read and `ResourceKey` on the
-        // execution-status read, read off the model rather than typed here
-        // ([`STRUCTURE_ELEMENT_LISTS`]).
+        // spelling. The remediation-exception WRITE, DELETE and READ and the
+        // execution-status read are there for the same rendering and on the same recorded
+        // evidence, each quoting its own element shape — `RemediationExceptionResourceKey` on
+        // the exception surface and `ResourceKey` on the execution surface, read off the
+        // model rather than typed here ([`STRUCTURE_ELEMENT_LISTS`]).
         wrap_operations_printing_submitted_values!(
             table,
             &gate,
+            delete_remediation_exceptions::DeleteRemediationExceptions,
             delete_stored_query::DeleteStoredQuery,
             describe_remediation_exceptions::DescribeRemediationExceptions,
             describe_remediation_execution_status::DescribeRemediationExecutionStatus,
             get_stored_query::GetStoredQuery,
             list_stored_queries::ListStoredQueries,
+            put_remediation_exceptions::PutRemediationExceptions,
             put_stored_query::PutStoredQuery,
             start_remediation_execution::StartRemediationExecution,
         );
@@ -1427,12 +1543,12 @@ struct WithSubmittedValues {
     /// The one authorization gate of this service ([`AuthorizationGate`]), shared by every
     /// wrapper rather than built per operation.
     gate: Arc<AuthorizationGate>,
-    /// For the ONE operation whose request Config RESOLVES against state before a modelled
+    /// For an operation whose request Config RESOLVES against state before a modelled
     /// bound of it is applied: the judgement over the walk's violations and the serving of
     /// a request every one of them goes unapplied for
-    /// ([`unapplied_name_count::PastTheWalk`]). `None` for every other operation, whose
+    /// ([`serving_past_the_walk::PastTheWalk`]). `None` for every other operation, whose
     /// requests travel into the walk exactly as they arrived.
-    past_the_walk: Option<unapplied_name_count::PastTheWalk>,
+    past_the_walk: Option<serving_past_the_walk::PastTheWalk>,
 }
 
 impl WithSubmittedValues {
@@ -1447,11 +1563,11 @@ impl WithSubmittedValues {
         }
     }
 
-    /// [`Self::of`] for the operation whose names are resolved before the bound on how many
-    /// of them one request may carry is applied ([`unapplied_name_count`]).
+    /// [`Self::of`] for an operation whose request is resolved against state before a
+    /// modelled bound of it is applied ([`serving_past_the_walk`]).
     fn of_resolving_first<Op: Operation>(
         gate: Arc<AuthorizationGate>,
-        past_the_walk: unapplied_name_count::PastTheWalk,
+        past_the_walk: serving_past_the_walk::PastTheWalk,
     ) -> Self {
         Self {
             past_the_walk: Some(past_the_walk),

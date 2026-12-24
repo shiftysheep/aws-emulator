@@ -37,7 +37,6 @@ use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::aws_smithy_schema::{Schema, ShapeType};
 use ::aws_smithy_schema_server::constraints::path;
 use ::service_common::submitted_collections::submitted_map_entries;
-use ::smithy_server_runtime::Operation;
 
 use crate::state::Quoted;
 
@@ -119,11 +118,14 @@ const KEY_BOUNDED_MAPS: &[KeyBoundedMap] = &[
 /// carrying a member the model does not name at this operation is refused for nothing, and
 /// the request is read at most once per declared member — a count the MODEL bounds, since
 /// no input declares more than a handful of the maps above.
-pub(super) fn stated_refusal<O: Operation>(req: &RtRequest) -> Option<String> {
+///
+/// The operation arrives as its INPUT SCHEMA rather than as a type parameter, so one copy of
+/// this body serves every operation of this service instead of one copy per operation.
+pub(super) fn stated_refusal(input: &'static Schema, req: &RtRequest) -> Option<String> {
     let body = req.body().bytes()?;
     KEY_BOUNDED_MAPS
         .iter()
-        .filter(|bounded| declares_map_member(O::INPUT_SCHEMA, bounded.member))
+        .filter(|bounded| declares_map_member(input, bounded.member))
         .find_map(|bounded| {
             let entries: HashMap<String, String> = submitted_map_entries(body, bounded.member)?
                 .into_iter()

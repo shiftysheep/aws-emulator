@@ -190,11 +190,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // characters the service refuses, see `crate::state::tag_value_refusal`), so a key's
         // own bounds, alphabet and reserved prefix and a value's alphabet are enforced here
         // — each ground worded as the service words it
-        // (`crate::state::tag_key_refusal`, `crate::state::tag_value_refusal`).
+        // (`crate::state::tag_key_refusal`, `crate::state::tag_value_refusal`). The reserved
+        // prefix is the one ground that depends on WHO is asking: the keys under it are AWS's
+        // own, so a client may name none and the in-process provisioning path may
+        // (`crate::state::tag_key_origin`).
         // Checked before anything is written, so a refused call leaves the stored tags
         // as they were.
+        let origin = crate::state::tag_key_origin(ctx);
         for key in input.tags.keys() {
-            if let Some(message) = crate::state::tag_key_refusal(key) {
+            if let Some(message) = crate::state::tag_key_refusal(key, origin) {
                 return Err(TagResourceErrorModeled::BadRequestException(BadRequestException {
                     message: Some(message),
                     ..Default::default()

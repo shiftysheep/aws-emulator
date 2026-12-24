@@ -24,6 +24,12 @@
 //! own in-process transport, so nothing here opens a socket or leaves the host. Every call
 //! made is a READ, so a refused rule leaves each destination exactly as the caller left it.
 //!
+//! WHOSE access is judged follows the action: an action that names a ROLE is carried out
+//! under that role rather than by Amazon SES itself, so the resources it names are asked for
+//! nothing but their existence
+//! ([`super::s3_action_authorization::acts_under_its_own_role`], where that rule and the
+//! sentence stating it live).
+//!
 //! Two readings keep a refusal GROUNDED in what the owning service stated:
 //!
 //! * an answer that is not that service stating the destination's own facts — an emulator
@@ -239,9 +245,29 @@ pub async fn unauthorized_destination(
                 }
             }
         }
+        // The topic an `S3Action` notifies is one of the resources that action's ROLE reaches,
+        // so a topic named there by an action carrying a role is asked for nothing but its
+        // existence, exactly as that action's bucket and key are.
+        let topic_reached_under_the_role = action
+            .s3_action
+            .as_ref()
+            .filter(|s3_action| {
+                super::s3_action_authorization::acts_under_its_own_role(s3_action)
+            })
+            .and_then(|s3_action| s3_action.topic_arn.as_deref());
         for (_, topic_arn) in super::topic_arn_members(action) {
-            if first_ask(&mut asked, format!("sns\u{1}{topic_arn}")) {
-                if let Some(message) = topic_refusal(ctx, region, topic_arn, &rule_arn).await {
+            let grants_required = Some(topic_arn) != topic_reached_under_the_role;
+            // The AUTHORITY the ask was made under is part of what was asked: a topic already
+            // asked about for its existence alone, because one action reaches it under a role,
+            // is asked AGAIN where a later action reaches it as the service principal — whose
+            // publish that topic's own policy decides.
+            if first_ask(
+                &mut asked,
+                format!("sns\u{1}{grants_required}\u{1}{topic_arn}"),
+            ) {
+                if let Some(message) =
+                    topic_refusal(ctx, region, topic_arn, &rule_arn, grants_required).await
+                {
                     return Some(DestinationRefusal::SnsTopic {
                         topic: topic_arn.to_string(),
                         message,
@@ -341,12 +367,18 @@ async fn function_refusal(
 /// performs ([`super::topic_encryption_key`]) — because a message Amazon SES may not seal is one
 /// the topic never takes, whoever owns the topic.
 ///
+/// `grants_required` is whether those policies are asked for at all: an action that names a
+/// ROLE reaches its topic under that role, so neither the topic's access policy nor its key's
+/// is read for it, while the topic still has to BE there
+/// ([`super::s3_action_authorization::acts_under_its_own_role`], where that rule is stated).
+///
 /// `region` is the Region the REQUEST is signed for, as it is for the function above.
 async fn topic_refusal(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     topic_arn: &str,
     rule_arn: &str,
+    grants_required: bool,
 ) -> Option<String> {
     let attributes = match topic_answer(ctx, region, topic_arn, RECEIPT_RULE_TOPIC).await {
         // Amazon SNS stated it holds no topic the value names: there is nowhere to publish
@@ -355,6 +387,9 @@ async fn topic_refusal(
         TopicAnswer::Unanswered => return None,
         TopicAnswer::Held(attributes) => attributes,
     };
+    if !grants_required {
+        return None;
+    }
     if access_policy_withholds_publish(&attributes, topic_arn, rule_arn) {
         return Some(could_not_publish_message(topic_arn));
     }

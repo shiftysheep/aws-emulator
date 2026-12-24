@@ -53,6 +53,11 @@ url = "2"
 # Percent-encodes the patient identifier a FHIR interaction addresses, so no value a
 # caller supplies can carry a separator of the URI it sits in.
 percent-encoding = "2"
+# UAX#29 sentence segmentation: the statements of a clinical note, which are the passages a
+# medical code cites as the evidence it was read from (`src/state/medical_codes.rs`), read
+# from the maintained implementation of the published boundaries rather than from a scanner
+# written here.
+unicode-segmentation = "1"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

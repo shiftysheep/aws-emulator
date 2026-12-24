@@ -203,18 +203,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if state.remove_bot(&input.app_instance_bot_arn).is_none() {
             // Which class an ARN this service holds no resource under earns, and the `Code`
-            // and sentence it carries, is the crate's ONE unresolved-ARN rule
-            // ([`crate::state::unresolved_arn_refusal`]); all this handler adds is the
+            // and sentence it carries, is the crate's ONE rule for a call addressed by a
+            // bot's ARN ([`crate::state::unresolved_bot_decision`]), which every operation
+            // addressed by one reads: an ARN in that bot space earns the permanent refusal,
+            // which tells the caller nothing about whether a bot is there, and an ARN naming
+            // no bot at all earns the shared absence verdict. All this handler adds is the
             // variant of its OWN error enum for each class, this operation modelling no 404
-            // shape, so its absence is the modelled `BadRequestException`. The read
-            // addressed by the same ARN (`crate::ops::describe_app_instance_bot`) reports no
-            // absence at all — it refuses the call instead — so the 404 shape its model
-            // declares names nothing either operation serves.
-            return Err(match crate::state::unresolved_arn_refusal(
-                &state,
-                crate::state::AddressedResource::AppInstanceBot,
-                &input.app_instance_bot_arn,
-            ) {
+            // shape, so its absence is the modelled `BadRequestException`.
+            let refusal: crate::state::UnresolvedRefusal =
+                crate::state::unresolved_bot_decision(&state, &input.app_instance_bot_arn).into();
+            return Err(match refusal {
                 crate::state::UnresolvedRefusal::BadRequest { code, message } => {
                     DeleteAppInstanceBotErrorModeled::BadRequestException(BadRequestException {
                         code: Some(code.to_string()),

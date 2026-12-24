@@ -30,8 +30,9 @@
 //! reason `CreateChannelModerator` refuses it.
 //!
 //! `ExpirationSettings` is persisted and reported by `DescribeChannel`, and the interval it
-//! configures is HONOURED: a channel whose interval has elapsed is deleted, whether the
-//! settings were given here or written later by `PutChannelExpirationSettings`
+//! configures is HONOURED: a channel whose interval has elapsed is deleted once the
+//! documented window that follows it has closed too, whether the settings were given here or
+//! written later by `PutChannelExpirationSettings`
 //! ([`crate::state::delete_expired_channels`]). `ElasticChannelConfiguration` is persisted
 //! and reported the same
 //! way, and is what makes a channel ELASTIC: its memberships are placed in its

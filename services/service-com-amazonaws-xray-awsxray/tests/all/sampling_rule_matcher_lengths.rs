@@ -24,7 +24,7 @@
 
 use serde_json::{json, Value};
 
-use super::xray_wire::{Answer, Xray};
+use super::xray_wire::{recorded_sampling_rule, Xray};
 
 /// One matcher of a sampling rule: the member name on the wire, the `@length`
 /// maximum the model declares for it, and the member path a refusal names it by.
@@ -128,29 +128,6 @@ fn create_body(name: &str, member: &str, value: &str) -> Value {
     json!({ "SamplingRule": rule })
 }
 
-/// The rule a `SamplingRuleRecord`-bearing answer carries, or `Value::Null`.
-fn recorded_rule(answer: &Answer) -> Value {
-    answer
-        .get("SamplingRuleRecord")
-        .get("SamplingRule")
-        .cloned()
-        .unwrap_or(Value::Null)
-}
-
-/// The rule `name` as `GetSamplingRules` lists it, or `Value::Null`.
-async fn listed_rule(xray: &Xray, name: &str) -> Value {
-    let listed = xray.call("/GetSamplingRules", &json!({})).await;
-    listed
-        .get("SamplingRuleRecords")
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|record| record.get("SamplingRule"))
-        .find(|rule| rule.get("RuleName").and_then(Value::as_str) == Some(name))
-        .cloned()
-        .unwrap_or(Value::Null)
-}
-
 /// The one-clause message the validation envelope carries for a value past a
 /// `@length` maximum: the framework's own sentence, over the member path the walk
 /// reports and the maximum the model declares.
@@ -207,7 +184,7 @@ async fn a_matcher_past_its_modelled_maximum_is_refused_in_the_validation_envelo
                 refused.message()
             );
             assert_eq!(
-                listed_rule(&xray, &name).await,
+                xray.listed_sampling_rule(&name).await,
                 Value::Null,
                 "case {case:?}: expected the refused create to store nothing"
             );
@@ -273,7 +250,7 @@ async fn a_matcher_at_its_modelled_maximum_is_served_and_echoed_verbatim() {
             (200, None),
             "case {case:?}: expected the create to be served, got {created:?}"
         );
-        let stored = recorded_rule(&created);
+        let stored = recorded_sampling_rule(&created);
         assert_eq!(
             stored.get(matcher.member).and_then(Value::as_str),
             Some(submitted.as_str()),
@@ -281,7 +258,7 @@ async fn a_matcher_at_its_modelled_maximum_is_served_and_echoed_verbatim() {
         );
 
         // The stored rule, read back through the reader every X-Ray SDK uses.
-        let listed = listed_rule(&xray, &name).await;
+        let listed = xray.listed_sampling_rule(&name).await;
         assert_eq!(
             listed.get(matcher.member).and_then(Value::as_str),
             Some(submitted.as_str()),
@@ -331,7 +308,7 @@ async fn the_service_name_matcher_past_its_modelled_maximum_is_served_and_echoed
             (200, None),
             "case {case:?}: expected the create to be served, got {created:?}"
         );
-        let stored = recorded_rule(&created);
+        let stored = recorded_sampling_rule(&created);
         assert_eq!(
             stored.get(matcher.member).and_then(Value::as_str),
             Some(submitted.as_str()),
@@ -340,7 +317,7 @@ async fn the_service_name_matcher_past_its_modelled_maximum_is_served_and_echoed
 
         // The stored rule, read back through the reader every X-Ray SDK uses: a
         // value served past the bound has to be a value the store really holds.
-        let listed = listed_rule(&xray, &name).await;
+        let listed = xray.listed_sampling_rule(&name).await;
         assert_eq!(
             listed.get(matcher.member).and_then(Value::as_str),
             Some(submitted.as_str()),

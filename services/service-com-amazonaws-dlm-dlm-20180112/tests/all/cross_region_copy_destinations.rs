@@ -321,13 +321,14 @@ impl Place {
         request
     }
 
-    /// An update whose settings are stated here. The configuration structure
-    /// REPLACES the stored one wholesale, so the body half states the structure
-    /// too when that is where the member goes.
+    /// An update whose settings are stated here. The member sits inside the
+    /// configuration structure for the `Details` half, and that structure
+    /// carries nothing else: a policy of the class is built from no member a
+    /// CUSTOM policy alone is configured from and may state none of them.
     fn update_request(self, configuration: &Value) -> Value {
         let mut request = json!({});
         if self == Place::Details {
-            request["PolicyDetails"] = snapshot_details();
+            request["PolicyDetails"] = json!({});
         }
         self.state_in(&mut request, configuration);
         request

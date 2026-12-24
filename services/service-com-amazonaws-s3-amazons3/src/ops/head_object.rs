@@ -679,13 +679,67 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .bucket(&input.bucket)
             .and_then(|bucket| bucket.reported_version_id(object.version_id.as_deref()));
 
+        // The preconditions this HEAD is subject to, judged against the version it resolved,
+        // through the one rule `GetObject` judges its own by
+        // ([`crate::state::unmet_read_precondition`]) — so a GET and a HEAD of the same
+        // object cannot disagree about whether they hold or about which header a refusal
+        // names.
+        //
+        // Judged FIRST of everything this read is judged by, which is the order `GetObject`
+        // judges its own in ([`super::get_object`] carries the rule and its source): a request
+        // that also names a span S3 cannot serve, or encryption parameters that do not apply to
+        // the version, is answered about the CONDITION rather than about either of those.
+        if let Some(condition) = crate::state::unmet_read_precondition(
+            &object.etag,
+            object.last_modified,
+            input.if_match.as_deref(),
+            input
+                .if_unmodified_since
+                .as_ref()
+                .and_then(crate::state::instant_of),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::precondition_failed(condition));
+        }
+
+        // And the two conditions about a copy the caller ALREADY HOLDS, through the one rule
+        // `GetObject` judges its own by ([`crate::state::read_is_not_modified`]): a HEAD "has
+        // the same options as a GET operation on an object", so the two cannot disagree about
+        // whether the caller's copy is current.
+        if crate::state::read_is_not_modified(
+            &object.etag,
+            object.last_modified,
+            now,
+            input.if_none_match.as_deref(),
+            input
+                .if_modified_since
+                .as_ref()
+                .and_then(crate::state::instant_of),
+        ) {
+            // The headers that answer reports about the version, built from this request the way
+            // a GET of it builds them ([`super::get_object`]), so a HEAD and a GET answered 304
+            // for the same request cannot disagree about what they report.
+            let expires_override = crate::service::wire::response_expires_as_sent(ctx.parts());
+            return Err(crate::scaffolded::Scaffolded::not_modified(
+                object,
+                reported_version_id.as_deref(),
+                &crate::state::NotModifiedRead {
+                    cache_control: input.response_cache_control.as_deref(),
+                    content_disposition: input.response_content_disposition.as_deref(),
+                    content_encoding: input.response_content_encoding.as_deref(),
+                    content_language: input.response_content_language.as_deref(),
+                    expires: expires_override.as_deref(),
+                    part_number: input.part_number,
+                },
+            ));
+        }
+
         // WHICH SPAN of the object this HEAD describes: "a HEAD request has the same options
         // as a GET operation on an object" (`HeadObject`'s own documentation), so a
         // `PartNumber` or a `Range` is answered with the same span, the same `Content-Range`
         // and the same two refusals `GetObject` answers — with the length of that span as
         // `Content-Length`, since a HEAD reports what a GET of the same request would
-        // return without carrying the bytes. Resolved FIRST of everything this read is judged
-        // by, which is the order `GetObject` resolves its own in: the two cannot disagree
+        // return without carrying the bytes. Resolved once the conditions above have held,
+        // which is the order `GetObject` resolves its own in: the two cannot disagree
         // about which refusal a request earning several of them is answered with.
         //
         // The `If-Range` validator decides whether the request's `Range` is read at all,
@@ -706,6 +760,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let span = match (input.part_number, applied_range) {
             (Some(part_number), _) => match object.part_span_at(part_number) {
                 Some(span) => Some(span),
+                // The single part of an object one write stored IS that object, so a
+                // part-scoped read of one holding no bytes describes the whole representation
+                // rather than being refused — the answer `GetObject` gives the same request
+                // ([`crate::state::Object::part_at_is_the_whole_object`]).
+                None if object.part_at_is_the_whole_object(part_number) => None,
                 None => {
                     return Err(crate::scaffolded::Scaffolded::invalid_part_number(
                         part_number,
@@ -766,43 +825,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::customer_key_refusal(refusal));
         }
 
-        // The preconditions this read is subject to, judged against the version it
-        // resolved, through the one rule `GetObject` judges its own by
-        // ([`crate::state::unmet_read_precondition`]) — so a GET and a HEAD of the same
-        // object cannot disagree about whether they hold or about which header a refusal
-        // names.
-        if let Some(condition) = crate::state::unmet_read_precondition(
-            &object.etag,
-            object.last_modified,
-            input.if_match.as_deref(),
-            input
-                .if_unmodified_since
-                .as_ref()
-                .and_then(crate::state::instant_of),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::precondition_failed(condition));
-        }
-
-        // And the two conditions about a copy the caller ALREADY HOLDS, through the one rule
-        // `GetObject` judges its own by ([`crate::state::read_is_not_modified`]): a HEAD "has
-        // the same options as a GET operation on an object", so the two cannot disagree about
-        // whether the caller's copy is current.
-        if crate::state::read_is_not_modified(
-            &object.etag,
-            object.last_modified,
-            now,
-            input.if_none_match.as_deref(),
-            input
-                .if_modified_since
-                .as_ref()
-                .and_then(crate::state::instant_of),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::not_modified(
-                object,
-                reported_version_id.as_deref(),
-            ));
-        }
-
         // "To retrieve the checksum, this parameter must be enabled"
         // (`HeadObjectRequest$ChecksumMode`): the checksum the write stored with the object
         // is reported only to a read that asked for it, and an object stored under no
@@ -837,6 +859,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &object.encryption,
             ),
         );
+
+        // And the instant the retention period of this version runs to, recorded for the
+        // serializer the same way and for the same reason `GetObject` records it
+        // ([`crate::service::wire::note_reported_retain_until_date`]): the header it is bound
+        // to goes out in the `date-time` format this model declares on the member's TARGET
+        // shape, which the framework renders from HTTP's own date format instead — a format
+        // carrying whole seconds.
+        crate::service::wire::note_reported_retain_until_date(lock.retain_until);
 
         Ok(HeadObjectOutput {
             e_tag: Some(object.etag.clone()),

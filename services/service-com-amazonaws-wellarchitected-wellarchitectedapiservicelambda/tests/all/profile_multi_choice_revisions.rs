@@ -55,9 +55,9 @@ const REVISED_DESCRIPTION: &str = "a profile revised across several choices";
 const PUBLISHED_BOUNDS: &[(&str, i64, i64)] = &[
     ("org-cloud-adoption-phase", 1, 1),
     ("profile-business-priorities", 1, 1),
-    ("profile-industry-type", 1, 1),
+    ("profile-workload-lifecycle", 1, 1),
     ("profile-industry", 1, 3),
-    ("profile-workload-lifecycle", 1, 3),
+    ("profile-industry-type", 1, 1),
 ];
 
 /// One member of a JSON object as a string, empty when the object carries none.

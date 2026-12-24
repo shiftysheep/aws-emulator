@@ -506,6 +506,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A new file system carries no LifecycleConfiguration until
             // PutLifecycleConfiguration stores one.
             lifecycle_policies: Vec::new(),
+            // The endpoints a MOUNT SESSION of this file system is served at are minted by
+            // the first session that reports each zone's, so a file system no session has
+            // been created for holds none.
+            session_endpoints: Vec::new(),
         };
 
         let description = file_system.describe();

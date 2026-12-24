@@ -10,9 +10,9 @@
 //!
 //! > The value a custom domain name publishes
 //! > (`DomainNameConfiguration$ApiGatewayDomainName`, "the domain name associated with the
-//! > regional endpoint for this custom domain name") is the NAME of the endpoint a client
-//! > points its own DNS record at, and the front door at the address that name stands for
-//! > terminates TLS under the Certificate Manager certificate the record's
+//! > regional endpoint for this custom domain name") is the ADDRESS of the endpoint that
+//! > serves it \u2014 the `host:port` a client handed the value dials \u2014 and the front door at that
+//! > address terminates TLS under the Certificate Manager certificate the record's
 //! > current `DomainNameConfigurations` name (`DomainNameConfiguration$CertificateArn`) at a
 //! > version no lower than their `SecurityPolicy`, then serves the request from BEHIND that
 //! > terminator exactly as the plaintext front door does: the `ApiMapping` whose
@@ -24,14 +24,13 @@
 //! > no mapping of the record claims is refused `403` with the body `{"message":"Forbidden"}`.
 //! > The certificate is read PER HANDSHAKE off the record, so an `UpdateDomainName` that
 //! > swaps `CertificateArn` swaps the leaf presented on every later handshake while the
-//! > published host, the `SecurityPolicy` and what the address serves all stay as they
+//! > published address, the `SecurityPolicy` and what that address serves all stay as they
 //! > were.
 //!
 //! Why this suite exists beside its siblings: `custom_domain_certificate_presentation` drives
 //! the TLS half of that address with NO api mapping behind it (so every row is the front
 //! door's own `403`), and `custom_domain_mapping_key_prefix` drives the mapping half of it in
-//! the CLEAR. Neither of them shows that a client which dials the address the published name
-//! stands for, the way a
+//! the CLEAR. Neither of them shows that a client which dials the published address, the way a
 //! customer of AWS does \u2014 TLS, with the custom name as SNI and `Host` \u2014 reaches the mapped
 //! api at all, nor that it still reaches it after the certificate on that address is rotated.
 //!
@@ -59,7 +58,7 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
     DOMAIN_NAME_STATUS_AVAILABLE, ENFORCED_SECURITY_POLICY,
 };
 
-use crate::api_lifecycle::{publishes_an_endpoint_host, served_domain_name_authority};
+use crate::api_lifecycle::{publishes_an_endpoint_address, served_domain_name_authority};
 use crate::custom_domain_certificate_presentation::{
     at_or_above_the_floor, authority, client_config, mint, Minted,
 };
@@ -177,9 +176,9 @@ async fn imported(certificates: &::aws_sdk_acm::Client, case: &str, minted: &Min
 // ---------------------------------------------------------------------------
 
 /// `CreateDomainName` for a REGIONAL endpoint holding `certificate_arn` under
-/// [`SECURITY_POLICY`], the HOST the record publishes for its endpoint, and the `host:port`
-/// that name stands for — the socket this emulator serves the record on, read back out of the
-/// shared engine.
+/// [`SECURITY_POLICY`], the ADDRESS the record publishes for its endpoint, and the `host:port`
+/// of the socket this emulator serves the record on, read back out of the shared engine — the
+/// same value, read from the control plane and from the store.
 async fn created_domain(
     emulator: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -206,17 +205,17 @@ async fn created_domain(
     );
     let published = member(&created, "apiGatewayDomainName");
     assert!(
-        publishes_an_endpoint_host(&published),
-        "case {case:?}: expected the endpoint's own DNS host as the published name, got \
-         {published:?}"
+        publishes_an_endpoint_address(&published),
+        "case {case:?}: expected the address of the endpoint's own socket as the published \
+         value, got {published:?}"
     );
-    // What a client handed that name connects to is the address it stands for: the socket this
-    // emulator serves the record at, which is what every case below dials.
+    // What a client handed that value connects to is the socket this emulator serves the record
+    // at, which is what every case below dials — so the value published IS that address.
     let served_at = served_domain_name_authority(engine, DOMAIN);
-    assert_ne!(
+    assert_eq!(
         published, served_at,
-        "case {case:?}: expected the published host to be a name rather than the address it \
-         stands for, got {published:?}"
+        "case {case:?}: expected the published value to be the address this emulator serves the \
+         record at, got {published:?}"
     );
     (published, served_at)
 }

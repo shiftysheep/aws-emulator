@@ -291,7 +291,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A `NextToken` belongs to the query that issued it, so the query travels
-        // inside the token as a fingerprint.
+        // inside the token as a fingerprint: every member that decides WHICH places
+        // the query selects, or the order it selects them in, is one of its
+        // dimensions. The political view is one of them, because it decides which
+        // country each record is in and so which of them the country filter admits
+        // (above); it is fingerprinted in the resolved alpha-3 form the view is
+        // applied in, so the alpha-2 and alpha-3 spellings of one view resume one
+        // sequence.
         let fingerprint = crate::state::query_fingerprint(&[
             (
                 "QueryPosition",
@@ -303,6 +309,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .query_radius
                     .map(|radius| radius.to_string())
                     .unwrap_or_default(),
+            ),
+            (
+                "PoliticalView",
+                political_view.clone().unwrap_or_default(),
             ),
             (
                 "Filter",

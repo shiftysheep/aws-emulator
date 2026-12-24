@@ -25,6 +25,12 @@
 //! operation may not do; the stale row is the lesser of the two, and it
 //! disappears for every owner that models tags.
 //!
+//! What a report CAN leave out, without deleting anything, is a resource this API
+//! remembers only as PREVIOUSLY tagged: such an entry carries no tags of its own
+//! and is reported for as long as the resource exists, so [`no_longer_held`]
+//! asks the owning services which of them are gone and the projection omits
+//! those rows while the store keeps them.
+//!
 //! # What "linked" means
 //!
 //! One emulator process holds every service's state in one engine, but a crate
@@ -63,6 +69,12 @@
 //! own, so a tag written here is what its `ListTagsForResource` reports, a tag written
 //! there is what `GetResources` discovers, and an ARN of a kind it tags naming a
 //! resource it holds none of is ITS not-found per-resource failure.
+//!
+//! The `apigateway` namespace is SHARED by two control planes, so [`visit`] offers
+//! an ARN of it to both: API Gateway's REST plane first, and — only for an ARN that
+//! plane does not address at all — API Gateway V2's. Each resolves against its own
+//! records, so one ARN is never claimed twice, and an ARN neither plane addresses
+//! keeps the [`Resolution::Unowned`] answer it had.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -71,6 +83,7 @@ use std::time::SystemTime;
 // declared `{ workspace = true }` in this crate's `Cargo.toml`, so the path the
 // workspace resolves them at stays in one place.
 use service_com_amazonaws_apigateway_backplanecontrolservice as owner_apigateway;
+use service_com_amazonaws_apigatewayv2_apigatewayv2 as owner_apigatewayv2;
 use service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as owner_cloudwatch;
 use service_com_amazonaws_cloudwatchlogs_logs_20140328 as owner_logs;
 use service_com_amazonaws_connecthealth_connecthealth as owner_connecthealth;
@@ -82,6 +95,7 @@ use service_com_amazonaws_eventbridge_awsevents as owner_events;
 use service_com_amazonaws_glue_awsglue as owner_glue;
 use service_com_amazonaws_kms_trentservice as owner_kms;
 use service_com_amazonaws_lambda_awsgirapiservice as owner_lambda;
+use service_com_amazonaws_mediaconvert_mediaconvert as owner_mediaconvert;
 use service_com_amazonaws_mq_mq as owner_mq;
 use service_com_amazonaws_s3_amazons3 as owner_s3;
 use service_com_amazonaws_scheduler_awschronosservice as owner_scheduler;
@@ -276,8 +290,15 @@ pub fn visit<Eng: Send + Sync + 'static>(
     change: Option<&Change<'_>>,
 ) -> Resolution {
     match arn.service.as_str() {
-        "apigateway" => apigateway(engine, arn, change),
+        // The `apigateway` namespace is SHARED by two control planes, so it is offered to
+        // both: an ARN the REST plane does not address at all falls through to API Gateway
+        // V2's own records rather than staying unowned.
+        "apigateway" => match apigateway(engine, arn, change) {
+            Resolution::Unowned => apigatewayv2(engine, arn, change),
+            resolved => resolved,
+        },
         "cloudwatch" => cloudwatch(engine, arn, change),
+        "mediaconvert" => mediaconvert(engine, arn, change),
         "health-agent" => health_agent(engine, arn, change),
         "sqs" => sqs(engine, arn, change),
         "dynamodb" => dynamodb(engine, arn, change),
@@ -318,6 +339,18 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
 
     if let Some(state) = owner_apigateway::state::service_state(engine) {
         for (arn, tags) in owner_apigateway::state::tag_index::tagged_resources(&state.lock(), region)
+        {
+            record(arn, tags);
+        }
+    }
+
+    if let Some(state) = owner_apigatewayv2::state::service_state(engine) {
+        // The OTHER control plane of the shared `apigateway` namespace, read off its own
+        // projection of the records it holds a tag set for — so an api created with `Tags`
+        // is in this one at once, and one its delete has taken away is out of it. Each row
+        // is keyed by the ARN that service addresses the resource by.
+        for (arn, tags) in
+            owner_apigatewayv2::state::tagged_resources(&state.lock(), region)
         {
             record(arn, tags);
         }
@@ -523,6 +556,38 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
             record(table.arn.clone(), table.tags.clone());
         }
     }
+    if let Some(state) = owner_mediaconvert::state::service_state(engine) {
+        // The four record kinds that service holds a tag set for — a queue, a job, a preset
+        // and a job template — each under the ARN that service mints for it
+        // (`TaggedResource::arn`, the very form its own tagging doors resolve). Its records
+        // carry no Region of their own, so the ARN is derived for the serving Region, as an
+        // EventBridge bus's and a Glue record's are.
+        let state = state.lock();
+        for name in state.queues.keys() {
+            let resource = owner_mediaconvert::state::TaggedResource::Queue(name.clone());
+            if let Some(tags) = state.tags(&resource) {
+                record(resource.arn(region), tags.clone());
+            }
+        }
+        for id in state.jobs.keys() {
+            let resource = owner_mediaconvert::state::TaggedResource::Job(id.clone());
+            if let Some(tags) = state.tags(&resource) {
+                record(resource.arn(region), tags.clone());
+            }
+        }
+        for name in state.presets.keys() {
+            let resource = owner_mediaconvert::state::TaggedResource::Preset(name.clone());
+            if let Some(tags) = state.tags(&resource) {
+                record(resource.arn(region), tags.clone());
+            }
+        }
+        for name in state.job_templates.keys() {
+            let resource = owner_mediaconvert::state::TaggedResource::JobTemplate(name.clone());
+            if let Some(tags) = state.tags(&resource) {
+                record(resource.arn(region), tags.clone());
+            }
+        }
+    }
     if let Some(state) = owner_mq::state::service_state(engine) {
         // BOTH record types that service holds a tag set for — a broker and a
         // configuration — each under the ARN it minted for the resource, which
@@ -667,6 +732,28 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
     found
 }
 
+/// Which of `arns` the service that OWNS each one no longer holds a resource for.
+///
+/// The question a PREVIOUSLY tagged resource asks: this API reports a resource that ever
+/// had a tag even after its tags are all gone ("Resources that were previously tagged, but
+/// do not currently have tags", `GetResources`' `TagFilters` documentation), and what stops
+/// it being reported is the RESOURCE going away rather than its last tag. Asked of the
+/// owning service with no change, so it is a pure read of that service's store. An ARN no
+/// linked owner serves is never in the answer: [`crate::state`]'s own store is that ARN's
+/// tag home and holds the only record of it there is.
+///
+/// Call it with NO lock of [`crate::state::service_state`] held, as every other reader of
+/// an owning service's store is called, so the two stores are never locked in two orders.
+pub fn no_longer_held<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arns: &[ParsedArn],
+) -> std::collections::BTreeSet<String> {
+    arns.iter()
+        .filter(|arn| matches!(visit(engine, arn, None), Resolution::Absent(_)))
+        .map(|arn| arn.arn.clone())
+        .collect()
+}
+
 /// Amazon API Gateway: every record of the service that carries a tag collection — a
 /// REST API, a stage of one, an API key, a VPC link, a usage plan, a custom domain name
 /// — addressed by the path-style, account-less ARN that service reports for it. The tags
@@ -725,8 +812,144 @@ fn apigateway<Eng: Send + Sync + 'static>(
     }
 }
 
-/// AWS HealthScribe's `health-agent` namespace (connecthealth): a Domain, or a live
-/// Subscription under one, whose tags are that service's own — it holds one tag set per
+/// API Gateway V2: an api, a stage of one, a VPC link, a custom domain name, a portal or a
+/// portal product, addressed by the ARN that service reports for it. The tags are the
+/// record's OWN — the very collection its `GetTags` reads — so a tag written here is what
+/// that service reports, and a resource deleted there is out of this API's answers with no
+/// untag.
+///
+/// Reached only for an ARN of the shared `apigateway` namespace that the REST control plane
+/// does not address at all ([`visit`]), so the two planes cannot both claim one ARN. An ARN
+/// whose resource portion names nothing THIS plane tags either is left
+/// [`Resolution::Unowned`], the answer every value no linked owner addresses gets, which
+/// keeps [`crate::state`]'s own store its tag home.
+fn apigatewayv2<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &ParsedArn,
+    change: Option<&Change<'_>>,
+) -> Resolution {
+    let Some(state) = owner_apigatewayv2::state::service_state(engine) else {
+        return Resolution::Unowned;
+    };
+    let Some(resource) = owner_apigatewayv2::state::parse_tagged_resource(&arn.arn) else {
+        return Resolution::Unowned;
+    };
+    // That service's own refusal for a well-formed ARN naming a resource the account does
+    // not hold: `NotFoundException`, HTTP 404
+    // (`smithy_query(query="operation", operation="TagResource")` on the apigatewayv2
+    // model), carrying the one sentence its tag doors answer such an ARN with.
+    let not_found = || {
+        absent_with_status(
+            404,
+            "NotFoundException",
+            owner_apigatewayv2::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        )
+    };
+    let mut state = state.lock();
+    // A resolution with no change is a READ, so it goes through that service's read
+    // accessor and borrows nothing mutably.
+    let Some(change) = change else {
+        return match state.tags_of(&resource) {
+            Some(tags) => Resolution::Present {
+                tags: Some(tags.clone()),
+            },
+            None => not_found(),
+        };
+    };
+    let Some(tags) = state.tags_of_mut(&resource) else {
+        return not_found();
+    };
+    if let Err(would_hold) = change.apply(tags) {
+        return Resolution::TooManyTags(would_hold);
+    }
+    // That service's own bound on what a resource may be left HOLDING, which a write
+    // through this API is held to exactly as a write through its own `TagResource` is.
+    if tags.len() > owner_apigatewayv2::state::tag_set_bound::MAX_USER_TAGS {
+        return Resolution::TooManyTags(tags.len());
+    }
+    Resolution::Present {
+        tags: Some(tags.clone()),
+    }
+}
+
+/// AWS Elemental MediaConvert: a queue, a job, a preset or a job template, whose tags live
+/// ON the record that service holds — the collection its own `ListTagsForResource` reports
+/// — so a tag written here is that resource's tag and deleting the resource there takes its
+/// tags with it.
+///
+/// The ARN is read by that service's OWN parse of a tagging `Arn`, so this API addresses
+/// exactly the resources its `TagResource` does: a `mediaconvert` ARN naming no resource
+/// kind it tags is a bad request TO IT, and a built-in resource is ITS refusal of a
+/// modification, because a record's tags are part of the record.
+fn mediaconvert<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &ParsedArn,
+    change: Option<&Change<'_>>,
+) -> Resolution {
+    let Some(state) = owner_mediaconvert::state::service_state(engine) else {
+        return Resolution::Unowned;
+    };
+    let Some(resource) = owner_mediaconvert::state::parse_resource_arn(&arn.arn) else {
+        // `BadRequestException`, HTTP 400
+        // (`smithy_query(query="operation", operation="TagResource")` on the MediaConvert
+        // model), carrying the sentence that service words such an `Arn` with.
+        return absent(
+            "BadRequestException",
+            owner_mediaconvert::state::resource_arn_message(&arn.arn),
+        );
+    };
+    let mut state = state.lock();
+    let Some(change) = change else {
+        return match state.tags(&resource) {
+            Some(tags) => Resolution::Present {
+                tags: Some(tags.clone()),
+            },
+            // `NotFoundException`, HTTP 404, worded for the member the ARN arrived in as
+            // that service's own tagging doors word it.
+            None => absent_with_status(
+                404,
+                "NotFoundException",
+                owner_mediaconvert::state::not_found_message(ARN_MEMBER),
+            ),
+        };
+    };
+    let tags = match state.tags_for_write(&resource) {
+        Ok(tags) => tags,
+        Err(owner_mediaconvert::state::TagWriteRefusal::NotFound) => {
+            return absent_with_status(
+                404,
+                "NotFoundException",
+                owner_mediaconvert::state::not_found_message(ARN_MEMBER),
+            );
+        }
+        // Tags live ON the record, so writing them MODIFIES a resource no caller created:
+        // that service's `ForbiddenException`, HTTP 403.
+        Err(owner_mediaconvert::state::TagWriteRefusal::SystemResource) => {
+            return absent_with_status(
+                403,
+                "ForbiddenException",
+                owner_mediaconvert::state::system_resource_modify_message(ARN_MEMBER),
+            );
+        }
+    };
+    if let Err(would_hold) = change.apply(tags) {
+        return Resolution::TooManyTags(would_hold);
+    }
+    // That service's own cap on a record's tag set, which a write through this API is held
+    // to exactly as a write through its own `TagResource` is.
+    if tags.len() > owner_mediaconvert::state::MAX_TAGS_PER_RESOURCE {
+        return Resolution::TooManyTags(tags.len());
+    }
+    Resolution::Present {
+        tags: Some(tags.clone()),
+    }
+}
+
+/// The request member AWS Elemental MediaConvert's own tagging doors name their ARN by, so
+/// a per-resource failure this API reports for one of its resources carries the sentence
+/// that service words for that member rather than a second spelling of it.
+const ARN_MEMBER: &str = "arn";
+
 /// resource ARN, so that set is the one this API reads and writes, and a Domain deleted
 /// there leaves this API's answers with no untag.
 ///
@@ -1756,14 +1979,15 @@ fn mq<Eng: Send + Sync + 'static>(
     }
     let mut state = state.lock();
     let Some(held) = state.tags_of_mut(&arn.arn) else {
-        // That service's own refusal for a `ResourceArn` that resolves to nothing:
-        // `NotFoundException` at HTTP 404
-        // (`smithy_query(query="operation", operation="ListTags")` on the mq model),
-        // carrying the sentence it words that failure with.
+        // That service's own refusal for a tagging `ResourceArn` that resolves to
+        // nothing: its tagging path classifies such an ARN as a BAD REQUEST rather than
+        // as a missing resource — `BadRequestException` at HTTP 400
+        // (`smithy_query(query="operation", operation="CreateTags")` on the mq model),
+        // carrying the sentence it names the ARN with.
         return absent_with_status(
-            404,
-            "NotFoundException",
-            owner_mq::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+            400,
+            "BadRequestException",
+            owner_mq::state::resource_arn_does_not_exist_message(&arn.arn),
         );
     };
     if let Some(change) = change {

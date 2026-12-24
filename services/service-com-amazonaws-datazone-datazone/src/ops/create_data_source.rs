@@ -4,7 +4,9 @@
 //!
 //! Records one data source of a PROJECT of a domain: the import of technical metadata the
 //! request describes, in the `CREATING` status the real service accepts one in, with its
-//! `READY` status owed to the clock. What is stored is what the request set, so the
+//! `READY` status owed to the clock. A request that names neither the environment nor the
+//! connection the data source imports through describes no import at all and is refused
+//! (400 `ValidationException`). What is stored is what the request set, so the
 //! listing (`ListDataSources`) reports back exactly the data sources this operation
 //! persisted.
 //!
@@ -213,6 +215,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             DOMAIN_STATUS_AVAILABLE, MAX_DATA_SOURCES_PER_DOMAIN,
         };
 
+        // A data source imports into its project THROUGH an environment or THROUGH a
+        // connection, and the service requires one of the two. The model marks both members
+        // optional on their own, so no modelled constraint states that requirement and the
+        // boundary cannot check it: a request carrying neither names no source to import
+        // from at all, and is refused here with the sentence the service states for it
+        // (`crate::state::DATA_SOURCE_ENVIRONMENT_OR_CONNECTION_REQUIRED_MESSAGE`), before
+        // anything is looked up or written.
+        let carried = |member: Option<&str>| member.is_some_and(|value| !value.is_empty());
+        if !carried(input.environment_identifier.as_deref())
+            && !carried(input.connection_identifier.as_deref())
+        {
+            return Err(CreateDataSourceErrorModeled::ValidationException(
+                ValidationException {
+                    message:
+                        crate::state::DATA_SOURCE_ENVIRONMENT_OR_CONNECTION_REQUIRED_MESSAGE
+                            .to_string(),
+                },
+            )
+            .into());
+        }
         // `enableSetting` targets an enum SHAPE, whose member set the request walk does
         // not check, so the members the model declares are checked here rather than taken:
         // a setting no data source can be in is bad input, and this operation models

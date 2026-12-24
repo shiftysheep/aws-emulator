@@ -10,7 +10,8 @@
 //! about one member read in the order this service's refusals of THAT position are recorded
 //! in — the BOUND requirement (`@length`) before the `@pattern` requirement everywhere but
 //! the positions recorded the other way round, of which `CreateSchedule`'s own `clientToken`
-//! is one (the orders themselves are spanned in `tests/all/recorded_clause_order.rs`). The
+//! and `UpdateSchedule`'s own `target.eventBridgeParameters.source` are two (the orders
+//! themselves are spanned in `tests/all/recorded_clause_order.rs`). The
 //! accumulation holds for a member whose expression the request boundary applies itself and
 //! for one whose expression it declares and cannot compile alike:
 //! `EventBridgeParameters$Source` and
@@ -88,8 +89,15 @@ async fn refusal_message(case: &str, method: &str, uri: &str, body: serde_json::
     error_message(&answer)
 }
 
+/// Whether this service's refusals of the member `path` of `operation` are recorded stating
+/// that member's EXPRESSION clause before its bound clause — one position of this suite's
+/// table is (`tests/all/recorded_clause_order.rs` spans the orders themselves).
+fn states_the_expression_first(operation: &str, path: &str) -> bool {
+    (operation, path) == ("UpdateSchedule", SOURCE_PATH)
+}
+
 #[tokio::test]
-async fn every_constraint_one_member_breaks_is_counted_and_stated_bound_before_expression() {
+async fn every_constraint_one_member_breaks_is_counted_and_stated_in_its_recorded_order() {
     // The two writes that carry a `Target`, each with the member and the URI it addresses a
     // schedule by (`smithy_query(query="operation", operation="CreateSchedule")`).
     let writes: [(&str, &str, &str); 2] = [
@@ -143,6 +151,13 @@ async fn every_constraint_one_member_breaks_is_counted_and_stated_bound_before_e
                 let case = format!("{operation} stating {value_case} in {block}");
                 let message =
                     refusal_message(&case, method, uri, write_body(block, source, None)).await;
+                // The requirements of the table are in the collected order — the bound
+                // before the expression — and a position recorded the other way round
+                // states that member's pair reversed.
+                let mut requirements = requirements.clone();
+                if states_the_expression_first(operation, path) {
+                    requirements.reverse();
+                }
                 let expected = envelope(
                     &requirements
                         .iter()

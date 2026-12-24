@@ -62,18 +62,42 @@ pub const END_EXECUTION: &str = "End Execution";
 pub const REQUEST_SUMMARY: &str = "Request Summary: ";
 pub const HANDLER_SUMMARY: &str = "Handler Summary: ";
 
-/// The `logType` each summary carries, which is what a reader selects one kind of record by —
-/// the kind of record it is, as the same service's own request records name theirs
-/// ([`crate::service::graphql_api::field_logs`]).
-pub const HANDLER_SUMMARY_LOG_TYPE: &str = "HandlerSummary";
+/// The `logType` the summary of the request as a whole carries, which is what a reader selects
+/// one kind of record by — the kind of record it is, as the same service's own request records
+/// name theirs ([`crate::service::graphql_api::field_logs`]).
 pub const REQUEST_SUMMARY_LOG_TYPE: &str = "RequestSummary";
+
+/// What the `logType` of a HANDLER's summary ends in, after the handler it names
+/// ([`handler_log_type`]).
+const HANDLER_LOG_TYPE_SUFFIX: &str = "Handler";
 
 /// The operation a call made on the channel, as a line names it, and the channel namespace's
 /// handler that operation runs: publishing to a channel is the one operation the HTTP endpoint
 /// serves ([`super::publish`]), and `onPublish` is the handler it runs
 /// ([`super::handlers`]).
 pub const PUBLISH_OPERATION: &str = "Publish";
-pub const PUBLISH_HANDLER: &str = "onPublish";
+pub const PUBLISH_HANDLER: &str = super::handlers::ON_PUBLISH;
+
+/// The `logType` the summary of ONE handler's execution carries: the NAME OF THE HANDLER that
+/// ran, so the field a reader filters and routes on — a Logs Insights query, a metric filter or
+/// a subscription filter selecting one `logType` — selects the executions of that one handler
+/// and tells a publish's handler apart from a subscribe's. It is the handler's own name
+/// ([`super::handlers::ON_PUBLISH`], [`super::handlers::ON_SUBSCRIBE`]) capitalised and
+/// followed by [`HANDLER_LOG_TYPE_SUFFIX`], which is how the Event API's records name a
+/// handler: `onPublish` reads as `OnPublishHandler` and `onSubscribe` as `OnSubscribeHandler`.
+#[must_use]
+pub fn handler_log_type(handler: &str) -> String {
+    let mut named = String::with_capacity(handler.len() + HANDLER_LOG_TYPE_SUFFIX.len());
+    for (at, character) in handler.char_indices() {
+        if at == 0 {
+            named.extend(character.to_uppercase());
+        } else {
+            named.push(character);
+        }
+    }
+    named.push_str(HANDLER_LOG_TYPE_SUFFIX);
+    named
+}
 
 /// The `EventLogLevel` values this module reads by name; the rest of them log the executions
 /// `ERROR` does not ([`Level`]).
@@ -214,12 +238,12 @@ fn execution_stage(stage: &str, executed: &Executed<'_>) -> String {
     )
 }
 
-/// The summary of the HANDLER the channel namespace ran for this call: which handler it was,
-/// what it did with the events — how many came in and how many it let out — and what it
-/// refused any of them with.
+/// The summary of the HANDLER the channel namespace ran for this call: which handler it was —
+/// the name its own `logType` carries ([`handler_log_type`]) — what it did with the events,
+/// how many came in and how many it let out, and what it refused any of them with.
 fn handler_summary(executed: &Executed<'_>) -> String {
     let summary = json!({
-        "logType": HANDLER_SUMMARY_LOG_TYPE,
+        "logType": handler_log_type(executed.handler),
         "requestId": executed.request_id,
         "channel": executed.channel,
         "handler": executed.handler,
@@ -425,6 +449,7 @@ mod tests {
                 .unwrap_or_else(|| {
                     panic!("case {channel:?}: expected a handler summary, got {texts:?}")
                 });
+            let log_type = handler_log_type(PUBLISH_HANDLER);
             assert_eq!(
                 (
                     handler["logType"].as_str(),
@@ -435,7 +460,7 @@ mod tests {
                     handler["errors"].as_array().map(Vec::len),
                 ),
                 (
-                    Some(HANDLER_SUMMARY_LOG_TYPE),
+                    Some(log_type.as_str()),
                     Some(channel),
                     Some(PUBLISH_HANDLER),
                     Some(executed.in_events as u64),
@@ -443,6 +468,75 @@ mod tests {
                     Some(0),
                 ),
                 "case {channel:?}: expected the summary of the handler, got {handler}"
+            );
+        }
+    }
+
+    /// RULE: the `logType` a handler's summary carries NAMES THE HANDLER that ran — its own
+    /// name capitalised and followed by `Handler` — rather than restating the kind of line the
+    /// label already gave, so the field a reader filters on tells one handler's executions from
+    /// another's.
+    #[test]
+    fn the_handler_summary_log_type_names_the_handler_that_ran() {
+        // The rows span the handlers a channel namespace runs — the one a publish runs and the
+        // one a subscribe runs, as the namespace's code exports them
+        // (`super::handlers::ON_PUBLISH`, `super::handlers::ON_SUBSCRIBE`) — and the operation
+        // each is run for. A name of one character and an empty one are the edges of the
+        // capitalising itself.
+        for (case, operation, handler, expected) in [
+            ("a publish", PUBLISH_OPERATION, PUBLISH_HANDLER, "OnPublishHandler"),
+            (
+                "a subscribe",
+                "Subscribe",
+                super::super::handlers::ON_SUBSCRIBE,
+                "OnSubscribeHandler",
+            ),
+            ("a one-character name", "Publish", "o", "OHandler"),
+            ("no name at all", "Publish", "", "Handler"),
+        ] {
+            assert_eq!(
+                handler_log_type(handler),
+                expected,
+                "case {case:?}: expected the logType {expected:?}, got {:?}",
+                handler_log_type(handler)
+            );
+            let executed = Executed {
+                operation,
+                handler,
+                ..executed(0)
+            };
+            let written = lines("abcd1234", Level::EveryExecution, &executed);
+            let summary: ::serde_json::Value = written
+                .iter()
+                .filter_map(|line| line.split_once(' ').map(|(_request, text)| text))
+                .find_map(|text| text.strip_prefix(HANDLER_SUMMARY))
+                .and_then(|document| ::serde_json::from_str(document).ok())
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected a handler summary, got {written:?}")
+                });
+            assert_eq!(
+                (
+                    summary["logType"].as_str(),
+                    summary["channel"].as_str(),
+                    summary["errors"].as_array().map(Vec::len),
+                ),
+                (Some(expected), Some(executed.channel), Some(0)),
+                "case {case:?}: expected the summary to name the handler that ran, got {summary}"
+            );
+            // And the record of the request as a whole keeps naming its OWN kind: the handler's
+            // name belongs to the handler's record.
+            let request: ::serde_json::Value = written
+                .iter()
+                .filter_map(|line| line.split_once(' ').map(|(_request, text)| text))
+                .find_map(|text| text.strip_prefix(REQUEST_SUMMARY))
+                .and_then(|document| ::serde_json::from_str(document).ok())
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected a request summary, got {written:?}")
+                });
+            assert_eq!(
+                request["logType"].as_str(),
+                Some(REQUEST_SUMMARY_LOG_TYPE),
+                "case {case:?}: expected the request summary to name its own kind, got {request}"
             );
         }
     }

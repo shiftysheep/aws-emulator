@@ -4,24 +4,26 @@
 //! `ApplyPendingMaintenanceAction` gives a value that resolves to nothing.
 //!
 //! RULE: a value that resolves to no resource of this endpoint is reported by what it ADDRESSES:
-//! an ARN of this service whose resource type is a DB CLUSTER's (`cluster`) and that names a
-//! cluster this endpoint does not hold is reported as that absent resource — the modelled
+//! an ARN of this service that names a resource this endpoint does not hold is reported as that
+//! absent resource — the modelled
 //! `ResourceNotFoundFault` (`smithy_query(query="operation",
 //! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
 //! `ResourceNotFoundFault`, "The specified resource ID was not found") and `Resource not found: `
-//! followed by the cluster identifier the ARN carries — while every other value is judged as a
+//! followed by the resource identifier the ARN carries — while every other value is judged as a
 //! parameter VALUE: the Query API's `InvalidParameterValue` at HTTP 400 and the fixed text
 //! `Unknown resource: ` followed by that value, whole. So an ARN whose resource type is a DB
-//! instance's (`db`) reads as an ARN of any other type or vendor and as a value that is no ARN at
-//! all. Neither the Region, nor the account, nor the partition the ARN names moves the answer
+//! instance's (`db`) reads as an ARN of any other type of this service, while another vendor's ARN
+//! and a value that is no ARN at all read as the value they are. Neither the Region, nor the
+//! account, nor the partition the ARN names moves the answer
 //! either.
 //!
 //! What the table varies is the FORM of the value: each row takes one absent resource identifier
 //! and asks for it under BOTH maintained resource types — and, for each, in several partitions,
 //! Regions and accounts — then asks for the SAME identifier in the forms that address no
-//! maintained resource at all (a resource type that carries none, another vendor's ARN, the bare
-//! identifier). So one identifier is asked for in every form and only the resource type it names
-//! moves the answer. The rows span both resource kinds, an identifier at each end of the length the
+//! resource of this service at all (another vendor's ARN, the bare
+//! identifier). So one identifier is asked for in every form and only whether it addresses a
+//! resource of this service moves the answer. The rows span both resource kinds, an identifier at
+//! each end of the length the
 //! member admits, and a store that holds a resource of each kind, which the controls at the end
 //! resolve through. The sentence each half carries is read from the suite that owns the rule
 //! (`all/maintenance_action_absent_resource.rs`), so it is stated in exactly one place.
@@ -70,9 +72,8 @@ async fn apply(router: &MultiServiceRouter, resource: &str) -> (u16, String) {
     .await
 }
 
-/// Assert the answer for an ARN ADDRESSING a maintained resource that names none of this store:
-/// the absent cluster it names for a `cluster` ARN, and the parameter refusal echoing the value
-/// whole for a `db` one — never the identifier the ARN carries on its own.
+/// Assert the answer for an ARN ADDRESSING a resource of this service that names none of this
+/// store: the absent resource it names, by the identifier the ARN carries — never the value whole.
 async fn expect_absent(router: &MultiServiceRouter, case: &str, resource: &str, identifier: &str) {
     assert_reported(router, case, resource, Some(identifier)).await;
 }
@@ -95,8 +96,8 @@ fn longest_identifier() -> String {
 }
 
 /// RULE: for one and the same absent resource identifier, every form of the value earns the answer
-/// its form does — the absent cluster for a `cluster` ARN, the parameter refusal echoing what the
-/// caller sent for every other form.
+/// its form does — the absent resource for an ARN of this service, the parameter refusal echoing
+/// what the caller sent for every other form.
 #[tokio::test]
 async fn only_the_resource_type_of_an_unresolvable_value_moves_the_answer_it_earns() {
     let router = emulator();
@@ -187,13 +188,19 @@ async fn only_the_resource_type_of_an_unresolvable_value_moves_the_answer_it_ear
             expect_absent(&router, &case, &resource, identifier).await;
         }
 
-        // And every form that addresses no maintained resource: the endpoint resolves none of
+        // A resource type that carries no maintenance action is still a resource of this service,
+        // so it is reported the same way.
+        expect_absent(
+            &router,
+            &format!("{case}, under a resource type that carries no maintenance action"),
+            &rds_arn("aws", REGION, ACCOUNT, "snapshot", identifier),
+            identifier,
+        )
+        .await;
+
+        // And every form that addresses no resource of this service: the endpoint resolves none of
         // them, so each is the value the caller has to correct, echoed whole.
         for (form, resource) in [
-            (
-                "under a resource type that carries no maintenance action",
-                rds_arn("aws", REGION, ACCOUNT, "snapshot", identifier),
-            ),
             (
                 "under another vendor's namespace",
                 rds_arn("aws", REGION, ACCOUNT, "cluster", identifier).replace(":rds:", ":ec2:"),

@@ -824,7 +824,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 kms_encryption_context: input.ssekms_encryption_context.clone(),
                 bucket_key_enabled: input.bucket_key_enabled,
                 ..crate::state::ObjectEncryption::default()
-            },
+            }
+            // An S3 Bucket Key asked for beside no algorithm at all qualifies nothing this
+            // request named, so it is not part of what this copy asked for
+            // ([`crate::state::ObjectEncryption::ignoring_an_unqualified_bucket_key`]) and the
+            // copy inherits the destination bucket's default encryption as one naming no member
+            // does.
+            .ignoring_an_unqualified_bucket_key(),
         };
         // "This parameter is allowed if and only if SSEAlgorithm is set to aws:kms or
         // aws:kms:dsse" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`) — each of
@@ -1278,6 +1284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         if let Some(unmet) = crate::state::unmet_copy_source_precondition(
             &copy_source_conditions(&input),
             &source_object,
+            now,
         ) {
             return Err(crate::scaffolded::Scaffolded::precondition_failed(unmet));
         }

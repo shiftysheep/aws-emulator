@@ -925,12 +925,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             }
         }
         // A token is either SIGNED or not issued: a claim set nothing could sign is a server
-        // failure of this service, not a token.
+        // failure of this service, not a token. The issuer it names is this service's own,
+        // whatever endpoint the call reached it at ([`crate::state::OIDC_TOKEN_ISSUER`]).
         let Some(token) = crate::state::open_id_token(
             &input.identity_pool_id,
             &identity_id,
             &authenticated_by,
-            &crate::state::published_token_issuer(ctx.parts(), ctx.endpoint().as_str()),
+            crate::state::OIDC_TOKEN_ISSUER,
             now,
             expiration,
         ) else {

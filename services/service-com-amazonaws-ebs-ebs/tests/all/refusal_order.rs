@@ -15,7 +15,14 @@
 //!    `InvalidSignatureException`, stating the checksum computed over the bytes that
 //!    arrived and the one the request supplied — before the request is allowed to say
 //!    anything about a snapshot or about the block's own declared values.
-//! 2. The read path resolves the SNAPSHOT before it resolves a block of it, so a snapshot
+//! 2. The same request's declared payload is judged for READABILITY next, and still before
+//!    the snapshot id is resolved: `DataLength` declares how many bytes of the
+//!    `@httpPayload` the request carries, so a payload that does not deliver them leaves
+//!    the service with no block to read off the request at all — HTTP 400
+//!    `ValidationException` with `Reason` `INVALID_PARAMETER_VALUE` and the fixed sentence
+//!    for a failed read, whichever snapshot the request addressed, one no snapshot is
+//!    stored under included.
+//! 3. The read path resolves the SNAPSHOT before it resolves a block of it, so a snapshot
 //!    the read path cannot see is reported as the absent snapshot — HTTP 404
 //!    `ResourceNotFoundException` with `Reason` `SNAPSHOT_NOT_FOUND`
 //!    (`smithy_query(query="shape",shape="com.amazonaws.ebs#ResourceNotFoundExceptionReason")`)
@@ -24,9 +31,10 @@
 //!
 //! The order is behaviour, not an implementation detail, because a caller branches on the
 //! class: a write refused 404 instead of 403 tells a client its snapshot vanished when the
-//! truth is that its payload arrived corrupted, and a read of a half-written snapshot
-//! refused for its token tells a client to re-list for a fresh token when the snapshot is
-//! not readable at all.
+//! truth is that its payload arrived corrupted, a write refused 404 instead of 400 tells it
+//! to re-run `StartSnapshot` when the truth is that its body never delivered the block, and
+//! a read of a half-written snapshot refused for its token tells a client to re-list for a
+//! fresh token when the snapshot is not readable at all.
 //!
 //! Each ordering is asserted over a table of targets and defects, and every row is driven
 //! a second time WITHOUT the earlier defect, so the later gate's own answer is observed
@@ -34,10 +42,13 @@
 //! answered one class.
 
 use crate::declared_block_inputs::{
-    assert_validation, beyond_extent_message, invalid_length_message,
+    assert_validation, beyond_extent_message, invalid_length_message, payload_of_declared_length,
 };
 use crate::payload_checksum_integrity::{lowercase_message, mismatch_message};
 use crate::read_path_requires_a_completed_snapshot::assert_not_found;
+// The fixed sentence a payload the service cannot read as declared earns, worded once by the
+// suite that owns the fixed refusal texts.
+use crate::sealed_status_and_fixed_refusal_text::FAILED_TO_READ_BLOCK_DATA;
 use crate::snapshot_block_loop::{
     block_bytes, checksum, complete_snapshot, get_block, list_blocks, listed_blocks, member,
     put_block, router, start_snapshot, write_snapshot, Reply, BLOCK_SIZE,
@@ -244,13 +255,14 @@ async fn an_integrity_failure_is_answered_before_the_snapshot_and_the_block_are_
     // And the controls for the other two defects, on the target that accepts a write:
     // each is really refused once the integrity gate lets the request past, with the
     // template that names the rejected value.
+    let declared_payload = payload_of_declared_length(UNSUPPORTED_DATA_LENGTH, &block_bytes(74));
     let declared = put_block(
         &router,
         &pending_id,
         1,
-        block_bytes(74),
+        declared_payload.clone(),
         UNSUPPORTED_DATA_LENGTH,
-        &checksum(&block_bytes(74)),
+        &checksum(&declared_payload),
     )
     .await;
     assert_expected(
@@ -278,6 +290,107 @@ async fn an_integrity_failure_is_answered_before_the_snapshot_and_the_block_are_
             message: beyond_extent_message(INDEX_PAST_EXTENT),
         },
     );
+}
+
+/// ORDERING 2: the declared payload's READABILITY is a fact about the request alone, so it is
+/// answered before the snapshot id is resolved — the modelled `ValidationException` (HTTP
+/// 400) carrying `INVALID_PARAMETER_VALUE` and the fixed sentence for a failed read,
+/// whichever snapshot the write addressed, including one nothing is stored under.
+///
+/// Rows cross every target a write can name — one that takes writes, one already sealed, a
+/// well-formed id nothing holds, and a value that is not shaped like an id of this service —
+/// with every way a payload can miss the length it declared: no bytes at all, one byte, half
+/// a block, one byte short and one byte long. Every row presents the checksum OF THE BYTES IT
+/// SENDS, so the integrity gate above lets it past and the readability gate is what answers.
+///
+/// The controls at the end send the SAME requests with a payload that does deliver the
+/// declared bytes, so each target is observed earning its OWN answer: without them the rows
+/// above would also pass against a service that answered one class for everything.
+#[tokio::test]
+async fn an_unreadable_payload_is_answered_before_the_snapshot_id_is_resolved() {
+    let router = router();
+
+    let pending = start_snapshot(&router, &serde_json::json!({ "VolumeSize": 1 })).await;
+    assert_eq!(
+        pending.status, 201,
+        "the fixture snapshot must start, got {} with body {}",
+        pending.status,
+        String::from_utf8_lossy(&pending.body)
+    );
+    let pending_id = member(&pending, "SnapshotId");
+    let sealed_id = write_snapshot(&router, "a sealed snapshot", 1, &[(0, 76)]).await;
+
+    let targets: Vec<(&str, String, Expected)> = vec![
+        (
+            "a snapshot still being written",
+            pending_id.clone(),
+            Expected::Accepted,
+        ),
+        (
+            "a snapshot that has been sealed",
+            sealed_id,
+            Expected::Validation {
+                reason: "INVALID_SNAPSHOT_ID",
+                message: "Snapshot is already completed".to_string(),
+            },
+        ),
+        (
+            "a well-formed id nothing holds",
+            UNSTORED_ID.to_string(),
+            Expected::SnapshotNotFound(UNSTORED_ID.to_string()),
+        ),
+        (
+            "a value that is not shaped like a snapshot id",
+            MALFORMED_ID.to_string(),
+            Expected::Validation {
+                reason: "INVALID_SNAPSHOT_ID",
+                message: format!(
+                    "Value ({MALFORMED_ID}) for parameter snapshotId is invalid. Expected: \
+                     'snap-...'."
+                ),
+            },
+        ),
+    ];
+
+    let block_size = usize::try_from(BLOCK_SIZE).expect("the block size fits a usize");
+    let shortfalls: &[usize] = &[0, 1, block_size / 2, block_size - 1, block_size + 1];
+
+    for (target, snapshot_id, _) in &targets {
+        for delivered in shortfalls {
+            let mut payload = block_bytes(77);
+            payload.resize(*delivered, 0);
+            let reply = put_block(
+                &router,
+                snapshot_id,
+                0,
+                payload.clone(),
+                BLOCK_SIZE,
+                &checksum(&payload),
+            )
+            .await;
+            assert_expected(
+                &format!("{target}, carrying {delivered} of the {BLOCK_SIZE} bytes it declared"),
+                &reply,
+                &Expected::Validation {
+                    reason: "INVALID_PARAMETER_VALUE",
+                    message: FAILED_TO_READ_BLOCK_DATA.to_string(),
+                },
+            );
+        }
+    }
+
+    // The controls: the SAME targets, with a payload that delivers exactly the bytes it
+    // declared, are answered by the gate that comes next — the snapshot's own.
+    for (target, snapshot_id, expected) in &targets {
+        let data = block_bytes(77);
+        let reply = put_block(&router, snapshot_id, 0, data.clone(), BLOCK_SIZE, &checksum(&data))
+            .await;
+        assert_expected(
+            &format!("{target}, carrying the whole block it declared"),
+            &reply,
+            expected,
+        );
+    }
 }
 
 #[tokio::test]

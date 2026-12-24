@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetWirelessDevice
-//! IMPLEMENTED: resolves one identifier to the persisted device record. This is the
-//! ONLY file to touch for this operation.
+//! IMPLEMENTED: resolves one identifier to the persisted device record, and reports the
+//! thing it carries for only as long as the plane that owns thing records holds it. This is
+//! the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -152,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetWirelessDeviceError::from(GetWirelessDeviceErrorModeled::InternalServerException(
@@ -174,29 +175,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let store = state.lock();
-        let device = store
-            .find_device(&input.identifier_type, &input.identifier)
-            .ok_or_else(|| {
-                GetWirelessDeviceError::from(
-                    GetWirelessDeviceErrorModeled::ResourceNotFoundException(
-                        crate::state::wireless_device_not_found(&input.identifier),
-                    ),
-                )
-            })?;
+        // The record is read under the guard, which is then dropped: the thing question below
+        // is AWAITED, so nothing of this store is held while it is in flight. What the device
+        // reports is built here, and the thing it names is weighed against the plane that owns
+        // that record afterwards.
+        let found = {
+            let store = state.lock();
+            store
+                .find_device(&input.identifier_type, &input.identifier)
+                .map(|device| {
+                    (
+                        GetWirelessDeviceOutput {
+                            r#type: Some(device.device_type.clone()),
+                            name: device.name.clone(),
+                            description: device.description.clone(),
+                            destination_name: Some(device.destination_name.clone()),
+                            id: Some(device.id.clone()),
+                            arn: Some(device.arn.clone()),
+                            thing_name: device.thing_name.clone(),
+                            thing_arn: device.thing_arn.clone(),
+                            lo_ra_wan: device.lorawan.clone(),
+                            sidewalk: device.sidewalk.clone(),
+                            positioning: Some(device.positioning.clone()),
+                        },
+                        device
+                            .thing_arn
+                            .clone()
+                            .map(|thing_arn| (thing_arn, device.thing_id.clone())),
+                    )
+                })
+        };
 
-        Ok(GetWirelessDeviceOutput {
-            r#type: Some(device.device_type.clone()),
-            name: device.name.clone(),
-            description: device.description.clone(),
-            destination_name: Some(device.destination_name.clone()),
-            id: Some(device.id.clone()),
-            arn: Some(device.arn.clone()),
-            thing_name: device.thing_name.clone(),
-            thing_arn: device.thing_arn.clone(),
-            lo_ra_wan: device.lorawan.clone(),
-            sidewalk: device.sidewalk.clone(),
-            positioning: Some(device.positioning.clone()),
-        })
+        // The `ThingName` identifier kind addresses the device THROUGH a record of the plane
+        // that owns things, so a name that plane holds no thing under is a key this service
+        // holds no record under, whatever a device still carries.
+        let by_thing_name = input.identifier_type == THING_NAME_IDENTIFIER;
+        let region = crate::state::request_region(ctx.parts());
+
+        let Some((mut reported, thing_arn)) = found else {
+            if by_thing_name
+                && crate::state::thing_name_is_absent(ctx, &region, &input.identifier).await
+            {
+                return Err(thing_record_not_found(&input.identifier));
+            }
+            return Err(device_not_found(&input.identifier));
+        };
+
+        // A stored binding is a fact about one RECORD of that other plane, so it holds for only
+        // as long as that plane holds that record: one it has stopped holding — a thing deleted,
+        // or deleted and created again, which is another record of the same name — is released,
+        // and the device reports no thing at all. A read reports what the binding IS and writes
+        // nothing of its own.
+        if let Some((thing_arn, thing_id)) = thing_arn {
+            let released = match crate::state::resolve_thing(ctx, &region, &thing_arn).await {
+                // That plane holds no thing of that name: the key a `ThingName` lookup
+                // addressed is one no record is held under.
+                Err(_) => {
+                    if by_thing_name {
+                        return Err(thing_record_not_found(&input.identifier));
+                    }
+                    true
+                }
+                // It holds a thing of that name, but another record of it: the name resolves,
+                // and what it resolves to is a thing this device is not bound to.
+                Ok(thing) => crate::state::binding_names_another_record(
+                    thing_id.as_deref(),
+                    thing.thing_id.as_deref(),
+                ),
+            };
+            if released {
+                if by_thing_name {
+                    return Err(device_not_found(&input.identifier));
+                }
+                reported.thing_arn = None;
+                reported.thing_name = None;
+            }
+        }
+
+        Ok(reported)
     }
+}
+
+/// The `IdentifierType` that addresses a device by the name of the AWS IoT thing it carries,
+/// one of the modelled `WirelessDeviceIdType` values this reader accepts.
+const THING_NAME_IDENTIFIER: &str = "ThingName";
+
+/// The modelled 404 for an identifier the account holds no wireless device under: the one body
+/// every operation that addresses a device by its own identifier refuses a missing one with.
+fn device_not_found(identifier: &str) -> GetWirelessDeviceError {
+    GetWirelessDeviceErrorModeled::ResourceNotFoundException(
+        crate::state::wireless_device_not_found(identifier),
+    )
+    .into()
+}
+
+/// The modelled 404 for a THING NAME the plane that owns thing records holds nothing under:
+/// the lookup addressed a key no record of that name exists under, worded through the one
+/// place this service words that failure.
+fn thing_record_not_found(thing_name: &str) -> GetWirelessDeviceError {
+    GetWirelessDeviceErrorModeled::ResourceNotFoundException(
+        crate::state::record_for_thing_name_not_found(thing_name),
+    )
+    .into()
 }

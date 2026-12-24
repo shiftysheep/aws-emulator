@@ -357,17 +357,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with the job's id while the job is still owed, so the tasks run off
         // this response path and the job reaches a terminal status once they
         // have. A job awaiting confirmation is waiting for a caller rather than
-        // for the clock, so nothing is owed to it until `UpdateJobStatus`
-        // confirms it — which is where its run is handed over instead.
-        if !confirmation_required {
-            crate::state::batch_job_worker::start(
-                ::std::sync::Arc::clone(&self.engine),
-                ctx.callback().clone(),
-                region,
-                input.account_id.clone(),
-                job_id,
-            );
-        }
+        // for the clock before its tasks run — but its PREPARATION is owed to it
+        // all the same, and a job whose role this service cannot assume ends
+        // there, so every created job is handed over
+        // ([`crate::state::batch_job_worker::run`] decides which of the two it
+        // is from the status it finds).
+        crate::state::batch_job_worker::start(
+            ::std::sync::Arc::clone(&self.engine),
+            ctx.callback().clone(),
+            region,
+            input.account_id.clone(),
+            job_id,
+        );
         Ok(output)
     }
 }

@@ -377,7 +377,6 @@ async fn multi_attach_on_a_type_that_does_not_support_it_is_a_parameter_combinat
         "CopyVolumes",
         &[
             p("SourceVolumeId", source.as_str()),
-            p("AvailabilityZone", zone.clone()),
             p("VolumeType", "gp2"),
             p("MultiAttachEnabled", "true"),
         ],

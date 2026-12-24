@@ -207,6 +207,21 @@ pub fn projected_resource_tags(stored: Option<Vec<Tag>>) -> Option<Vec<Tag>> {
     Some(stored.unwrap_or_default())
 }
 
+/// The tag collection a DELETE reports for the resource it removed: a list with
+/// no entries, whatever the resource was tagged with.
+///
+/// A delete releases the resource's tags along with the resource — nothing can
+/// read them back, and `ListTagsForResource` for that ARN locates no resource at
+/// all — so the response reports the identity and the status of what was removed
+/// and an EMPTY tag collection, not the set it held. RECORDED behaviour: the
+/// delete response for a TAGGED resource of this service carries no tag entry,
+/// where the same resource's describe response carries every one of them; the
+/// member itself is still reported as a list, as it is for a resource deleted
+/// with no tags at all ([`projected_resource_tags`]).
+pub fn released_resource_tags() -> Option<Vec<Tag>> {
+    Some(Vec::new())
+}
+
 /// The upper bound of `PaginationMaxResults` (`range 1..100`), and therefore the
 /// page size a request that omits `MaxResults` gets.
 pub const MAX_PAGE_SIZE: i32 = 100;
@@ -1556,6 +1571,10 @@ pub fn new_sync_state(subnet_id: &str, instantiated: Option<String>) -> SyncStat
         subnet_id: subnet_id.to_string(),
         endpoint_id: instantiated.unwrap_or_else(new_endpoint_id),
         instantiated_in_ec2,
+        // The endpoint is instantiated IN the subnet as this attachment's provisioning
+        // completes, not within the call that asked for it (see
+        // [`SyncStateRecord::placed_in_subnet`]).
+        placed_in_subnet: false,
         attachment_status: ATTACHMENT_CREATING.to_string(),
     }
 }
@@ -1964,8 +1983,33 @@ pub struct SyncStateRecord {
     /// this process to ask, or it answered the ask with no endpoint: the id is then one this
     /// service minted and no route can resolve (see the [`firewall_endpoints`] module docs).
     pub instantiated_in_ec2: bool,
+    /// Whether Amazon EC2 has put that endpoint IN this attachment's subnet — the
+    /// instantiation `Attachment$Status` is the status OF ("the current status of the
+    /// firewall endpoint instantiation in the subnet … when this value is `READY`, the
+    /// endpoint is available to handle network traffic. Otherwise, this value reflects its
+    /// state, for example `CREATING`").
+    ///
+    /// `false` until [`firewall_endpoints::settle_placements`] has asked EC2 for it, which it
+    /// does once the clock owes this attachment its [`ATTACHMENT_READY`] move: an attachment
+    /// still `CREATING` carries no endpoint network interface in its subnet, exactly as a
+    /// firewall endpoint AWS is still instantiating carries none. Irrelevant for an
+    /// attachment EC2 instantiated no endpoint for at all ([`Self::instantiated_in_ec2`]),
+    /// which has nothing to put anywhere.
+    pub placed_in_subnet: bool,
     /// An `AttachmentStatus` member.
     pub attachment_status: String,
+}
+
+impl SyncStateRecord {
+    /// Whether this attachment's firewall endpoint is instantiated in its subnet as far as
+    /// this service can tell: Amazon EC2 has put it there, or there is no endpoint of EC2's
+    /// to put ([`Self::instantiated_in_ec2`]).
+    ///
+    /// What the [`ATTACHMENT_CREATING`] -> [`ATTACHMENT_READY`] move waits for beside the
+    /// clock ([`FirewallRecord::settle`]).
+    pub fn instantiated_in_its_subnet(&self) -> bool {
+        self.placed_in_subnet || !self.instantiated_in_ec2
+    }
 }
 
 /// One flow operation on a firewall, as persisted by a start command
@@ -2447,15 +2491,64 @@ impl FirewallRecord {
     /// A reporting operation calls this so a caller that waits out
     /// [`FIREWALL_PROVISIONING_SPAN`] sees `READY` — the transition was owed at
     /// [`FirewallRecord::ready_at`] whether or not anybody asked.
+    /// An attachment reaches [`ATTACHMENT_READY`] only once its endpoint is instantiated in
+    /// its subnet ([`SyncStateRecord::instantiated_in_its_subnet`]) — the firewall is the
+    /// composite of its attachments, so it reaches `READY` once every one of them has.
     pub fn settle(&mut self, now: SystemTime) -> bool {
         if self.status != FIREWALL_PROVISIONING || now < self.ready_at() {
             return false;
         }
-        self.status = FIREWALL_READY.to_string();
+        let mut moved = false;
         for sync_state in self.sync_states.values_mut() {
-            sync_state.attachment_status = ATTACHMENT_READY.to_string();
+            if sync_state.attachment_status == ATTACHMENT_CREATING
+                && sync_state.instantiated_in_its_subnet()
+            {
+                sync_state.attachment_status = ATTACHMENT_READY.to_string();
+                moved = true;
+            }
         }
-        true
+        let every_attachment_ready = self
+            .sync_states
+            .values()
+            .all(|sync_state| sync_state.attachment_status == ATTACHMENT_READY);
+        if every_attachment_ready {
+            self.status = FIREWALL_READY.to_string();
+            moved = true;
+        }
+        moved
+    }
+
+    /// The attachments whose firewall endpoint the clock owes its instantiation IN ITS SUBNET
+    /// — as `(subnet id, endpoint id)` pairs — so the hop that asks Amazon EC2 for it
+    /// ([`firewall_endpoints::settle_placements`]) knows what to ask for.
+    ///
+    /// An attachment is in this set while it is still [`ATTACHMENT_CREATING`], carries an
+    /// endpoint EC2 holds, has not been put in its subnet yet, and its
+    /// [`FirewallRecord::ready_at`] has passed: the instantiation was owed at that instant
+    /// whether or not anybody asked.
+    pub fn attachments_awaiting_placement(&self, now: SystemTime) -> Vec<(String, String)> {
+        if now < self.ready_at() {
+            return Vec::new();
+        }
+        self.sync_states
+            .values()
+            .filter(|sync_state| {
+                sync_state.attachment_status == ATTACHMENT_CREATING
+                    && sync_state.instantiated_in_ec2
+                    && !sync_state.placed_in_subnet
+            })
+            .map(|sync_state| (sync_state.subnet_id.clone(), sync_state.endpoint_id.clone()))
+            .collect()
+    }
+
+    /// Record that Amazon EC2 has put the endpoint of the attachment in `subnet_id` in that
+    /// subnet, which is what lets the attachment settle to [`ATTACHMENT_READY`].
+    pub fn placed_in_subnet(&mut self, subnet_id: &str) {
+        for sync_state in self.sync_states.values_mut() {
+            if sync_state.subnet_id == subnet_id {
+                sync_state.placed_in_subnet = true;
+            }
+        }
     }
 
     /// Associate `requested` with this firewall, and answer the subnets that

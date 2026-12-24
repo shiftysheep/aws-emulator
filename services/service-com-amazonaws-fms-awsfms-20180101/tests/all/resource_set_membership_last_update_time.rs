@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the `LastUpdateTime` a Firewall Manager resource set
-//! reports after its MEMBERSHIP changed.
+//! End-to-end tests for what a Firewall Manager resource set reports after its
+//! MEMBERSHIP changed: the `LastUpdateTime` it moves and the `UpdateToken` it
+//! rotates.
 //!
 //! Every test drives the service the way a client does: an awsJson1_1 `POST /`
 //! through [`MultiServiceRouter::dispatch`], with the `X-Amz-Target` header and a
@@ -14,6 +15,14 @@
 //! instant it ran as the set's last update, for every reader of it, while a write
 //! that leaves the membership identical changed nothing and leaves the timestamp
 //! exactly where it was.
+//!
+//! The same write is judged by the set's optimistic lock: `ResourceSet$UpdateToken`
+//! "marks the state of the resource set resource at the time of the request" and a
+//! conditional update carrying it succeeds only while "the resource set hasn't
+//! changed since you last retrieved it" — so a write that changed the membership
+//! mints a fresh token and makes every token handed out before it stale, and a
+//! write that changed nothing leaves the token, like the timestamp, exactly where
+//! it was.
 //!
 //! The table in [`cases`] is the class that rule ranges over: the rows differ in
 //! which membership writer runs (`BatchAssociateResource`,
@@ -48,7 +57,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // with the gate suite — so no two suites drift in how a request is signed or the
 // store is reached.
 use crate::administrator_gated_operations::{associate_admin, with_store};
-use crate::policy_lifecycle::{call, emulator_with_engine, ACCOUNT, REGION};
+use crate::policy_lifecycle::{call, emulator_with_engine, error_code, ACCOUNT, REGION};
 
 /// How far into the past a row's stored resource set is dated before the call
 /// under test runs. Far enough that a timestamp reported in whole seconds still
@@ -335,6 +344,206 @@ pub(crate) async fn reported_membership(
         .collect();
     reported.sort();
     reported
+}
+
+/// The `UpdateToken` `GetResourceSet` reports for one set — the value a client
+/// holds on to for its next conditional write.
+async fn reported_update_token(router: &MultiServiceRouter, case_name: &str, id: &str) -> String {
+    let (status, body) = call(router, "GetResourceSet", &json!({ "Identifier": id })).await;
+    assert_eq!(
+        status, 200,
+        "case {case_name:?}: expected GetResourceSet to answer 200, got {status} with {body}"
+    );
+    let token = body["ResourceSet"]["UpdateToken"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case_name:?}: GetResourceSet must report an UpdateToken, got {body}")
+        })
+        .to_string();
+    assert!(
+        !token.is_empty(),
+        "case {case_name:?}: the reported UpdateToken must not be empty, got {body}"
+    );
+    token
+}
+
+/// A CONDITIONAL `PutResourceSet` carrying `token`, as a client that read the set
+/// earlier sends it: the same document under the same name, with one member
+/// rewritten so the call really is an update.
+async fn conditional_update(
+    router: &MultiServiceRouter,
+    case_name: &str,
+    id: &str,
+    resource_types: &[&str],
+    token: &str,
+) -> (u16, serde_json::Value) {
+    call(
+        router,
+        "PutResourceSet",
+        &json!({
+            "ResourceSet": {
+                "Id": id,
+                "Name": format!("set-{case_name}"),
+                "Description": "rewritten by a conditional update",
+                "ResourceTypeList": resource_types,
+                "UpdateToken": token,
+            },
+        }),
+    )
+    .await
+}
+
+/// A membership write rotates the set's `UpdateToken` exactly when it changed
+/// which resources the set holds, and leaves it alone when it changed nothing —
+/// for every row of the table, with the consequence the member exists for
+/// asserted through the lock itself: a token retrieved BEFORE a changing write is
+/// refused afterwards, and the token the write left is accepted.
+#[tokio::test]
+async fn a_membership_change_rotates_the_update_token() {
+    for case in cases() {
+        let (router, engine) = emulator_with_engine();
+        associate_admin(&router).await;
+        let id =
+            create_set_with_members(&router, case.name, &case.resource_types, &case.members).await;
+        backdate(&engine, case.name, &id);
+
+        let before = reported_update_token(&router, case.name, &id).await;
+        let before_membership = reported_membership(&router, case.name, &id).await;
+
+        let (status, body) = call(
+            &router,
+            case.operation,
+            &json!({ "ResourceSetIdentifier": id, "Items": case.items }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected {} to answer 200, got {status} with {body}",
+            case.name, case.operation
+        );
+
+        let after = reported_update_token(&router, case.name, &id).await;
+        let after_membership = reported_membership(&router, case.name, &id).await;
+        assert_eq!(
+            after_membership != before_membership,
+            case.changes_membership,
+            "case {:?}: expected the membership to change: {}; it went from {before_membership:?} \
+             to {after_membership:?}",
+            case.name,
+            case.changes_membership
+        );
+
+        if case.changes_membership {
+            assert_ne!(
+                after, before,
+                "case {:?}: a membership change must rotate the UpdateToken, which stayed at \
+                 {before:?}",
+                case.name
+            );
+            // The token the client was holding when it read the set is now stale:
+            // the set HAS changed since it was retrieved.
+            let (status, refused) =
+                conditional_update(&router, case.name, &id, &case.resource_types, &before).await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                (400, "InvalidOperationException"),
+                "case {:?}: a conditional update carrying the pre-change token {before:?} must be \
+                 refused, got {status} with {refused}",
+                case.name
+            );
+            // …and the token the membership write left is the current one.
+            let (status, accepted) =
+                conditional_update(&router, case.name, &id, &case.resource_types, &after).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: a conditional update carrying the rotated token {after:?} must \
+                 succeed, got {status} with {accepted}",
+                case.name
+            );
+            assert_ne!(
+                accepted["ResourceSet"]["UpdateToken"].as_str(),
+                Some(after.as_str()),
+                "case {:?}: the accepted update must rotate the UpdateToken in turn, got {}",
+                case.name,
+                accepted["ResourceSet"]
+            );
+        } else {
+            assert_eq!(
+                after, before,
+                "case {:?}: a call that changed no membership must leave the UpdateToken at \
+                 {before:?}, got {after:?}",
+                case.name
+            );
+            // Nothing changed since the token was retrieved, so the conditional
+            // update it carries is still the caller's to make.
+            let (status, accepted) =
+                conditional_update(&router, case.name, &id, &case.resource_types, &before).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: a conditional update carrying the unrotated token {before:?} must \
+                 succeed, got {status} with {accepted}",
+                case.name
+            );
+        }
+    }
+}
+
+/// Every successive membership change mints a token of its own, so a client using
+/// the token as its change detector sees each change: no token a sequence of
+/// changing writes hands out is ever handed out twice, and only the last one is
+/// accepted by a conditional write.
+#[tokio::test]
+async fn each_successive_change_mints_a_distinct_update_token() {
+    let (router, _engine) = emulator_with_engine();
+    associate_admin(&router).await;
+    let resource_types = ["AWS::EC2::Instance", "AWS::NetworkFirewall::Firewall"];
+    let id = create_set_with_members(&router, "distinct-tokens", &resource_types, &[]).await;
+
+    // Each step: the writer and the items it carries; every one of them changes
+    // which resources the set holds.
+    let steps: Vec<(&str, Vec<String>)> = vec![
+        ("BatchAssociateResource", vec![instance(0), instance(1)]),
+        ("BatchAssociateResource", vec![firewall("edge")]),
+        ("BatchDisassociateResource", vec![instance(0)]),
+        (
+            "BatchDisassociateResource",
+            vec![firewall("edge"), instance(1)],
+        ),
+    ];
+
+    let mut seen = vec![reported_update_token(&router, "distinct-tokens", &id).await];
+    for (step, (operation, items)) in steps.into_iter().enumerate() {
+        let case = format!("distinct-tokens step {step}");
+        let (status, body) = call(
+            &router,
+            operation,
+            &json!({ "ResourceSetIdentifier": id, "Items": items }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {operation} to answer 200, got {status} with {body}"
+        );
+
+        let token = reported_update_token(&router, &case, &id).await;
+        assert!(
+            !seen.contains(&token),
+            "case {case:?}: every change must mint a token of its own, got {token:?} again after \
+             {seen:?}"
+        );
+        // Every token but the newest is stale now.
+        for stale in &seen {
+            let (status, refused) =
+                conditional_update(&router, "distinct-tokens", &id, &resource_types, stale).await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                (400, "InvalidOperationException"),
+                "case {case:?}: the superseded token {stale:?} must be refused, got {status} with \
+                 {refused}"
+            );
+        }
+        seen.push(token);
+    }
 }
 
 /// A membership write moves the set's `LastUpdateTime` to the instant it ran

@@ -103,8 +103,8 @@ const THRESHOLD: &str = "2";
 /// deregistering target from `draining` to `unused`. The range is 0-3600 seconds. The default
 /// value is 300 seconds." (`TargetGroupAttribute$Key`). A drain of no time is what makes the
 /// DEPARTURE of a replaced task observable without waiting out that default — the departure
-/// itself is the rule here, not how long a drain takes, which
-/// `ecs_scale_in_drains_its_registered_target.rs` pins over the whole documented range.
+/// itself is the rule here, not how long a drain takes, which the Elastic Load Balancing v2
+/// crate's own suites pin over the whole documented range.
 const DELAY_ATTRIBUTE: &str = "deregistration_delay.timeout_seconds";
 const NO_DRAIN: &str = "0";
 

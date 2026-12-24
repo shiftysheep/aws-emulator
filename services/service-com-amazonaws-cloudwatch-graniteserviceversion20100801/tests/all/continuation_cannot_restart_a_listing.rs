@@ -11,15 +11,14 @@
 //! to indicate where to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a
 //! continuation carrying a cursor is served the REMAINDER of the selection from that position on
 //! and NEVER an item that page already delivered. A value a listing can place NO CURSOR OF ITS OWN
-//! for is the continuation of a walk this process holds no enumeration for, so it names THE END of
-//! the selection: the EMPTY final page is answered, with no token
+//! for names no position of the selection at all, so a listing that serves a page IGNORES it: the
+//! member is read exactly as an absent one and the FIRST page of the selection is answered
 //! (`crate::unresumable_page_token`). An ABSENT or EMPTY member asks
-//! for the first page instead.
+//! for the first page too.
 //!
 //! What a client gets from it: a caller resuming with a token another walk, another system or a
-//! rewriting proxy left it is told its walk is finished rather than handed the beginning of the
-//! selection, so no page of a walk ever re-delivers an item an earlier page of it delivered and
-//! no paginating client loops.
+//! rewriting proxy left it is served the items its selectors name rather than a successful answer
+//! saying the account holds none of them.
 //!
 //! The rows span what the rule generalises over: WHICH listing is read (the two reads of this
 //! service that SERVE such a token rather than refusing one — the alarm listing and the alarm mute
@@ -199,7 +198,7 @@ fn hand_written_cursor() -> String {
 }
 
 #[tokio::test]
-async fn a_continuation_a_listing_cannot_place_asks_for_the_end() {
+async fn a_continuation_a_listing_cannot_place_asks_for_the_first_page() {
     // The page sizes: the member left out, one, and a size that cuts the selection in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -208,7 +207,7 @@ async fn a_continuation_a_listing_cannot_place_asks_for_the_end() {
         listing.given(&router).await;
 
         // The whole selection, read with no continuation at all: what a walk of it delivers, so
-        // an empty page below is a POSITION rather than an empty store.
+        // a page below is a POSITION rather than an empty store.
         let whole =
             listing.delivered(&ok(&router, listing.operation(), &listing.request(None, None)).await);
         assert_eq!(
@@ -232,8 +231,8 @@ async fn a_continuation_a_listing_cannot_place_asks_for_the_end() {
 
         for page_size in page_sizes {
             // What the request is answered carrying NO continuation at all: the FIRST page of the
-            // selection, which is the page no row below is answered, because each of them names
-            // the END of the enumeration.
+            // selection, which is the page every row below is answered too, because none of them
+            // names a position of the enumeration.
             let baseline = ok(
                 &router,
                 listing.operation(),
@@ -254,7 +253,7 @@ async fn a_continuation_a_listing_cannot_place_asks_for_the_end() {
 
             let mut rows = continuations_naming_no_position(&minted);
             // A value written in this service's own cursor ENCODING is no cursor of its own
-            // either, however the key its bytes name sorts, so it names that same end.
+            // either, however the key its bytes name sorts, so it names no position all the same.
             rows.push((
                 "a hand-written value in this service's cursor encoding".to_string(),
                 hand_written_cursor(),
@@ -269,9 +268,8 @@ async fn a_continuation_a_listing_cannot_place_asks_for_the_end() {
                 .await;
                 let served = (listing.delivered(&answered), next_token(&answered));
                 assert_eq!(
-                    served,
-                    (Vec::<String>::new(), None),
-                    "case {case:?}: expected the empty final page, got {served:?} in {answered}"
+                    served, first,
+                    "case {case:?}: expected the first page {first:?}, got {served:?} in {answered}"
                 );
             }
 
@@ -296,8 +294,8 @@ async fn a_continuation_a_listing_cannot_place_asks_for_the_end() {
         }
 
         // And a cursor this listing MINTED names a position INSIDE the enumeration, so it is
-        // served the remainder from there — which is what makes the pages above an answer to a
-        // value carrying no cursor of its own and not to every token.
+        // served the remainder from there rather than the first page — which is what makes the
+        // pages above an answer to a value carrying no cursor of its own and not to every token.
         let resumed = listing.delivered(
             &ok(
                 &router,
@@ -325,12 +323,12 @@ async fn a_continuation_a_listing_cannot_place_asks_for_the_end() {
 }
 
 #[tokio::test]
-async fn a_walk_resumed_with_such_a_continuation_is_over_and_still_terminates() {
+async fn a_walk_resumed_with_such_a_continuation_starts_over_and_still_terminates() {
     // The invariant a paginating client depends on: it loops while it is handed a token, and a
     // walk always terminates. Resumed with a value carrying no cursor of the listing's own, the
-    // walk is served the EMPTY final page — the value names the end — and stops there, having been
-    // handed no item it may already have had. Rows differ along the listing walked, the page
-    // size and the form the value takes.
+    // walk is served the FIRST page — the value names no position, so it is read as an absent
+    // member — and runs from there to the end of the selection. Rows differ along the listing
+    // walked, the page size and the form the value takes.
     for listing in LISTINGS {
         let router = build_router();
         listing.given(&router).await;
@@ -374,8 +372,8 @@ async fn a_walk_resumed_with_such_a_continuation_is_over_and_still_terminates() 
                  exactly once over {pages} pages, got {collected:?}"
             );
 
-            // The same walk resumed with a value this listing can place no cursor for: it is
-            // served the empty final page and is over at once, having been given nothing twice.
+            // The same walk resumed with a value this listing can place no cursor for: it starts
+            // at the first page and still reaches the end, delivering each item exactly once.
             for (form, token) in continuations_naming_no_position("") {
                 let case = format!("{listing:?} in pages of {page_size} resumed with {form}");
                 let mut delivered: Vec<String> = Vec::new();
@@ -398,10 +396,8 @@ async fn a_walk_resumed_with_such_a_continuation_is_over_and_still_terminates() 
                     carried = next_token(&answered);
                 }
                 assert_eq!(
-                    delivered,
-                    Vec::<String>::new(),
-                    "case {case:?}: expected the walk to be over at once, delivering nothing over \
-                     {pages} pages"
+                    delivered, held,
+                    "case {case:?}: expected the walk to deliver {held:?} over {pages} pages"
                 );
             }
         }
@@ -411,10 +407,10 @@ async fn a_walk_resumed_with_such_a_continuation_is_over_and_still_terminates() 
 #[tokio::test]
 async fn the_alarm_listing_answers_such_a_continuation_whatever_the_request_selects() {
     // The rule reaches the SELECTION the request names, not just the unfiltered listing: a value
-    // carrying no cursor names the END of whatever selection the request's
-    // own selectors name. The alarm states are forced rather than evaluated, so the state row
-    // selects a known alarm: "Temporarily sets the state of an alarm for testing purposes."
-    // (`SetAlarmState`).
+    // carrying no cursor is ignored, so the FIRST page of whatever selection the request's
+    // own selectors name is answered. The alarm states are forced rather than evaluated, so the
+    // state row selects a known alarm: "Temporarily sets the state of an alarm for testing
+    // purposes." (`SetAlarmState`).
     let router = build_router();
     let mut metric_names: Vec<String> = Vec::new();
     for index in 0..2 {
@@ -527,18 +523,19 @@ async fn the_alarm_listing_answers_such_a_continuation_whatever_the_request_sele
             .await;
             for member in members {
                 // The answer is a PAGE, not a refusal: every list the read reports is present,
-                // and EMPTY, because the value names the END of whatever selection was asked for.
+                // and holds what the FIRST page of that selection holds, because the value names
+                // no position and the member is read as absent.
                 assert_eq!(
-                    answered.get(member).and_then(Value::as_array).map(Vec::len),
-                    Some(0),
-                    "case {case:?} continued with {form}: expected {member} present and empty, \
-                     got {answered}"
+                    alarm_names(&answered, member),
+                    alarm_names(&baseline, member),
+                    "case {case:?} continued with {form}: expected {member} as the first page of \
+                     that selection reports it, got {answered}"
                 );
             }
             assert_eq!(
                 next_token(&answered),
-                None,
-                "case {case:?} continued with {form}: the end of a walk owes no token, got \
+                next_token(&baseline),
+                "case {case:?} continued with {form}: expected the first page's own token, got \
                  {answered}"
             );
         }

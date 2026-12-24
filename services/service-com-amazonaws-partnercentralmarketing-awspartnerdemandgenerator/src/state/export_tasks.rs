@@ -434,7 +434,7 @@ impl ArchiveFiles {
 /// set for. The manifest names both what was packaged and what was left out, so a caller
 /// that downloads it can see why an asset is missing.
 pub fn export_archive_bytes(record: &CampaignRecord) -> Result<::bytes::Bytes, ExportFailure> {
-    let blueprints = template_blueprints(record);
+    let blueprints = campaign_blueprints(record);
     let mut files = ArchiveFiles::empty();
     let mut packaged: Vec<Value> = Vec::new();
     let mut excluded: Vec<Value> = Vec::new();
@@ -456,15 +456,6 @@ pub fn export_archive_bytes(record: &CampaignRecord) -> Result<::bytes::Bytes, E
         &campaign_manifest(record, packaged, excluded),
     )?;
     archive_of(&files.files)
-}
-
-/// The asset blueprints the campaign's template carries, in the template's own display
-/// order, or none when the catalog no longer carries that template.
-fn template_blueprints(record: &CampaignRecord) -> &'static [AssetTemplateSeed] {
-    catalog()
-        .iter()
-        .find(|template| template.id == record.template_id)
-        .map_or(&[], |template| template.asset_templates)
 }
 
 /// The campaign settings `blueprint`'s fields draw on that this campaign has not set —

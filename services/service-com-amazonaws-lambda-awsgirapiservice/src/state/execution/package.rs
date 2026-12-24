@@ -74,6 +74,10 @@ pub enum PackageFault {
 /// and the held bytes of that many entries are what this process keeps per environment, far
 /// above the entries a real package and its layers come to and far below what a declared
 /// directory of an archive inside the published zipped limit could name.
+///
+/// An archive of many small files is therefore mounted rather than cut off: a layer that ships a
+/// PROGRAM beside thousands of modules has that program in the execution environment, which is
+/// what a handler starting it as a child process finds ([`super::guest_aws_cli`]).
 pub const MAX_PACKAGE_ENTRIES: usize = 16_384;
 
 /// How many INFLATED bytes are read across the mounts of ONE invocation.

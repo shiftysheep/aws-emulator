@@ -504,8 +504,9 @@ pub enum SourceVersionRefusal {
 /// holds that the caller cannot read — one the object does not have among them — `403
 /// Forbidden`, which AppConfig surfaces as the failure of that call
 /// ([`s3_metadata_read_forbidden`]) because such an answer does not say the version is absent;
-/// Secrets Manager's read is the read of the secret value that `VersionId` names, which it
-/// answers with its own sentence about the value it cannot find.
+/// Secrets Manager's read is the read of the secret value that `VersionId` names, which answers
+/// that there is no such secret value — reported as AppConfig's own sentence for a secret source
+/// it could not resolve ([`super::source_retrieval::secret::secret_not_found_message`]).
 ///
 /// Confined to exactly those answers, which is why the bucket, and the secret, has to be one
 /// the store HOLDS: a read addressed at a resource that does not exist is answered something
@@ -535,36 +536,31 @@ pub fn source_version_refusal<Eng: Send + Sync + 'static>(
                 .is_none()
                 .then(|| SourceVersionRefusal::ReadRefused(s3_metadata_read_forbidden()))
         }
-        ConfigurationSource::SecretsManagerSecret(secret_id) => {
-            use ::service_com_amazonaws_secretsmanager_secretsmanager::state as secret_store;
-
-            // The existence of the version, and nothing else: no value is read out of the
-            // secret store to decide a refusal.
-            let state = secret_store::service_state(engine)?;
-            let store = state.lock();
-            let view = store.view(region, secret_id)?;
-            view.content
-                .version(configuration_version)
-                .is_none()
-                .then(|| {
-                    SourceVersionRefusal::NoSuchVersion(source_version_not_found_message(
-                        configuration_version,
-                        location_uri,
-                    ))
-                })
+        ConfigurationSource::SecretsManagerSecret(_) => {
+            // The read AppConfig makes at a secret is that service's own retrieval of the value
+            // the `VersionId` names, so the version is resolved — and the refusal worded — where
+            // every other reading of a `secretsmanager://` source is made
+            // (`super::source_retrieval::secret`): one sentence for a secret source AppConfig
+            // could not resolve, whether the create resolved the secret or the deployment
+            // resolved the version.
+            super::source_retrieval::secret::deployed_version_refusal(
+                engine,
+                region,
+                location_uri,
+                configuration_version,
+            )
+            .map(|refusal| match refusal {
+                super::source_retrieval::secret::SecretSourceRefusal::NotFound(message) => {
+                    SourceVersionRefusal::NoSuchVersion(message)
+                }
+                super::source_retrieval::secret::SecretSourceRefusal::ReadRefused(message) => {
+                    SourceVersionRefusal::ReadRefused(message)
+                }
+            })
         }
+
         _ => None,
     }
-}
-
-/// The sentence AppConfig states for a configuration version the SOURCE answered it holds no
-/// such version of.
-///
-/// What the call could not find is a version of the configuration, so the sentence names the
-/// selector the deployment asked for and the store it was looked for in — both derived from
-/// the request and from the profile's own location, and nothing of the source's internals.
-fn source_version_not_found_message(configuration_version: &str, location_uri: &str) -> String {
-    format!("Configuration version '{configuration_version}' not found at {location_uri}")
 }
 
 /// How AppConfig reports an Amazon S3 metadata read of a configuration object that was

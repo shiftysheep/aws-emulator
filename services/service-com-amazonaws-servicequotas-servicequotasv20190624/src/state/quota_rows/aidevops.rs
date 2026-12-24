@@ -14,13 +14,10 @@ use super::*;
 /// THE SHAPE OF THIS SERVICE'S ROWS: it names a quota with the hyphenated SLUG of what
 /// the quota counts. The sentence it publishes for a row is the row's OWN published text:
 /// for the agent-space plane (`L-510AF4A9`) and the evaluation plane (`L-4FF187E6`) that is
-/// each row's slug read as prose, while the investigation, memory, memory-store and
-/// on-demand invocation planes carry the sentences the recorded default-quota listing of
-/// this code states for them — which is why the slug reading is not generated for every
-/// row. The two organization planes (`L-0178C38B`, `L-10E2D25F`) and the
-/// code-change-risk-analysis plane (`L-4C5B12AA`) carry that same slug reading as the
-/// wording of their CLASS, which for them is this catalog's choice rather than a sourced
-/// text.
+/// each row's slug read as prose, while the investigation, memory, memory-store, on-demand
+/// invocation, organization and code-change-risk-analysis planes carry the sentences the
+/// recorded default-quota listing of this code states for them — which is why the slug
+/// reading is not generated for every row.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in code order; the
 /// INVESTIGATION plane an agent space may run at once (`L-1553F789`) is published under
@@ -28,19 +25,27 @@ use super::*;
 pub(in crate::state) fn aidevops_quotas() -> Vec<QuotaRow> {
     vec![
         // The ORGANIZATION planes of an agent space, published under the codes the recorded
-        // listing states the plane, the unit and the default of. Their own published
-        // sentences are not among that listing's data, so each carries its plane's slug read
-        // as prose, the form this service's SOURCED rows are published in — a choice of this
-        // catalog rather than a published fact, replaced the moment each row's own sentence
-        // can be sourced.
+        // listing states the plane, the unit, the default and the row's own sentence of —
+        // the association plane's sentence names what it counts and the account plane's
+        // states how an account covered by two associations is counted and that an increase
+        // is not yet served.
         quota("aws-orgs-associations-per-agent-space", 20.0)
             .code("L-0178C38B")
             .unit("Count")
-            .describe("AWS Organizations associations per agent space"),
+            .describe(
+                "The maximum number of active AWS Organizations (sourceAwsOrg) service \
+                 associations in a single agent space.",
+            ),
         quota("aws-orgs-secondary-accounts-per-agent-space", 3000.0)
             .code("L-10E2D25F")
             .unit("Count")
-            .describe("AWS Organizations secondary accounts per agent space"),
+            .describe(
+                "The maximum number of secondary AWS accounts covered by the active AWS \
+                 Organizations (sourceAwsOrg) service associations of a single agent space. \
+                 Each association counts its member accounts separately, so an account \
+                 covered by two associations counts twice. The quota is registered as \
+                 adjustable, but increase requests are not yet supported.",
+            ),
         // The investigations one agent space may run at once, published under its own
         // code with the unit, default and adjustability the recorded listing states, and
         // with the sentence that listing states for this code — which reads the plane's
@@ -60,13 +65,13 @@ pub(in crate::state) fn aidevops_quotas() -> Vec<QuotaRow> {
             .unit("Count")
             .describe("Concurrent on-demand agent invocations per agent space"),
         // The code-change risk analyses one agent space may run at once, published under the
-        // code the recorded listing states the plane, the unit and the default of, with the
-        // same slug reading as the sentence — this catalog's choice rather than a published
-        // fact.
+        // code the recorded listing states the plane, the unit, the default and the row's own
+        // sentence of — which reads the plane as the TASKS the space runs rather than as the
+        // analyses its own name counts.
         quota("concurrent-code-change-risk-analyses-per-agent-space", 10.0)
             .code("L-4C5B12AA")
             .unit("Count")
-            .describe("Concurrent code change risk analyses per agent space"),
+            .describe("Concurrent code change risk analysis tasks per agent space"),
         quota("concurrent-evaluations-per-agent-space", 1.0)
             .code("L-4FF187E6")
             .unit("Count")

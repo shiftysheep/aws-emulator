@@ -22,6 +22,13 @@
 //! one page of a listing carries. The listings differ in it only by the default
 //! documented on each one's own `MaxResults` member, so that default is its one parameter
 //! for the same reason the marker is the codec's.
+//!
+//! And so does the third decision of the same pagination, [`PageTokenCodec::page`]: a
+//! listing takes its page off the sequence it matched and mints a token only when that
+//! sequence still has an item left over, carrying the key of the LAST item the page
+//! reported. The listings differ in it only by which member of their own item shape that
+//! key is, so that extractor is its one parameter — the leftover test and the choice of
+//! key are stated here once rather than in each listing.
 
 /// How many items one page of a listing carries: the `MaxResults` the request named, or,
 /// when it named none, the default documented on THAT listing's own `MaxResults` member.
@@ -61,11 +68,49 @@ pub struct PageTokenCodec {
     marker: &'static str,
 }
 
+/// What one call of a paginated listing answers with: the items of the page, and the
+/// `NextToken` that resumes after them when the listing is truncated there.
+///
+/// Minted by [`PageTokenCodec::page`], which is the ONE statement of when a listing of
+/// this service carries a token and what key it carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page<T> {
+    /// The items this call reports, in the listing's own order, at most the page bound.
+    pub items: Vec<T>,
+    /// The token that resumes this listing after [`Page::items`], absent on the last page.
+    pub next_token: Option<String>,
+}
+
 impl PageTokenCodec {
     /// The codec of a listing whose tokens carry `marker` ahead of the resume key.
     #[must_use]
     pub const fn with_marker(marker: &'static str) -> Self {
         Self { marker }
+    }
+
+    /// One page of this listing off `matching`, the sequence it matched: the first
+    /// `page_bound` items, and a `NextToken` only when that sequence still has an item
+    /// left over, carrying the key `resume_key` reads off the LAST item the page reported.
+    ///
+    /// This is the whole minting of a `NextToken`, so a listing states its truncation by
+    /// calling this with its own item key rather than by spelling the leftover test and
+    /// the choice of key out again; `matching` is consumed, as a listing's matched
+    /// sequence is good for one page.
+    ///
+    /// An item whose key member is absent leaves the listing untruncated rather than
+    /// minting a token naming no resume point: a key is what a token is, so there is no
+    /// token to mint without one.
+    pub fn page<T>(
+        &self,
+        mut matching: impl Iterator<Item = T>,
+        page_bound: usize,
+        resume_key: fn(&T) -> Option<&str>,
+    ) -> Page<T> {
+        let items: Vec<T> = matching.by_ref().take(page_bound).collect();
+        let next_token = matching
+            .next()
+            .and_then(|_| items.last().and_then(resume_key).map(|key| self.encode(key)));
+        Page { items, next_token }
     }
 
     /// Mint the opaque `NextToken` that resumes this listing after `resume_key` — the
@@ -126,7 +171,7 @@ fn carried(token: Option<&str>) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_bound, untruncated_listing_start, NotThisListingsToken, PageTokenCodec};
+    use super::{page_bound, untruncated_listing_start, NotThisListingsToken, Page, PageTokenCodec};
 
     /// The default each of this service's listings documents on its own `MaxResults`
     /// member, from `smithy_query(query="doc", shape="<Input>", member="MaxResults")`:
@@ -175,6 +220,146 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// One row of [`a_page_mints_a_token_only_while_an_item_is_left_over`]: a matched
+    /// sequence under a page bound, and the page and resume key that answers.
+    struct PageCase {
+        /// The sequence the listing matched.
+        matched: &'static [&'static str],
+        /// The page bound it is taken under.
+        bound: usize,
+        /// The items the page reports.
+        expected_items: &'static [&'static str],
+        /// The key the minted token resumes after, `None` for a last page.
+        expected_resume: Option<&'static str>,
+    }
+
+    /// RULE: a listing reports at most its page bound off the sequence it matched, and
+    /// mints a `NextToken` only while that sequence still has an item left over, carrying
+    /// the key of the LAST item the page reported.
+    ///
+    /// The rows differ along how the matched sequence sits against the bound: empty,
+    /// fewer items than the bound, exactly the bound, and more than the bound, at a bound
+    /// of one and of several.
+    #[test]
+    fn a_page_mints_a_token_only_while_an_item_is_left_over() {
+        let codec = PageTokenCodec::with_marker(MARKERS[0]);
+        let cases = [
+            PageCase {
+                matched: &[],
+                bound: 1,
+                expected_items: &[],
+                expected_resume: None,
+            },
+            PageCase {
+                matched: &[],
+                bound: 3,
+                expected_items: &[],
+                expected_resume: None,
+            },
+            PageCase {
+                matched: &["a"],
+                bound: 1,
+                expected_items: &["a"],
+                expected_resume: None,
+            },
+            PageCase {
+                matched: &["a"],
+                bound: 3,
+                expected_items: &["a"],
+                expected_resume: None,
+            },
+            PageCase {
+                matched: &["a", "b"],
+                bound: 3,
+                expected_items: &["a", "b"],
+                expected_resume: None,
+            },
+            PageCase {
+                matched: &["a", "b", "c"],
+                bound: 3,
+                expected_items: &["a", "b", "c"],
+                expected_resume: None,
+            },
+            PageCase {
+                matched: &["a", "b"],
+                bound: 1,
+                expected_items: &["a"],
+                expected_resume: Some("a"),
+            },
+            PageCase {
+                matched: &["a", "b", "c", "d"],
+                bound: 1,
+                expected_items: &["a"],
+                expected_resume: Some("a"),
+            },
+            PageCase {
+                matched: &["a", "b", "c", "d"],
+                bound: 3,
+                expected_items: &["a", "b", "c"],
+                expected_resume: Some("c"),
+            },
+        ];
+
+        for case in &cases {
+            let (matched, bound) = (case.matched, case.bound);
+            let page: Page<&str> =
+                codec.page(matched.iter().copied(), bound, |item: &&str| Some(*item));
+            assert_eq!(
+                page.items.as_slice(),
+                case.expected_items,
+                "case ({matched:?}, bound {bound}): expected the page {:?}, got {:?}",
+                case.expected_items,
+                page.items
+            );
+            let resumes_after = page
+                .next_token
+                .as_deref()
+                .and_then(|token| codec.decode(token));
+            assert_eq!(
+                resumes_after.as_deref(),
+                case.expected_resume,
+                "case ({matched:?}, bound {bound}): expected a token resuming after {:?}, got \
+                 {resumes_after:?} (token {:?})",
+                case.expected_resume,
+                page.next_token
+            );
+        }
+    }
+
+    /// A page whose last reported item carries no key leaves the listing untruncated:
+    /// a key is what a token is, so an item without one is no resume point even when the
+    /// matched sequence has more items.
+    #[test]
+    fn a_page_whose_last_item_carries_no_key_mints_no_token() {
+        let codec = PageTokenCodec::with_marker(MARKERS[1]);
+        let matched: &[Option<&str>] = &[Some("a"), None, Some("c")];
+
+        let truncated_on_a: Page<Option<&str>> =
+            codec.page(matched.iter().copied(), 1, |item: &Option<&str>| {
+                item.as_deref()
+            });
+        assert_eq!(
+            truncated_on_a
+                .next_token
+                .as_deref()
+                .and_then(|token| codec.decode(token))
+                .as_deref(),
+            Some("a"),
+            "case (a page ending on a keyed item): expected a token resuming after it, got {:?}",
+            truncated_on_a.next_token
+        );
+
+        let truncated_on_keyless: Page<Option<&str>> =
+            codec.page(matched.iter().copied(), 2, |item: &Option<&str>| {
+                item.as_deref()
+            });
+        assert_eq!(
+            truncated_on_keyless.next_token, None,
+            "case (a page ending on an item with no key): expected no token, got {:?}",
+            truncated_on_keyless.next_token
+        );
     }
 
     /// The markers this service's listings mint their tokens with, one per listing.

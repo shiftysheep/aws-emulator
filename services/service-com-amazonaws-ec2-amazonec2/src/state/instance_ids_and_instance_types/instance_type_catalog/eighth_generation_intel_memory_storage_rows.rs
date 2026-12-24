@@ -39,9 +39,15 @@
 //!   alone — one adapter per network card — which for the network optimized family means the
 //!   sizes BELOW that width publish none even though its `n` would otherwise offer them.
 //! * the size that holds the whole host carries its network on one card per processor socket and
-//!   spreads its volumes over one EBS card per socket, and from the `24xlarge` up its cores sit
+//!   spreads its volumes over one EBS card per socket; from the `24xlarge` up its cores sit
 //!   on hardware enabled two at a time, so the counts it publishes start at four and go up in
-//!   twos.
+//!   twos, and the two sizes that hold HALF the host and the whole of it take theirs in the
+//!   groups that hardware enables them in ([`XEON6_HALF_HOST_CORE_STEP`] and
+//!   [`XEON6_WHOLE_HOST_CORE_STEP`], from twice a group up), which is the published ladder every
+//!   family of this host reads at those two widths.
+//! * a member of a network CARD is the figure that card carries rather than the instance's total:
+//!   a size whose two cards together carry its published column names the half of it one of them
+//!   is given, and the queues one card holds are the queues of the adapter that card IS.
 //!
 //! The figures come from each family's own instance-type specification page (vCPUs, memory, the
 //! network column, the local devices and the ENA queue counts of its adapter), the "Amazon EBS
@@ -50,6 +56,13 @@
 //! table and the "CPU cores and threads per CPU core per instance type" one.
 
 use super::*;
+// The groups this eighth generation Intel host enables its cores in, read from the rows of the
+// compute optimized family carved out of the SAME hardware with local NVMe devices
+// ([`super::intel_nvme_compute_rows`] defines them, and the general purpose and network optimized
+// families of that host read them too): one host, one published way of enabling its cores.
+use super::intel_nvme_compute_rows::{
+    TWICE_THE_CORE_GROUP, XEON6_HALF_HOST_CORE_STEP, XEON6_WHOLE_HOST_CORE_STEP,
+};
 
 /// The published hardware facts of the eighth generation Intel memory optimized families with
 /// local NVMe devices, one row per instance type.
@@ -224,10 +237,11 @@ pub(super) static EIGHTH_GENERATION_INTEL_MEMORY_STORAGE_INSTANCE_TYPE_FACTS: &[
         .traffic_mirroring(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
-    // The widest size that SHARES the host takes its cores all at once, so the one count it can be
-    // configured with is its default, where the sizes below it publish them in twos.
+    // The widest size that SHARES the host takes its cores in the groups of three that hardware
+    // enables them in, from two groups up, where the sizes below it publish them in twos.
     PublishedInstanceTypeFacts::of("r8idb.48xlarge")
-        .cores_all_at_once()
+        .cores_in_steps_of(XEON6_HALF_HOST_CORE_STEP)
+        .cores_from(XEON6_HALF_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(150_000, 720_000, 150_000, 720_000)
         .dedicated_ebs_attachments(128)
         .instance_store(3, XEON6_LOCAL_DEVICE_GB)
@@ -249,7 +263,9 @@ pub(super) static EIGHTH_GENERATION_INTEL_MEMORY_STORAGE_INSTANCE_TYPE_FACTS: &[
     // offered an Elastic Fabric Adapter of its own, and the volumes are spread over one EBS card
     // per socket.
     PublishedInstanceTypeFacts::of("r8idb.96xlarge")
-        .cores_all_at_once()
+        // Twice the host's groups of three, the size holding both of its processor sockets.
+        .cores_in_steps_of(XEON6_WHOLE_HOST_CORE_STEP)
+        .cores_from(XEON6_WHOLE_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(300_000, 1_440_000, 300_000, 1_440_000)
         .dedicated_ebs_attachments(128)
         .ebs_cards(WHOLE_HOST_CARDS)
@@ -439,10 +455,11 @@ pub(super) static EIGHTH_GENERATION_INTEL_MEMORY_STORAGE_INSTANCE_TYPE_FACTS: &[
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     // The size that holds HALF the host: the first offered an Elastic Fabric Adapter, one on its
-    // single network card, and it takes its cores ALL at once, so the one count it can be
-    // configured with is its default.
+    // single network card, and it takes its cores in that hardware's groups of three, from two
+    // groups up.
     PublishedInstanceTypeFacts::of("r8idn.48xlarge")
-        .cores_all_at_once()
+        .cores_in_steps_of(XEON6_HALF_HOST_CORE_STEP)
+        .cores_from(XEON6_HALF_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(60_000, 240_000, 60_000, 240_000)
         .dedicated_ebs_attachments(128)
         .instance_store(3, XEON6_LOCAL_DEVICE_GB)
@@ -459,21 +476,28 @@ pub(super) static EIGHTH_GENERATION_INTEL_MEMORY_STORAGE_INSTANCE_TYPE_FACTS: &[
         .traffic_mirroring(false)
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
-    // The whole host: its 600 Gigabit is carried on one network card per processor socket, each
+    // The whole host: its 600 Gigabit is carried on one network card per processor socket, so the
+    // instance's own column names the 600 while each CARD names the 300 it carries; each card is
     // offered an Elastic Fabric Adapter of its own, its volumes are spread over one EBS card per
-    // socket, and it takes its cores all at once like the size below it.
+    // socket, and it takes its cores in twice the groups of three the size below it does.
     PublishedInstanceTypeFacts::of("r8idn.96xlarge")
-        .cores_all_at_once()
+        .cores_in_steps_of(XEON6_WHOLE_HOST_CORE_STEP)
+        .cores_from(XEON6_WHOLE_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(120_000, 480_000, 120_000, 480_000)
         .dedicated_ebs_attachments(128)
         .ebs_cards(WHOLE_HOST_CARDS)
         .instance_store(6, XEON6_LOCAL_DEVICE_GB)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        .network_bandwidth(600.0, 600.0)
+        .network(NETWORK_WHOLE_HOST_PERFORMANCE)
+        .network_bandwidth(NETWORK_CARD_GBPS, NETWORK_CARD_GBPS)
+        .network_card(NETWORK_CARD_PERFORMANCE)
         .ena_queues(XEON6_WHOLE_HOST_ENA_QUEUES)
+        // One card per processor socket, each holding the queues of the adapter it IS — the figure
+        // the single-card size of half this host publishes for its own card — rather than the
+        // count the two cards hold together.
         .ena_queue_limits(
-            XEON6_WHOLE_HOST_ENA_QUEUES_PER_CARD,
+            XEON6_PER_SOCKET_ENA_QUEUES_PER_CARD,
             WHOLE_HOST_ENA_QUEUES_PER_INTERFACE,
         )
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
@@ -527,3 +551,15 @@ const NETWORK_BURST_MBPS: i32 = 10_000;
 
 /// And the I/O operations per second they can reach, on the same terms.
 const NETWORK_BURST_IOPS: i32 = 40_000;
+
+/// The published "Network performance" column of the size that holds a whole host of the NETWORK
+/// optimized family: the 600 Gigabit carried on its two network cards together.
+const NETWORK_WHOLE_HOST_PERFORMANCE: &str = "600 Gigabit";
+
+/// And the column published for ONE of those cards, which carries the half of that figure its own
+/// processor socket is given — the whole share the single-card size holding HALF the host is given.
+const NETWORK_CARD_PERFORMANCE: &str = "300 Gigabit";
+
+/// That same per-card figure in Gbps, which is what `NetworkCardInfo$BaselineBandwidthInGbps` and
+/// `$PeakBandwidthInGbps` of one of those cards carry.
+const NETWORK_CARD_GBPS: f64 = 300.0;

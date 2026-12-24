@@ -25,8 +25,10 @@
 //! absent, defaults that are empty and non-empty, settings published as modifiable and
 //! as fixed, and settings published as collections and as single-valued. The MariaDB
 //! audit plugin's nine settings are the class the option-settings issue was filed
-//! about; the memcached, Oracle network-encryption and SQL Server audit rows are
-//! entries that issue did not cite.
+//! about; the memcached rows — the six that configure the InnoDB memcached plugin and
+//! the eight memcached daemon options the same table publishes as settings of their own
+//! — and the Oracle network-encryption and SQL Server audit rows are entries that issue
+//! did not cite.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -181,6 +183,12 @@ const MARIADB_AUDIT_PLUGIN_SETTINGS: &[PublishedSetting] = &[
 
 /// memcached's published settings — an option the option-settings issue did not cite,
 /// and the one option that publishes a port of its own.
+///
+/// Its published table defines the six settings of the InnoDB memcached plugin AND the
+/// eight memcached DAEMON options, which the table publishes as settings of their own
+/// because the option starts the daemon: the protocol it speaks, the sizes of its slab
+/// chunks, its connection ceiling and its verbosity are configured through this option
+/// rather than through a parameter group.
 const MEMCACHED_SETTINGS: &[PublishedSetting] = &[
     PublishedSetting {
         name: "DAEMON_MEMCACHED_R_BATCH_SIZE",
@@ -247,6 +255,98 @@ const MEMCACHED_SETTINGS: &[PublishedSetting] = &[
         is_modifiable: true,
         is_collection: false,
         settable: "3",
+    },
+    PublishedSetting {
+        name: "BACKLOG_QUEUE_LIMIT",
+        description: "The number of connection requests the memcached daemon queues before \
+                      refusing them.",
+        default_value: "1024",
+        allowed_values: "1-2048",
+        apply_type: "STATIC",
+        data_type: "INTEGER",
+        is_modifiable: true,
+        is_collection: false,
+        settable: "2048",
+    },
+    PublishedSetting {
+        name: "BINDING_PROTOCOL",
+        description: "The binding protocol the memcached daemon speaks.",
+        default_value: "auto",
+        allowed_values: "auto,ascii,binary",
+        apply_type: "STATIC",
+        data_type: "STRING",
+        is_modifiable: true,
+        is_collection: false,
+        settable: "binary",
+    },
+    PublishedSetting {
+        name: "CAS_DISABLED",
+        description: "Whether check-and-set operations are turned off, which frees the 8 \
+                      bytes a CAS identifier takes in each item.",
+        default_value: "0",
+        allowed_values: "0,1",
+        apply_type: "STATIC",
+        data_type: "STRING",
+        is_modifiable: true,
+        is_collection: false,
+        settable: "1",
+    },
+    PublishedSetting {
+        name: "CHUNK_SIZE",
+        description: "The smallest size, in bytes, of the key, value and flags of an item.",
+        default_value: "48",
+        allowed_values: "1-48",
+        apply_type: "STATIC",
+        data_type: "INTEGER",
+        is_modifiable: true,
+        is_collection: false,
+        settable: "32",
+    },
+    PublishedSetting {
+        name: "CHUNK_SIZE_GROWTH_FACTOR",
+        description: "The factor each slab class's chunk size grows by over the class \
+                      before it.",
+        default_value: "1.25",
+        allowed_values: "1-2",
+        apply_type: "STATIC",
+        data_type: "STRING",
+        is_modifiable: true,
+        is_collection: false,
+        settable: "2",
+    },
+    PublishedSetting {
+        name: "ERROR_ON_MEMORY_EXHAUSTED",
+        description: "Whether the memcached daemon answers an error rather than evicting \
+                      items when it runs out of memory.",
+        default_value: "0",
+        allowed_values: "0,1",
+        apply_type: "STATIC",
+        data_type: "STRING",
+        is_modifiable: true,
+        is_collection: false,
+        settable: "1",
+    },
+    PublishedSetting {
+        name: "MAX_SIMULTANEOUS_CONNECTIONS",
+        description: "The number of connections the memcached daemon serves at once.",
+        default_value: "1024",
+        allowed_values: "10-1024",
+        apply_type: "STATIC",
+        data_type: "INTEGER",
+        is_modifiable: true,
+        is_collection: false,
+        settable: "512",
+    },
+    PublishedSetting {
+        name: "VERBOSITY",
+        description: "The level of detail the memcached daemon writes to its log.",
+        default_value: "v",
+        allowed_values: "v,vv,vvv",
+        apply_type: "STATIC",
+        data_type: "STRING",
+        is_modifiable: true,
+        is_collection: false,
+        settable: "vv",
     },
 ];
 

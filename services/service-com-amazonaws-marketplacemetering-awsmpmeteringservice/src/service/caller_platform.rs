@@ -26,10 +26,14 @@
 //! The gate is judged BEFORE anything is RESOLVED from the request — the seller's catalog and
 //! the buyer's entitlement — so a caller metering from an unsupported platform learns that,
 //! rather than being told the product code it sent is unpublished. It is judged AFTER every
-//! refusal the request's own members decide on their own
-//! ([`crate::service::required_members`] and the readings beside it), because such a refusal is
+//! refusal the request's own members decide on their own (the readings each handler takes of
+//! the members it was sent), because such a refusal is
 //! a statement about the body that was sent and holds whoever sent it: one malformed request
-//! is told what is wrong with it whatever credential signed it. For `RegisterUsage` the gate is
+//! is told what is wrong with it whatever credential signed it. A member whose value the
+//! MODEL admits decides nothing, so it never comes before this gate: `ProductCode` targets a
+//! shape whose `@length` floor is 0 and whose `^[-a-zA-Z0-9/=:_.@]*$` matches the empty
+//! string, so a request naming no product is judged here like any other. For `RegisterUsage`
+//! the gate is
 //! judged only on the INITIAL call for a running software instance, which is the scope the
 //! model gives that refusal; the handler owns that decision, because only it knows whether the
 //! instance already registered.

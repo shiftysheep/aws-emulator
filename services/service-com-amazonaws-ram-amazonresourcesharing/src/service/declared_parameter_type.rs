@@ -32,11 +32,12 @@
 //! the walk checks against; and a request that breaks any OTHER modelled requirement —
 //! including the declared `@length` of the declaration list itself — keeps the refusal the
 //! walk raises for it.
+//!
+//! The seam that serves such a request is [`super::served_past_the_walk`]; this module is the
+//! one judgement it is registered with for the two operations that take declarations.
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::path;
 use aws_smithy_schema_server::{Violation, ViolationKind};
-use smithy_server_runtime::{BoxFuture, ErasedOperation, Operation, OperationContext, Service};
 
 /// The member a request carries its template parameter declarations in, as the model
 /// declares it on both operations that take them
@@ -54,7 +55,7 @@ const DECLARED_TYPE_MEMBER: &str = "type";
 /// Keyed on the member path and the CLASS of violation alone, so every other requirement of
 /// that member, every other member of a declaration, and the declaration list's own
 /// declared length keep the refusal the walk raises.
-fn stated_by_the_handler(violation: &Violation) -> bool {
+pub(super) fn stated_by_the_handler(violation: &Violation) -> bool {
     matches!(violation.kind, ViolationKind::EnumValue(_))
         && declares_a_parameter_type(&violation.path)
 }
@@ -79,75 +80,6 @@ fn declares_a_parameter_type(violation_path: &str) -> bool {
         return false;
     };
     element == path::join(&[path::element(position), path::member(DECLARED_TYPE_MEMBER)])
-}
-
-/// One modelled operation that takes template parameter declarations, served in FRONT of
-/// the framework's constraint walk: a request that walk refuses only for a declaration's
-/// type ([`stated_by_the_handler`]) is read, handled and serialized by the same three steps
-/// that sequence runs, so the handler words the refusal; every other request is handed to
-/// the generated [`ErasedOperation::run`], which owns
-/// deserialize -> validate -> handle -> serialize and every modelled error.
-pub(super) struct StatedByTheHandler<O> {
-    /// The operation this front stands in front of, built from the shared engine.
-    operation: O,
-}
-
-impl<O> StatedByTheHandler<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    pub(super) fn new(operation: O) -> Self {
-        Self { operation }
-    }
-}
-
-impl<O: Operation + ErasedOperation> ErasedOperation for StatedByTheHandler<O> {
-    fn run<'r>(
-        &'r self,
-        svc: &'r dyn Service,
-        req: &'r RtRequest,
-        ctx: &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // Judged in one call that reads, uses and drops the protocol: `&dyn
-            // ErasedServiceDefinition` is not `Sync`, so holding one across the await below
-            // would make this future non-`Send`.
-            if serves_past_the_walk::<O>(svc, req) {
-                // `None` is a body that does not read as this operation's input at all,
-                // which the framework's own sequence answers in this service's envelope.
-                if let Some(served) = ::service_common::past_the_walk::served_past_the_walk(
-                    &self.operation,
-                    svc,
-                    req,
-                    ctx,
-                )
-                .await
-                {
-                    return served;
-                }
-            }
-            self.operation.run(svc, req, ctx).await
-        })
-    }
-
-    /// The wrapped operation's modelled auth schemes: standing in front of an operation must
-    /// not change which schemes sign its requests.
-    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        self.operation.auth_schemes()
-    }
-}
-
-/// Whether the walk refuses `req` and everything it found is a declaration's type — the
-/// request the three steps above serve.
-///
-/// The violations come from the framework's OWN deserializer and constraint walk, through
-/// the one shared judgement (`service_common::past_the_walk`), so this and the walk behind
-/// it cannot find a different set.
-fn serves_past_the_walk<O: Operation>(svc: &dyn Service, req: &RtRequest) -> bool {
-    let protocol = svc.definition().protocol();
-    ::service_common::past_the_walk::only_unapplied_requirements::<O>(
-        protocol,
-        req,
-        stated_by_the_handler,
-    )
 }
 
 #[cfg(test)]

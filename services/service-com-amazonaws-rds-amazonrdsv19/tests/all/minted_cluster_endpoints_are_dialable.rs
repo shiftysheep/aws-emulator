@@ -182,18 +182,20 @@ async fn assert_dialable(
     // The pair the cluster published: the ADDRESS this emulator answers its plane at — never a
     // name in a zone AWS serves, and never a name announced beneath one.
     assert_served_address_pair(case, &writer, &reader);
-    // And the pair LEADS to THIS cluster's own listener, read where that listener lives: the
-    // published port is its port, and both members are the address it is answered at.
+    // And the pair LEADS to THIS cluster's own listener, read where that listener lives: each
+    // member carries the port of the socket it is answered on, the published `Port` being the
+    // one the cluster's engine is configured on.
     let listener = listener_address(engine, case, identifier);
-    assert_eq!(
-        port, listener.1,
-        "case {case:?}: expected the port the cluster's own listener answers on ({}), got \
-         {port:?}",
-        listener.1
-    );
     let dialed_port: u16 = port
         .parse()
         .unwrap_or_else(|_| panic!("case {case:?}: expected a port a client can dial, got {port:?}"));
+    assert_eq!(
+        crate::db_clusters::dialable_endpoint(&writer, dialed_port).1.to_string(),
+        listener.1,
+        "case {case:?}: expected the writer member to lead to the port the cluster's own \
+         listener answers on ({}), got {writer:?} beside <Port> {port:?}",
+        listener.1
+    );
     let bound: std::net::IpAddr = listener
         .0
         .trim_matches(['[', ']'])

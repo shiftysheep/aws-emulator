@@ -44,20 +44,35 @@ pub(crate) async fn delete_directory_and_wait(
 }
 
 /// The stage the reporting operation gives for `directory_id`, or `None` once the account
-/// holds no record for it.
+/// holds no record for it — which that read states by REFUSING the id, the way it refuses one
+/// the account was never issued, since an id names a directory only for as long as the
+/// account holds one under it.
 pub(crate) async fn reported_stage(
     router: &MultiServiceRouter,
     directory_id: &str,
     case: &str,
 ) -> Option<String> {
-    let answer = ok(
+    let (status, parsed) = call(
         router,
         "DescribeDirectories",
         json!({ "DirectoryIds": [directory_id] }),
-        case,
     )
     .await;
-    answer["DirectoryDescriptions"]
+    if status == 400 {
+        assert_eq!(
+            parsed["__type"],
+            json!("EntityDoesNotExistException"),
+            "case {case:?}: expected the modelled not-found refusal for an id the account holds \
+             no directory under, got {parsed}"
+        );
+        return None;
+    }
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DescribeDirectories to answer 200 for {directory_id}, got \
+         {status} with {parsed}"
+    );
+    parsed["DirectoryDescriptions"]
         .as_array()
         .and_then(|page| page.first().cloned())
         .map(|described| described["Stage"].as_str().unwrap_or_default().to_string())

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateConnectorRegistration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateConnectorRegistration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateConnectorRegistration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -178,18 +169,163 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateConnectorRegistration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateConnectorRegistrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateConnectorRegistration"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateConnectorRegistrationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "the AppFlow emulator holds no state on this engine".to_string(),
+                    ),
+                },
+            )
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+
+        // The registration this call re-points is RESOLVED FIRST: an update is addressed to a
+        // registration the account holds, so a label it holds none under is that absence
+        // whatever configuration the request carries — reading a configuration into a
+        // registration that is not there decides nothing. The lookup is repeated under the
+        // guard below, where the update is applied, because the guard is released in between.
+        if !state
+            .lock()
+            .registered_connectors
+            .contains_key(&input.connector_label)
+        {
+            return Err(
+                UpdateConnectorRegistrationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::no_connector_with_label(
+                            &input.connector_label,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // What this call updates the connector with is "the latest version of the AWS Lambda
+        // function that's assigned to the connector [or] a new AWS Lambda function that you
+        // specify", so a configuration it states is read exactly as the REGISTER reads one:
+        // a value that names no Lambda function at all is a bad request parameter, and a
+        // well-formed ARN naming a function this account does not hold is what the connector
+        // endpoint answered. Judged before the store's guard is taken, because the second
+        // question is put to the service that holds the account's functions.
+        let stated_lambda_arn = input
+            .connector_provisioning_config
+            .as_ref()
+            .and_then(|config| config.lambda.as_ref())
+            .map(|lambda| lambda.lambda_arn.clone());
+        if let Some(lambda_arn) = stated_lambda_arn.as_deref() {
+            if !crate::state::names_a_lambda_function(lambda_arn) {
+                return Err(
+                    UpdateConnectorRegistrationErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(crate::state::LAMBDA_ARN_FORMAT_INVALID.to_string()),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            if crate::state::lambda_function_is_absent(ctx, lambda_arn).await {
+                return Err(
+                    UpdateConnectorRegistrationErrorModeled::ConnectorServerException(
+                        ConnectorServerException {
+                            message: Some(crate::state::connector_lambda_not_found(
+                                &input.connector_label,
+                                lambda_arn,
+                                &crate::state::new_execution_id(),
+                            )),
+                            error_code: Some(crate::state::CONNECTOR_ERROR_CODE.to_string()),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // An update is what re-reads what the CONNECTOR publishes about itself: it updates the
+        // connector with "the latest version of the AWS Lambda function that's assigned to the
+        // connector" or with a new one, so the function it names — or, where it names none, the
+        // one the registration already holds — is asked for the connector's configuration again
+        // and what it answers replaces what the registration held
+        // (`crate::state::published_connector_configuration`). A connector that answers the ask
+        // with a failure publishes nothing to update the registration with, so the update is
+        // refused with what that connector answered and the registration stands as it was.
+        let asked_lambda_arn = match stated_lambda_arn {
+            Some(stated) => Some(stated),
+            None => state
+                .lock()
+                .registered_connectors
+                .get(&input.connector_label)
+                .and_then(|stored| stored.connector_provisioning_config.as_ref())
+                .and_then(|config| config.lambda.as_ref())
+                .map(|lambda| lambda.lambda_arn.clone()),
+        };
+        let publication = match asked_lambda_arn.as_deref() {
+            Some(lambda_arn) => {
+                crate::state::published_connector_configuration(
+                    ctx,
+                    &input.connector_label,
+                    lambda_arn,
+                )
+                .await
+            }
+            None => crate::state::ConnectorPublication::NotAnswered,
+        };
+        if let crate::state::ConnectorPublication::Failed(answered) = &publication {
+            return Err(
+                UpdateConnectorRegistrationErrorModeled::ConnectorServerException(
+                    ConnectorServerException {
+                        message: Some(answered.clone()),
+                        error_code: Some(crate::state::CONNECTOR_ERROR_CODE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let mut store = state.lock();
+        let Some(stored) = store.registered_connectors.get_mut(&input.connector_label) else {
+            return Err(
+                UpdateConnectorRegistrationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::no_connector_with_label(
+                            &input.connector_label,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A retried update carrying the same `@idempotencyToken` is answered without
+        // re-applying it: the token "ensures that your UpdateConnectorRegistration request
+        // completes only once", so the second call reports the ARN of the connector the first
+        // one re-pointed and changes nothing. Applied the way a retried update of a connector
+        // PROFILE is.
+        if input.client_token.is_none() || stored.last_update_client_token != input.client_token {
+            // Only what the call CARRIES is applied: `connectorLabel` identifies the
+            // registration rather than changing it, and a member the request omits leaves the
+            // value the registration already holds in force — a description is "a description
+            // about the update that you're applying" and a configuration re-points the Lambda,
+            // so neither is cleared by a call that states it not. Everything the register
+            // RECORDED of its own — the instant and the principal — belongs to the
+            // registration rather than to this write, so it stays as it is, which is why the
+            // ARN this call answers is the one the register answered.
+            if input.description.is_some() {
+                stored.detail.connector_description = input.description;
+            }
+            if input.connector_provisioning_config.is_some() {
+                stored.connector_provisioning_config = input.connector_provisioning_config;
+            }
+            // …and what the connector published when this call asked it: the update re-reads
+            // the connector, so the members it publishes about itself are the ones it answered
+            // just now rather than the ones it answered when it was registered.
+            publication.record_onto(&mut stored.detail, &mut stored.published);
+            stored.last_update_client_token = input.client_token;
+        }
+
+        Ok(UpdateConnectorRegistrationOutput {
+            connector_arn: Some(crate::state::connector_arn(&region, &input.connector_label)),
+        })
     }
 }

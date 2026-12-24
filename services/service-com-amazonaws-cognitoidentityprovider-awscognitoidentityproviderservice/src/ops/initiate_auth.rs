@@ -533,6 +533,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InitiateAuth<Eng>
                     &mut state.lock(),
                     &input.client_id,
                     &auth_parameters,
+                    // "The optional session ID from a `ConfirmSignUp` API request"
+                    // (`InitiateAuth.Session`), which this flow takes as the primary
+                    // authentication factor.
+                    input.session.as_deref(),
                     now,
                 )?;
                 let (answer, issued) = match served {
@@ -550,6 +554,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InitiateAuth<Eng>
                             client_metadata,
                             caller,
                             PasswordFlow::Choice,
+                            now,
+                        )
+                        .await
+                    }
+                    // The registration session the request presented was this user's
+                    // own, and it IS the first factor: "Amazon Cognito assumes the SMS
+                    // or email message one-time verification password from
+                    // `ConfirmSignUp` as the primary authentication factor"
+                    // (`InitiateAuth.Session`), so nothing further is asked of the
+                    // caller and the sign-in completes here, exactly as every other
+                    // proved sign-in of this operation completes
+                    // ([`complete_sign_in`]).
+                    ChoiceServed::ConfirmationSessionSpent {
+                        user_pool_id,
+                        username,
+                    } => {
+                        return complete_sign_in(
+                            &state,
+                            ctx,
+                            &input.client_id,
+                            &user_pool_id,
+                            &username,
+                            auth_parameters.get(DEVICE_KEY).map(String::as_str),
+                            client_metadata,
+                            caller,
+                            // The one-time verification password the confirmation
+                            // carried is what authenticated this sign-in: the method
+                            // reference RFC 8176 §2 registers for a one-time password
+                            // ([`crate::state::ONE_TIME_PASSWORD_METHOD`]).
+                            &crate::state::Authentication::by(&[
+                                crate::state::ONE_TIME_PASSWORD_METHOD,
+                            ]),
                             now,
                         )
                         .await
@@ -1076,76 +1112,113 @@ async fn password_sign_in(
             user_pool_id,
             username,
         } => {
-            // The user is signed in, so the pool's post-authentication trigger "can take
-            // custom actions after a user signs in"
-            // (`LambdaConfigType$PostAuthentication` in this service's model) and gates
-            // what this call answers: a function that fails leaves the sign-in refused
-            // with no tokens minted.
-            crate::state::lambda_triggers::fire_post_authentication(
-                ctx,
+            // Every proved sign-in of this operation completes the same way
+            // ([`complete_sign_in`]): the pool's triggers over a completed sign-in,
+            // the tokens it mints — stating the user's PASSWORD as the authentication
+            // they came from, which is what this flow verified — and the device the
+            // sign-in came from.
+            complete_sign_in(
                 store,
-                &user_pool_id,
-                &username,
-                auth_parameters.get(DEVICE_KEY).map(String::as_str),
-                caller,
-                // Post authentication is among the triggers this request "invokes … but
-                // doesn't pass `ClientMetadata`" to (`InitiateAuth$ClientMetadata` in this
-                // service's model).
-                client_metadata.of_trigger(SignInTrigger::PostAuthentication),
-            )
-            .await
-            .map_err(trigger_failed)?;
-            // The authentication is complete, so the tokens it answers with are the next
-            // stage, and the pre-token-generation trigger gates them: "called after user
-            // authentication flows have completed" is this generation's own documented
-            // trigger source.
-            let overrides = crate::state::lambda_triggers::fire_pre_token_generation(
                 ctx,
-                store,
+                client_id,
                 &user_pool_id,
                 &username,
-                crate::state::lambda_triggers::TokenGeneration::Authentication,
-                caller,
-                // This request "also invokes the functions for the following triggers, but
-                // doesn't pass `ClientMetadata`: Post authentication … Pre token
-                // generation …" (`InitiateAuth$ClientMetadata` in this service's model),
-                // so the function this generation fires sees none of it.
-                client_metadata.of_trigger(SignInTrigger::PreTokenGeneration),
-            )
-            .await
-            .map_err(trigger_failed)?;
-
-            let state = &mut *store.lock();
-            let mut authentication_result = state
-                .issue_tokens(
-                    &user_pool_id,
-                    client_id,
-                    &username,
-                    now,
-                    ctx.credential_store(),
-                    &overrides,
-                    // The user's PASSWORD is what this flow verified, and the sign-in
-                    // completed on it: what the tokens state as the authentication
-                    // they came from.
-                    &crate::state::Authentication::by_password(),
-                )
-                .ok_or_else(internal_error)?;
-            // The sign-in is complete, so the device it came from is now part of
-            // this user's state on a pool that remembers devices, and the key of a
-            // device the pool did not recognise is what the caller needs to confirm
-            // it. `AuthParameters`: "Add `DEVICE_KEY` if you want to bypass
-            // multi-factor authentication with a remembered device" — the device
-            // the request presented, if any.
-            authentication_result.new_device_metadata = state.track_sign_in_device(
-                &user_pool_id,
-                &username,
+                // `AuthParameters`: "Add `DEVICE_KEY` if you want to bypass
+                // multi-factor authentication with a remembered device" — the device
+                // the request presented, if any.
                 auth_parameters.get(DEVICE_KEY).map(String::as_str),
-                &crate::state::DeviceOrigin::of(ctx.parts()),
+                client_metadata,
+                caller,
+                &crate::state::Authentication::by_password(),
                 now,
-            );
-            Ok(authenticated(authentication_result))
+            )
+            .await
         }
     }
+}
+
+/// The completion of a sign-in every factor of which has been proved: what this
+/// operation owes once nothing stands between the request and its tokens.
+///
+/// The user is signed in, so the pool's post-authentication trigger "can take custom
+/// actions after a user signs in" (`LambdaConfigType$PostAuthentication` in this
+/// service's model) and gates what this call answers: a function that fails leaves the
+/// sign-in refused with no tokens minted. The tokens are the next stage, and the
+/// pre-token-generation trigger gates them: "called after user authentication flows
+/// have completed" is this generation's own documented trigger source. Both are
+/// invoked on NO lock, and the tokens are minted under the lock this takes afterwards.
+///
+/// `authentication` is what the sign-in PROVED, which the identity token states
+/// ([`crate::state::Authentication`]), and `device_key` the device the request
+/// presented: the sign-in is complete, so that device is now part of this user's state
+/// on a pool that remembers devices, and the key of a device the pool did not recognise
+/// is what the caller needs to confirm it.
+///
+/// One function, so every flow that completes a sign-in in this operation fires the
+/// same triggers and mints the tokens the same way.
+#[allow(clippy::too_many_arguments)]
+async fn complete_sign_in(
+    store: &Store,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    client_id: &str,
+    user_pool_id: &str,
+    username: &str,
+    device_key: Option<&str>,
+    client_metadata: SignInMetadata<'_>,
+    caller: crate::state::lambda_triggers::Caller<'_>,
+    authentication: &crate::state::Authentication,
+    now: ::std::time::SystemTime,
+) -> Result<InitiateAuthOutput, InitiateAuthError> {
+    crate::state::lambda_triggers::fire_post_authentication(
+        ctx,
+        store,
+        user_pool_id,
+        username,
+        device_key,
+        caller,
+        // Post authentication is among the triggers this request "invokes … but
+        // doesn't pass `ClientMetadata`" to (`InitiateAuth$ClientMetadata` in this
+        // service's model).
+        client_metadata.of_trigger(SignInTrigger::PostAuthentication),
+    )
+    .await
+    .map_err(trigger_failed)?;
+    let overrides = crate::state::lambda_triggers::fire_pre_token_generation(
+        ctx,
+        store,
+        user_pool_id,
+        username,
+        crate::state::lambda_triggers::TokenGeneration::Authentication,
+        caller,
+        // This request "also invokes the functions for the following triggers, but
+        // doesn't pass `ClientMetadata`: Post authentication … Pre token generation …"
+        // (`InitiateAuth$ClientMetadata` in this service's model), so the function this
+        // generation fires sees none of it.
+        client_metadata.of_trigger(SignInTrigger::PreTokenGeneration),
+    )
+    .await
+    .map_err(trigger_failed)?;
+
+    let state = &mut *store.lock();
+    let mut authentication_result = state
+        .issue_tokens(
+            user_pool_id,
+            client_id,
+            username,
+            now,
+            ctx.credential_store(),
+            &overrides,
+            authentication,
+        )
+        .ok_or_else(internal_error)?;
+    authentication_result.new_device_metadata = state.track_sign_in_device(
+        user_pool_id,
+        username,
+        device_key,
+        &crate::state::DeviceOrigin::of(ctx.parts()),
+        now,
+    );
+    Ok(authenticated(authentication_result))
 }
 
 /// What the stored state decided a password sign-in is, or that it cannot be decided
@@ -1610,6 +1683,14 @@ enum ChoiceServed {
     /// carry that password, so there is no challenge to hand back: the sign-in is
     /// completed by the password path ([`password_sign_in`]).
     PasswordPresented,
+    /// The request presented the registration session a `ConfirmSignUp` of this user
+    /// handed out, which this flow takes as the first authentication factor: the
+    /// session is spent and the sign-in completes in this call, for the user of the
+    /// pool named here.
+    ConfirmationSessionSpent {
+        user_pool_id: String,
+        username: String,
+    },
 }
 
 /// `AuthFlow=USER_AUTH`: the choice-based entry point, answered with the challenge of
@@ -1641,6 +1722,7 @@ fn choice_sign_in(
     state: &mut State,
     client_id: &str,
     auth_parameters: &::std::collections::HashMap<String, String>,
+    session: Option<&str>,
     now: ::std::time::SystemTime,
 ) -> Result<ChoiceServed, InitiateAuthError> {
     let username = auth_parameters
@@ -1698,6 +1780,51 @@ fn choice_sign_in(
             session_validity,
         )
     };
+
+    // "The optional session ID from a `ConfirmSignUp` API request. You can sign in a
+    // user directly from the sign-up process with the `USER_AUTH` authentication flow.
+    // When you pass the session ID to `InitiateAuth`, Amazon Cognito assumes the SMS or
+    // email message one-time verification password from `ConfirmSignUp` as the primary
+    // authentication factor. You're not required to submit this code a second time.
+    // This option is only valid for users who have confirmed their sign-up and are
+    // signing in for the first time within the authentication flow session duration of
+    // the session ID" (`InitiateAuth.Session` in this service's model).
+    //
+    // So a request that presents one is decided on the SESSION rather than on a factor
+    // the caller still has to present: the value is resolved against the registration
+    // the confirmation answered
+    // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::sign_up_session`]),
+    // which binds it to the named user of the named app client, and a value naming
+    // anybody else's registration — or none at all — states an authentication state
+    // this sign-in is not part of. A session this user's own confirmation handed out is
+    // the first factor itself, so it is SPENT here and the sign-in completes in this
+    // call; a sign-in completes on such a session once, so a replay of it is refused as
+    // the spent session it is. Asked before the preference is read, because a request
+    // presenting the session presents no factor for a preference to name.
+    if let Some(token) = session {
+        return match state.sign_up_session(
+            token,
+            &user_pool_id,
+            client_id,
+            &stored_username,
+            crate::state::SIGN_UP_CONFIRMED_STAGE,
+            now,
+        ) {
+            Ok(_) => {
+                state.end_session(token);
+                Ok(ChoiceServed::ConfirmationSessionSpent {
+                    user_pool_id,
+                    username: stored_username,
+                })
+            }
+            Err(crate::state::SignUpSessionRefusal::AlreadyUsed) => {
+                Err(not_authorized(crate::state::SESSION_ALREADY_USED_MESSAGE))
+            }
+            Err(crate::state::SignUpSessionRefusal::NotForThisUser) => Err(not_authorized(
+                crate::state::INVALID_CHALLENGE_STATE_MESSAGE,
+            )),
+        };
+    }
 
     // When every challenge this flow serves stops being answerable: the app
     // client's own `AuthSessionValidity`, "the duration, in minutes, of that

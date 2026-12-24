@@ -18,6 +18,8 @@
 //! have produced.
 
 use super::{is_uuid, report_group_name_from_arn, report_ids_from_arn};
+use ::aws_smithy_schema::Schema;
+use ::aws_smithy_schema_server::constraints::LengthTrait;
 
 /// What CodeBuild states as the reason the report id inside a report ARN is not a report id,
 /// carried by the modelled `InvalidInputException`.
@@ -53,13 +55,93 @@ pub fn report_arn_violation(value: &str) -> Option<String> {
 /// [`report_arn_violation`]'s rule for the other resource the report operations address by
 /// ARN alone: a report group is addressed by its ARN and by nothing else — "the ARNs that
 /// identify the report groups to return" — so a value that is not a report group ARN of this
-/// service ([`report_group_name_from_arn`]) identifies no report group, and the name inside
-/// the ARN is not judged further: `ReportGroupName` constrains only its length, so any
-/// non-empty resource name can be one a report group was created under.
+/// service ([`report_group_name_from_arn`]) identifies no report group, and only then is the
+/// NAME inside the ARN judged, by the one rule a report group's name is judged by
+/// ([`report_group_name_length_violation`]): a name outside the length window the model pins
+/// on one is a name no group of this service was ever created under, so the ARN addresses
+/// nothing whatever account it names.
 pub fn report_group_arn_violation(value: &str) -> Option<String> {
-    report_group_name_from_arn(value)
-        .is_none()
-        .then(|| super::INVALID_REPORT_GROUP_ARN_MESSAGE.to_string())
+    let Some(name) = report_group_name_from_arn(value) else {
+        return Some(super::INVALID_REPORT_GROUP_ARN_MESSAGE.to_string());
+    };
+    report_group_name_length_violation(name)
+}
+
+/// How CodeBuild names a report GROUP at the start of the sentence that refuses a name outside
+/// the length window the model pins on one: the resource as CodeBuild's user-facing term spells
+/// it, capitalized as the first word of a sentence.
+pub const REPORT_GROUP_NOUN: &str = "Report group";
+
+/// How CodeBuild states that a name fell BELOW the model's minimum for it, inside
+/// [`name_length_message`].
+pub const SHORTER_THAN_CLAUSE: &str = "less than";
+
+/// How CodeBuild states that a name rose ABOVE the model's maximum for it — the other side of
+/// the same window, worded with CodeBuild's own comparison rather than the envelope's.
+pub const LONGER_THAN_CLAUSE: &str = "greater than";
+
+/// What CodeBuild states as the reason a resource's own NAME is outside the length the model
+/// pins on that kind of name, carried by the modelled `InvalidInputException`.
+///
+/// The text is fixed around three parts the MODEL supplies: the resource the name belongs to,
+/// which SIDE of the window was broken, and the bound itself, stated in characters — the unit a
+/// `@length` on a string counts in. The submitted name is NOT quoted back: what a caller has to
+/// repair is the length, which the bound already states, and CodeBuild's own sentence for this
+/// check names neither the value nor the wire member it arrived on. THE ONE place that sentence
+/// is written, because both layers that reach it have to word it alike: the constraint walk,
+/// where the model's own bound on the member refuses the name before any handler runs
+/// (`crate::service::refusal`), and the rules here, where a name reached through a resource's
+/// ARN is judged. Recorded behaviour — the model states no message for the error.
+#[must_use]
+pub fn name_length_message(resource: &str, bound: &str, characters: i64) -> String {
+    format!("{resource} name length cannot be {bound} {characters} characters")
+}
+
+/// Why `name` cannot be the name of a report group, as the message the modelled
+/// `InvalidInputException` carries — or `None` when it can be.
+///
+/// The LENGTH is the whole of what a report group's name is judged by: `ReportGroupName`
+/// carries no `@pattern`, so any text of the right length can be one a group was created
+/// under. Both bounds come from the model itself ([`report_group_name_window`]), so no bound is
+/// spelled here and the sentence states the same window the constraint walk refuses a request
+/// by — which is what lets one name get one sentence whether it arrived as the name a create
+/// states or inside the ARN a later request addresses the group by.
+#[must_use]
+pub fn report_group_name_length_violation(name: &str) -> Option<String> {
+    let (shortest, longest) = report_group_name_window()?;
+    let characters = i64::try_from(name.chars().count()).ok()?;
+    if characters < shortest {
+        return Some(name_length_message(
+            REPORT_GROUP_NOUN,
+            SHORTER_THAN_CLAUSE,
+            shortest,
+        ));
+    }
+    (characters > longest).then(|| name_length_message(REPORT_GROUP_NOUN, LONGER_THAN_CLAUSE, longest))
+}
+
+/// The window the model pins on a report group's own name, read from the member that carries it
+/// on the operation that CREATES one (`CreateReportGroup$name`, targeting `ReportGroupName`) —
+/// or `None` where the model bounds that member on neither side, which no sentence can then
+/// state.
+///
+/// Read from the schema rather than spelled, so the bounds a refusal states are the model's and
+/// a model update carries through on its own;
+/// `tests::the_window_a_report_group_name_is_held_to_is_the_models_own` pins it.
+fn report_group_name_window() -> Option<(i64, i64)> {
+    let member = crate::ops::types::CREATE_REPORT_GROUP_INPUT_SCHEMA
+        .members()
+        .iter()
+        .copied()
+        .find(|member| member.member_name() == Some("name"))?;
+    let length = length_of(member)?;
+    Some((length.min?, length.max?))
+}
+
+/// The `@length` the model attaches to `member`, if it bounds its length at all.
+fn length_of(member: &Schema) -> Option<LengthTrait> {
+    let carried = member.traits()?.get(&LengthTrait::TRAIT_ID)?;
+    carried.as_any().downcast_ref::<LengthTrait>().copied()
 }
 
 #[cfg(test)]
@@ -148,10 +230,11 @@ mod tests {
     }
 
     /// RULE: a value addresses a report group only when it is a report group ARN of this
-    /// service, whatever name that ARN carries.
+    /// service whose name is within the length window the model pins on a report group's name.
     #[test]
     fn a_report_group_is_addressed_by_its_own_arn_alone() {
-        for name in ["group", "suite:coverage", "a", "Group_9-x"] {
+        let longest: String = "n".repeat(128);
+        for name in ["group", "suite:coverage", "ab", "Group_9-x", longest.as_str()] {
             let arn = super::super::report_group_arn(REGION, name);
             assert_eq!(
                 report_group_arn_violation(&arn),
@@ -188,5 +271,90 @@ mod tests {
                 report_group_arn_violation(&value)
             );
         }
+    }
+
+    /// RULE: a report group's name is judged by its LENGTH against the window the model pins on
+    /// it, and a name outside that window is refused with the sentence naming the resource, the
+    /// side of the window and the model's own bound — whether the name arrived as the name a
+    /// create states or inside the ARN a later request addresses the group by.
+    ///
+    /// The rows span both sides of the window, each published bound (accepted) and one
+    /// character past it (refused), and a name of neither extreme.
+    #[test]
+    fn a_report_group_name_is_judged_by_the_window_the_model_pins_on_it() {
+        /// The bounds `ReportGroupName` carries
+        /// (`smithy_query(query="shape",shape="ReportGroupName")`), which the rule reads off
+        /// the model rather than from here — spelled only to drive the rows.
+        const WINDOW: (usize, usize) = (2, 128);
+        let (shortest, longest) = WINDOW;
+        let too_short = Some(name_length_message(
+            REPORT_GROUP_NOUN,
+            SHORTER_THAN_CLAUSE,
+            i64::try_from(shortest).expect("a modelled bound"),
+        ));
+        let too_long = Some(name_length_message(
+            REPORT_GROUP_NOUN,
+            LONGER_THAN_CLAUSE,
+            i64::try_from(longest).expect("a modelled bound"),
+        ));
+        // (case, the name, the sentence it is refused with)
+        let rows: [(&str, String, Option<String>); 7] = [
+            ("the empty name", String::new(), too_short.clone()),
+            ("one character", "n".to_string(), too_short.clone()),
+            ("the published minimum", "n".repeat(shortest), None),
+            ("a name within the window", "n".repeat(32), None),
+            ("the published maximum", "n".repeat(longest), None),
+            (
+                "one character past the maximum",
+                "n".repeat(longest + 1),
+                too_long.clone(),
+            ),
+            ("far past the maximum", "n".repeat(longest * 4), too_long),
+        ];
+
+        for (case, name, expected) in rows {
+            let stated = report_group_name_length_violation(&name);
+            assert_eq!(
+                stated,
+                expected,
+                "case {case:?} ({} characters): expected {expected:?}, got {stated:?}",
+                name.chars().count()
+            );
+            // The ARN a request addresses the group by is judged by the same rule, so the two
+            // layers cannot word one name two ways. The empty name is the one row this cannot
+            // be asked of: an ARN carrying no name at all is no report group ARN.
+            if name.is_empty() {
+                continue;
+            }
+            let arn = super::super::report_group_arn(REGION, &name);
+            let through_arn = report_group_arn_violation(&arn);
+            assert_eq!(
+                through_arn, expected,
+                "case {case:?}: the ARN form must be judged alike, got {through_arn:?}"
+            );
+        }
+    }
+
+    /// RULE: the window a report group's name is held to is read from the MODEL — the member
+    /// that carries it on the operation that creates one — so no bound is spelled in the rule
+    /// and a model update carries through on its own.
+    #[test]
+    fn the_window_a_report_group_name_is_held_to_is_the_models_own() {
+        let member = crate::ops::types::CREATE_REPORT_GROUP_INPUT_SCHEMA
+            .members()
+            .iter()
+            .copied()
+            .find(|member| member.member_name() == Some("name"))
+            .expect("the input that creates a report group declares its name");
+        let length = length_of(member).expect("the model bounds a report group's name");
+        assert_eq!(
+            report_group_name_window(),
+            Some((
+                length.min.expect("a minimum"),
+                length.max.expect("a maximum")
+            )),
+            "expected the member's own @length, got {:?}",
+            report_group_name_window()
+        );
     }
 }

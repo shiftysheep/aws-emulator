@@ -129,7 +129,7 @@ impl RoutingProfileRecord {
     }
 
     /// The modelled `RoutingProfile` shape `DescribeRoutingProfile` returns for this record,
-    /// inside the instance `instance_id` holding it.
+    /// inside the `instance` holding it.
     ///
     /// `AssociatedQueueIds` and `AssociatedManualAssignmentQueueIds` are left out: the
     /// operation documents that it "does not populate AssociatedQueueIds in its response"
@@ -138,9 +138,9 @@ impl RoutingProfileRecord {
     /// they are derived from the stored configurations rather than kept beside them, so a read
     /// can never disagree with the configurations the profile holds.
     #[must_use]
-    pub fn to_routing_profile(&self, instance_id: &str) -> RoutingProfile {
+    pub fn to_routing_profile(&self, instance: &InstanceRecord) -> RoutingProfile {
         RoutingProfile {
-            instance_id: Some(instance_id.to_string()),
+            instance_id: Some(instance.id.clone()),
             name: Some(self.name.clone()),
             routing_profile_arn: Some(self.arn.clone()),
             routing_profile_id: Some(self.id.clone()),
@@ -155,11 +155,13 @@ impl RoutingProfileRecord {
                 Self::associated_manual_assignment_queue_ids(&self.manual_assignment_queue_configs)
                     .len() as i64,
             ),
-            // The users of a routing profile are the users assigned to it, and this service
-            // stores none yet (`CreateUser` is a scaffold of its own), so no user is assigned
-            // to a profile this call creates and the count it reports is the one the store
-            // accounts for.
-            number_of_associated_users: Some(0),
+            // The users of a routing profile are the users of its instance that take their
+            // contacts under it, counted off the instance's own user records rather than kept
+            // beside the profile, so the count can never disagree with the users the store
+            // holds.
+            number_of_associated_users: Some(
+                instance.users_of_routing_profile(&self.id) as i64
+            ),
             agent_availability_timer: Some(self.agent_availability_timer.clone()),
             last_modified_time: Some(to_date_time(self.last_modified_time)),
             last_modified_region: Some(self.last_modified_region.clone()),

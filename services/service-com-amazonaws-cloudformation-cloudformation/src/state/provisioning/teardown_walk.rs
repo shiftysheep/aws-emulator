@@ -466,11 +466,17 @@ pub(super) const UNWIND_RETRY_DELAY: ::std::time::Duration = ::std::time::Durati
 /// of yet.
 ///
 /// Bounded for the reason the unwind's bound exists: together with [`UNWIND_RETRY_DELAY`] it
-/// has to outlast the longest span a called service takes to let a resource go (a few seconds
-/// here), and only the one refusal class above is re-asked at all
-/// ([`super::HELD_BY_ANOTHER_RESOURCE`]), so a refusal about the resource's own state is
-/// reported rather than waited on.
-pub(super) const DELETE_ATTEMPTS: usize = 30;
+/// has to outlast the longest span a called service takes to let a resource go, and only the
+/// one refusal class above is re-asked at all ([`super::HELD_BY_ANOTHER_RESOURCE`]), so a
+/// refusal about the resource's own state is reported rather than waited on.
+///
+/// The count is larger than the unwind's because what releases one of these holders is a CHAIN
+/// of clock-owed spans across SERVICES rather than one resource coming up: the Auto Scaling
+/// group a stack deletes takes its machines away, each machine's termination is a span of
+/// Amazon EC2's, the agent on it then times out of Amazon ECS, and only then do the tasks that
+/// machine ran stop and release the cluster they were running in. The bound has to outlast that
+/// whole chain, or a stack would report a cluster it could have deleted as one it could not.
+pub(super) const DELETE_ATTEMPTS: usize = 90;
 
 /// Delete what a FAILED create had already made, for the stack operation that is rolling
 /// back — [`delete`], re-asked while an owning service has not let a resource go yet.

@@ -21,7 +21,10 @@
 
 use super::*;
 
-use crate::ops::types::{IntermediateTable, IntermediateTableColumn, PopulationAnalysisConfiguration};
+use crate::ops::types::{
+    IntermediateTable, IntermediateTableColumn, IntermediateTableSummary,
+    PopulationAnalysisConfiguration,
+};
 
 /// The largest number of intermediate tables the store holds, for the same reason as
 /// [`MAX_COLLABORATIONS`]: `CreateIntermediateTable` is the only operation that adds one, every
@@ -234,6 +237,29 @@ pub fn retype_intermediate_table_columns(
     }
 }
 
+/// The modelled `IntermediateTableSummary` for a stored table: the same resource projected onto
+/// the summary shape, which carries every member of the table that identifies it, places it and
+/// states its condition, and drops what only the full read carries (its description's
+/// neighbours: the KMS key, the population analysis configuration, the child resources, the base
+/// tables, the active version, the status reason and the column schema).
+pub fn intermediate_table_summary(table: &IntermediateTable) -> IntermediateTableSummary {
+    IntermediateTableSummary {
+        id: table.id.clone(),
+        arn: table.arn.clone(),
+        name: table.name.clone(),
+        description: table.description.clone(),
+        membership_arn: table.membership_arn.clone(),
+        membership_id: table.membership_id.clone(),
+        collaboration_arn: table.collaboration_arn.clone(),
+        collaboration_id: table.collaboration_id.clone(),
+        create_time: table.create_time,
+        update_time: table.update_time,
+        status: table.status.clone(),
+        retention_in_days: table.retention_in_days,
+        analysis_rule_types: table.analysis_rule_types.clone(),
+    }
+}
+
 impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// The table `membership_id` holds under `name`, if any. The display name is the label a
     /// membership's intermediate tables are told apart by, so two of one membership cannot share
@@ -289,6 +315,9 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         // Tags are keyed by the resource's ARN, so they go with the resource rather than staying
         // reachable through an ARN nothing is stored at.
         self.tags.remove(&table.arn);
+        // An analysis rule is addressed under the table it belongs to, so it goes with the table
+        // rather than staying reachable through an identifier nothing is stored at.
+        self.remove_intermediate_table_analysis_rules_of(id);
         true
     }
 

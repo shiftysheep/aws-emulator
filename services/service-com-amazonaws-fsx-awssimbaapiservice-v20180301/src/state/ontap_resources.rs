@@ -110,7 +110,9 @@ pub trait DescribedRecord {
 /// IDs aren't found, or if a filter excludes any of them, a \<Resource\>NotFound error
 /// occurs." So ids and filters select TOGETHER — unlike `DescribeBackups`, whose ids
 /// "override any filters" — and a named id that is missing or excluded is a refusal rather
-/// than a shorter page. `Err` carries that id, so the caller's error can name it.
+/// than a shorter page. `Err` carries that id, which decides only THAT this is a refusal:
+/// the families whose refusal is one fixed sentence ([`ontap_not_found_message`]) report the
+/// lookup against the supplied parameters as a whole and never echo it.
 ///
 /// A request naming no id selects every stored record the filters admit, where a filter
 /// VALUE is a selector and not an assertion that what it names exists: one matching no
@@ -192,34 +194,89 @@ pub fn ontap_uuid(resource_id: &str) -> String {
     ::service_common::uuid_from_random_bytes(bytes)
 }
 
-/// The `<Resource>NotFound$Message` for an id one of these stores holds nothing for.
+/// The `<Resource>NotFound$Message` for an id one of these stores holds nothing for, as
+/// asked about by the operation named in `action`.
 ///
-/// The same rule as [`super::file_system_not_found_message`]: FSx builds this `Message` from
-/// the identifier the caller sent — it is what tells a client WHICH of the ids it named was
-/// missing — so it is templated from the requested id and never hand-written at a call site,
-/// and clamped to the modelled `ErrorMessage` `length 1..256`. `resource` is the resource's
-/// own name as AWS writes it in prose ("Cluster peer", "SnapMirror policy"); stated once
-/// here, so no two families word the same refusal differently.
-pub fn ontap_not_found_message(resource: &str, resource_id: &str) -> String {
-    super::within_error_message_length(format!("{resource} '{resource_id}' does not exist."))
+/// FSx words this error class as ONE FIXED sentence saying what could not be done and that
+/// the resource is not found — the same wording as the snapshot family beside it
+/// ([`super::snapshot_not_found_message`]) — with NO variable part at all: the lookup is
+/// reported against the supplied parameters as a whole (a describe is asked about a LIST of
+/// ids), so the requested identifier never reaches the `Message`. Only the acting
+/// operation's verb and the resource's own name differ between these refusals, so a caller
+/// names the two rather than writing the sentence, and the result is clamped to the modelled
+/// `ErrorMessage` `length 1..256`. `resource` is the resource's name as AWS writes it inside
+/// a sentence ("cluster peer", "SnapMirror policy", whose capital M is part of the product
+/// name).
+pub fn ontap_not_found_message(resource: &str, action: OntapLookup) -> String {
+    super::within_error_message_length(format!(
+        "Unable to {verb} {resource} because the {resource} is not found",
+        verb = action.verb()
+    ))
+}
+
+/// Which operation looked one of these resources up and found nothing: its verb is the only
+/// part of [`ontap_not_found_message`] that differs between the operations of one family, so
+/// a caller names the operation rather than writing the sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OntapLookup {
+    /// The read: `DescribeClusterPeers`, `DescribeSnapmirrorPolicies`,
+    /// `DescribeSnapshotPolicies`.
+    Describe,
+    /// The delete: `DeleteClusterPeer`, `DeleteSnapmirrorPolicy`, `DeleteSnapshotPolicy`.
+    Delete,
+    /// The update: `UpdateClusterPeer`, `UpdateSnapmirrorPolicy`, `UpdateSnapshotPolicy`.
+    Update,
+}
+
+impl OntapLookup {
+    /// The action as AWS writes it in the sentence.
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Describe => "describe",
+            Self::Delete => "delete",
+            Self::Update => "update",
+        }
+    }
 }
 
 /// The `BadRequest$Message` for an update of one of these resources while the service is
 /// deleting it: it is on its way out, so there is nothing left to change about it. Worded
 /// once here, for the same reason as [`ontap_not_found_message`].
+///
+/// This sentence OPENS with the resource's name, so the mid-sentence name every family
+/// states is capitalised for it ([`sentence_initial`]) rather than held twice.
 pub fn ontap_is_deleting_message(resource: &str, resource_id: &str) -> String {
     super::within_error_message_length(format!(
-        "{resource} '{resource_id}' is being deleted and can't be updated."
+        "{} '{resource_id}' is being deleted and can't be updated.",
+        sentence_initial(resource)
     ))
 }
 
-/// The `StorageVirtualMachineNotFound$Message` for an SVM id this store holds nothing for,
-/// from the shared wording in [`ontap_not_found_message`].
+/// `resource` with its first character upper-cased, for a message that opens with it.
 ///
-/// Every operation of these families that is addressed by a `StorageVirtualMachineId` words
-/// the refusal this way, so the sentence lives here once.
+/// The resource names these families state are written as they appear INSIDE a sentence, so
+/// the first character is the only difference between the two forms ("SnapMirror policy"
+/// already opens with its product capital and is left as it stands).
+fn sentence_initial(resource: &str) -> String {
+    let mut characters = resource.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The `StorageVirtualMachineNotFound$Message` for an SVM id this store holds nothing for: a
+/// sentence naming the id the caller sent, single-quoted and terminated with a period.
+///
+/// Unlike the peer and policy refusals above, this one is built from the request, by the
+/// same rule as [`super::file_system_not_found_message`]: a create names the one SVM it is
+/// to hang the new resource off, and the identifier is what tells a client which reference
+/// could not be resolved. Every operation of these families that is addressed by a
+/// `StorageVirtualMachineId` words the refusal this way, so the sentence lives here once.
 pub fn storage_virtual_machine_not_found_message(storage_virtual_machine_id: &str) -> String {
-    ontap_not_found_message(STORAGE_VIRTUAL_MACHINE, storage_virtual_machine_id)
+    super::within_error_message_length(format!(
+        "{STORAGE_VIRTUAL_MACHINE} '{storage_virtual_machine_id}' does not exist."
+    ))
 }
 
 /// The name AWS writes a storage virtual machine with in prose, which the message above is

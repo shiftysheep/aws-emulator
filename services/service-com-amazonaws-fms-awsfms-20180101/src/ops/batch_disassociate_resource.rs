@@ -304,8 +304,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The membership is written through the record's own single writer, so
         // the set's `LastUpdateTime` moves to the instant its membership changed
-        // and stays put when a call changed nothing — a URI the set does not hold
-        // leaves nothing to remove
+        // and its `UpdateToken` rotates with it, and both stay put when a call
+        // changed nothing — a URI the set does not hold leaves nothing to remove
         // ([`crate::state::ResourceSetRecord::set_resources`]), reached through
         // the shared writer so the write cannot be dropped silently.
         let mut membership = held;

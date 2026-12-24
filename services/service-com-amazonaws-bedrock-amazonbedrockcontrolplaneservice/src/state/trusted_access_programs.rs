@@ -192,6 +192,62 @@ pub const TRUSTED_ACCESS_PROGRAMS: &[TrustedAccessProgram] = &[
     },
 ];
 
+/// The ARN that names the published program `program_id`:
+/// `arn:<partition>:bedrock::aws:trusted-access-program/<id>`, as
+/// `TrustedAccessProgramIdentifier` spells it — "a trusted access program ID or its
+/// system-owned global ARN, arn:<partition>:bedrock::aws:trusted-access-program/<id>"
+/// (`smithy_query(query="shape",shape="TrustedAccessProgramIdentifier")`).
+///
+/// The programs are AWS's OWN rather than an account's resources, so the ARN carries no region
+/// and the account field `aws` — which is why it is spelled here rather than minted through
+/// the account-and-region ARN builder every resource of this account is named by. The
+/// PARTITION is still this endpoint's own ([`served_partition`]) rather than a literal, as the
+/// member's own form (`arn:aws(-[^:]+)?:…`) leaves it to the endpoint; a reading that cannot
+/// place it leaves the ARN grammar's empty field, which names no partition rather than another
+/// endpoint's.
+#[must_use]
+pub fn trusted_access_program_arn(program_id: &str) -> String {
+    format!(
+        "arn:{}:{ARN_NAMESPACE}::aws:{TRUSTED_ACCESS_PROGRAM_RESOURCE_TYPE}/{program_id}",
+        served_partition().unwrap_or_default()
+    )
+}
+
+/// The `programId` a `TrustedAccessProgramIdentifier` names, in either spelling the shape
+/// admits — the program's own id, and the system-owned global ARN that names it
+/// ([`trusted_access_program_arn`]).
+///
+/// The canonical spelling, so both spellings of one identifier reach the same stored
+/// enrollment row rather than two. Stated once here because every operation that addresses a
+/// program reads the same member the same way, so two spellings of the reading could disagree
+/// about which program a caller named.
+#[must_use]
+pub fn trusted_access_program_id(identifier: &str) -> &str {
+    // The ARN spelling names the program in its resource field; the bare spelling is the id
+    // itself, which no ARN parse reads.
+    ::service_common::arn::resource_id_of_type(identifier, TRUSTED_ACCESS_PROGRAM_RESOURCE_TYPE)
+        .unwrap_or(identifier)
+}
+
+/// Whether `identifier` is a trusted access program ARN of a PARTITION this endpoint does not
+/// serve.
+///
+/// `TrustedAccessProgramIdentifier` states the rule — "An ARN must use this request's AWS
+/// partition" (`smithy_query(query="shape",shape="TrustedAccessProgramIdentifier")`) — and
+/// such an ARN is one this service could not read as the identifier of a program of this
+/// endpoint rather than a program to look up, which is a different answer to a caller from a
+/// program this Amazon Bedrock does not publish: the first reports a request to fix, the
+/// second a program that is not there.
+///
+/// The reading itself is this service's ONE reading of an ARN's partition
+/// ([`arn_of_type_names_another_partition`]), applied to the resource type this member names,
+/// so it cannot disagree with the reading the request seam applies to the resource types the
+/// corpus records this service reading ahead of every handler.
+#[must_use]
+pub fn trusted_access_program_arn_names_another_partition(identifier: &str) -> bool {
+    arn_of_type_names_another_partition(identifier, TRUSTED_ACCESS_PROGRAM_RESOURCE_TYPE)
+}
+
 /// The SCOPE an enrollment preference is stored at: the scopes
 /// `TrustedAccessProgramScope` names as writable — the calling account, its current
 /// organization and a named project — which are the scopes
@@ -418,6 +474,66 @@ mod tests {
             assert!(
                 !program.request_access_reason().is_empty(),
                 "case {id:?}: a requestable statusReason is nonempty"
+            );
+        }
+    }
+
+    /// RULE: a `TrustedAccessProgramIdentifier` names the program its resource field carries
+    /// in either spelling the shape admits, and an ARN of a partition this endpoint does not
+    /// serve is one this service could not read as a program of this endpoint ("An ARN must
+    /// use this request's AWS partition").
+    #[test]
+    fn a_program_identifier_is_read_in_either_spelling_and_only_in_this_partition() {
+        let published = TRUSTED_ACCESS_PROGRAMS
+            .first()
+            .expect("the catalog publishes at least one program")
+            .program_id;
+        let other_partition = format!(
+            "arn:aws-us-gov:{ARN_NAMESPACE}::aws:{TRUSTED_ACCESS_PROGRAM_RESOURCE_TYPE}/{published}"
+        );
+        // A project ARN: another member's business, so the program reading leaves it alone.
+        let project = project_arn("us-west-2", "proj_aaaaaaaaaaaaaaaaaaaa");
+        // (case, identifier, the programId it names, whether it names another partition)
+        let rows: Vec<(&str, String, &str, bool)> = vec![
+            ("the bare program id", published.to_string(), published, false),
+            (
+                "the program's global ARN",
+                trusted_access_program_arn(published),
+                published,
+                false,
+            ),
+            (
+                "an id this catalog publishes no program under",
+                "zzz-unpublished-program".to_string(),
+                "zzz-unpublished-program",
+                false,
+            ),
+            (
+                "the same program's ARN in another partition",
+                other_partition,
+                published,
+                // Read as the program it names — and refused for its partition, which is the
+                // next assertion.
+                true,
+            ),
+            (
+                "an ARN of another resource type",
+                project.clone(),
+                project.as_str(),
+                false,
+            ),
+        ];
+        for (case, identifier, program_id, another_partition) in &rows {
+            assert_eq!(
+                trusted_access_program_id(identifier),
+                *program_id,
+                "case {case}: expected the identifier to name {program_id:?}"
+            );
+            assert_eq!(
+                trusted_access_program_arn_names_another_partition(identifier),
+                *another_partition,
+                "case {case}: expected another_partition={another_partition}, got the opposite \
+                 for {identifier:?}"
             );
         }
     }

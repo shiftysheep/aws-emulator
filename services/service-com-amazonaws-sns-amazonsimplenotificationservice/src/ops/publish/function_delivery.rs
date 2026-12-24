@@ -118,7 +118,7 @@ impl FunctionDelivery {
             .and_then(QueueLocation::of_queue_arn)
             .map(|target| {
                 let held: ::std::sync::Arc<str> = ::std::sync::Arc::from(
-                    super::notification_envelope(
+                    super::parked_notification(
                         published,
                         protocol_body,
                         &subscription.arn,
@@ -195,7 +195,8 @@ impl FunctionDelivery {
     /// message: it is the shape the INVOCATION of a function carries its event in
     /// ([`records_envelope`]), built by this delivery and belonging to it, so a message that
     /// never reached an invocation is held as the message rather than as the event that was
-    /// never handed over.
+    /// never handed over. The held document is addressed to the CONSUMER of the dead-letter
+    /// queue, which is who reads it ([`super::parked_notification`]).
     pub(super) fn dead_letter_copy(&self) -> Option<QueueDelivery> {
         let (dead_letter, body) = self.dead_letter.clone()?;
         Some(QueueDelivery {

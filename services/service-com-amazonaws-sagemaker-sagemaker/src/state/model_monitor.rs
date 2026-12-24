@@ -147,6 +147,18 @@ pub struct ModelMonitorConfig {
     /// answered instead of applying the change again
     /// (`UpdateModelMonitorConfig$ClientToken` is modelled `@idempotencyToken`).
     pub update_client_token: Option<String>,
+    /// The runs this configuration's schedule has already made due, OLDEST FIRST — its own
+    /// execution history, which `ListModelMonitorExecutions` reports newest first. Bounded and
+    /// materialised by [`ModelMonitorConfig::settle_executions`]; see
+    /// [`super::model_monitor_execution`] for what a run is and what one reports.
+    pub executions: Vec<ModelMonitorExecution>,
+    /// The next instant this configuration's schedule has made, or will make, due — the first
+    /// one is the instant the configuration starts running, i.e. [`Self::active_due_at`].
+    ///
+    /// Stored and never slept on, like every other clock-owed instant of this slice: a run at
+    /// or before the caller's instant is one the clock already owes, and `None` means the
+    /// schedule names no further instant at all (a one-shot expression already past).
+    pub next_run_due_at: Option<SystemTime>,
 }
 
 impl ModelMonitorConfig {
@@ -342,6 +354,8 @@ mod tests {
             active_due_at: created_at + MODEL_MONITOR_CONFIG_ACTIVE_AFTER,
             release_due_at: None,
             update_client_token: None,
+            executions: Vec::new(),
+            next_run_due_at: Some(created_at + MODEL_MONITOR_CONFIG_ACTIVE_AFTER),
         }
     }
 

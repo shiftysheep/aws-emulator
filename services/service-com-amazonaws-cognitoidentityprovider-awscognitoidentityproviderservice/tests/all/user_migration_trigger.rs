@@ -10,7 +10,13 @@
 //! `triggerSource` of the stage that asked (`UserMigration_ForgotPassword` for a password
 //! reset, `UserMigration_Authentication` for a sign-in) and the password that stage
 //! presented, and creates the user from the `userAttributes` and `finalUserStatus` the
-//! function answered with before deciding anything. A function that RETURNS NO PROFILE found
+//! function answered with before deciding anything. A function that names NO status leaves
+//! the status to the stage that asked: a sign-in migration that was not auto-confirmed —
+//! `finalUserStatus` is set "to `CONFIRMED` to auto-confirm your users, so that they can sign
+//! in with their previous passwords" — leaves a user that still owes the password this pool
+//! has none of (`RESET_REQUIRED`), while a password reset presents no password at all and
+//! the reset it goes on to serve is what sets one, so the profile it creates is `CONFIRMED`.
+//! A function that RETURNS NO PROFILE found
 //! no such user, so the operation refuses the username with its own
 //! `UserNotFoundException` and its own not-found sentence. A function that RAISES is the
 //! trigger's own failure, and the refusal carries the exception that function raised: the
@@ -467,7 +473,7 @@ fn members(pairs: &[(&str, &str)]) -> Value {
 
 #[tokio::test]
 async fn an_absent_username_is_resolved_through_the_pools_migrate_user_function() {
-    let rows: [Row; 11] = [
+    let rows: [Row; 12] = [
         Row {
             case: "a reset of a legacy user the function confirms",
             region: "us-east-1",
@@ -488,6 +494,17 @@ async fn an_absent_username_is_resolved_through_the_pools_migrate_user_function(
             final_status: None,
             metadata: &[("source", "migration")],
             expected: (200, ""),
+            expected_status: Some("CONFIRMED"),
+        },
+        Row {
+            case: "a sign-in of a legacy user the function names no status for",
+            region: "eu-west-1",
+            stage: Stage::SignIn,
+            answers: Answers::Profile,
+            attributes: &[("email", "legacy@example.test")],
+            final_status: None,
+            metadata: &[],
+            expected: (400, "PasswordResetRequiredException"),
             expected_status: Some("RESET_REQUIRED"),
         },
         Row {

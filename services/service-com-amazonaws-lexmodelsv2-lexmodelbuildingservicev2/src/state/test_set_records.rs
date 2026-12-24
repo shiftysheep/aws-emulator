@@ -36,9 +36,9 @@
 use std::collections::HashMap;
 
 use crate::ops::types::{
-    AgentTurnSpecification, TestSetTurnRecord, TurnSpecification, UserTurnInputSpecification,
-    UserTurnIntentOutput, UserTurnOutputSpecification, UserTurnSlotOutput,
-    UserTurnSpecification, UtteranceInputSpecification,
+    AgentTurnSpecification, InputSessionStateSpecification, TestSetTurnRecord, TurnSpecification,
+    UserTurnInputSpecification, UserTurnIntentOutput, UserTurnOutputSpecification,
+    UserTurnSlotOutput, UserTurnSpecification, UtteranceInputSpecification,
 };
 
 /// How many bytes of test-set CSV one import reads.
@@ -411,7 +411,12 @@ fn turn_specification(
                     audio_input: None,
                 },
                 request_attributes: None,
-                session_state: None,
+                // The dialog state a user turn is taken in is part of the turn: the input
+                // carries the session-state container whatever the imported turn states
+                // inside it, so a client reading or rewriting session state always has it
+                // to read. A turn whose row states no session attribute, context or hint
+                // carries the container with each of its own members unset.
+                session_state: Some(InputSessionStateSpecification::default()),
             },
             expected: UserTurnOutputSpecification {
                 intent: UserTurnIntentOutput {

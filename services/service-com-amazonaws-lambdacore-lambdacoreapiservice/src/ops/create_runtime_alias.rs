@@ -246,11 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 || held.release_lifecycle != input.release_lifecycle
             {
                 return Err(CreateRuntimeAliasErrorModeled::ResourceConflictException(
-                    runtimes::duplicate_name(
-                        runtimes::RuntimeResource::Alias,
-                        &input.name,
-                        Some(&runtime.name),
-                    ),
+                    runtimes::duplicate_name(runtimes::RuntimeResource::Alias),
                 )
                 .into());
             }

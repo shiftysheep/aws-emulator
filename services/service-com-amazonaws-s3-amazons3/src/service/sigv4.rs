@@ -598,21 +598,52 @@ impl Signing {
     /// canonical query string, the canonical headers, the signed-header list and the payload
     /// hash, one per line — the form the specification fixes (AWS General Reference, *Create
     /// a canonical request*), with every signed header's value in the ONE form it states
-    /// ([`canonical_value`]) over the BYTES the request sent.
+    /// ([`canonical_value`]) over the BYTES the request sent, and its query over the parameters
+    /// AS SENT ([`canonical_query_as_sent`]).
     ///
-    /// This is the canonical request S3 builds, so it is the only one a signature of this
-    /// request verifies against: a signature taken over any other reading of a signed value —
-    /// its white space folded otherwise, its bytes re-encoded as the text they spell, or its
-    /// PATH's raw `+` read as a plus rather than as the space it stands for — is the signature
-    /// of some other string, which is what [`super::sigv4_verification`] answers such a request
-    /// for.
+    /// One of the strings a signature of this request can be taken over — the one a sender that
+    /// signs the query it puts in the URI takes ([`Self::canonical_requests`] holds them all),
+    /// and the one a refusal of this request STATES back, since it is the reading S3's own
+    /// canonicalisation fixes.
     pub(super) fn canonical_request(&self) -> Vec<u8> {
+        self.canonical_request_over(&canonical_query_as_sent(&self.query))
+    }
+
+    /// Every canonical request a signature of THIS request can be taken over: the same method,
+    /// URI, headers and payload hash, under each reading a signer takes of the query it sent.
+    ///
+    /// The readings differ only for the class [`Self::query_is_read_one_way`] names, and for
+    /// that class they are different strings of which exactly one is the sender's: a sender that
+    /// signs the query as it puts it in the URI takes the first, and one that decodes each
+    /// parameter and encodes it again — which is what the SDK signer this emulator's own clients
+    /// sign with does, and what the layer underneath verifies against — takes one of the other
+    /// two, the last reading a raw `+` as the SPACE its form-encoded spelling stands for. A
+    /// signature matching NONE of them is the signature of some other string, which is what
+    /// [`super::sigv4_verification`] refuses such a request for.
+    pub(super) fn canonical_requests(&self) -> Vec<Vec<u8>> {
+        let mut readings = vec![canonical_query_as_sent(&self.query)];
+        for reading in [
+            canonical_query(&self.query),
+            canonical_query(&self.query.replace('+', "%20")),
+        ] {
+            if !readings.contains(&reading) {
+                readings.push(reading);
+            }
+        }
+        readings
+            .iter()
+            .map(|query| self.canonical_request_over(query))
+            .collect()
+    }
+
+    /// The canonical request whose third line is `query`.
+    fn canonical_request_over(&self, query: &str) -> Vec<u8> {
         let mut request = Vec::new();
         request.extend_from_slice(self.method.as_bytes());
         request.push(b'\n');
         request.extend_from_slice(canonical_uri(&self.path).as_bytes());
         request.push(b'\n');
-        request.extend_from_slice(canonical_query(&self.query).as_bytes());
+        request.extend_from_slice(query.as_bytes());
         request.push(b'\n');
         request.extend_from_slice(&canonical_headers(&self.headers));
         request.push(b'\n');
@@ -642,8 +673,8 @@ impl Signing {
     }
 
     /// Whether the PATH this request signed is read one way too: the reading that takes a raw
-    /// `+` as the SPACE it stands for and the reading that takes it as a plus build the same
-    /// canonical URI, so every reader builds the same canonical request from it.
+    /// `+` in the path as the SPACE it stands for and the reading that takes it as a plus build
+    /// the same canonical URI, so every reader builds the same canonical request from it.
     ///
     /// `false` is the other class of request whose canonical request two readers build
     /// differently — one whose path carries a raw `+` — and for it the canonical URI S3 fixes
@@ -651,6 +682,22 @@ impl Signing {
     /// spelling of the same path is the signature of some other request.
     pub(super) fn path_is_read_one_way(&self) -> bool {
         re_encoded_uri(&self.path) == canonical_uri(&self.path)
+    }
+
+    /// Whether the QUERY this request signed is read one way as well: the canonical query over
+    /// the parameters AS SENT ([`canonical_query_as_sent`]) is the one every other reading
+    /// builds too — the reading that decodes each parameter and encodes it again, and the
+    /// reading that takes a raw `+` in a parameter as the SPACE its form-encoded spelling stands
+    /// for, which is what the layer underneath takes.
+    ///
+    /// `false` is the third class of request whose canonical request two readers build
+    /// differently: a query carrying a character its sender left unencoded (a `+`, a `*`), an
+    /// escape written in another spelling (lower-case hexadecimal), or an escape of a character
+    /// that needs none. For such a request the signature is the sender's over ONE of those
+    /// readings ([`Self::canonical_requests`] holds them all), and the layer underneath compares
+    /// against one of them alone — so this service is the one that answers it.
+    pub(super) fn query_is_read_one_way(&self) -> bool {
+        self.canonical_requests().len() == 1
     }
 
     /// Whether `name` — a lower-case header name — is one the request's signed-header list
@@ -772,13 +819,22 @@ fn re_encoded_uri(path: &str) -> String {
 }
 
 /// The canonical form of a request's query string: every parameter but the signature itself,
-/// each name and value percent-encoded, sorted by name and then by value, and joined with
-/// `&` — a parameter with no value keeping its `=` (AWS General Reference, *Create a
+/// sorted by name and then by value and joined with `&`, each name and value AS THE REQUEST
+/// SENT IT — a parameter with no value keeping its `=` (AWS General Reference, *Create a
 /// canonical request*).
 ///
-/// The tree's one construction of it ([`::service_common::sigv4_sent_bytes::canonical_query`]),
-/// read here rather than kept as a second copy.
-use ::service_common::sigv4_sent_bytes::canonical_query;
+/// The parameters are not decoded and encoded again, for the reason the PATH is encoded only
+/// once ([`canonical_uri`]): a query arrives already written the way its sender encoded it, and
+/// the string a sender signs is the string it puts in the URI — so a parameter carrying a
+/// character it left unencoded, or an escape in another spelling, is signed as it stands. The
+/// other reading, which decodes each parameter and encodes it again
+/// ([`::service_common::sigv4_sent_bytes::canonical_query`]), builds a different string for
+/// exactly those queries, which is the class [`Signing::query_is_read_one_way`] names.
+///
+/// The tree's one construction of each
+/// ([`::service_common::sigv4_sent_bytes::canonical_query_as_sent`]), read here rather than
+/// kept as a second copy.
+use ::service_common::sigv4_sent_bytes::{canonical_query, canonical_query_as_sent};
 
 /// The canonical form of the headers a request signed: `<lowercase name>:<value>` per line,
 /// sorted by name, each value in its canonical form

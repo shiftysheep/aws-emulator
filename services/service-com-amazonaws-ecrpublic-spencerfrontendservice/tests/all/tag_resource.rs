@@ -31,11 +31,16 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::harness::error_message;
 use super::repository_image_lifecycle::{ok, refused, service, ARN_PREFIX};
 
-/// The fixed text ECR Public answers for a tag key in the namespace it keeps for its own
-/// tags: the whole `InvalidTagParameterException` message for that class, which names
-/// neither the key nor the caller. Spelled out here rather than imported from the code under
-/// test.
-const SYSTEM_TAG_MESSAGE: &str = "Tag parameters are invalid";
+/// The fixed text ECR Public answers a TAGGING WRITE for a tag key in the namespace it keeps
+/// for its own tags: the whole `InvalidTagParameterException` message for that class, which
+/// names neither the key nor the caller. Spelled out here rather than imported from the code
+/// under test.
+const SYSTEM_TAG_MESSAGE: &str = "Caller is an end user and not allowed to mutate system tags";
+
+/// The fixed text the repository WRITERS answer for the same key: a reserved key is one more
+/// tag parameter such a request may not carry, which is a different refusal class from asking
+/// the tagging API to MUTATE a system tag.
+const CREATE_SYSTEM_TAG_MESSAGE: &str = "Tag parameters are invalid";
 
 /// The fixed text `TooManyTagsException` carries.
 const TOO_MANY_TAGS_MESSAGE: &str = "The number of tags exceeds the limit";
@@ -386,8 +391,9 @@ async fn a_system_tag_key_is_not_one_a_caller_may_write() {
 async fn a_create_may_not_carry_a_system_tag_key_either() {
     let router = service();
 
-    // The rule is about the tag key, not about which call carries it, so the create that
-    // also takes `tags` refuses the same key the same way.
+    // The create that also takes `tags` refuses the same key, in the voice of a request
+    // carrying a tag parameter it may not: it is not asking to mutate a system tag, it is
+    // naming one among the tags the new repository would carry.
     let body = refused(
         &router,
         "CreateRepository",
@@ -398,8 +404,8 @@ async fn a_create_may_not_carry_a_system_tag_key_either() {
     .await;
     let message = error_message(&body);
     assert_eq!(
-        message, SYSTEM_TAG_MESSAGE,
-        "case \"a create under the reserved prefix\": expected the system-tag refusal, \
+        message, CREATE_SYSTEM_TAG_MESSAGE,
+        "case \"a create under the reserved prefix\": expected the tag-parameter refusal, \
          got {message:?}"
     );
 

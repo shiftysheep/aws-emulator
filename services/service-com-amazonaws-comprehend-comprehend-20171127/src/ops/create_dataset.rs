@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDataset
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDataset`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDataset::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Mints the dataset's ARN from the flywheel it is created on and the
+//! name the request chose, persists it `CREATING`, then INGESTS it: the documents the
+//! `InputDataConfig` names are read from object storage, counted and copied into the
+//! flywheel's own data lake, and what that run could do is what the dataset's terminal
+//! status and `NumberOfDocuments` report once the clock owes the transition
+//! ([`crate::state::Dataset::settle`]).
 //!
 //! ## Shape of an operation
 //!
@@ -99,6 +97,307 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+use crate::state::{
+    dataset_arn, dataset_data_lake_location, documents_in, input_objects_within_bounds,
+    output_entry_file, parse_s3_uri, read_input_object, s3_client, Dataset, DatasetIngestion,
+    DEFAULT_DATASET_TYPE, MAX_DATASET_OBJECTS, MAX_DATASET_SOURCES, MAX_TOTAL_INPUT_BYTES,
+};
+
+/// The data format a request that names none describes its data in.
+///
+/// Amazon Comprehend states the default for this member on the input configuration of
+/// the model the data trains — `DocumentClassifierInputDataConfig$DataFormat`: "If you
+/// don't specify a value, Amazon Comprehend uses `COMPREHEND_CSV` as the default" —
+/// and a dataset's `DataFormat` names the same two formats for the same data, so the
+/// reading is the same here ([`crate::state::DEFAULT_CLASSIFIER_DATA_FORMAT`] states
+/// that value once).
+const DEFAULT_DATASET_DATA_FORMAT: &str = crate::state::DEFAULT_CLASSIFIER_DATA_FORMAT;
+
+/// How the text of a dataset's documents is split into documents when the request
+/// names no `InputFormat`.
+///
+/// From the modelled documentation of `DatasetEntityRecognizerDocuments$InputFormat`:
+/// "This is optional, and the default is ONE_DOC_PER_LINE."
+const DEFAULT_DATASET_INPUT_FORMAT: &str = "ONE_DOC_PER_LINE";
+
+/// One `InvalidRequestException` carrying `message`, for every request this handler
+/// refuses as invalid: the model gives the exception a `Reason` and a `Detail` that
+/// classify a document the service could not READ, which no refusal here is about.
+fn invalid_request(message: String) -> CreateDatasetErrorModeled {
+    CreateDatasetErrorModeled::InvalidRequestException(InvalidRequestException {
+        message: Some(message),
+        reason: None,
+        detail: None,
+    })
+}
+
+/// One location a dataset's ingestion reads from.
+///
+/// A dataset is described by between one and three Amazon S3 locations, depending on
+/// the format and the kind of model its data trains, and the ingestion treats them
+/// alike: everything each location holds is copied into the flywheel's data lake, and
+/// what the locations holding the dataset's DOCUMENTS hold is what
+/// `NumberOfDocuments` counts.
+#[derive(Debug, Clone, Copy)]
+struct DatasetSource<'a> {
+    /// The Amazon S3 URI the request named.
+    uri: &'a str,
+    /// How the text of each object at that location is split into documents.
+    input_format: &'a str,
+    /// Whether this location holds the dataset's documents — counted towards
+    /// `NumberOfDocuments` — rather than the labels that annotate them.
+    documents: bool,
+    /// The folder of the dataset's own data lake location this source's objects are
+    /// copied into, so two sources naming the same file name do not displace each
+    /// other.
+    folder: &'static str,
+}
+
+/// The locations `config` describes the dataset's data at, or the reason it describes
+/// none.
+///
+/// Each data format requires the member that carries its data, exactly as
+/// `ops::create_document_classifier` reads the same choice for a model's own training
+/// data: `COMPREHEND_CSV` is described by the input configuration of the kind of model
+/// the data trains, and `AUGMENTED_MANIFEST` by the manifest files themselves. A
+/// request naming neither points the dataset at nothing, which is the invalid request
+/// this operation models.
+fn dataset_sources(config: &DatasetInputDataConfig) -> Result<Vec<DatasetSource<'_>>, String> {
+    let data_format = config
+        .data_format
+        .as_deref()
+        .unwrap_or(DEFAULT_DATASET_DATA_FORMAT);
+    if data_format == "AUGMENTED_MANIFEST" {
+        let manifests = config
+            .augmented_manifests
+            .as_deref()
+            .filter(|manifests| !manifests.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "InputDataConfig.AugmentedManifests is required when DataFormat is \
+                     {data_format}."
+                )
+            })?;
+        // A manifest produced by Amazon SageMaker Ground Truth holds one JSON object
+        // per line, each describing one labelled document, so a manifest's lines are
+        // its documents.
+        return Ok(manifests
+            .iter()
+            .map(|manifest| DatasetSource {
+                uri: manifest.s3_uri.as_str(),
+                input_format: "ONE_DOC_PER_LINE",
+                documents: true,
+                folder: "augmented-manifests",
+            })
+            .collect());
+    }
+    // `COMPREHEND_CSV`, and anything the enum gains later, is described by the input
+    // configuration of the model kind the data is for.
+    if let Some(classifier) = config.document_classifier_input_data_config.as_ref() {
+        // "a two-column CSV file, where the first column contains labels and the
+        // second column contains documents": one row is one labelled document.
+        return Ok(vec![DatasetSource {
+            uri: classifier.s3_uri.as_str(),
+            input_format: "ONE_DOC_PER_LINE",
+            documents: true,
+            folder: "documents",
+        }]);
+    }
+    if let Some(recognizer) = config.entity_recognizer_input_data_config.as_ref() {
+        let mut sources = vec![DatasetSource {
+            uri: recognizer.documents.s3_uri.as_str(),
+            input_format: recognizer
+                .documents
+                .input_format
+                .as_deref()
+                .unwrap_or(DEFAULT_DATASET_INPUT_FORMAT),
+            documents: true,
+            folder: "documents",
+        }];
+        // The annotations and the entity list label the documents rather than being
+        // documents of their own, so they are part of the dataset the data lake holds
+        // and no part of its document count.
+        if let Some(annotations) = recognizer.annotations.as_ref() {
+            sources.push(DatasetSource {
+                uri: annotations.s3_uri.as_str(),
+                input_format: DEFAULT_DATASET_INPUT_FORMAT,
+                documents: false,
+                folder: "annotations",
+            });
+        }
+        if let Some(entity_list) = recognizer.entity_list.as_ref() {
+            sources.push(DatasetSource {
+                uri: entity_list.s3_uri.as_str(),
+                input_format: DEFAULT_DATASET_INPUT_FORMAT,
+                documents: false,
+                folder: "entity-list",
+            });
+        }
+        return Ok(sources);
+    }
+    Err(format!(
+        "InputDataConfig.DocumentClassifierInputDataConfig or \
+         InputDataConfig.EntityRecognizerInputDataConfig is required when DataFormat is \
+         {data_format}."
+    ))
+}
+
+/// Run one dataset's ingestion: read every object the dataset's locations hold, count
+/// the documents among them and copy them into the flywheel's data lake at
+/// `dataset_s3_uri`.
+///
+/// Answers a [`DatasetIngestion`] rather than an error channel, exactly as
+/// `ops::create_document_classifier`'s training run does: the ingestion is the
+/// dataset's own work, so what it could not do is the modelled `FAILED` status and its
+/// `Message`, never a failure of the `CreateDataset` request that asked for it. The
+/// reading goes through the ONE input-reading path in `crate::state`, so a dataset
+/// cannot take in an input a model's own training would have refused.
+///
+/// The whole ingestion is bounded before any of it runs: at most
+/// [`MAX_DATASET_SOURCES`] locations, so the number of listings a caller's own list of
+/// locations can drive is capped; at most [`MAX_DATASET_OBJECTS`] objects fetched and
+/// stored across all of them, so the round trips are capped even for objects that cost
+/// no bytes; and ONE byte budget for the bytes themselves.
+async fn ingest(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    sources: &[DatasetSource<'_>],
+    dataset_s3_uri: &str,
+) -> DatasetIngestion {
+    // The fan-out is decided BEFORE a single location is listed: a request naming more
+    // locations than this emulator reads into one dataset reports that bound rather
+    // than performing a listing for each of them.
+    if sources.len() > MAX_DATASET_SOURCES {
+        return DatasetIngestion::failed(format!(
+            "The request names {} locations, more than the {MAX_DATASET_SOURCES} locations \
+             this emulator reads into one dataset, so no document was read.",
+            sources.len(),
+        ));
+    }
+    let Some(destination) = parse_s3_uri(dataset_s3_uri) else {
+        return DatasetIngestion::failed(format!(
+            "The flywheel's data lake location {dataset_s3_uri} is not an Amazon S3 URI, so \
+             no document was stored in it."
+        ));
+    };
+    let client = s3_client(ctx, region);
+    // ONE input budget for the whole ingestion, so a dataset naming documents,
+    // annotations and an entity list cannot read three times what one naming only
+    // documents may.
+    let mut remaining_bytes = MAX_TOTAL_INPUT_BYTES;
+    // ONE object budget beside it, for the same reason and because an EMPTY object
+    // costs no bytes at all: the fetches and data lake writes one request drives are
+    // capped across every location it names, not only within each one.
+    let mut remaining_objects = MAX_DATASET_OBJECTS;
+    let mut documents: i64 = 0;
+    for source in sources {
+        let Some(input) = parse_s3_uri(source.uri) else {
+            return DatasetIngestion::failed(format!(
+                "The dataset location {} is not an Amazon S3 URI.",
+                source.uri
+            ));
+        };
+        let objects = match input_objects_within_bounds(&client, &input, source.uri).await {
+            Ok(objects) => objects,
+            Err(reason) => return DatasetIngestion::failed(reason),
+        };
+        for (key, _) in &objects {
+            if remaining_objects == 0 {
+                return DatasetIngestion::failed(format!(
+                    "The locations the request names hold more than the {MAX_DATASET_OBJECTS} \
+                     objects this emulator reads into one dataset."
+                ));
+            }
+            remaining_objects -= 1;
+            let text = match read_input_object(&client, &input, key, &mut remaining_bytes).await {
+                Ok(text) => text,
+                Err(reason) => return DatasetIngestion::failed(reason),
+            };
+            let file = output_entry_file(&input, key);
+            if source.documents {
+                let read = documents_in(file, &text, source.input_format).count();
+                documents = documents.saturating_add(i64::try_from(read).unwrap_or(i64::MAX));
+            }
+            // The data lake copy is what makes the location the dataset reports the
+            // place the dataset is stored: a caller that reads it back gets the
+            // documents this ingestion took in.
+            let stored_key = format!("{}{}/{file}", destination.key, source.folder);
+            if let Err(error) = client
+                .put_object()
+                .bucket(&destination.bucket)
+                .key(&stored_key)
+                .body(::aws_sdk_s3::primitives::ByteStream::from(
+                    text.into_bytes(),
+                ))
+                .content_type("text/plain")
+                .send()
+                .await
+            {
+                return DatasetIngestion::failed(format!(
+                    "Read {documents} document(s) but could not store the dataset at \
+                     s3://{}/{stored_key}: {}",
+                    destination.bucket,
+                    ::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                ));
+            }
+        }
+    }
+    DatasetIngestion::ingested(documents, dataset_s3_uri.to_string())
+}
+
+/// Records against the stored dataset what its ingestion reported — and, if it is
+/// dropped without a report, the modelled failure for an ingestion that will never
+/// report.
+///
+/// The dataset's counterpart of `ops::create_document_classifier`'s training
+/// recorder, and there for the same reason: a dataset whose ingestion never reports
+/// would otherwise stay `CREATING` for the life of the process. `Drop` runs on EVERY
+/// exit from the handler, which is what makes that unreachable.
+struct IngestionOutcomeRecorder {
+    store: ::engine::ServiceState<crate::state::ComAmazonawsComprehendComprehend20171127State>,
+    dataset_arn: String,
+    reported: bool,
+}
+
+impl IngestionOutcomeRecorder {
+    /// Record `outcome` as what this dataset's ingestion reported. The clock reveals
+    /// it once the creating span is over, never before.
+    fn report(&mut self, outcome: DatasetIngestion) {
+        self.reported = true;
+        let now = SystemTime::now();
+        let mut store = self.store.lock();
+        if let Some(dataset) = store.datasets.get_mut(&self.dataset_arn) {
+            dataset.record_ingestion_outcome(outcome, now);
+        }
+    }
+}
+
+impl Drop for IngestionOutcomeRecorder {
+    fn drop(&mut self) {
+        if self.reported {
+            return;
+        }
+        let now = SystemTime::now();
+        let mut store = self.store.lock();
+        if let Some(dataset) = store.datasets.get_mut(&self.dataset_arn) {
+            // Nothing is recorded against a dataset that has already left the creating
+            // path: one whose outcome the clock has already revealed, or which a later
+            // creation displaced under the same ARN, is not this run's to report on.
+            if dataset.ingestion_outcome.is_none() && !dataset.is_terminal() {
+                dataset.record_ingestion_outcome(
+                    DatasetIngestion::failed(
+                        "The dataset was not created: the request that started its ingestion \
+                         ended before the ingestion reported an outcome.",
+                    ),
+                    now,
+                );
+            }
+        }
+    }
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -173,18 +472,158 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDataset` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDatasetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDataset"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateDatasetErrorModeled::InternalServerException(InternalServerException {
+                message: Some("The service store is unavailable. Retry your request.".to_string()),
+            })
+        })?;
+
+        // The tag bound every Comprehend resource shares, stated once in
+        // `crate::state`; only the exception wrapper is this operation's own.
+        let tags = input.tags.unwrap_or_default();
+        if let Some(message) = crate::state::too_many_tags_message(&tags) {
+            return Err(CreateDatasetErrorModeled::TooManyTagsException(
+                TooManyTagsException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // The reserved-namespace rule every operation that accepts caller-supplied
+        // `Tags` applies: a key in the namespace AWS keeps for its own tags names a
+        // system tag the caller may not write, so the whole request is refused before
+        // anything is created.
+        if let Some(message) = crate::state::system_tag_message(&tags) {
+            return Err(invalid_request(message).into());
+        }
+
+        // Where the dataset's data is, as its own format requires it to be named. The
+        // configuration is read ONCE here, before anything is persisted, so a request
+        // that describes no data creates no dataset.
+        let input_data_config = input.input_data_config;
+        let sources = dataset_sources(&input_data_config).map_err(invalid_request)?;
+
+        let region = crate::state::request_region(ctx.parts());
+        // The flywheel ARN is checked against the region serving this request BEFORE
+        // the lookup, exactly as every operation that resolves a resource by a
+        // caller-supplied ARN does: the modelled pattern admits ANY region token, so an
+        // ARN naming another region is the ARN being wrong rather than this store
+        // holding no such flywheel.
+        if let Some(message) =
+            crate::state::invalid_arn_region_message(&input.flywheel_arn, &region)
+        {
+            return Err(invalid_request(message).into());
+        }
+
+        let now = SystemTime::now();
+        // The ARN form the output member's own pattern states, rendered by the one
+        // place that states it: the flywheel's ARN followed by the dataset's name, so a
+        // dataset's identity — and the name a second creation collides on — is its name
+        // WITHIN its flywheel.
+        let arn = dataset_arn(&input.flywheel_arn, &input.dataset_name);
+        let dataset_type = input
+            .dataset_type
+            .unwrap_or_else(|| DEFAULT_DATASET_TYPE.to_string());
+
+        // The guard is scoped so the store lock is released before this handler awaits
+        // the ingestion's own object-storage work below.
+        let dataset_s3_uri = {
+            let mut store = state.lock();
+            // Decide against a store whose clock-owed changes are already materialised,
+            // so a flywheel whose deletion has come due no longer resolves and a name a
+            // removed dataset held is free here too.
+            store.settle_flywheels(now);
+            store.settle_datasets(now);
+
+            // `ClientRequestToken` is `@idempotencyToken`: the same token re-submitted
+            // names the dataset it already created rather than colliding with it. The
+            // TOKEN decides, not the rest of the request — the model declares no error
+            // for a token reused with different members.
+            if let Some(token) = input.client_request_token.as_ref() {
+                if let Some(existing) = store.dataset_idempotency_tokens.get(token).cloned() {
+                    if store.datasets.contains_key(&existing) {
+                        return Ok(CreateDatasetOutput {
+                            dataset_arn: Some(existing),
+                        });
+                    }
+                }
+            }
+
+            // A dataset is created ON a flywheel — "the flywheel of the flywheel to
+            // receive the data" — so an ARN naming no flywheel this account holds in
+            // this Region names nothing for the data to be received by, which is the
+            // not-found this operation models. The sentence is the one
+            // [`crate::state::RESOURCE_NOT_FOUND_MESSAGE`] states for every operation
+            // that resolves a resource by ARN, so the ARN the caller sent is not echoed
+            // back into it.
+            let flywheel = store.flywheels.get(&input.flywheel_arn).ok_or_else(|| {
+                CreateDatasetErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                })
+            })?;
+            // Where this dataset belongs in the flywheel's data lake: the folder the
+            // flywheel reports, under the dataset's own name.
+            let dataset_s3_uri =
+                dataset_data_lake_location(&flywheel.data_lake_s3_uri, &input.dataset_name);
+            let flywheel_name = flywheel.flywheel_name.clone();
+
+            // A dataset name is unique within an account, a Region AND a flywheel — the
+            // three the dataset's ARN is built from — so a second creation under a live
+            // ARN is the "specified resource name is already in use" this operation
+            // models, in the sentence Amazon Comprehend words that collision with: its
+            // own reason code, the uniqueness rule that was broken, the ARN of the
+            // dataset that already holds the name and the name of the flywheel it
+            // already belongs to.
+            if store.datasets.contains_key(&arn) {
+                return Err(CreateDatasetErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(format!(
+                            "DATASET_IN_USE_MESSAGE: Dataset names must be unique within an AWS \
+                             account, region and flywheel. A dataset with this name ({arn}) \
+                             already exists for flywheel ({flywheel_name})."
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            let seq = store.mint_dataset_seq();
+            let mut dataset = Dataset::creating(
+                seq,
+                arn.clone(),
+                input.flywheel_arn,
+                input.dataset_name,
+                dataset_type,
+                now,
+            );
+            dataset.description = input.description;
+            dataset.tags = tags;
+            dataset.client_request_token = input.client_request_token;
+            // The record is persisted BEFORE the ingestion starts, so the dataset
+            // exists (and its token is claimed) from the instant the creation is
+            // accepted. Its terminal status is unknown until the ingestion reports,
+            // which is exactly what a dataset still being created has.
+            store.insert_dataset(dataset);
+            dataset_s3_uri
+        };
+
+        // From here on the dataset exists, so whatever the ingestion does — including
+        // this handler never getting to report it — is recorded against the record by
+        // the recorder's `Drop`.
+        let mut recorder = IngestionOutcomeRecorder {
+            store: state.clone(),
+            dataset_arn: arn.clone(),
+            reported: false,
+        };
+        let outcome = ingest(ctx, &region, &sources, &dataset_s3_uri).await;
+        // The outcome is RECORDED, not revealed: the clock owes the terminal status
+        // only once the dataset's creating span is over, which `Dataset::settle`
+        // applies.
+        recorder.report(outcome);
+        drop(recorder);
+
+        Ok(CreateDatasetOutput {
+            dataset_arn: Some(arn),
+        })
     }
 }

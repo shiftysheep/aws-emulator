@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The capacity provider a task on its way OUT no longer holds: which of a cluster's tasks
-//! keep its association, driven end to end over the shared wire harness in
+//! The capacity provider a cluster's own TASKS do not hold: which of a cluster's workload
+//! keeps its association, driven end to end over the shared wire harness in
 //! [`crate::ecs_wire`].
 //!
 //! The rule under test, over the whole class rather than one request:
@@ -10,20 +10,16 @@
 //! > providers that are associated with a cluster that are omitted from a
 //! > PutClusterCapacityProviders API call will be disassociated with the cluster" — and "you
 //! > can only disassociate an existing capacity provider from a cluster if it's not being
-//! > used by any existing tasks". A task is one of those only while the caller still WANTS it
-//! > running: a task whose `desiredStatus` is `RUNNING` — whether it is already on the
-//! > capacity the provider stood up or still parked waiting for that capacity — holds the
-//! > association, and the call is refused with `ResourceInUseException` while the cluster
-//! > reports the association unchanged. A task the caller has asked to STOP is on its way out:
-//! > it is excluded from everything else that counts a cluster's tasks (`Service$runningCount`,
-//! > `ListTasks`' default filter) and it does not hold the CLUSTER open either
-//! > (`DeleteCluster`'s `ClusterContainsTasksException` — "You can't delete a cluster that has
-//! > active tasks"), so it cannot hold the cluster's association open for longer than the
-//! > cluster itself, and the drop is served.
+//! > used by any existing tasks". What is still USING a provider is a workload Amazon ECS is
+//! > still SCHEDULING onto it, which a task a CLIENT placed is not: whether it is already on
+//! > the capacity the provider stood up, still parked waiting for that capacity, on its way out
+//! > under a stop the caller asked for or finished stopping, nothing is going to be placed for
+//! > it again — so the drop is served, the cluster reports the provider gone, and the task is
+//! > left exactly as it was.
 //!
 //! The rows differ along what the rule generalises over: the task's `desiredStatus`, how far
-//! its own stop has got (asked for and still `DEACTIVATING`, or finished at `STOPPED`), and
-//! whether the provider had placed it at all or still owes it the capacity.
+//! its own stop has got (not asked for at all, asked for and still `DEACTIVATING`, or finished
+//! at `STOPPED`), and whether the provider had placed it at all or still owes it the capacity.
 //!
 //! Nothing here reaches into the state struct: the association is read back through
 //! `DescribeClusters` and the task through `DescribeTasks`.
@@ -82,7 +78,7 @@ const ROWS: [Row; 4] = [
         provider: "outboundproviderwanted",
         capacity: true,
         stop: Stop::No,
-        refused: true,
+        refused: false,
     },
     Row {
         case: "a task still parked for the capacity the provider owes it",
@@ -90,7 +86,7 @@ const ROWS: [Row; 4] = [
         provider: "outboundproviderparked",
         capacity: false,
         stop: Stop::No,
-        refused: true,
+        refused: false,
     },
     Row {
         case: "a task the caller has asked to stop, still deactivating",

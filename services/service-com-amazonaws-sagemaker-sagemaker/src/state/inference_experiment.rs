@@ -59,6 +59,17 @@ pub const INFERENCE_EXPERIMENT_STATUS_RUNNING: &str = "Running";
 /// through `StopInferenceExperiment` carries.
 pub const INFERENCE_EXPERIMENT_STATUS_CANCELLED: &str = "Cancelled";
 
+/// Why an experiment whose creation could not reach its endpoint's runtime details ends up
+/// `Cancelled`: the lookup the creation waits on gave up after its retries.
+///
+/// `InferenceExperimentStatus` states that an experiment shows as `Cancelled` "if any
+/// operation fails with an unexpected error"
+/// (`smithy_query(query="shape",shape="InferenceExperimentStatus")`), and the operation the
+/// creation runs is the fetch of the endpoint's runtime details — so this is the sentence a
+/// creation that never found an endpoint to run on reports as its `StatusReason`.
+pub const INFERENCE_EXPERIMENT_ENDPOINT_RUNTIME_TIMED_OUT: &str =
+    "Failed to fetch endpoint runtime details with reason: timed out after maximum retries";
+
 /// How long an experiment created without a `Schedule` runs for: SEVEN DAYS, because
 /// `CreateInferenceExperiment$Schedule` documents that "If you don't specify this field,
 /// the experiment automatically starts immediately upon creation and concludes after 7
@@ -130,21 +141,17 @@ pub fn inference_experiment_schedule_too_long() -> String {
     )
 }
 
-/// Why a delete of an experiment whose schedule is still being served is refused: the
-/// status it carries and the statuses a delete is admitted in.
+/// Why a delete of an experiment whose schedule is still being served is refused: the status
+/// it carries, as the service states the refusal.
 ///
 /// `DeleteInferenceExperiment` releases an experiment's metadata, and an experiment the
 /// service is still creating, beginning, running or stopping is one the service is moving:
-/// that is the conflict this operation models, so the delete is refused and the experiment
-/// survives it. The sentence names the experiment, quotes the status read from state, and
-/// lists the statuses [`InferenceExperiment::accepts_deletion`] admits, so a caller knows
-/// what to wait for.
-pub fn inference_experiment_not_deletable(name: &str, status: &str) -> String {
-    format!(
-        "Inference experiment \"{name}\" cannot be deleted while it is in {status} status. \
-         Only an experiment in {INFERENCE_EXPERIMENT_STATUS_CREATED}, {STATUS_COMPLETED} or \
-         {INFERENCE_EXPERIMENT_STATUS_CANCELLED} status can be deleted."
-    )
+/// such a delete is refused and the experiment survives it. The fixed text is
+/// `Cannot delete InferenceExperiment with status ` and the closing period, and the only
+/// variable part is the `Status` read from state — so a caller reads what to wait for. Stated
+/// once here so the one refusal is worded the same wherever a delete is resolved.
+pub fn inference_experiment_not_deletable(status: &str) -> String {
+    format!("Cannot delete {INFERENCE_EXPERIMENT_ENTITY} with status {status}.")
 }
 
 /// Every variant a SHADOW-MODE experiment stands up on the endpoint as a shadow variant:
@@ -226,6 +233,11 @@ pub struct InferenceExperiment {
     pub tags: Vec<Tag>,
     pub status: String,
     pub status_reason: Option<String>,
+    /// Whether the CREATION itself failed, i.e. the endpoint's runtime details were still
+    /// unreachable when the creation fell due, so the experiment reached its terminal status
+    /// without ever standing its variants up. Read by [`Self::model_variant_summaries`], which
+    /// reports a variant as in service only for an experiment whose creation succeeded.
+    pub creation_failed: bool,
     pub creation_time: SystemTime,
     pub last_modified_time: SystemTime,
     /// When the experiment concluded, which is reported only once it HAS: an experiment
@@ -304,6 +316,38 @@ impl InferenceExperiment {
         }
     }
 
+    /// Materialise the outcome of the ENDPOINT RUNTIME LOOKUP the creation waits on: where
+    /// the endpoint the experiment runs on still does not resolve once the creation falls
+    /// due, the experiment is `Cancelled` carrying
+    /// [`INFERENCE_EXPERIMENT_ENDPOINT_RUNTIME_TIMED_OUT`] instead of reaching `Created`.
+    ///
+    /// This is the precondition the create does NOT apply: an experiment is accepted for an
+    /// endpoint that is not serving yet, and whether that endpoint can be reached is settled
+    /// here, at the instant the creation was owed, by whichever call first reads the
+    /// experiment at or after it. An endpoint that came up inside the window resolves, so a
+    /// caller that creates the experiment while its endpoint is still coming up still gets a
+    /// created experiment.
+    ///
+    /// Answers whether anything moved on this call, so the caller can record it.
+    pub fn settle_endpoint_runtime_lookup(
+        &mut self,
+        now: SystemTime,
+        endpoint_resolved: bool,
+    ) -> bool {
+        if endpoint_resolved || self.status != STATUS_CREATING {
+            return false;
+        }
+        let due = self.created_at();
+        if now < due {
+            return false;
+        }
+        self.status = INFERENCE_EXPERIMENT_STATUS_CANCELLED.to_string();
+        self.status_reason = Some(INFERENCE_EXPERIMENT_ENDPOINT_RUNTIME_TIMED_OUT.to_string());
+        self.last_modified_time = due;
+        self.creation_failed = true;
+        true
+    }
+
     /// Whether a delete is admitted: the experiment has finished being created and the
     /// service is not moving it — `Created` before its window opens, and `Completed` or
     /// `Cancelled` once it has concluded.
@@ -322,7 +366,7 @@ impl InferenceExperiment {
     /// `InService` once it has, since the variants are what the experiment compares on the
     /// endpoint from then on.
     pub fn model_variant_summaries(&self) -> Vec<crate::ops::types::ModelVariantConfigSummary> {
-        let status = if self.status == STATUS_CREATING {
+        let status = if self.status == STATUS_CREATING || self.creation_failed {
             STATUS_CREATING
         } else {
             STATUS_IN_SERVICE
@@ -380,6 +424,49 @@ impl ComAmazonawsSagemakerSagemakerState {
     pub fn inference_experiments_below_quota(&self) -> bool {
         self.inference_experiments.len() < INFERENCE_EXPERIMENT_QUOTA
     }
+
+    /// Run the experiment state machine for ONE experiment: the endpoint-runtime lookup its
+    /// creation waits on ([`InferenceExperiment::settle_endpoint_runtime_lookup`]) and then
+    /// every status its schedule already owes ([`InferenceExperiment::settle_status`]).
+    ///
+    /// The lookup is resolved HERE rather than on the record, because the endpoint it asks
+    /// about lives in another slice of this same store: the experiment carries the
+    /// `EndpointName` alone, so the question "does this endpoint resolve" is answered against
+    /// the endpoints the account holds AT THE INSTANT the creation falls due, not at the
+    /// instant the create was accepted. Every operation that reads an experiment goes through
+    /// this, so one experiment cannot report two different statuses at one instant.
+    ///
+    /// Answers whether anything moved, so the caller can record the state change. A name the
+    /// store holds no experiment under moves nothing.
+    pub fn settle_inference_experiment(&mut self, name: &str, now: SystemTime) -> bool {
+        let Some(experiment) = self.inference_experiments.get(name) else {
+            return false;
+        };
+        let endpoint_resolved = self.endpoints.contains_key(&experiment.endpoint_name);
+        let Some(experiment) = self.inference_experiments.get_mut(name) else {
+            return false;
+        };
+        let cancelled = experiment.settle_endpoint_runtime_lookup(now, endpoint_resolved);
+        let settled = experiment.settle_status(now);
+        cancelled || settled
+    }
+
+    /// [`Self::settle_inference_experiment`] for every stored experiment, answering the ARNs
+    /// of the ones that moved — what a listing settles before it selects, so the listing
+    /// reports the statuses a read at the same instant reports.
+    pub fn settle_inference_experiments(&mut self, now: SystemTime) -> Vec<String> {
+        let names: Vec<String> = self.inference_experiments.keys().cloned().collect();
+        let mut settled = Vec::new();
+        for name in names {
+            if !self.settle_inference_experiment(&name, now) {
+                continue;
+            }
+            if let Some(experiment) = self.inference_experiments.get(&name) {
+                settled.push(experiment.arn.clone());
+            }
+        }
+        settled
+    }
 }
 
 #[cfg(test)]
@@ -404,6 +491,7 @@ mod tests {
             tags: Vec::new(),
             status: STATUS_CREATING.to_string(),
             status_reason: None,
+            creation_failed: false,
             creation_time: at,
             last_modified_time: at,
             completion_time: None,
@@ -556,6 +644,88 @@ mod tests {
                 admitted,
                 "case {status:?}: expected accepts_deletion to be {admitted}"
             );
+            // However a delete is answered, the sentence carries the status read from state
+            // and nothing else that varies.
+            assert_eq!(
+                inference_experiment_not_deletable(status),
+                format!("Cannot delete InferenceExperiment with status {status}."),
+                "case {status:?}: expected the refusal to name the status it read, got {:?}",
+                inference_experiment_not_deletable(status)
+            );
+        }
+    }
+
+    /// RULE: the endpoint an experiment runs on is resolved when the CREATION falls due, not
+    /// when the create is accepted — an endpoint that resolves by then leaves the experiment
+    /// on its schedule, and one that still does not cancels the creation with the reason the
+    /// lookup gave up with.
+    #[test]
+    fn an_unreachable_endpoint_cancels_the_creation_when_it_falls_due() {
+        let created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let due = created + TRANSIENT_STATE_SETTLES_AFTER;
+        // Rows differ along WHEN the lookup is run and WHETHER the endpoint resolves by then.
+        let rows: [(&str, SystemTime, bool, &str); 4] = [
+            ("the creation is still in flight", created, false, STATUS_CREATING),
+            (
+                "the endpoint came up before the creation fell due",
+                due,
+                true,
+                INFERENCE_EXPERIMENT_STATUS_CREATED,
+            ),
+            (
+                "the lookup gave up as the creation fell due",
+                due,
+                false,
+                INFERENCE_EXPERIMENT_STATUS_CANCELLED,
+            ),
+            (
+                "the lookup gave up long before the read",
+                due + Duration::from_secs(86_400),
+                false,
+                INFERENCE_EXPERIMENT_STATUS_CANCELLED,
+            ),
+        ];
+        for (case, now, endpoint_resolved, expected) in rows {
+            // A window that opens well after the creation falls due, so what each row reads is
+            // the creation's own outcome rather than a schedule that has already opened.
+            let mut subject = experiment(
+                created,
+                created + Duration::from_secs(3_600),
+                created + Duration::from_secs(7_200),
+            );
+            subject.settle_endpoint_runtime_lookup(now, endpoint_resolved);
+            subject.settle_status(now);
+            assert_eq!(
+                subject.status, expected,
+                "case {case:?}: expected the status the lookup owes, got {:?}",
+                subject.status
+            );
+            let cancelled = expected == INFERENCE_EXPERIMENT_STATUS_CANCELLED;
+            assert_eq!(
+                subject.status_reason.as_deref(),
+                cancelled.then_some(INFERENCE_EXPERIMENT_ENDPOINT_RUNTIME_TIMED_OUT),
+                "case {case:?}: expected the reason only for a cancelled creation, got {:?}",
+                subject.status_reason
+            );
+            // A creation that failed never stood its variants up, and it concluded nothing:
+            // an experiment reports a completion instant only once it has COMPLETED.
+            assert!(
+                subject.completion_time.is_none(),
+                "case {case:?}: expected no completion instant, got {:?}",
+                subject.completion_time
+            );
+            if cancelled {
+                assert_eq!(
+                    subject.last_modified_time, due,
+                    "case {case:?}: expected the instant the cancellation was DUE, got {:?}",
+                    subject.last_modified_time
+                );
+                // Reading again moves nothing: the lookup already gave up.
+                assert!(
+                    !subject.settle_endpoint_runtime_lookup(now, endpoint_resolved),
+                    "case {case:?}: expected a second read to move nothing"
+                );
+            }
         }
     }
 }

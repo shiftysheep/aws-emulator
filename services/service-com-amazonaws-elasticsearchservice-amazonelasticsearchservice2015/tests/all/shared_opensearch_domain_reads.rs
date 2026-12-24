@@ -20,12 +20,14 @@
 //!
 //! The rows differ along what the rule generalises over: the engine line the release belongs
 //! to and so its spelling on each surface, the cluster the domain runs, how many log types it
-//! carries, and whether it is tagged. Two control rows close the rule: a domain created
-//! through THIS surface is still read from this surface's own store, and a name neither
-//! surface holds is still the not-found refusal.
+//! carries and whether they are enabled against a log group CloudWatch Logs holds, and whether
+//! it is tagged. Two control rows close the rule: a domain created through THIS surface is
+//! still read from this surface's own store, and a name neither surface holds is still the
+//! not-found refusal.
 
 use std::sync::Arc;
 
+use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -40,8 +42,20 @@ const NOT_FOUND_STATUS: u16 = 404;
 /// The shape that refusal carries.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// Both API versions of this service over ONE shared engine, which is how the emulator
-/// mounts them: the modern surface writes the domain and this one reads it.
+/// The service principal this service delivers a domain's logs under, which is what each
+/// destination group's own resource policy has to admit.
+const DELIVERY_PRINCIPAL: &str = "es.amazonaws.com";
+
+/// The two calls that delivery is made of, each needing its own grant.
+const DELIVERY_ACTIONS: [&str; 2] = ["logs:CreateLogStream", "logs:PutLogEvents"];
+
+/// The log groups the enabled row publishes to.
+const INDEX_SLOW_GROUP: &str = "/aws/opensearch/domains/crossread-index-slow";
+const SEARCH_SLOW_GROUP: &str = "/aws/opensearch/domains/crossread-search-slow";
+
+/// Both API versions of this service, and the CloudWatch Logs an ENABLED log-publishing option
+/// delivers into, over ONE shared engine — which is how the emulator mounts them: the modern
+/// surface writes the domain and this one reads it.
 fn both_surfaces() -> MultiServiceRouter {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -51,9 +65,93 @@ fn both_surfaces() -> MultiServiceRouter {
         ),
     );
     router.register_service(
-        service_com_amazonaws_opensearch_amazonopensearchservice::EmulatedService::new(engine),
+        service_com_amazonaws_opensearch_amazonopensearchservice::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
+        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(engine),
     );
     router
+}
+
+/// One CloudWatch Logs call (`awsJson1_1`, `Logs_20140328.<Operation>`) that must answer 200.
+///
+/// That surface speaks another protocol and another signing name than this crate's own, which
+/// the shared harness words: the credential scope is what routes the request.
+async fn logs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("logs.{REGION}.amazonaws.com"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTESTONLY/20260101/{REGION}/logs/aws4_request, \
+                 SignedHeaders=host, Signature=0000"
+            ),
+        )
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("Logs_20140328.{operation}"))
+        .body(Bytes::from(body.to_string()))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed: Value = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from CloudWatch Logs {operation}, got {status} with \
+         {parsed}"
+    );
+    parsed
+}
+
+/// A log group CloudWatch Logs holds, whose own resource policy lets this service deliver into
+/// it, so an ENABLED option naming it is a configuration the create accepts. Answers the
+/// group's ARN, read back off the group rather than built here.
+async fn given_granted_group(router: &MultiServiceRouter, name: &str) -> String {
+    let case = "granting a destination group";
+    logs(router, case, "CreateLogGroup", &json!({ "logGroupName": name })).await;
+    let described = logs(
+        router,
+        case,
+        "DescribeLogGroups",
+        &json!({ "logGroupNamePrefix": name }),
+    )
+    .await;
+    let arn = described["logGroups"][0]["arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected the group's arn, got {described}"))
+        .to_string();
+    let under_the_group = match arn.strip_suffix(":*") {
+        Some(group) => format!("{group}:*"),
+        None => format!("{arn}:*"),
+    };
+    let document = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": DELIVERY_PRINCIPAL },
+            "Action": DELIVERY_ACTIONS.to_vec(),
+            "Resource": under_the_group,
+        }],
+    });
+    logs(
+        router,
+        case,
+        "PutResourcePolicy",
+        &json!({
+            "policyName": format!("{name}-opensearch"),
+            "policyDocument": document.to_string(),
+            "resourceArn": arn,
+        }),
+    )
+    .await;
+    arn.strip_suffix(":*").unwrap_or(&arn).to_string()
 }
 
 /// One call that must answer HTTP 200, as its parsed body.
@@ -87,15 +185,30 @@ struct Row {
     instance_count: i64,
     /// The log types the domain carries, keyed by `LogType`, or `None` for a domain that
     /// carries none. A DISABLED option publishes nothing, so it needs no destination the
-    /// CloudWatch Logs service holds — which is why these rows need no log group.
+    /// CloudWatch Logs service holds; an ENABLED one names a group that service does hold,
+    /// whose resource policy admits this service's delivery.
     log_publishing: Option<Value>,
     /// The tags the create carries.
     tags: Vec<(&'static str, &'static str)>,
 }
 
-/// The table.
-fn rows() -> Vec<Row> {
+/// The table. `index_slow` and `search_slow` are the ARNs of the two granted log groups the
+/// ENABLED row delivers into ([`given_granted_group`]).
+fn rows(index_slow: &str, search_slow: &str) -> Vec<Row> {
     vec![
+        Row {
+            case: "an OpenSearch-release domain publishing two log types into granted groups",
+            name: "crossread-audited",
+            engine_version: "OpenSearch_2.11",
+            reported_version: "OpenSearch_2.11",
+            engine_type: "OpenSearch",
+            instance_count: 2,
+            log_publishing: Some(json!({
+                "INDEX_SLOW_LOGS": { "Enabled": true, "CloudWatchLogsLogGroupArn": index_slow },
+                "SEARCH_SLOW_LOGS": { "Enabled": true, "CloudWatchLogsLogGroupArn": search_slow },
+            })),
+            tags: vec![("estate", "audited")],
+        },
         Row {
             case: "an OpenSearch-release domain carrying two log types, tagged",
             name: "crossread-opensearch",
@@ -204,7 +317,9 @@ fn tag_pairs(tags: &Value) -> Vec<(String, String)> {
 #[tokio::test]
 async fn every_read_of_this_surface_resolves_a_domain_the_other_api_version_created() {
     let router = both_surfaces();
-    let table = rows();
+    let index_slow = given_granted_group(&router, INDEX_SLOW_GROUP).await;
+    let search_slow = given_granted_group(&router, SEARCH_SLOW_GROUP).await;
+    let table = rows(&index_slow, &search_slow);
 
     for row in &table {
         let modern = created(&router, row).await;

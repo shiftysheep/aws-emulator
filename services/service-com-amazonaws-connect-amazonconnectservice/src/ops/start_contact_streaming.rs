@@ -13,8 +13,10 @@
 //! contact, publishing it onto the chat session the Connect Participant Service serves, because
 //! the calls that append a chat item are THAT service's. A contact already holding
 //! `crate::state::STREAMING_ENDPOINTS_PER_CONTACT_QUOTA` streams is refused with the modelled
-//! `LimitExceededException` (HTTP 429) and armed with nothing, while the streams it holds keep
-//! delivering; `StopContactStreaming` ends one and frees its place.
+//! `LimitExceededException` (HTTP 429) — in this service's one sentence for an exceeded limit
+//! (`crate::state::limit_exceeded`), which names neither the bound nor the contact — and armed
+//! with nothing, while the streams it holds keep delivering; `StopContactStreaming` ends one and
+//! frees its place.
 //!
 //! `ClientToken` is the request's idempotency token, so a repeat of one start answers the
 //! `StreamingId` that call minted rather than arming the contact a second time.
@@ -236,9 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoints already armed are left exactly as they are.
         if !contact.has_streaming_room() {
             return Err(StartContactStreamingErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(LIMIT_EXCEEDED_MESSAGE.to_string()),
-                },
+                crate::state::limit_exceeded(),
             )
             .into());
         }
@@ -267,11 +267,3 @@ fn store_unavailable(store: &str) -> StartContactStreamingError {
     .into()
 }
 
-/// The sentence this operation's `LimitExceededException` (HTTP 429) carries: the sentence the
-/// error shape itself documents for the class
-/// (`smithy_query(query="shape",shape="LimitExceededException")` -> doc "The allowed limit for
-/// the resource has been exceeded.").
-///
-/// Entirely fixed text, with no variable part: it names neither the contact nor the bound nor
-/// the endpoint the caller asked for, so nothing the request carried is reflected back.
-const LIMIT_EXCEEDED_MESSAGE: &str = "The allowed limit for the resource has been exceeded.";

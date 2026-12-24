@@ -189,7 +189,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::added_tags_refusal`, shared by every create that carries a
         // `TagMap`). A map's KEYS are the one constraint class the request boundary does not
         // walk, which is why the judgement is the handler's.
-        if let Some(message) = crate::state::added_tags_refusal(input.tags.as_ref()) {
+        if let Some(message) = crate::state::added_tags_refusal(
+            input.tags.as_ref(),
+            crate::state::tag_key_origin(ctx),
+        ) {
             return Err(CreateApiErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
                 ..Default::default()

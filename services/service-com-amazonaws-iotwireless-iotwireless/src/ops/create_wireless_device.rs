@@ -349,6 +349,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_else(|| crate::state::DEFAULT_POSITIONING_CONFIG_STATUS.to_string()),
             thing_name: None,
             thing_arn: None,
+            thing_id: None,
             fuota_task_id: None,
             multicast_group_id: None,
             // No event topic is enabled until `UpdateResourceEventConfiguration` says

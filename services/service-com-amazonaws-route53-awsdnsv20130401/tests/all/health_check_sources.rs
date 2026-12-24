@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::health_check_source::{
-    CREATE_COMPLETED, CREATE_IN_PROGRESS, CREATE_PENDING, DELETE_PENDING,
+    CREATE_COMPLETED, CREATE_IN_PROGRESS, CREATE_PENDING, DELETE_PENDING, SOURCE_PROVISIONING,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::TAG_RESOURCE_TYPE_HEALTH_CHECK_SOURCE;
 
@@ -46,10 +46,18 @@ const UNHELD_VPC: &str = "vpc-0f1e2d3c";
 /// and how often it looks.
 ///
 /// GENEROUS on purpose: the CONDITION is what the test waits for, never a span, so a loaded
-/// host only polls more often. The deadline is here so a status that never arrives fails
-/// rather than hangs.
-const DEADLINE: Duration = Duration::from_secs(60);
+/// host only polls more often. The deadline is several times the span a lifecycle phase of a
+/// source lasts, and is here so a status that never arrives fails rather than hangs.
+const DEADLINE: Duration = Duration::from_secs(SOURCE_PROVISIONING.as_secs() * 3);
 const POLL: Duration = Duration::from_millis(25);
+
+/// How many further attempts of one refused call the delete table below makes.
+///
+/// A delete refused because the create of its source has not finished is a refusal a client
+/// retries on its own rather than reporting, so the rule is about what EVERY attempt of such
+/// a client reads, not only the first: the rows stand for the retries a default AWS SDK
+/// client makes before it gives up and raises the refusal to the caller.
+const RETRIES: usize = 4;
 
 /// A router with just this service mounted, with the account holding [`HELD_VPC`].
 fn router() -> MultiServiceRouter {
@@ -891,21 +899,37 @@ async fn a_source_is_deleted_only_once_no_health_check_uses_it() {
     let delete_uri = format!("/2013-04-01/healthchecksource/{source}");
 
     // A create that has not finished is a prior request of this source that is not
-    // complete, and the refusal names the status the caller is waiting out.
-    let too_early = call(&router, "DELETE", &delete_uri, "").await;
-    assert_eq!(
-        (too_early.status, too_early.error_code()),
-        (400, "PriorRequestNotComplete"),
-        "a delete of a source still being created is refused; body {}",
-        too_early.body
-    );
-    let too_early_message = too_early.first("Error/Message").unwrap_or("");
-    assert!(
-        too_early_message.contains(&source)
-            && (too_early_message.ends_with("in status CREATE_PENDING.")
-                || too_early_message.ends_with("in status CREATE_IN_PROGRESS.")),
-        "the refusal names the source and the status it is in, got {too_early_message:?}"
-    );
+    // complete, and the refusal names the status the caller is waiting out. A client of
+    // this refusal retries it rather than reporting it, so the attempts a retrying client
+    // makes are each answered the same way and none of them schedules the delete: the
+    // source is still being created after every one of them.
+    for attempt in 0..=RETRIES {
+        let case = if attempt == 0 {
+            "the delete".to_string()
+        } else {
+            format!("retry {attempt} of the delete")
+        };
+        let too_early = call(&router, "DELETE", &delete_uri, "").await;
+        assert_eq!(
+            (too_early.status, too_early.error_code()),
+            (400, "PriorRequestNotComplete"),
+            "case {case:?}: a delete of a source still being created is refused; body {}",
+            too_early.body
+        );
+        let too_early_message = too_early.first("Error/Message").unwrap_or("");
+        assert!(
+            too_early_message.contains(&source)
+                && (too_early_message.ends_with("in status CREATE_PENDING.")
+                    || too_early_message.ends_with("in status CREATE_IN_PROGRESS.")),
+            "case {case:?}: the refusal names the source and the status it is in, got \
+             {too_early_message:?}"
+        );
+        let status = source_status(&router, &case, &source).await;
+        assert!(
+            status == CREATE_PENDING || status == CREATE_IN_PROGRESS,
+            "case {case:?}: a refused delete leaves the create to finish, got status {status}"
+        );
+    }
 
     wait_for_status(&router, "the source", &source, CREATE_COMPLETED).await;
 

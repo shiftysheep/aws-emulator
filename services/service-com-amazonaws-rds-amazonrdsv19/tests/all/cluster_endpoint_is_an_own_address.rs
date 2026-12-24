@@ -245,9 +245,8 @@ async fn every_published_cluster_endpoint_is_an_address_this_emulator_answers_on
         }
         for (which, member) in &published {
             // Each member is the address of the one interface the cluster's listeners are bound
-            // on. The WRITE path's is the host alone — the cluster's one `Port` names its socket
-            // — and the READ path's carries the port of the second socket the core opened for it,
-            // which that `Port` does not name.
+            // on, carrying the port of the socket its own path is answered on: the cluster's one
+            // `Port` reports the port its engine is CONFIGURED on, which names neither socket.
             assert_own_endpoint_authority(row.case, which, member);
             let (host, dialled_port) =
                 crate::db_clusters::dialable_endpoint(member.as_str(), port);
@@ -272,16 +271,20 @@ async fn every_published_cluster_endpoint_is_an_address_this_emulator_answers_on
         }
 
         // What a client does with the pair: resolve it, find the plane this emulator serves at
-        // it, and open a session that round-trips a row.
-        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((writer.as_str(), port))
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "case {:?}: the published endpoint {writer:?} must resolve, got {error}",
-                    row.case
-                )
-            })
-            .collect();
+        // it, and open a session that round-trips a row. The pair is the member's own authority
+        // where it carries one — the WRITE path's socket is not the one the cluster's configured
+        // `Port` names — read through the one reading of a published pair this target shares.
+        let (writer_host, writer_port) = crate::db_clusters::dialable_endpoint(&writer, port);
+        let resolved: Vec<SocketAddr> =
+            tokio::net::lookup_host((writer_host.as_str(), writer_port))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "case {:?}: the published endpoint {writer:?} must resolve, got {error}",
+                        row.case
+                    )
+                })
+                .collect();
         assert!(
             !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
             "case {:?}: the published endpoint {writer:?} must resolve to the interface this \
@@ -290,12 +293,12 @@ async fn every_published_cluster_endpoint_is_an_address_this_emulator_answers_on
         );
         let planes = service_common::dialable_data_planes::DialablePlanes::of(&*engine)
             .expect("the engine vends the records of the planes it has opened");
-        let dialed = planes.dialable(&writer, port);
+        let dialed = planes.dialable(&writer_host, writer_port);
         assert_eq!(
             dialed.as_ref().map(|dialed| dialed.served_by.as_str()),
             Some("rds"),
-            "case {:?}: the published pair {writer}:{port} must resolve to a plane this emulator \
-             serves, got {dialed:?}",
+            "case {:?}: the published pair {writer_host}:{writer_port} must resolve to a plane \
+             this emulator serves, got {dialed:?}",
             row.case
         );
         let mut session = wire_login(row.case, wire, &writer, port, DATABASE).await;

@@ -283,12 +283,12 @@ struct RebalancingRow {
 
 const REBALANCING_ROWS: &[RebalancingRow] = &[
     RebalancingRow {
-        case: "neither call names a value: the update settles a never-set service off",
+        case: "neither call names a value: the update leaves the create's value standing",
         created_with: None,
         updated_with: None,
         update_carries: Some("desiredCount"),
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     RebalancingRow {
         case: "neither call names a value, the update carrying nothing else either",
@@ -296,7 +296,7 @@ const REBALANCING_ROWS: &[RebalancingRow] = &[
         updated_with: None,
         update_carries: None,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     RebalancingRow {
         case: "the create names the off position, which the update keeps",
@@ -350,9 +350,9 @@ async fn described_rebalancing(
     )
 }
 
-/// RULE 2: an update that names no `availabilityZoneRebalancing` reports the value a request
-/// SET on the service, and the off position for a service that never had one set — and the
-/// value it leaves is what every later read reports.
+/// RULE 2: an update that names no `availabilityZoneRebalancing` reports the value the service
+/// already carries — whether a request set it or the create resolved it — and the value it
+/// leaves is what every later read reports.
 #[tokio::test]
 async fn an_update_naming_no_rebalancing_reports_the_value_a_request_set() {
     let router = service();

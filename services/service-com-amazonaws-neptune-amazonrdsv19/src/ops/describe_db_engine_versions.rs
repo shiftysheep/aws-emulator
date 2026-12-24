@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDBEngineVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDBEngineVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDBEngineVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Serves this service's published ENGINE-VERSION catalogue: one record per engine version
+//! this control plane publishes (`crate::state::engine_versions`), projected by
+//! `crate::state::engine_version_to_shape`, which is the same catalogue the DB parameter group
+//! family of a version is read from (`crate::state::parameter_group_family`) and the same one
+//! the engine-default parameter reports resolve a family against, so no two of them can
+//! disagree about which versions and families exist. Reference data: nothing here is written.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +150,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDBEngineVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDBEngineVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::scaffolded::Scaffolded;
+        use crate::state as st;
+
+        // The engine-version catalogue is reference data, so this operation holds no records
+        // of its own and writes nothing, and nothing in a `DBEngineVersion` is region-scoped:
+        // the engine and the request context are bound so the generated signature stays as it
+        // is.
+        let _ = (ctx, &self.engine);
+
+        // `MaxRecords`: "Default: 100 Constraints: Minimum 20, maximum 100."
+        let page_size =
+            st::resolve_max_records(input.max_records).map_err(Scaffolded::validation)?;
+
+        // `Filters`: "Not currently supported", so this report supports no filter name at all
+        // and a request carrying one is refused — in the sentence this service answers an
+        // unsupported `Filter$Name` with — rather than served as though the filter had been
+        // applied, which would report versions the caller asked to exclude.
+        if let Some(filter) = input.filters.iter().flatten().next() {
+            return Err(Scaffolded::validation(st::unsupported_filter_message(
+                &filter.name,
+            )));
+        }
+
+        // `Engine`, `EngineVersion` and `DBParameterGroupFamily` are FILTERS over the published
+        // catalogue rather than constraints on the request, so a value that names nothing this
+        // view publishes selects no record instead of refusing the call: this one endpoint
+        // serves three control planes, and a request for another engine's versions is not a
+        // malformed request. `EngineVersion` is "the database engine version to return",
+        // matched either exactly or by the major version LINE it belongs to — the "engine and
+        // major version combination" `DefaultOnly` names.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDBEngineVersions"))
+        // `DefaultOnly` returns "only the default version of the specified engine or engine
+        // and major version combination": a request narrowed to one line — by `EngineVersion`
+        // or by `DBParameterGroupFamily` — asks for that line's default, and every other
+        // request for the engine's own.
+        let narrowed_to_a_line =
+            input.engine_version.is_some() || input.db_parameter_group_family.is_some();
+        let selected: Vec<DBEngineVersion> = st::engine_versions()
+            .filter(|row| {
+                input
+                    .engine
+                    .as_deref()
+                    .is_none_or(|wanted| wanted.eq_ignore_ascii_case(st::NEPTUNE_ENGINE))
+                    && input.engine_version.as_deref().is_none_or(|wanted| {
+                        row.version.eq_ignore_ascii_case(wanted)
+                            || row.line.eq_ignore_ascii_case(wanted)
+                    })
+                    && input
+                        .db_parameter_group_family
+                        .as_deref()
+                        .is_none_or(|wanted| row.family.eq_ignore_ascii_case(wanted))
+                    && (input.default_only != Some(true)
+                        || match narrowed_to_a_line {
+                            true => row.default_of.is_line_default(),
+                            false => row.default_of.is_engine_default(),
+                        })
+            })
+            .map(st::engine_version_to_shape)
+            .collect();
+
+        let (db_engine_versions, marker) =
+            st::page_catalog(&selected, input.marker.as_deref(), page_size);
+        Ok(DescribeDBEngineVersionsOutput {
+            marker,
+            db_engine_versions: Some(db_engine_versions),
+        })
     }
 }

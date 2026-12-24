@@ -1036,41 +1036,62 @@ fn submitted_array<'o>(
     }
 }
 
+/// The object a submitted member carries, `None` when the object states none,
+/// or a refusal when the member is present and is not an object.
+///
+/// The object counterpart of [`submitted_array`] and [`submitted_string`], for
+/// the members CycloneDX types a single object of its own — the document's
+/// `metadata` ([`submitted_metadata`]) and the component that metadata
+/// describes ([`submitted_metadata_component`]): a value of another JSON type
+/// is not a value that member can hold, so the document is refused for the
+/// member it is rather than reported with a member of a type no consumer of a
+/// CycloneDX document can read.
+///
+/// A member present as `null` states no value, which is read as absent exactly
+/// as an absent member is.
+fn submitted_object<'o>(
+    object: &'o Map<String, Value>,
+    member: &'static str,
+) -> Result<Option<&'o Map<String, Value>>, ScanSbomError> {
+    match object.get(member) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(value)) => Ok(Some(value)),
+        Some(_) => Err(invalid(SbomDefect::InvalidValue(member))),
+    }
+}
+
 /// The submitted `metadata`, `None` when the document carries none, or a
 /// refusal when the member is present and is not an object.
 ///
-/// The same rule [`submitted_components`] applies, at the member CycloneDX
-/// declares an object: the report is the submitted document with the scan's own
-/// data added to it, so a `metadata` of another type left to fall through would
-/// be REPLACED by the object the scan builds.
+/// The object rule itself lives in [`submitted_object`], which this accessor
+/// delegates to, so `metadata` is read by the one rule every other object
+/// member of a submitted document is read by and the two cannot drift apart.
+/// What is stated HERE is why the member is read through an accessor at all:
+/// the report is the submitted document with the scan's own data added to it,
+/// so a `metadata` of another type left to fall through would be REPLACED by
+/// the object the scan builds.
 fn submitted_metadata(
     document: &Map<String, Value>,
 ) -> Result<Option<&Map<String, Value>>, ScanSbomError> {
-    match document.get("metadata") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(metadata)) => Ok(Some(metadata)),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue("metadata"))),
-    }
+    submitted_object(document, "metadata")
 }
 
 /// The component the submitted document DESCRIBES — CycloneDX's
 /// `metadata.component` — `None` when the metadata names none, or a refusal
 /// when the member is present and is not an object.
 ///
-/// The same rule [`submitted_metadata`] applies, at the member CycloneDX
-/// declares a single component object: the report clones the submitted
-/// `metadata` and writes it back into the answered document
+/// The object rule itself lives in [`submitted_object`], which this accessor
+/// delegates to, so the described component is read by the one rule the
+/// enclosing `metadata` ([`submitted_metadata`]) is read by. What is stated
+/// HERE is why the member is read through an accessor at all: the report clones
+/// the submitted `metadata` and writes it back into the answered document
 /// ([`cyclonedx_report`]), so whatever this member carries is part of the
 /// document the response presents as a CycloneDX 1.5 BOM, and a value of
 /// another JSON type is not a component any consumer of that document can read.
 fn submitted_metadata_component(
     metadata: &Map<String, Value>,
 ) -> Result<Option<&Map<String, Value>>, ScanSbomError> {
-    match metadata.get("component") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(component)) => Ok(Some(component)),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue("component"))),
-    }
+    submitted_object(metadata, "component")
 }
 
 /// What CycloneDX allows a submitted `metadata.tools` to be: the 1.5 object
@@ -1579,7 +1600,9 @@ impl ReportRefs {
     /// one ref — the ambiguity CycloneDX's uniqueness rule forbids, and the one
     /// a submitted document is refused for at the component tree
     /// ([`collect_component_refs`]). The collection therefore REFUSES a repeat
-    /// instead of collapsing it to one set entry.
+    /// instead of collapsing it to one set entry, and refuses a `bom-ref`
+    /// carrying a JSON type the member cannot hold ([`collect_carried_refs`]),
+    /// which is a ref the repeat test could not be applied to at all.
     fn carried_over(document: &Map<String, Value>) -> Result<Self, ScanSbomError> {
         let mut used = BTreeSet::new();
         for (member, value) in document {
@@ -1656,7 +1679,14 @@ impl ReportRefs {
 /// Every STRING the member carries is compared, whatever it spells: the report
 /// copies the site over as submitted, so a consumer of the answered document
 /// reads the two sites as named the same whether or not the spelling is one a
-/// generator would choose.
+/// generator would choose. The member is read through [`submitted_string`], the
+/// accessor that states the type CycloneDX gives it, so a value of ANOTHER JSON
+/// type is refused here exactly as it is at the sites the scan reads a component
+/// off ([`validate_component_members`]): the walk could not compare a ref it
+/// cannot read, so a non-string left to fall through would be copied into the
+/// answered document and let one ref name two of its elements — the very
+/// ambiguity this collection exists to refuse. A member present as `null`
+/// states no ref, read as absent exactly as an absent member is.
 ///
 /// Bounded by [`MAX_SBOM_DEPTH`], which the submitted document was already
 /// refused for exceeding ([`document_to_json`]): the bound belongs at every site
@@ -1676,12 +1706,10 @@ fn collect_carried_refs(
             }
         }
         Value::Object(members) => {
-            for (member, member_value) in members {
-                if member.as_str() == "bom-ref" {
-                    if let Some(carried) = member_value.as_str() {
-                        claim_carried_ref(carried, into)?;
-                    }
-                }
+            if let Some(carried) = submitted_string(members, "bom-ref")? {
+                claim_carried_ref(carried, into)?;
+            }
+            for member_value in members.values() {
                 collect_carried_refs(member_value, depth + 1, into)?;
             }
         }

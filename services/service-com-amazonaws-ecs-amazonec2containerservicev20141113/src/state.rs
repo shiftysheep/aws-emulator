@@ -3091,29 +3091,19 @@ pub fn created_az_rebalancing(
 }
 
 /// The `availabilityZoneRebalancing` an UPDATE leaves a service with: the value the request
-/// named, else the value the service HAS had set, else `DISABLED`.
+/// named, else the value the service already REPORTS.
 ///
 /// The member's own doc: "For update service requests, when no value is specified for
 /// AvailabilityZoneRebalancing, Amazon ECS defaults to the existing service's
 /// AvailabilityZoneRebalancing value. If the service never had an AvailabilityZoneRebalancing
-/// value set, Amazon ECS treats this as DISABLED." Both sentences are read: `stored_was_named`
-/// is whether the create that made the service NAMED the value, so a service that was created
-/// with one keeps it, while a service whose create named none never had one SET — the
-/// `ENABLED` such a create reports is the create's own default, the doc's first bullet, and not
-/// a value the service holds — and the update settles it at [`AZ_REBALANCING_DISABLED`], which
-/// is what every later read of the record then reports.
-pub fn az_rebalancing_after_update(
-    requested: Option<&str>,
-    stored: &str,
-    stored_was_named: bool,
-) -> String {
-    requested
-        .unwrap_or(if stored_was_named {
-            stored
-        } else {
-            AZ_REBALANCING_DISABLED
-        })
-        .to_string()
+/// value set, Amazon ECS treats this as DISABLED." Every service HAS a value: the create
+/// resolves one for the record whether or not the request named it
+/// ([`created_az_rebalancing`]), so the existing service's value is what an update that names
+/// none defaults to, and the closing sentence's `DISABLED` is what a record carrying no value
+/// at all would be read as. An update therefore never moves the member on its own — only a
+/// request that names a value changes it.
+pub fn az_rebalancing_after_update(requested: Option<&str>, stored: &str) -> String {
+    requested.unwrap_or(stored).to_string()
 }
 
 /// `maximumPercent` of a `REPLICA` service's deployment configuration when the request

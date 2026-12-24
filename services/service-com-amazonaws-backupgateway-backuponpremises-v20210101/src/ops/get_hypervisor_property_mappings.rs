@@ -80,6 +80,16 @@
 //!   a `HypervisorArn` that identifies no hypervisor of this endpoint at all: one whose
 //!   region segment is not this endpoint's, or whose resource type is not a hypervisor.
 //!   `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`].
+//! * `InternalServerException` (HTTP 500) — the server failure this operation answers when
+//!   the engine it is mounted on holds no store for this service
+//!   ([`crate::state::service_state`] resolves none), so there is no state for the call to
+//!   read or write; answered with no `ErrorCode` member at all, stating that the state is
+//!   unavailable. One of the errors this SERVICE models for every operation, which
+//!   `extra_errors` below therefore widens the generated enum with.
+//! * `ThrottlingException` (HTTP 429) — modelled for every operation of this SERVICE as
+//!   well, but this emulator meters no caller: no path of this handler constructs the shape,
+//!   `extra_errors` below does not widen the generated enum with it, and so this operation
+//!   never answers it.
 
 #[allow(unused_imports)]
 use super::types::*;

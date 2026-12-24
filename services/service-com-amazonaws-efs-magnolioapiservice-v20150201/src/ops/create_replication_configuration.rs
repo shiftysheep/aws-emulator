@@ -452,6 +452,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // A file system Amazon EFS mints here carries no
                     // LifecycleConfiguration until PutLifecycleConfiguration stores one.
                     lifecycle_policies: Vec::new(),
+                    // The endpoints a MOUNT SESSION of it is served at are minted by the
+                    // first session that reports each zone's, so a file system no session
+                    // has been created for holds none.
+                    session_endpoints: Vec::new(),
                 });
                 destination
             }

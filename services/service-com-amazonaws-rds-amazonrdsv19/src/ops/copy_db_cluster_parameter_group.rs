@@ -245,19 +245,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let key = (region.clone(), target.clone());
-        if store.db_cluster_parameter_groups.contains_key(&key) {
+        if let Some(held) = store.db_cluster_parameter_groups.get(&key) {
             return Err(
                 CopyDBClusterParameterGroupErrorModeled::DBParameterGroupAlreadyExistsFault(
                     DBParameterGroupAlreadyExistsFault {
-                        // The CLUSTER-group sentence, which names the kind of group that
-                        // is held: a collision on a DB cluster parameter group reads
-                        // `Cluster Parameter group <name> already exists`, where the
-                        // instance-level copy's reads `Parameter group <name> already
-                        // exists` (`crate::ops::copy_db_parameter_group`). The one variable
-                        // part is the target identifier the request carried, in the
-                        // lowercase spelling that member documents it is stored under.
+                        // Worded by the control plane the HELD group belongs to, which its
+                        // family names: Amazon RDS's own cluster-group collision names the
+                        // kind of group that is held, where the graph control plane this
+                        // door also serves answers the sentence its DB (instance) groups
+                        // carry at both levels
+                        // (`crate::state::cluster_parameter_group_already_exists_message`).
+                        // The one variable part is the target identifier the request
+                        // carried, in the lowercase spelling that member documents it is
+                        // stored under.
                         message: Some(crate::state::cluster_parameter_group_already_exists_message(
                             &target,
+                            &held.family,
                         )),
                     },
                 )

@@ -106,6 +106,15 @@ struct AddressRead<'a> {
     /// Whether anything in the request names a SERVICE out of band — a SigV4 credential scope
     /// or an `X-Amz-Target` — which no address read carries.
     names_a_service_out_of_band: bool,
+    /// Whether the address the request was SENT TO is one this emulator published for ANOTHER
+    /// service's resource data plane, which makes the request that plane's
+    /// ([`AddressRead::reaches_the_emulators_own_root`]).
+    ///
+    /// A QUESTION rather than an answer, because answering it reads an engine-wide register and
+    /// every request of every service of this emulator passes this claim: it is asked only for
+    /// the request the rest of the reading has already admitted, so a request that is no address
+    /// read at all — which is almost all of them — costs nothing.
+    answered_by_another_service: &'a dyn Fn() -> bool,
 }
 
 impl AddressRead<'_> {
@@ -135,6 +144,15 @@ impl AddressRead<'_> {
     ///   (`service_common::data_plane_addressing::host_names_the_bound_interface`) — and NOT an
     ///   endpoint AWS itself publishes, so every service's own endpoint, this service's
     ///   included, keeps answering as the service it names;
+    /// * the address is not one this emulator PUBLISHED for another service's resource data
+    ///   plane. Such an address is on this very machine, so every reading above admits it, and
+    ///   nobody can read a service off a `host:port` — so the register the publishing service
+    ///   recorded it in is asked
+    ///   (`service_common::published_data_planes::answered_by_another_service`), and a request
+    ///   sent there is that plane's whatever its path spells. Without that question an api
+    ///   whose own endpoint serves its ROOT path, a function URL and every other plane
+    ///   published on an address of this machine has two claimants for a read of its root, and
+    ///   the front door then answers a routing failure in place of the plane's own answer;
     /// * nothing in the request names a service out of band, so no request of an SDK client is
     ///   ever taken for an address read.
     fn reaches_the_emulators_own_root(&self) -> bool {
@@ -146,6 +164,7 @@ impl AddressRead<'_> {
                 let host = host_only(authority);
                 !addresses_an_aws_endpoint(host) && host_names_the_bound_interface(host)
             })
+            && !(self.answered_by_another_service)()
     }
 }
 
@@ -154,18 +173,35 @@ impl AddressRead<'_> {
 ///
 /// Every other request is left unclaimed rather than answered: this host publishes one address
 /// read, and a request outside it is for something this emulator does not serve.
-pub fn claims(parts: &::http::request::Parts) -> bool {
+///
+/// `engine` is the one shared store, read for the register of addresses this emulator has
+/// published for other services' data planes ([`AddressRead::answered_by_another_service`]);
+/// nothing of this service's own is read here, and nothing is written. `signing_name` is THIS
+/// service's, so its own published addresses are not read as another's.
+pub fn claims<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    signing_name: &str,
+    parts: &::http::request::Parts,
+) -> bool {
     let forwarded = ::service_common::data_plane_addressing::forwarded_authority(&parts.headers);
+    let addressed = ::service_common::data_plane_addressing::addressed_authority_of(
+        parts.uri.authority().map(::http::uri::Authority::as_str),
+        parts
+            .headers
+            .get(::http::header::HOST)
+            .and_then(|value| value.to_str().ok()),
+    );
     AddressRead {
+        answered_by_another_service: &|| {
+            ::service_common::published_data_planes::address_answers_another_service(
+                engine,
+                addressed,
+                signing_name,
+            )
+        },
         method: parts.method.as_str(),
         path: parts.uri.path(),
-        addressed: ::service_common::data_plane_addressing::addressed_authority_of(
-            parts.uri.authority().map(::http::uri::Authority::as_str),
-            parts
-                .headers
-                .get(::http::header::HOST)
-                .and_then(|value| value.to_str().ok()),
-        ),
+        addressed,
         forwarded: forwarded.as_deref(),
         names_a_service_out_of_band: ::emulator_server::service_from_sigv4(&parts.headers).is_some()
             || ::emulator_server::service_from_sigv4_query(&parts.uri).is_some()
@@ -181,15 +217,31 @@ pub fn claims(parts: &::http::request::Parts) -> bool {
 /// query parameter, and a target off `X-Amz-Target`, which is where the framework's own readers
 /// find them — this seam is handed a request whose headers it reads by name rather than a
 /// `HeaderMap` those readers take.
-fn claims_request(req: &RtRequest) -> bool {
+///
+/// `engine` and `signing_name` are read for the same register question the claim makes, off
+/// the address THIS shape states ([`claims`]), so the seam that claims a request and the one
+/// that answers it cannot disagree about an address another service published.
+fn claims_request<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    signing_name: &str,
+    req: &RtRequest,
+) -> bool {
     let header = |name: &str| req.headers().get(name);
+    let addressed = ::service_common::data_plane_addressing::addressed_authority(
+        req.uri(),
+        header(::http::header::HOST.as_str()),
+    );
     AddressRead {
+        answered_by_another_service: &|| {
+            ::service_common::published_data_planes::address_answers_another_service(
+                engine,
+                addressed,
+                signing_name,
+            )
+        },
         method: req.method(),
         path: ::service_common::request_path(req.uri()),
-        addressed: ::service_common::data_plane_addressing::addressed_authority(
-            req.uri(),
-            header(::http::header::HOST.as_str()),
-        ),
+        addressed,
         forwarded: header(::service_common::data_plane_addressing::FORWARDED_HOST_HEADER),
         names_a_service_out_of_band: header(::http::header::AUTHORIZATION.as_str()).is_some()
             || header(AMZ_TARGET_HEADER).is_some()
@@ -221,8 +273,12 @@ fn addresses_the_public_address_host(addressed: Option<&str>) -> bool {
 /// A pure READ: it reports an address and writes nothing, so reading it twice answers the same and
 /// changes nothing a later caller sees. A `HEAD` answers the same response without its body, which
 /// is what that method is.
-pub fn serve(req: &RtRequest) -> Option<RtResponse> {
-    if !claims_request(req) {
+pub fn serve<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    signing_name: &str,
+    req: &RtRequest,
+) -> Option<RtResponse> {
+    if !claims_request(engine, signing_name, req) {
         return None;
     }
     let body = address_body(caller_address(req.headers().get(FORWARDED_FOR_HEADER)));

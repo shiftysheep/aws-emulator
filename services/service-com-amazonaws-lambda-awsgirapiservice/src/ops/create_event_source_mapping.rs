@@ -4,9 +4,12 @@
 //! Persists ONE event source mapping in [`crate::state`]: the event source the request
 //! names, the function it resolves, and every polling, filtering, destination and
 //! logging setting the request stated, under a UUID and an ARN minted once. The operation
-//! answers 202, so the mapping it stored is the one being STOOD UP whatever polling it was
-//! asked for — `State` is the transitional `Creating`, and the move to the state its
-//! `Enabled` setting asks for is owed by the CLOCK (see
+//! answers 202, so a mapping it left something to STAND UP for — the poller its `Enabled`
+//! setting asks for, or the place in the stream a positioned source is read from — reports
+//! the transitional `State` `Creating`, and the move to the state its `Enabled` setting asks
+//! for is owed by the CLOCK; a mapping asked for with polling off on a source that holds no
+//! such position has nothing being stood up and is reported in the terminal state it already
+//! rests in (see
 //! [`crate::state::created_event_source_mapping_state`] and
 //! [`crate::state::EventSourceMappingRecord::materialize`]).
 //!
@@ -1169,6 +1172,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // polling and invocation. Default: True" — read once, so the setting the mapping
         // is stored with and the state it is created in cannot disagree.
         let enabled = input.enabled.unwrap_or(true);
+        // What the create answers follows from what it left to be stood up: the poller
+        // `Enabled` asks for, and the place in the stream a positioned source is read from.
+        let created_state = crate::state::created_event_source_mapping_state(
+            enabled,
+            crate::state::takes_starting_position(vendor, self_managed),
+        );
         let record = crate::state::EventSourceMappingRecord {
             arn: mapping_arn,
             uuid: uuid.clone(),
@@ -1267,19 +1276,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
-            // What this create stands up is the MAPPING itself, and the operation only
-            // ACCEPTS it (202): so the mapping is reported in the transitional `Creating`
-            // from the create's own answer until the clock settles it at `settled_due` into
-            // the state its `Enabled` setting asks for — the `Enabled` polling asks for, or
-            // the `Disabled` a mapping asked for with polling off rests in (see
-            // [`crate::state::EVENT_SOURCE_MAPPING_STATE_CREATING`]).
-            state: crate::state::created_event_source_mapping_state().to_string(),
+            // What a create leaves to be STOOD UP is the poller its `Enabled` setting asks
+            // for and, for a source read from a position in a stream, the mapping's own
+            // place in it: so the operation (which only ACCEPTS, 202) answers the
+            // transitional `Creating` and the clock settles the mapping at `settled_due`
+            // into the state its setting asks for, while a mapping asked for with polling
+            // off on a source that holds no such position has nothing being stood up and
+            // answers the terminal `Disabled` it already rests in (see
+            // [`crate::state::created_event_source_mapping_state`]).
+            state: created_state.to_string(),
             state_transition_reason: crate::state::event_source_mapping_transition_reason(
                 event_source_arn.as_deref(),
             )
             .to_string(),
-            // The move out of `Creating` is owed by the clock, and nothing sleeps for it.
-            settled_due: now + crate::state::EVENT_SOURCE_MAPPING_SETTLE_DELAY,
+            // The move out of `Creating` is owed by the clock, and nothing sleeps for it; a
+            // mapping whose create answered the state it already rests in is owed no move at
+            // all, so the clock has nothing left to settle.
+            settled_due: if created_state == crate::state::EVENT_SOURCE_MAPPING_STATE_CREATING {
+                now + crate::state::EVENT_SOURCE_MAPPING_SETTLE_DELAY
+            } else {
+                now
+            },
             // Nobody has deleted this mapping, so no removal is owed.
             removal_due: None,
             last_modified: now,

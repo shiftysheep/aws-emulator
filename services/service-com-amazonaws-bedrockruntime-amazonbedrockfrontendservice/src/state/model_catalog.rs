@@ -267,6 +267,9 @@ const INFERENCE_PROFILE_ONLY: &[&str] = &["amazon.nova-micro-v1:0"];
 pub(super) const CATALOGUE: &[(&str, Served)] = &[
     // AI21 Labs.
     ("ai21.jamba-1-5-mini-v1:0", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
+    // Amazon Ergo, the line Amazon publishes beside Nova: it answers a written turn in
+    // Amazon's own envelope, as the Nova understanding models do.
+    ("amazon.ergo-1.0", text(Nova, NOVA_MAX_TOKENS)),
     // Amazon Nova understanding models, including the Nova 2 generation.
     // The Sonic line is the SPEECH-to-speech one: this plane's sibling control plane
     // publishes each of these ids with speech among its input and its output modalities,
@@ -293,7 +296,9 @@ pub(super) const CATALOGUE: &[(&str, Served)] = &[
     ("anthropic.claude-3-7-sonnet-20250219-v1:0", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-fable-5", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-fable-5-1", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
+    ("anthropic.claude-fable-5-2", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-haiku-4-5-20251001-v1:0", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
+    ("anthropic.claude-haiku-5-5", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-opus-4-1-20250805-v1:0", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-opus-4-5-20251101-v1:0", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-opus-4-6-v1", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
@@ -301,7 +306,6 @@ pub(super) const CATALOGUE: &[(&str, Served)] = &[
     ("anthropic.claude-opus-4-8", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-opus-5", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-opus-5-5", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
-    ("anthropic.claude-sonnet-4-20250514-v1:0", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-sonnet-4-5-20250929-v1:0", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-sonnet-4-6", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
     ("anthropic.claude-sonnet-5", text(AnthropicMessages, ANTHROPIC_MAX_TOKENS)),
@@ -361,6 +365,7 @@ pub(super) const CATALOGUE: &[(&str, Served)] = &[
     ("moonshot.kimi-k2-thinking", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("moonshotai.kimi-k2.5", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("moonshotai.kimi-k3", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
+    ("moonshotai.kimi-k3.1", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     // NVIDIA Nemotron.
     ("nvidia.nemotron-nano-9b-v2", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("nvidia.nemotron-nano-12b-v2", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
@@ -376,6 +381,10 @@ pub(super) const CATALOGUE: &[(&str, Served)] = &[
     ("openai.gpt-6-luna", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("openai.gpt-6-sol", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("openai.gpt-6.1-sol", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
+    ("openai.gpt-6.1-terra", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
+    ("openai.gpt-6.2-astra", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
+    ("openai.gpt-6.2-sol", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
+    ("openai.gpt-6.3-astra", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("openai.gpt-oss-20b-1:0", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("openai.gpt-oss-120b-1:0", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("openai.gpt-oss-safeguard-20b", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
@@ -389,6 +398,7 @@ pub(super) const CATALOGUE: &[(&str, Served)] = &[
     ("qwen.qwen3-vl-235b-a22b", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     // TwelveLabs reads a clip and answers about it in text.
     ("twelvelabs.pegasus-1-2-v1:0", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
+    ("twelvelabs.pegasus-1-5-v1:0", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     // Writer.
     ("writer.palmyra-vision-7b", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("writer.palmyra-x4-v1:0", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
@@ -401,6 +411,7 @@ pub(super) const CATALOGUE: &[(&str, Served)] = &[
     ("zai.glm-4.7-flash", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("zai.glm-5", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("zai.glm-5.3", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
+    ("zai.glm-5.4", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     // The TEXT-embedding models, which take text and answer a vector in their provider's
     // own embedding envelope ([`super::embedding`]).
     ("amazon.titan-embed-g1-text-02", TITAN_EMBED_G1),
@@ -450,6 +461,7 @@ pub(super) const CATALOGUE: &[(&str, Served)] = &[
     // Past end of life ("Model lifecycle"): the identifier resolves, the model is gone, so
     // an invocation is answered 404 with the end-of-life reason.
     ("amazon.titan-text-express-v1", Served::Retired(Text)),
+    ("anthropic.claude-sonnet-4-20250514-v1:0", Served::Retired(Text)),
     ("anthropic.claude-v1", Served::Retired(Text)),
     ("anthropic.claude-v2", Served::Retired(Text)),
     ("anthropic.claude-v2:1", Served::Retired(Text)),

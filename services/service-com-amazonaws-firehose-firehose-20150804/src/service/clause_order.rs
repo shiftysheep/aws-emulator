@@ -9,16 +9,17 @@
 //! `@length` CEILING clause ahead of a `@pattern` clause whose member the model declares
 //! EARLIER, at a shallower place in the same request. So the clause order here is decided by
 //! the CONSTRAINT CLASS and not by where in the request the member sits: every clause about
-//! a value that is longer than its member admits is stated first, then every clause about a
-//! value outside the expression its member admits, then every other requirement, with the
-//! walk's own order kept among the clauses of one class.
+//! a value outside a `@length` bound its member declares is stated first — the ceiling, then
+//! the floor — then every clause about a value outside the expression its member admits,
+//! then every other requirement, with the walk's own order kept among the clauses of one
+//! class.
 //!
 //! The ceiling is a measure of the value the expression is then read over, which is why it
-//! is stated first; the `@length` FLOOR is left where the walk found it, behind the
-//! expression, because no refusal of this endpoint is recorded stating both and the two
-//! bounds are seen on opposite sides of the expression at other front doors
+//! is stated first; the `@length` FLOOR is stated behind the ceiling and still ahead of the
+//! expression, as a recorded refusal of a stream name shorter than the member admits shows —
+//! both bounds are measures OF the value the expression is read over
 //! (`service_common::validation_message::in_length_ceiling_first_order` and
-//! `in_length_floor_first_order` are those two recorded orders).
+//! `in_length_bounds_first_order` are those recorded orders at other front doors).
 //!
 //! Only the ORDER is decided here. Each clause, its member path and its requirement sentence
 //! are built by the one renderer in the parent module, so a refusal this order is applied to
@@ -41,8 +42,9 @@ use smithy_server_runtime::{Violation, ViolationKind};
 fn clause_rank(kind: &ViolationKind) -> u8 {
     match kind {
         ViolationKind::MaxLength(_) => 0,
-        ViolationKind::Pattern(_) => 1,
-        _ => 2,
+        ViolationKind::MinLength(_) => 1,
+        ViolationKind::Pattern(_) => 2,
+        _ => 3,
     }
 }
 
@@ -207,7 +209,7 @@ mod tests {
     }
 
     /// Every other requirement is stated behind the expression, in the walk's order — the
-    /// `@length` floor included, which no refusal of this endpoint states ahead of one.
+    /// `@length` floor excepted, which is stated with the ceiling ahead of it.
     #[test]
     fn every_other_requirement_stays_behind_the_expression() {
         let violations = vec![
@@ -234,14 +236,47 @@ mod tests {
             actual,
             vec![
                 "snowflakeDestinationConfiguration.secretsManagerConfiguration.roleARN",
-                "snowflakeDestinationConfiguration.accountUrl",
                 "deliveryStreamName",
+                "snowflakeDestinationConfiguration.accountUrl",
                 "snowflakeDestinationConfiguration.s3Configuration",
                 "extendedS3DestinationConfiguration.compressionFormat",
             ],
-            "the ceiling, then the expression, then every other requirement in the walk's \
+            "the length bounds, then the expression, then every other requirement in the walk's \
              order, got {actual:?}"
         );
+    }
+
+    /// A `@length` FLOOR and the `@pattern` of ONE member: the bound opens the member's
+    /// clauses, whichever order the walk reported them in — the recorded refusal of a stream
+    /// name shorter than the member admits.
+    #[test]
+    fn a_length_floor_is_stated_ahead_of_an_expression() {
+        let grammar = ViolationKind::Pattern(r"^[a-zA-Z0-9_.-]+$".to_string());
+        for (case, violations) in [
+            (
+                "the expression reported first",
+                vec![
+                    reported("deliveryStreamName", grammar.clone()),
+                    reported("deliveryStreamName", ViolationKind::MinLength(1)),
+                ],
+            ),
+            (
+                "the floor reported first",
+                vec![
+                    reported("deliveryStreamName", ViolationKind::MinLength(1)),
+                    reported("deliveryStreamName", grammar.clone()),
+                ],
+            ),
+        ] {
+            let kinds: Vec<&ViolationKind> = as_this_service_states_them(&violations)
+                .into_iter()
+                .map(|violation| &violation.kind)
+                .collect();
+            assert!(
+                matches!(kinds.first(), Some(ViolationKind::MinLength(_))),
+                "case {case:?}: the floor clause is stated first, got {kinds:?}"
+            );
+        }
     }
 
     /// The order moves clauses and changes nothing else: the same violations come back, each

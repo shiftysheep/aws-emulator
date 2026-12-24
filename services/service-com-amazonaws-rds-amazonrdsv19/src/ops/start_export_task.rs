@@ -2,8 +2,9 @@
 
 //! @op StartExportTask
 //! IMPLEMENTED: this operation starts an export of a stored DB snapshot, DB cluster
-//! snapshot or DB cluster to Amazon S3 — it writes the exported objects into the
-//! destination bucket and records the task `DescribeExportTasks` then reports — and is the
+//! snapshot or DB cluster to Amazon S3 — it reads the source and records the task
+//! `DescribeExportTasks` then reports, and the export writes the exported objects into the
+//! destination bucket while it runs ([`crate::state::export_delivery`]) — and is the
 //! ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
@@ -656,6 +657,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     s3_prefix: input.s3_prefix.clone(),
                     iam_role_arn: input.iam_role_arn.clone(),
                     kms_key_id: input.kms_key_id.clone(),
+                    // Nothing has reached the destination yet: the export writes its objects
+                    // while it runs ([`crate::state::export_delivery`]), and the write is
+                    // what records that it did.
+                    objects_written: false,
                     // The export's progression runs on the clock of the CALL that started it:
                     // the task is accepted `STARTING`, the step that has it writing comes due
                     // one step span after that call, and its `COMPLETE` one step span after
@@ -736,11 +741,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => source,
         };
 
-        // The export RUNS: the source's tables are read out of its own database and written
-        // into the destination bucket as the Parquet objects an export leaves behind, with
-        // the file that says what was exported beside them. The objects are recorded in
-        // Amazon S3's own store, so what this writes is what a caller's own `ListObjectsV2`
-        // and `GetObject` then serve.
+        // The export RUNS: the source's tables are read out of its own database and encoded
+        // as the Parquet objects an export leaves behind, with the file that says what was
+        // exported beside them. They are recorded in Amazon S3's own store — so what the
+        // export writes is what a caller's own `ListObjectsV2` and `GetObject` then serve —
+        // by the export itself, at the instant it is owed the write.
         let read_source = match source.database.clone() {
             Some(database) => {
                 // Reading the source's tables and encoding them as Parquet is ENGINE work:
@@ -817,37 +822,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into_bytes(),
         });
-        let written = crate::state::write_objects(
-            &*self.engine,
-            &input.s3_bucket_name,
-            &objects,
-            Some(&encryption_key),
-        );
+        // And the objects are recorded as still OWED to the destination: "the export process
+        // runs in the background", so the data lands when the export was owed the write and
+        // not inside this call, and an export a caller stops before then leaves the
+        // destination exactly as it found it ([`crate::state::export_delivery`]). What the
+        // write did — the bytes the object store took, and the warning an object it refused
+        // earns — is recorded on the task by the write itself, which is also what owes the
+        // task its `COMPLETE`.
+        {
+            let mut store = state.lock();
+            store.export_object_deliveries.insert(
+                key.clone(),
+                crate::state::ExportDelivery::due_in_a_progression(
+                    input.s3_bucket_name.clone(),
+                    objects,
+                    encryption_key,
+                ),
+            );
+        }
+        // The write is performed when it falls due, by whichever reaches it first: the task
+        // started here, or the next call about this Region's export tasks. Both materialise
+        // the same owed write, and the delivery is taken out of the store under its guard, so
+        // it happens exactly once.
+        crate::state::deliver_due_export_objects(&*self.engine, &region);
+        crate::state::drive_due_export_deliveries(&self.engine, &region);
 
-        let mut store = state.lock();
-        // The record this call inserted, read back under the new guard: a cancel that ran in
+        // The record this call inserted, read back under a new guard: a cancel that ran in
         // between leaves its own status on it, so what is answered is what is stored.
-        let Some(record) = store.export_tasks.get_mut(&key) else {
+        let store = state.lock();
+        let Some(record) = store.export_tasks.get(&key) else {
             return Err(crate::scaffolded::Scaffolded::internal_failure(
                 "the export task this call recorded is no longer in the store".to_string(),
             ));
         };
-        // "The total amount of data exported, in gigabytes": the size of the objects the
-        // object store really TOOK, so a write it refused is not reported as exported. Zero
-        // for a source smaller than a gigabyte, exactly as the real service reports for a
-        // small snapshot.
-        record.total_extracted_data_in_gb = crate::state::gigabytes(written.bytes);
-        // An object the store would not take is data this export did not write, which is
-        // what `WarningMessage` — "a warning about the snapshot or cluster export task" —
-        // reports, rather than letting the task claim the whole of it.
-        if written.objects < objects.len() {
-            record.warning_message = Some(crate::state::partial_export_warning(
-                objects.len() - written.objects,
-                &input.s3_bucket_name,
-            ));
-        }
-        let answer = record.to_wire();
-        Ok(answered(answer))
+        Ok(answered(record.to_wire()))
     }
 }
 

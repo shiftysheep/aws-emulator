@@ -340,6 +340,10 @@ fn default_environments<Eng: ::std::marker::Send + ::std::marker::Sync + 'static
                 // Access control is put in place by `EnableAccessControl`, not by this
                 // call, so each environment starts with none.
                 access_control: None,
+                // A branch of an environment's backend is created by a deployment or by a
+                // restore, not by this call, so each environment starts with none
+                // (`crate::state::branches`).
+                branches: ::std::collections::BTreeMap::new(),
             };
             (environment_name, environment)
         })

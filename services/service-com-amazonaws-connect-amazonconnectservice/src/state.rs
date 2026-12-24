@@ -198,20 +198,21 @@ pub use phone_number_syntax::{
 mod refusals;
 pub use refusals::{
     addressed_instance_not_found, analytics_name_already_exists, analytics_name_already_taken,
-    at_least_rule, at_most_rule, constraint_violation,
+    at_least_rule, at_most_rule, constraint_violation, constraint_violation_clause,
     contact_flow_not_found, duplicate_contact_flow_name, duplicate_prompt_name,
-    duplicate_routing_profile_name,
+    duplicate_routing_profile_name, duplicate_username,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
     instance_not_found, instance_not_owned, invalid_date, invalid_enum_value, invalid_parameter,
-    invalid_parameter_value, invalid_request,
+    invalid_parameter_value, invalid_request, limit_exceeded,
     invalid_next_token, invalid_next_token_request, invalid_request_body, length_at_least_rule,
     length_at_most_rule,
     mandatory_parameter_values,
     max_results_above_maximum,
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
-    not_null_rule, page_size_below_minimum, prompt_not_found,
+    not_null_rule, page_size_below_minimum, prompt_not_found, quoted_constraint_violation_clause,
     referenced_resource_not_found, resource_in_use, resource_not_found, resource_not_found_of_type,
-    specified_resource_not_found, storage_config_not_found, storage_type_not_supported,
+    specified_resource_not_found, stated_constraint_violations, storage_config_not_found,
+    storage_type_not_supported,
     value_above_maximum_length,
     value_below_minimum, value_below_minimum_length,
     RetiredInstanceSentence,
@@ -219,11 +220,13 @@ pub use refusals::{
     INSTANCE_ID_MAX_LENGTH, INSTANCE_ID_NOT_VALID_MESSAGE, INSTANCE_NOT_FOUND_MESSAGE,
     INVALID_DATE_MESSAGE,
     INVALID_NEXT_TOKEN_MESSAGE, INVALID_REQUEST_BODY_MESSAGE, INVALID_REQUEST_MESSAGE,
+    LIMIT_EXCEEDED_MESSAGE,
     MAX_RESULT_100_MAXIMUM,
     MAX_RESULT_100_MINIMUM, QUEUE_MAX_CONTACTS_MINIMUM, QUEUE_MAX_CONTACTS_PARAMETER,
     QUEUE_NAME_MAX_LENGTH,
     QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER, REFERENCED_RESOURCE_NOT_FOUND_MESSAGE,
-    RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
+    RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE,
+    SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
     RESOURCE_IN_USE_MESSAGE,
     STORAGE_CONFIG_NOT_FOUND_MESSAGE,
 };
@@ -244,7 +247,7 @@ pub use metric_requests::{
     duplicate_filter_key, filter_requires_queue, filter_resource_refusal,
     filters_refusal, grouping_not_supported, grouping_requires_queue,
     groupings_refusal, groupings_v2_refusal, historical_grouping_refusal, invalid_filter_list,
-    max_results_above_upper_limit,
+    max_results_above_upper_limit, metric_page_size_refusal,
     metric_not_valid_for_sorting, primary_queue_filter_refusal, primary_queue_grouping_refusal,
     queue_and_routing_profile_exclusive, queue_filter_refusal,
     queue_or_routing_profile_required, queue_required, resource_over_maximum,
@@ -252,7 +255,7 @@ pub use metric_requests::{
     too_many_groupings_v2,
     MetricRequestRefusal, FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, FILTER_RESOURCE_MAXIMUM,
     GROUPINGS_MAXIMUM,
-    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, PRIMARY_GROUPING,
+    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, MAX_RESULTS_MEMBER_PATH, PRIMARY_GROUPING,
     QUEUE_PRIMARY_FILTER_KINDS, QUEUE_PRIMARY_GROUPING, SECONDARY_QUEUE_GROUPINGS,
     QUEUE_AND_ROUTING_PROFILE_EXCLUSIVE_MESSAGE, QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE,
     QUEUE_REQUIRED_MESSAGE, QUEUE_RESOURCE_KIND, ROUTING_PROFILE_RESOURCE_KIND,
@@ -285,11 +288,12 @@ pub use historical_metrics::{
 /// reaches it through `crate::state` like everything else here.
 mod current_metrics;
 pub use current_metrics::{
-    current_metric_request_digest, current_metrics_refusal, sort_criteria_refusal,
-    CurrentMetricReportPage, CurrentMetricReportRequest, CURRENT_METRICS_PARAMETER,
-    CURRENT_METRICS_PER_REQUEST_MAXIMUM, CURRENT_METRIC_IDS_PER_REQUEST_MAXIMUM,
-    DEFAULT_SORT_BY_METRIC, GET_CURRENT_METRIC_DATA_DEFAULT_PAGE_SIZE, SORT_CRITERIA_PARAMETER,
-    SORT_ORDER_ASCENDING, UNSORTABLE_CURRENT_METRICS,
+    current_metric_request_digest, current_metrics_refusal, sort_criteria_bound_refusal,
+    sort_criteria_refusal, CurrentMetricReportPage, CurrentMetricReportRequest,
+    CURRENT_METRICS_PARAMETER, CURRENT_METRICS_PER_REQUEST_MAXIMUM,
+    CURRENT_METRIC_IDS_PER_REQUEST_MAXIMUM, CURRENT_METRIC_SORT_CRITERIA_MAXIMUM,
+    DEFAULT_SORT_BY_METRIC, GET_CURRENT_METRIC_DATA_DEFAULT_PAGE_SIZE, SORT_CRITERIA_MEMBER_PATH,
+    SORT_CRITERIA_PARAMETER, SORT_ORDER_ASCENDING, UNSORTABLE_CURRENT_METRICS,
 };
 
 /// The test-case executions an instance holds, the filters a listing of them applies and the
@@ -297,8 +301,10 @@ pub use current_metrics::{
 /// re-exported so a handler reaches it through `crate::state` like everything else here.
 mod test_case_executions;
 pub use test_case_executions::{
-    is_test_case_execution_status, test_case_id_past_its_bound, TestCaseExecutionFilters,
-    TestCaseExecutionRecord,
+    client_token_clauses, is_test_case_execution_status, start_test_case_execution_clauses,
+    test_case_id_past_its_bound, TestCaseExecutionFilters, TestCaseExecutionRecord,
+    CLIENT_TOKEN_APPLIED_MAX_LENGTH, CLIENT_TOKEN_APPLIED_MIN_LENGTH, CLIENT_TOKEN_APPLIED_PATTERN,
+    CLIENT_TOKEN_PARAMETER,
     LIST_TEST_CASE_EXECUTIONS_DEFAULT_PAGE_SIZE, TEST_CASE_EXECUTION_STATUS_VALUES,
     TEST_CASE_ID_APPLIED_MAX_LENGTH, TEST_CASE_ID_PARAMETER,
 };
@@ -340,6 +346,17 @@ pub use security_profiles::{
     unsupported_hierarchy_restricted_resource, SecurityProfileRecord,
     HIERARCHY_RESTRICTED_RESOURCE_NAMES, SECURITY_PROFILES_PER_INSTANCE_QUOTA,
     SECURITY_PROFILE_SEGMENT, SECURITY_PROFILE_TYPE_CUSTOMER_MANAGED,
+};
+
+/// The user accounts (agents) an instance holds, the rule the identity members of a create are
+/// held to and the projections a read and a listing of one report: one concern of its own, so
+/// its own file, re-exported so a handler reaches it through `crate::state` like everything
+/// else here.
+mod users;
+pub use users::{
+    identity_member_refusal, IdentityMemberRefusal, UserRecord,
+    IDENTITY_MANAGEMENT_CONNECT_MANAGED, IDENTITY_MANAGEMENT_SAML, USERS_PER_INSTANCE_QUOTA,
+    USER_SEGMENT,
 };
 
 /// What a control-plane search admits a stored resource by — a string condition on the fields
@@ -1481,6 +1498,11 @@ pub struct InstanceRecord {
     /// `CreateAnalyticsWidget` writes and `DescribeAnalyticsWidget` projects. Bounded by
     /// [`ANALYTICS_WIDGETS_PER_INSTANCE_QUOTA`].
     pub analytics_widgets: BTreeMap<String, AnalyticsWidgetRecord>,
+    /// This instance's user accounts, keyed by user id — the records `CreateUser` writes and
+    /// `DescribeUser` projects. A user names the routing profile and the security profiles it
+    /// works under, which are the ones above, so a user cannot be stored naming a profile this
+    /// instance does not hold. Bounded by [`USERS_PER_INSTANCE_QUOTA`].
+    pub users: BTreeMap<String, UserRecord>,
     /// This instance's analytics dashboards, keyed by dashboard id — the records
     /// `CreateAnalyticsDashboard` writes and `DescribeAnalyticsDashboard` projects. The
     /// widgets a dashboard LINKS are the ones above, so a dashboard cannot be stored naming a
@@ -1538,6 +1560,7 @@ impl InstanceRecord {
             quick_connects: BTreeMap::new(),
             routing_profiles: BTreeMap::new(),
             security_profiles: BTreeMap::new(),
+            users: BTreeMap::new(),
             analytics_widgets: BTreeMap::new(),
             analytics_dashboards: BTreeMap::new(),
         }

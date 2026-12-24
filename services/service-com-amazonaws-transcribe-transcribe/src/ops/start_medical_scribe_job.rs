@@ -489,6 +489,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let sequence = store.next_sequence(crate::state::SequencedFamily::MedicalScribeJobs);
+
+        // WHAT THIS JOB COULD RECOGNISE in the audio it was pointed at: the words of the
+        // one language this family transcribes, plus the terms of the custom vocabulary it
+        // applies — the same rule every family here recognises by (see
+        // [`crate::state::job_recogniser`]).
+        let recognised = crate::state::job_recogniser(
+            &mut store,
+            &region,
+            now,
+            Some(crate::state::MEDICAL_SCRIBE_LANGUAGE_CODE),
+            input.settings.vocabulary_name.as_deref(),
+        )
+        .heard(&media_resolution.speech);
+
         let record = crate::state::MedicalScribeJobRecord {
             name: input.medical_scribe_job_name.clone(),
             sequence,
@@ -496,10 +510,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // processing from the moment it is started.
             status: crate::state::STATUS_IN_PROGRESS.to_string(),
             media: input.media,
-            // The speech the read above recovered from the stored audio's samples, which
-            // is what this job's transcript serves once the clock completes it (see
-            // [`crate::state::speech_in_media`]).
-            speech: media_resolution.speech,
+            // The speech the read above recovered from the stored audio's samples, as this
+            // job RECOGNISED it: the words its language's base word set holds, plus the
+            // terms of the custom vocabulary it applies (see
+            // [`crate::state::speech_in_media`], [`crate::state::job_recogniser`]). This is
+            // what the job's transcript serves once the clock completes it.
+            speech: recognised,
             output_bucket_name: input.output_bucket_name,
             output_encryption_kms_key_id: input.output_encryption_kms_key_id,
             kms_encryption_context: input.kms_encryption_context,

@@ -160,11 +160,16 @@ pub struct Product {
     /// The usage dimensions the product was published with; anything else is an
     /// `InvalidUsageDimensionException`.
     pub dimensions: BTreeSet<String>,
-    /// The customers entitled to the product, held by `CustomerIdentifier` and/or
+    /// The customers holding a grant of the product, held by `CustomerIdentifier` and/or
     /// `CustomerAWSAccountId` — both forms identify a customer on the wire, so a record
-    /// is entitled when ANY form it names its buyer by is in here (see
-    /// [`Product::entitles`], which is what every entitlement decision of this service
-    /// reads this set through).
+    /// names a buyer of this set when ANY form it names its buyer by is in here (see
+    /// [`Product::entitles`]).
+    ///
+    /// This set is the WHO of entitlement; WHEN each grant is in force is the activation
+    /// period of the licences this store holds for the pair, read against the instant a
+    /// call meters (see
+    /// [`ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::entitles_at`], which is
+    /// what every entitlement decision of this service is taken through).
     pub entitled_customers: BTreeSet<String>,
     pub public_key_versions: BTreeMap<i32, PublicKeyEntry>,
 }

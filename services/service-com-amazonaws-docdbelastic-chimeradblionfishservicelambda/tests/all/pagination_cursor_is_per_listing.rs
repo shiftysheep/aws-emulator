@@ -20,6 +20,9 @@ use std::sync::Arc;
 
 use service_com_amazonaws_docdbelastic_chimeradblionfishservicelambda::state;
 
+// The store-key accessor is the one the crate's test crate already exposes.
+use crate::error_type_header_form::store_token_key;
+
 /// The region the suites sign with.
 const REGION: &str = "us-east-2";
 
@@ -37,17 +40,18 @@ fn authorization() -> String {
     )
 }
 
-/// One emulator: the shared engine plus a router carrying only this service.
-fn emulator() -> MultiServiceRouter {
+/// One emulator: the shared engine plus a router carrying only this service. The engine is
+/// handed back too, because a cursor is a position in the walk of the store behind it.
+fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(
         service_com_amazonaws_docdbelastic_chimeradblionfishservicelambda::EmulatedService::new(
-            engine,
+            Arc::clone(&engine),
         ),
     );
-    router
+    (router, engine)
 }
 
 /// Percent-encode one query value, the way an AWS SDK does.
@@ -171,7 +175,7 @@ async fn list_with_token(
 
 #[tokio::test]
 async fn a_cursor_one_listing_issued_is_refused_by_every_other_listing() {
-    let router = emulator();
+    let (router, engine) = emulator();
 
     // Two clusters, so `ListClusters` with a page of one hands out a cursor, and
     // enough snapshots for `ListClusterSnapshots` to cross its smallest page.
@@ -231,7 +235,11 @@ async fn a_cursor_one_listing_issued_is_refused_by_every_other_listing() {
     // cluster ARN just as `ListClusters`' does: only the tag tells the two apart.
     issued.push((
         &pending,
-        state::encode_page_token(state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG, &second),
+        state::encode_page_token(
+            &store_token_key(&engine),
+            state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG,
+            &second,
+        ),
     ));
 
     let every: Vec<&Listing> = vec![&clusters, &snapshots, &pending];
@@ -283,7 +291,7 @@ async fn a_walk_resumed_with_its_own_cursor_reports_every_record_exactly_once() 
     // The mirror of the refusal above: once each listing reads only its own cursors, a
     // walk neither empties out nor restarts. The rows differ in which listing is walked
     // and in its page size.
-    let router = emulator();
+    let (router, _engine) = emulator();
     let cluster_arns: Vec<String> = {
         let mut arns = Vec::new();
         for name in ["walkalpha", "walkbravo", "walkcharlie"] {
@@ -399,21 +407,23 @@ fn a_cursor_decodes_under_its_own_listing_tag_and_under_no_other() {
     ];
 
     for key in keys {
+        // One store's own key: every cursor below is a position in a walk that store answers.
+        let token_key = state::PageTokenKey::new();
         let mut tokens: Vec<String> = Vec::new();
         for (issuer, tag) in tags {
-            let token = state::encode_page_token(tag, key);
+            let token = state::encode_page_token(&token_key, tag, key);
             let case = format!("{issuer} cursor for {key:?}");
             assert_eq!(
-                state::decode_page_token(tag, &token).as_deref(),
+                state::decode_page_token(&token_key, tag, &token).as_deref(),
                 Some(key),
                 "case {case:?}: a cursor must decode under its own tag, got {:?}",
-                state::decode_page_token(tag, &token)
+                state::decode_page_token(&token_key, tag, &token)
             );
             for (other, other_tag) in tags {
                 if other_tag == tag {
                     continue;
                 }
-                let decoded = state::decode_page_token(other_tag, &token);
+                let decoded = state::decode_page_token(&token_key, other_tag, &token);
                 assert!(
                     decoded.is_none(),
                     "case {case:?}: it must name no position in {other}'s walk, got \

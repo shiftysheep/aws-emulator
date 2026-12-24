@@ -278,13 +278,14 @@ fn alternate_contact_body(contact_type: &str, account: Option<&str>) -> Value {
     )
 }
 
-/// One row whose account-id member is REQUIRED: a label, the operation's URI,
-/// and its request body for the account it names.
+/// One row whose account-id member names the account explicitly: a label, the
+/// operation's URI, and its request body for the account it names.
 type RequiredRow = (&'static str, &'static str, fn(&str) -> Value);
 
-/// The operations whose `AccountId` is REQUIRED: the standalone call does not
-/// exist for them, so only the self-naming row applies — and the rule is the
-/// same one.
+/// The three primary-email operations: their `AccountId` is optional, but the
+/// standalone call — the member left out — is admitted only for a management
+/// account that has multi-party approval enabled, so only the self-naming row
+/// applies here — and the rule it decides is the same one.
 fn required_rows() -> Vec<RequiredRow> {
     vec![
         ("GetPrimaryEmail", "/getPrimaryEmail", |id| {

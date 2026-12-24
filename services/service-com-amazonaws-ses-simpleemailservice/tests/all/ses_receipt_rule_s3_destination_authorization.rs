@@ -28,6 +28,12 @@
 //! by pattern — because a statement allowing the service principal the write is a grant
 //! whenever every clause it carries holds for the write Amazon SES performs, whichever key
 //! the clause names.
+//!
+//! A third pins WHOSE access those policies decide: an action that names a ROLE is carried out
+//! under that role, so neither the bucket nor the key is asked for a grant at all, while each
+//! still has to BE there ("If an IAM role ARN is provided, the role (and only the role) is used
+//! to access all the given resources … Therefore, setting up individual resource access
+//! permissions is not required.", `S3Action$IamRoleArn`).
 
 use crate::harness::{call, element, elements, error_envelope, field, Field, REGION};
 use smithy_server_runtime::MultiServiceRouter;
@@ -678,6 +684,144 @@ async fn every_action_of_a_rule_is_authorized() {
         status, 400,
         "case the second action: expected nothing to be stored, got {status} with {described}"
     );
+}
+
+/// WHOSE access a destination's policy decides is the action's own: an action carried out
+/// under a ROLE reaches its bucket and its key as that role rather than as Amazon SES, so
+/// neither resource is asked for a grant — `S3Action$IamRoleArn` states the rule ("If an IAM
+/// role ARN is provided, the role (and only the role) is used to access all the given
+/// resources (Amazon S3 bucket, Amazon Web Services KMS customer managed key and Amazon SNS
+/// topic). Therefore, setting up individual resource access permissions is not required.").
+/// Each resource still has to BE there, which is not a permission a caller could set up.
+///
+/// Every row here names a destination the table above refuses WITHOUT a role, so what each
+/// one pins is the role's effect and nothing else; the rows differ along what the rule
+/// generalises over: what the bucket's policy says (nothing, an explicit deny), whether the
+/// action names a key and what its policy says, and whether the bucket and the key exist.
+#[tokio::test]
+async fn an_action_under_its_own_role_needs_no_grant_from_its_bucket_or_key() {
+    let router = emulator();
+    create_rule_set(&router).await;
+    // A role of this account, named as IAM names one: the value the pre-flight reads as "this
+    // action is carried out under a role".
+    let role = format!("arn:aws:iam::{}:role/MailWriter", account());
+    let unheld_key = format!(
+        "arn:aws:kms:{REGION}:{}:key/9e8d7c6b-5a49-4382-91f0-1234567890ab",
+        account()
+    );
+    let root_only_key = kms(&router)
+        .create_key()
+        .policy(root_only_key_policy())
+        .send()
+        .await
+        .expect("the key is created");
+    let root_only_key = root_only_key
+        .key_metadata()
+        .and_then(|metadata| metadata.arn())
+        .expect("the key has an ARN")
+        .to_string();
+
+    for bucket in ["role-unpolicied", "role-denied"] {
+        s3(&router)
+            .create_bucket()
+            .bucket(bucket)
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("creating {bucket}: {error}"));
+    }
+    s3(&router)
+        .put_bucket_policy()
+        .bucket("role-denied")
+        .policy(bucket_policy_denying_ses("role-denied"))
+        .send()
+        .await
+        .expect("the deny is published");
+
+    for (case, rule, bucket, key, refused_with) in [
+        (
+            "a bucket carrying no grant at all",
+            "role-no-policy",
+            "role-unpolicied",
+            None,
+            None,
+        ),
+        (
+            "a bucket whose policy denies the service principal the write",
+            "role-with-deny",
+            "role-denied",
+            None,
+            None,
+        ),
+        (
+            "a customer managed key whose policy grants the service nothing",
+            "role-with-key",
+            "role-unpolicied",
+            Some(root_only_key.as_str()),
+            None,
+        ),
+        (
+            "a bucket the object store does not hold",
+            "role-no-bucket",
+            "role-ghost",
+            None,
+            Some("No such bucket: role-ghost"),
+        ),
+        (
+            "a key identifier KMS holds no key under",
+            "role-no-key",
+            "role-unpolicied",
+            Some(unheld_key.as_str()),
+            Some("Could not write to bucket: role-unpolicied"),
+        ),
+    ] {
+        let mut params = vec![field("RuleSetName", RULE_SET)];
+        params.extend(rule_fields(rule, bucket, None, key));
+        params.push(field("Rule.Actions.member.1.S3Action.IamRoleArn", &role));
+        let (status, body) = call(&router, "CreateReceiptRule", &params).await;
+        match refused_with {
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the rule to be stored, got {status} with {body}"
+                );
+                // The stored rule is what proves the action was taken whole: the role, the
+                // bucket and the key it was written with are reported back.
+                let (status, described) = describe_rule(&router, rule).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the stored rule to be described, got {status} \
+                     with {described}"
+                );
+                assert_eq!(
+                    (
+                        element(&described, "IamRoleArn").as_deref(),
+                        element(&described, "BucketName").as_deref(),
+                        element(&described, "KmsKeyArn").as_deref()
+                    ),
+                    (Some(role.as_str()), Some(bucket), key),
+                    "case {case:?}: expected the stored action to carry what the request \
+                     carried, got {described}"
+                );
+            }
+            Some(expected) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400, got {status} with {body}"
+                );
+                let envelope = error_envelope(&body);
+                assert_eq!(
+                    (envelope.0.as_deref(), envelope.1.as_deref()),
+                    (Some("InvalidS3Configuration"), Some(expected)),
+                    "case {case:?}: expected {expected:?}, got {body}"
+                );
+                let (status, described) = describe_rule(&router, rule).await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected nothing to be stored, got {status} with {described}"
+                );
+            }
+        }
+    }
 }
 
 /// An update is held to the same authorization as a create — `UpdateReceiptRule` models the

@@ -372,20 +372,7 @@ pub fn instance_id_reads_as_one(id: &str) -> bool {
 /// `tests/all/refusal_order_resource_facts_before_rules.rs` pins it over a table of widths
 /// beside the values that stay malformed.
 pub fn instance_id_is_abbreviated(id: &str) -> bool {
-    let Some(digits) = id
-        .strip_prefix(INSTANCE_ID_PREFIX)
-        .and_then(|rest| rest.strip_prefix('-'))
-    else {
-        return false;
-    };
-    !digits.is_empty()
-        && digits
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        && !matches!(
-            digits.len(),
-            SHORT_RESOURCE_ID_DIGITS | LONG_RESOURCE_ID_DIGITS
-        )
+    value_is_abbreviated(INSTANCE_ID_PREFIX, id)
 }
 
 /// The identifier a LONG-form EC2 resource id carries, or `None` for a value in any other
@@ -1220,8 +1207,7 @@ pub const PUBLIC_DNS_ZONE: &str = ::service_common::data_plane_addressing::LOOPB
 /// nothing on the machine a client runs on, a resolver answering the single label the loopback
 /// zone reserves and not labels prepended to it. WHICH address the name belongs to is reported
 /// where this API already reports it — the resource's own public address and the association
-/// carrying it. The same reading the DNS entries of a VPC endpoint take
-/// ([`announced_endpoint_host`], `crate::ops::create_vpc_endpoint::dns_entries`).
+/// carrying it.
 pub fn public_hostname(hands_out: bool, announced_host: &str) -> String {
     if hands_out {
         announced_host.to_string()

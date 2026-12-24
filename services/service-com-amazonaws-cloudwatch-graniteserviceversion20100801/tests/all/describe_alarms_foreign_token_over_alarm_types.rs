@@ -7,10 +7,9 @@
 //! returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a value no position of this
-//! enumeration can be placed for is the continuation of a walk this process holds no enumeration
-//! for: this read, which refuses no token, answers it THE END of the selection — every list it
-//! reports present and empty, and no token (`crate::unresumable_page_token`). The alarm KIND is no
-//! part of that decision:
+//! enumeration can be placed for names no position at all: this read, which refuses no token,
+//! IGNORES it and answers the FIRST page of the selection its other members describe
+//! (`crate::unresumable_page_token`). The alarm KIND is no part of that decision:
 //! one enumeration carries the alarms of every type the request asked for
 //! (`DescribeAlarmsInput$AlarmTypes`), so one page is cut out of it and one position is resumed
 //! from however the three reported lists divide it up.
@@ -138,7 +137,7 @@ fn request(types: Option<&[&str]>, max_records: Option<i64>, extra: &Value) -> V
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_place_ends_the_walk_of_every_alarm_type() {
+async fn a_next_token_this_listing_cannot_place_is_ignored_for_every_alarm_type() {
     let router = build_router();
     given_alarms_of_every_kind(&router).await;
 
@@ -226,18 +225,20 @@ async fn a_next_token_this_listing_cannot_place_ends_the_walk_of_every_alarm_typ
                 )
                 .await;
                 for (member, _) in &expected.0 {
-                    // The answer is a PAGE, not a refusal: every list the read reports is present,
-                    // and EMPTY, because the value names the end of this selection.
-                    assert_eq!(
-                        answered.get(member).and_then(Value::as_array).map(Vec::len),
-                        Some(0),
-                        "case {case:?}: expected {member} present and empty, got {answered}"
+                    // The answer is a PAGE, not a refusal, and every list the read reports is
+                    // present.
+                    assert!(
+                        answered.get(member).and_then(Value::as_array).is_some(),
+                        "case {case:?}: expected {member} present, got {answered}"
                     );
                 }
+                // The value names no position of this selection, so it is read as an absent
+                // member: the FIRST page of that selection, the token it owes included.
                 assert_eq!(
-                    next_token(&answered),
-                    None,
-                    "case {case:?}: the end of a walk owes no token, got {answered}"
+                    page(&answered),
+                    expected,
+                    "case {case:?}: expected the first page of that selection {expected:?}, got \
+                     {answered}"
                 );
                 // Nothing was consumed: the same request answers the same page again, and the
                 // selection is still there to be read without a token.

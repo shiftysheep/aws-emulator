@@ -177,7 +177,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use super::create_vpc_endpoint::{
-            EndpointPlacement, dns_entries, dns_payload_bound, release_interfaces,
+            EndpointDnsIdentity, EndpointPlacement, dns_entries, dns_payload_bound,
+            release_interfaces,
         };
         use crate::scaffolded::Scaffolded;
         use crate::state;
@@ -835,16 +836,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let endpoint_service = state::parse_endpoint_service_name(&service_name);
         let held_entries: Vec<DnsEntry> = endpoint.dns_entries.clone().unwrap_or_default();
-        // The host every rebuilt `DnsEntry` announces: the host this emulator is reached at
-        // ([`crate::state::announced_endpoint_host`]), the same reading the create announces
-        // through.
-        let announced_host = state::announced_endpoint_host(ctx);
         let rebuild_dns = interface && endpoint_service.is_some();
         let charge = replacement_policy
             .as_deref()
             .map_or(0, str::len)
             .saturating_add(if rebuild_dns {
-                dns_payload_bound(&announced_host, &placements)
+                dns_payload_bound(&service_name, &region, &placements)
             } else {
                 0
             });
@@ -1137,7 +1134,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &hosted_zone_id,
                 &private_dns_names,
                 &held_entries,
-                &announced_host,
+                // The names are the endpoint's own, so they are rebuilt from its id, the Region
+                // it is in and the service it is an endpoint to — the same reading the create
+                // builds them through, so a modified endpoint answers on the names it answered
+                // on before plus the ones its new subnets add.
+                &EndpointDnsIdentity {
+                    vpc_endpoint_id: endpoint_id,
+                    service_name: &service_name,
+                    region: &region,
+                },
             ));
         }
 

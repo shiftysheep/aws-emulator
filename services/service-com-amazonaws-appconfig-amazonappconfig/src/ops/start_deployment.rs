@@ -339,6 +339,13 @@ struct Prepared {
     /// whose `LocationUri` points at another store, whose content is read through
     /// [`Prepared::external_location`] once this service's guard is released.
     hosted_candidate: Option<(String, Vec<u8>)>,
+    /// What the deployment DELIVERS out of AppConfig's own hosted configuration store: the
+    /// content of the version it names, as that version stands now, captured onto the
+    /// deployment record so every reader of the configuration it puts in service serves what
+    /// was delivered rather than re-reading the hosted store
+    /// ([`crate::state::DeliveredConfiguration`]). `None` for a profile whose configuration
+    /// lives at another source, whose content that source is asked for on every read.
+    delivered_configuration: Option<crate::state::DeliveredConfiguration>,
     /// The `LocationUri` of a profile whose configuration lives OUTSIDE the hosted store,
     /// and `None` for one that uses it: the candidate configuration of such a profile is the
     /// content that store holds for the version being deployed, read with no guard of this
@@ -454,18 +461,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same lookup every other reader of that resource uses. What is RECORDED is the id
         // the lookup resolved, since that is what the output's `Id` members report — and a
         // refusal below names each level the same way: the id where the identifier resolved,
-        // the label the request spelled where it did not. The resource this call is
-        // ADDRESSED at is the ENVIRONMENT it deploys into, so a path that resolves no
-        // environment — because the application resolves to nothing, or because it holds no
-        // such environment — is refused as that environment, naming both ids.
+        // the label the request spelled where it did not. This call MINTS a deployment under
+        // `/applications/{ApplicationId}/environments/{EnvironmentId}/deployments` rather than
+        // addressing one that exists, so the path is resolved TOP-DOWN and the FIRST level
+        // that resolves nothing is what the refusal names — the same order every other mint
+        // under an application resolves its parents by (`create_environment`,
+        // `create_hosted_configuration_version`). The APPLICATION is that first level: an
+        // `ApplicationId` naming no application of this account is refused as the missing
+        // application, and the environment is only reported missing once the application
+        // resolved and does not hold it.
         let Some(application_id) = store.resolve_application_id(&input.application_id) else {
-            return Err(not_found(
-                crate::state::environment_not_found(
-                    &input.application_id,
-                    &input.environment_id,
-                ),
-                input.environment_id,
-            ));
+            let message = crate::state::application_not_found(&input.application_id);
+            return Err(not_found(message, input.application_id));
         };
         let Some(application) = store.application(&application_id) else {
             return Err(StartDeploymentErrorModeled::InternalServerException(
@@ -567,6 +574,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // served for the version being deployed, read through the same projection the data
         // plane serves. This is AppConfig's own hosted store; a profile pointing elsewhere
         // has that version's content at the SOURCE, read below.
+        // What a deployment of this version DELIVERS, read off the version as it stands at
+        // the instant the deployment is being admitted: the deployment carries it from here
+        // on, so a later prune of the hosted store takes the version out of that store's own
+        // readers without touching what this deployment put in service.
+        let delivered_configuration =
+            hosted_version.map(crate::state::DeliveredConfiguration::captured);
         let hosted_candidate = hosted_version.map(|version| {
             (
                 version.content_type.clone(),
@@ -755,6 +768,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 strategy,
                 validators,
                 hosted_candidate,
+                delivered_configuration,
                 external_location,
                 retrieval_role_arn,
                 projection,
@@ -990,7 +1004,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let deployment_number = environment.next_deployment_number;
         environment.next_deployment_number += 1;
-        let deployment = crate::state::Deployment::start(
+        let mut deployment = crate::state::Deployment::start(
             crate::state::NewDeployment {
                 deployment_number,
                 application_id: environment.application_id.clone(),
@@ -1011,6 +1025,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &prepared.strategy,
             started_at,
         );
+        // What this deployment delivers, captured onto the record it is stored as: the
+        // configuration it puts in service is served from that capture rather than resolved
+        // out of the hosted store again on every read.
+        if let Some(delivered) = prepared.delivered_configuration {
+            deployment.deliver(delivered);
+        }
         environment.record_deployment(deployment);
         // The extensions consulted before the deployment started are recorded on the
         // event that says it started: "an extension that was invoked as part of a

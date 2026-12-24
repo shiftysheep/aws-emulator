@@ -12,9 +12,11 @@
 //! update mode is manual, the ARN is returned, otherwise null is returned."
 //!
 //! The configuration belongs to a VERSION — "Specify a version of the function. This can be
-//! $LATEST or a published version number" — so a qualifier naming an ALIAS addresses none and
-//! is refused `InvalidParameterValueException`, before anything is looked up
-//! ([`crate::state::alias_qualifier_unsupported_message`]).
+//! $LATEST or a published version number" — so a qualifier naming an ALIAS of a function this
+//! endpoint HOLDS addresses none and is refused `InvalidParameterValueException`
+//! ([`crate::state::alias_qualifier_unsupported_message`]); a name no function of this Region
+//! is held under is answered as the absent function it is
+//! ([`crate::state::names_a_held_function`]).
 //!
 //! The operation is `@readonly`: it resolves the `FunctionName` and `Qualifier` to one
 //! stored record through [`crate::state::resolve_function`] and answers out of what is
@@ -191,24 +193,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
 
+        let mut store = state.lock();
         // "Specify a version of the function. This can be $LATEST or a published version
         // number": a runtime management configuration belongs to ONE VERSION of a function,
         // and an alias is a pointer to a version rather than a version itself, so a
         // qualifier naming one — in the `Qualifier` parameter or in the name itself — names
         // no configuration this operation serves. Which of the two a qualifier names is a
-        // fact about the REQUEST (`crate::state::named_alias`), so it is settled before
-        // anything is looked up: a function that exists is not reported as missing because
-        // the qualifier it was addressed by is one this operation does not take.
-        if let Some(message) = crate::state::alias_qualifier_unsupported_message(
-            &region,
-            &input.function_name,
-            input.qualifier.as_deref(),
-        ) {
-            return Err(invalid_parameter(message));
+        // fact about the REQUEST (`crate::state::named_alias`), so a function that exists is
+        // not reported as missing because the qualifier it was addressed by is one this
+        // operation does not take — whether or not it holds an alias of that name. The
+        // sentence NAMES the function reference this endpoint resolved, though, so it is
+        // stated only for a function that STANDS: a name this Region holds no function under
+        // names nothing to refuse a qualifier on, and is answered as the absent function it
+        // is (`crate::state::names_a_held_function`).
+        if crate::state::names_a_held_function(&mut store, &input.function_name, &region, now) {
+            if let Some(message) = crate::state::alias_qualifier_unsupported_message(
+                &region,
+                &input.function_name,
+                input.qualifier.as_deref(),
+            ) {
+                return Err(invalid_parameter(message));
+            }
         }
 
-        let mut store = state.lock();
         // "Specify a version of the function [...] If no value is specified, the
         // configuration for the $LATEST version is returned", which is what resolution
         // defaults to.
@@ -217,7 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.function_name,
             input.qualifier.as_deref(),
             &region,
-            ::std::time::SystemTime::now(),
+            now,
         )
         .map_err(|failure| match failure {
             crate::state::ResolveFailure::Malformed(message) => {

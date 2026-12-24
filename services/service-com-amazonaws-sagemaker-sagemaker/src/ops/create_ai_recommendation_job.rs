@@ -228,9 +228,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // channel is the same 400 `ValidationException` the missing output location above
         // is refused with, and the sentences live beside the job's other refusals in
         // `crate::state`.
+        // Whether a constraint of this job may be a NUMERIC performance target at all is a
+        // fact of the JOB — it carries LoRA adapters, or it is benchmarked on a HyperPod
+        // cluster — so it is read once here and both the refusal above and the value set a
+        // refusal of a metric outside the enum lists
+        // (`crate::service::refusals_stated_from_request`) follow the same reading.
+        let numeric_targets_unavailable = crate::state::NumericTargetsUnavailable::of(
+            input.adapter_source.is_some(),
+            input
+                .compute_spec
+                .as_ref()
+                .is_some_and(|spec| spec.cluster_config.is_some()),
+        );
         if let Some(reason) = crate::state::ai_recommendation_performance_target_refusal(
             &input.performance_target,
-            input.adapter_source.is_some(),
+            numeric_targets_unavailable,
         ) {
             return Err(crate::scaffolded::Scaffolded::validation(reason));
         }

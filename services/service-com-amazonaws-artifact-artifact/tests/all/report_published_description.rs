@@ -68,9 +68,10 @@ const ACCESSIBILITY_DESCRIPTION_NO_BREAK: &str =
 /// it. The accessibility-conformance rows carry that class's one published description,
 /// also recorded. Every row of the catalog is a report whose published identity a recording
 /// discloses (see `programme_reports`, `accessibility_reports` and `nda_reports` in
-/// `src/state.rs`); for the three rows of the class served under an accepted term the
-/// recording discloses the id and the version count only, so their description is the one
-/// the catalog states for the document that id names.
+/// `src/state.rs`); for `report-ACMviMe3x6fbaA9b`, `report-Cd8YrsCXl2dESBcz` and
+/// `report-Ci1od57vfDdFobb2` the
+/// recording discloses the id, the version count, the category and the acceptance class
+/// only, so their description is the one the catalog states for the document that id names.
 const PUBLISHED: &[(&str, &str)] = &[
     (
         "report-073F0fUCdVVNKJrF",

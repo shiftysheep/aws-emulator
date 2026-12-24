@@ -152,6 +152,11 @@ pub struct TokenExchange {
     /// The authentication the sign-in behind the subject token proved, which the issued
     /// identity token states exactly as that sign-in's own did.
     pub authentication: Vec<String>,
+    /// When the sign-in behind the subject token authenticated the user
+    /// ([`TokenRecord::authenticated_at`]), which the issued identity token states as its
+    /// `auth_time` exactly as that sign-in's own token did: the exchange authenticates
+    /// nobody, so it does not restate the authentication at its own instant.
+    pub authenticated_at: SystemTime,
     /// The scopes the issued token is authorized for, in the order the exchange granted
     /// them.
     pub scopes: Vec<String>,
@@ -379,7 +384,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 // audience of its own (below).
                 "aud": exchange.client_id,
                 "token_use": "id",
-                "auth_time": issued_at,
+                // The authentication this token stands for is the one behind the token
+                // presented, so it states WHEN that authentication occurred ("time when
+                // the End-User authentication occurred", OpenID Connect Core 1.0 §2)
+                // rather than the instant this exchange minted it.
+                "auth_time": unix_seconds(exchange.authenticated_at),
                 "iat": issued_at,
                 "exp": exp,
                 "jti": jti.clone(),
@@ -478,6 +487,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 // the presented token performed, so a reader of either states the same
                 // methods rather than claiming one this exchange proved.
                 authentication: exchange.authentication.clone(),
+                // The authentication behind the presented token happened at its own
+                // instant, which this token states and carries on holding.
+                authenticated_at: exchange.authenticated_at,
                 issued_at: now,
                 expires_at,
                 revoked: false,

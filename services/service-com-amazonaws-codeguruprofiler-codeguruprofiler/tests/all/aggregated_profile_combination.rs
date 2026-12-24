@@ -760,7 +760,7 @@ async fn the_served_combination_records_the_counts_a_frame_metric_reports() {
             &format!(
                 "?startTime={}&endTime={}&targetResolution=PT1H",
                 iso(DAY_START - DAY_START.rem_euclid(HOUR)),
-                iso(DAY_START - DAY_START.rem_euclid(HOUR) + HOUR - 1)
+                iso(DAY_START - DAY_START.rem_euclid(HOUR) + HOUR)
             ),
             std::slice::from_ref(&requested),
         )
@@ -775,8 +775,9 @@ async fn the_served_combination_records_the_counts_a_frame_metric_reports() {
         let (_, values) = datum(&answer, 0);
         assert_eq!(
             values.len(),
-            1,
-            "frame {frame}: expected one value per step, got {values:?}"
+            2,
+            "frame {frame}: expected one value per step — the window the period opens in and \
+             the one its end opens — got {values:?}"
         );
         assert_value(
             &values,

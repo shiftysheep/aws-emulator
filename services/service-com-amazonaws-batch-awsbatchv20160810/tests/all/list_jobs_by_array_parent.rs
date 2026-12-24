@@ -5,15 +5,18 @@
 //!
 //! Two rules are under test, each over a set of inputs.
 //!
-//! **WHETHER a `ListJobs` implies a status does not depend on WHICH selector it names.**
+//! **WHAT a `ListJobs` that names no status answers is its SELECTOR's.**
 //! `ListJobsRequest$jobStatus` is "the job status used to filter jobs in the specified queue
-//! … If you don't specify a status, only `RUNNING` jobs are returned", and the same member
-//! tells a caller listing an array to ask for the status it wants ("Array job parents are
-//! updated to PENDING … To view these jobs, filter by PENDING status until all child jobs
-//! reach a terminal state"). So a listing that names no status answers only the `RUNNING`
-//! jobs of whatever it selected — a queue's jobs or an array parent's children alike — and a
-//! status the caller DID name selects in either listing. A caller that wants every child of
-//! an array whose children have finished asks for their status.
+//! … If you don't specify a status, only `RUNNING` jobs are returned", and the note under it
+//! is about the array PARENTS a queue holds ("Array job parents are updated to PENDING … To
+//! view these jobs, filter by PENDING status until all child jobs reach a terminal state") —
+//! so that default narrowing belongs to the listing OF A QUEUE. A listing selected by
+//! `arrayJobId` is the array's own enumeration, and that member states what such a listing
+//! answers: "specifying an array job ID with this parameter lists all child jobs from within
+//! the specified array". So a caller that names no status is answered EVERY child, whatever
+//! status each is in, while a status the caller DID name selects among them in either
+//! listing — which is what lets a client that polls an array for its children see them once
+//! they have finished rather than see nothing at all.
 //!
 //! **A `SEQUENTIAL` dependency orders the array's own children.** `SubmitJob$dependsOn`: "you
 //! can specify a `SEQUENTIAL` type dependency without specifying a job ID for array jobs so
@@ -78,11 +81,11 @@ fn indexes(listed: &[Value]) -> Vec<i64> {
     found
 }
 
-/// RULE: a listing that names no `jobStatus` answers only the `RUNNING` jobs of whatever it
-/// selected — an array parent's children just as a queue's jobs — while a status the caller
-/// names selects in either listing.
+/// RULE: a listing that names no `jobStatus` answers what its SELECTOR names — every child of
+/// the array an `arrayJobId` chose, and only the `RUNNING` jobs of a queue — while a status the
+/// caller names selects in either listing.
 #[tokio::test]
-async fn a_listing_that_names_no_status_answers_only_running_jobs() {
+async fn a_listing_that_names_no_status_answers_what_its_selector_names() {
     let batch = Batch::new();
     let environment = managed_compute_environment(&batch, "ce-list-array", state::STATE_ENABLED).await;
     let queue_arn = job_queue(&batch, "q-list-array", &environment).await;
@@ -124,10 +127,12 @@ async fn a_listing_that_names_no_status_answers_only_running_jobs() {
 
     let rows: &[Row] = &[
         Row {
-            case: "by arrayJobId with no status at all, which answers its RUNNING children",
+            // "Specifying an array job ID with this parameter lists all child jobs from within
+            // the specified array": every child, though none of them is RUNNING any more.
+            case: "by arrayJobId with no status at all, which lists all of the array's children",
             request: |parent, _| json!({"arrayJobId": parent}),
-            indexes: &[],
-            total: 0,
+            indexes: &[0, 1, 2],
+            total: 3,
         },
         Row {
             case: "by arrayJobId naming the status every child is in",
@@ -185,12 +190,12 @@ async fn a_listing_that_names_no_status_answers_only_running_jobs() {
     }
 }
 
-/// RULE (the same one, where the children are not TERMINAL): a listing that names no status
-/// answers only `RUNNING` jobs, so children resting in a pre-run status are absent from it
-/// too, while the status they ARE in lists them. The narrowing is the documented default and
-/// not an artefact of the children having finished.
+/// RULE (the same one, where the children are not TERMINAL): an array listing that names no
+/// status answers every child whatever status it is in, so children resting in a pre-run status
+/// are enumerated too — the enumeration is the selector's own and not an artefact of which
+/// status the children happen to be in.
 #[tokio::test]
-async fn a_listing_with_no_status_hides_children_that_have_not_run_either() {
+async fn a_listing_with_no_status_lists_children_that_have_not_run_either() {
     // An UNMANAGED environment provides no capacity, so the children rest where the submit
     // put them instead of running and ending.
     let batch = Batch::new();
@@ -224,9 +229,11 @@ async fn a_listing_with_no_status_hides_children_that_have_not_run_either() {
     );
 
     let unfiltered = listed(&batch, "no status", json!({"arrayJobId": &parent_id})).await;
-    assert!(
-        unfiltered.is_empty(),
-        "case no status: a listing that names none answers only {RUNNING} jobs, got {unfiltered:?}"
+    assert_eq!(
+        indexes(&unfiltered),
+        (0..SIZE).collect::<Vec<i64>>(),
+        "case no status: an array listing lists all of its children, resting ones included, got \
+         {unfiltered:?}"
     );
     let asked_for = listed(
         &batch,

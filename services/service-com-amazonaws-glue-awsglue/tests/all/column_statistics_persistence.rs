@@ -54,19 +54,24 @@ const LIMIT_EXCEEDED_CODE: &str = "ResourceNumberLimitExceededException";
 
 /// One row of the round-trip table: a column, the type the table declares it under, and the
 /// statistics a write stores for it.
-struct StatisticsCase<'a> {
-    case: &'a str,
-    column: &'a str,
+///
+/// Shared with the suite that drives the PARTITION-level surface
+/// (`crate::partition_column_statistics`): the statistics of a column are the same record
+/// whichever container holds them, so both suites drive the same rows and assert them the
+/// same way.
+pub(crate) struct StatisticsCase<'a> {
+    pub(crate) case: &'a str,
+    pub(crate) column: &'a str,
     /// `Column$Type`, the Hive type name the table declares.
-    column_type: &'a str,
+    pub(crate) column_type: &'a str,
     /// `ColumnStatisticsData$Type`, the modelled `ColumnStatisticsType` the figures are
     /// reported under.
-    statistics_type: &'a str,
+    pub(crate) statistics_type: &'a str,
     /// `ColumnStatistics$AnalyzedTime`, "the timestamp of when column statistics were
     /// generated", as epoch seconds on the wire.
-    analyzed_time: f64,
+    pub(crate) analyzed_time: f64,
     /// The `ColumnStatisticsData` member the row's `Type` selects, as the write sends it.
-    figures: Value,
+    pub(crate) figures: Value,
 }
 
 /// Every `ColumnStatisticsType` a column's figures can be reported under, one row each.
@@ -74,7 +79,7 @@ struct StatisticsCase<'a> {
 /// Source for the member names and the figures each member carries:
 /// `smithy_query shape=ColumnStatisticsData` and the data shapes it names. The declared
 /// column types are the Hive type names a Data Catalog table states.
-fn statistics_cases() -> Vec<StatisticsCase<'static>> {
+pub(crate) fn statistics_cases() -> Vec<StatisticsCase<'static>> {
     vec![
         StatisticsCase {
             case: "an integer column, reported under LONG",
@@ -172,7 +177,7 @@ fn statistics_cases() -> Vec<StatisticsCase<'static>> {
 /// The `ColumnStatisticsData` member that carries the figures of statistics reported under
 /// `statistics_type`: "only one data object should be set and indicated by the `Type`
 /// attribute". Source: `smithy_query shape=ColumnStatisticsData`.
-fn data_member(statistics_type: &str) -> &'static str {
+pub(crate) fn data_member(statistics_type: &str) -> &'static str {
     match statistics_type {
         "BOOLEAN" => "BooleanColumnStatisticsData",
         "DATE" => "DateColumnStatisticsData",
@@ -186,7 +191,7 @@ fn data_member(statistics_type: &str) -> &'static str {
 }
 
 /// The `ColumnStatistics` entry a row sends to the write.
-fn entry_of(row: &StatisticsCase<'_>) -> Value {
+pub(crate) fn entry_of(row: &StatisticsCase<'_>) -> Value {
     json!({
         "ColumnName": row.column,
         "ColumnType": row.column_type,
@@ -329,7 +334,7 @@ fn assert_figures_echoed(case: &str, member: &str, sent: &Value, got: Option<&Va
 }
 
 /// Assert that `entry` is the statistics `row` wrote, member for member.
-fn assert_entry_matches(case: &str, row: &StatisticsCase<'_>, entry: &Value) {
+pub(crate) fn assert_entry_matches(case: &str, row: &StatisticsCase<'_>, entry: &Value) {
     assert_eq!(
         entry.get("ColumnName").and_then(Value::as_str),
         Some(row.column),

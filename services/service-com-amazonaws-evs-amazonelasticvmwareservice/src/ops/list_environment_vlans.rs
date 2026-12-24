@@ -214,25 +214,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             })?;
 
-        let mut matching = environment
+        let matching = environment
             .vlans
             .iter()
             .filter(|vlan| start_at.is_none_or(|cursor| vlan.vlan_id >= cursor));
-        let environment_vlans: Vec<Vlan> = matching
-            .by_ref()
-            .take(page_size)
-            .map(crate::state::StoredVlan::to_wire)
-            .collect();
-        // The next page starts at the first VLAN this one did not report.
-        let next_token = matching
-            .next()
-            .map(|vlan| {
-                crate::state::encode_page_token(
-                    &page_token_key,
-                    &scope,
-                    &vlan.vlan_id.to_string(),
-                )
-            });
+        // The page, and the token for the next one, by the one closing step every
+        // paginated operation of this service shares
+        // ([`crate::state::page_of`]): all this listing brings is the key its VLANs are
+        // ordered by, which the shared step renders into a token exactly as
+        // [`crate::state::page_cursor`] read it back above.
+        let (environment_vlans, next_token): (Vec<Vlan>, _) = crate::state::page_of(
+            matching,
+            page_size,
+            &page_token_key,
+            &scope,
+            crate::state::StoredVlan::to_wire,
+            |vlan| vlan.vlan_id,
+        );
 
         Ok(ListEnvironmentVlansOutput {
             next_token,

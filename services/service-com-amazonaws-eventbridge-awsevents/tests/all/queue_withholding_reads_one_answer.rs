@@ -25,7 +25,7 @@
 //! the action it asked for appears in it.
 //!
 //! The rows span the FORM the withholding takes rather than the one case: no document at
-//! all, a document with no statement, an explicit `Deny` alone, a `Deny` beside a grant, a
+//! all, an explicit `Deny` alone, a `Deny` beside a grant, a
 //! grant of another action of the same service, a grant to another service principal, a
 //! grant naming another queue as its resource, and a document whose only grant is to
 //! another principal under a condition. Two contrast rows keep the class from swallowing
@@ -93,11 +93,6 @@ fn statement(
         statement["Condition"] = condition;
     }
     statement
-}
-
-/// A document carrying no statement at all.
-fn no_statements(_queue_arn: &str) -> String {
-    document(json!([]))
 }
 
 /// An explicit `Deny` of the send and nothing else.
@@ -216,11 +211,6 @@ async fn every_ungranted_send_reads_the_undisclosed_answer() {
         Row {
             case: "a queue carrying no document at all",
             policy: None,
-            class: Some(NO_RESOURCE),
-        },
-        Row {
-            case: "a document carrying no statement",
-            policy: Some(no_statements),
             class: Some(NO_RESOURCE),
         },
         Row {

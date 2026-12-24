@@ -30,11 +30,12 @@ use super::{metrics, ARN_NAMESPACE};
 /// Disabled, Updating, or Deleting."
 /// The `State` a mapping `CreateEventSourceMapping` has just accepted is in.
 ///
-/// Such a create is ACCEPTED rather than applied — the operation answers 202 — so the
-/// mapping reports this transitional state from the create's own answer until the clock
-/// settles it ([`EventSourceMappingRecord::materialize`]) into the state its `Enabled`
+/// Such a create is ACCEPTED rather than applied — the operation answers 202 — so a mapping
+/// this call left something to STAND UP for reports this transitional state from the
+/// create's own answer until the clock settles it
+/// ([`EventSourceMappingRecord::materialize`]) into the state its `Enabled`
 /// setting asks for ("when true, the event source mapping is active. When false, Lambda
-/// pauses polling and invocation"). A client that creates a mapping and reads it back
+/// pauses polling and invocation"). A client that creates such a mapping and reads it back
 /// therefore watches it leave `Creating`, which is the lifecycle `State` enumerates, for
 /// the state it asked for ([`created_event_source_mapping_state`]).
 pub const EVENT_SOURCE_MAPPING_STATE_CREATING: &str = "Creating";
@@ -43,28 +44,43 @@ pub const EVENT_SOURCE_MAPPING_STATE_ENABLED: &str = "Enabled";
 /// See [`EVENT_SOURCE_MAPPING_STATE_CREATING`].
 pub const EVENT_SOURCE_MAPPING_STATE_DISABLED: &str = "Disabled";
 
-/// The `State` a mapping `CreateEventSourceMapping` has just accepted is in.
+/// The `State` a mapping `CreateEventSourceMapping` has just accepted is in, for a mapping
+/// asked for with polling as `enabled` says on a source read from a position in a stream as
+/// `reads_from_a_position` says ([`takes_starting_position`]).
 ///
-/// The operation only ACCEPTS the mapping — it answers 202 — so what it stored is still
-/// being STOOD UP when the answer is written, whatever polling the request asked for: the
-/// mapping reports the transitional [`EVENT_SOURCE_MAPPING_STATE_CREATING`] from the
-/// create's own answer until the clock settles it
-/// ([`EventSourceMappingRecord::materialize`]) into the state its `Enabled` setting asks
-/// for — [`EVENT_SOURCE_MAPPING_STATE_ENABLED`] for the mapping that polls ("when true, the
+/// The operation only ACCEPTS the mapping — it answers 202 — so the state it answers is the
+/// transitional [`EVENT_SOURCE_MAPPING_STATE_CREATING`] for as long as this call left
+/// something to be STOOD UP, which the clock then settles
+/// ([`EventSourceMappingRecord::materialize`]) into the state its `Enabled` setting asks for
+/// — [`EVENT_SOURCE_MAPPING_STATE_ENABLED`] for the mapping that polls ("when true, the
 /// event source mapping is active") and [`EVENT_SOURCE_MAPPING_STATE_DISABLED`] for the one
-/// that rests ("when false, Lambda pauses polling and invocation"). So a client that
-/// creates a mapping and reads it back watches it leave `Creating` for the state it asked
-/// for, which is the lifecycle `State` enumerates.
+/// that rests ("when false, Lambda pauses polling and invocation").
 ///
-/// RECORDED behaviour: AWS answers the create of a mapping asked for with polling OFF in
-/// `Creating` too, so the state the create answers is keyed on the create rather than on the
-/// polling (corpus `simparity-wire-aws-v1`, fixture
-/// `lambda-esm-dynamodb-stream-at-timestamp-starting-position-rejected`). An accepted
-/// UPDATE of a mapping that was already resting is the one call that answers a terminal
-/// state, because it stands nothing up ([`EventSourceMappingRecord::begin_update`]).
+/// What a create leaves to be stood up is of two kinds, and either of them is enough:
+///
+/// * the POLLER the mapping's settings describe, which is what `Enabled` asks for — so every
+///   create that asks to poll answers the transitional state, whatever its source;
+/// * the mapping's own place in its event source, which belongs to the sources whose records
+///   sit in a stream a poller holds a position in ([`takes_starting_position`]: "The position
+///   in a stream from which to start reading") — fixed when the mapping is created, whether or
+///   not polling is on, so such a create answers the transitional state as well.
+///
+/// A mapping asked for with polling OFF on a source that holds no such position — a queue,
+/// which hands its consumer the messages it holds and redelivers what was not taken — has
+/// neither: nothing is being stood up for it, so its create answers the terminal
+/// [`EVENT_SOURCE_MAPPING_STATE_DISABLED`] its own setting asks for, and the clock owes it no
+/// move. That is the same reading as the one accepted UPDATE that answers a terminal state,
+/// which stands nothing up either ([`EventSourceMappingRecord::begin_update`]).
 #[must_use]
-pub fn created_event_source_mapping_state() -> &'static str {
-    EVENT_SOURCE_MAPPING_STATE_CREATING
+pub fn created_event_source_mapping_state(
+    enabled: bool,
+    reads_from_a_position: bool,
+) -> &'static str {
+    if enabled || reads_from_a_position {
+        EVENT_SOURCE_MAPPING_STATE_CREATING
+    } else {
+        EVENT_SOURCE_MAPPING_STATE_DISABLED
+    }
 }
 /// See [`EVENT_SOURCE_MAPPING_STATE_CREATING`]. `DeleteEventSourceMapping` is the one
 /// call that moves a mapping into it: "When you delete an event source mapping, it
@@ -157,7 +173,8 @@ pub const EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE: &str =
 /// with. Which WRITES that state withholds is its own question and not this span's: the
 /// mapping being stood up by its create withholds an update
 /// ([`EventSourceMappingRecord::is_being_stood_up`]) and one applying a change it accepted
-/// withholds its teardown ([`EventSourceMappingRecord::is_settling`]), each because the
+/// withholds its teardown ([`EventSourceMappingRecord::is_applying_an_accepted_change`]),
+/// each because the
 /// model's own sentence pairs that call with that phase — not because the clock still owes
 /// the mapping a move. It is SECONDS and not a fraction of
 /// one for the same reason [`EVENT_SOURCE_MAPPING_DELETE_DELAY`] is: every observation of
@@ -1065,19 +1082,10 @@ impl EventSourceMappingRecord {
     /// window `Creating`, `Enabling`, `Disabling` and `Updating` name, which the clock
     /// closes at [`Self::settled_due`].
     ///
-    /// It is also the window the mapping is not available to be TORN DOWN in, which is the
-    /// half of `ResourceInUseException` the model pairs with the delete: "The operation
-    /// conflicts with the resource's availability. For example, you tried to update an event
-    /// source mapping in the CREATING state, or you tried to delete an event source mapping
-    /// currently UPDATING" — so a delete inside it is refused
-    /// ([`EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE`]) and the identical delete is accepted
-    /// once the clock has closed it. The state that sentence names for the delete is one a
-    /// change the clock still owes is outstanding in, and so are the two it leaves unnamed —
-    /// a mapping being resumed or paused is applying an accepted change exactly as one
-    /// taking a configuration change is — so the one window answers for all of them.
-    ///
-    /// It is NOT what withholds an UPDATE: the phase the same sentence pairs with that call
-    /// is the narrower [`Self::is_being_stood_up`].
+    /// It is the window a transitional state is REPORTED in, and nothing more: which write
+    /// a mapping withholds is decided per call by the phase the modelled sentence pairs with
+    /// that call — [`Self::is_being_stood_up`] for the update, and
+    /// [`Self::is_applying_an_accepted_change`] for the delete.
     ///
     /// Read it only after [`Self::materialize`], so a window the clock has already closed
     /// is not reported as still open.
@@ -1113,6 +1121,34 @@ impl EventSourceMappingRecord {
     #[must_use]
     pub fn is_being_stood_up(&self) -> bool {
         self.state == EVENT_SOURCE_MAPPING_STATE_CREATING
+    }
+
+    /// Whether this mapping is applying a change a caller already ACCEPTED on it — the
+    /// `Updating` state a configuration change reports and the `Enabling`/`Disabling` the
+    /// same call's pause and resume report, each of which the clock closes at
+    /// [`Self::settled_due`].
+    ///
+    /// That is the one phase a DELETE conflicts with: `ResourceInUseException` is "The
+    /// operation conflicts with the resource's availability. For example, you tried to update
+    /// an event source mapping in the CREATING state, or you tried to delete an event source
+    /// mapping currently UPDATING", and the delete half of that sentence names `Updating`
+    /// alone — the phase in which a change is being applied to a poller that is already
+    /// standing, so tearing it down would race that change
+    /// ([`EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE`]). A mapping being resumed or paused is
+    /// applying an accepted change exactly as one taking a configuration change is, so those
+    /// two states answer with it.
+    ///
+    /// A mapping still being STOOD UP by its own create is NOT in that phase: nothing has
+    /// been accepted on it beyond the create itself, so its teardown is taken — which is what
+    /// lets a client that created a mapping delete it again without first waiting a window
+    /// out. The `Creating` state stays observable ([`Self::is_settling`]); it just withholds
+    /// nothing.
+    ///
+    /// Read it only after [`Self::materialize`], so a window the clock has already closed is
+    /// not reported as still open.
+    #[must_use]
+    pub fn is_applying_an_accepted_change(&self) -> bool {
+        self.is_settling() && !self.is_being_stood_up()
     }
 
     /// Accept an `UpdateEventSourceMapping` of this mapping, which found it polling (or

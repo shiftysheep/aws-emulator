@@ -23,7 +23,10 @@
 //!
 //! An identifier that NAMES a Region is judged before anything is looked up, because the two
 //! Regions disagreeing is a fact about the request rather than about what the store holds:
-//! [`crate::state::foreign_region_function_message`] states that refusal.
+//! [`crate::state::foreign_region_function_message`] states that refusal. Whether a name
+//! resolves to a function of this Region AT ALL, with no version of it resolved, is
+//! [`names_a_held_function`]: what an operation asks before it states a refusal about the KIND
+//! of qualifier the request named.
 //!
 //! The background work this service drives on behalf of a request already resolved — an
 //! asynchronous event's delivery attempts, an event source's poller, a durable execution's
@@ -60,4 +63,41 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
             .values()
             .filter(move |record| record.region == region)
     }
+}
+
+/// Whether a `FunctionName` names a function THIS endpoint HOLDS, read with no version of it
+/// resolved and nothing about the request's own form judged.
+///
+/// It is the first half of [`crate::state::resolve_function`]'s lookup, split out for an
+/// operation whose refusal of the KIND of qualifier a request named NAMES the function
+/// reference this endpoint resolved
+/// ([`crate::state::alias_qualifier_unsupported_message`]): such a sentence is about a function
+/// that STANDS, so the operation states it only once this reports the function held, and a
+/// name no function of this Region is held under is answered as the absent function it is —
+/// the same resource, in the same words, as every other request naming nothing
+/// ([`crate::state::resolve_function`]). A refusal that carries nothing of the request is about
+/// the request's own form and needs no lookup at all
+/// ([`crate::state::ALIAS_DELETION_UNSUPPORTED_MESSAGE`]).
+///
+/// It lives here, beside the readings of [`ComAmazonawsLambdaAwsgirapiserviceState::functions`]
+/// every request-facing resolution goes through, because that is exactly what it is: the
+/// Region-scoped lookup of a name, with the version half of the address left unasked.
+///
+/// A function whose teardown the clock has already finished is gone here too, exactly as it is
+/// for the resolution that follows
+/// ([`ComAmazonawsLambdaAwsgirapiserviceState::drop_torn_down_functions`]).
+pub fn names_a_held_function(
+    store: &mut ComAmazonawsLambdaAwsgirapiserviceState,
+    function_name: &str,
+    region: &str,
+    now: SystemTime,
+) -> bool {
+    let Some(reference) = parse_function_reference(function_name) else {
+        return false;
+    };
+    if foreign_region_function_message(&reference, region).is_some() {
+        return false;
+    }
+    store.drop_torn_down_functions(now);
+    store.function(region, &reference.name).is_some()
 }

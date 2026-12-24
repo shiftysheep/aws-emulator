@@ -35,12 +35,12 @@ use super::wire::{Param, param};
 /// The Region every call here is signed for.
 const REGION: &str = "us-east-1";
 
-/// The host every `DnsEntry` of an interface endpoint announces in this suite: the host this
-/// emulator is reached at, which for a service mounted in this process is the host of the base
-/// `smithy_server_runtime::UNSERVED_URL_BASE` names — the address
-/// `smithy_server_runtime::OperationContext::endpoint` reports for an emulator that opened no
-/// listener. The rule that value follows is `vpc_endpoint_announced_dns_entries.rs`'s.
-const ANNOUNCED_HOST: &str = "emulator.invalid";
+/// The DNS label Amazon Web Services publishes the PrivateLink endpoint names of a Region
+/// under, between the Region's own label and the DNS suffix of its partition — so the
+/// endpoint-specific names of an endpoint in the commercial partition end in
+/// `.vpce.amazonaws.com` (`ec2::state::private_link_dns_domain`). The rule the names of an
+/// endpoint follow is `vpc_endpoint_announced_dns_entries.rs`'s.
+const PRIVATE_LINK_DOMAIN: &str = "vpce.amazonaws.com";
 
 /// Long enough past [`ec2::state::TRANSITION_DELAY`] that a move the clock owed a created
 /// endpoint is certainly overdue: the deadline the poll below gives up at, generous because
@@ -604,18 +604,21 @@ async fn private_dns_follows_the_vpcs_dns_attributes() {
         "expected the endpoint to report the private hosted zone, got {body}"
     );
     let dns_names = set_members("with private DNS", &body, "dnsEntrySet", "dnsName");
-    // The entries announce the host this emulator is reached at — a `DnsEntry$DnsName` is an
-    // address a client resolves and dials — and the endpoint carries one for the service's
-    // default public name beside its own
+    let endpoint_id = member("with private DNS", &body, "vpcEndpointId");
+    // The endpoint's own entries are names OF THE ENDPOINT, under the domain the service's
+    // endpoint names sit in, and the endpoint carries one for each name the service publishes
+    // beside them — that name being what its private hosted zone answers
     // (`vpc_endpoint_announced_dns_entries.rs` is the suite that rule belongs to).
     assert!(
-        dns_names.iter().all(|name| name == ANNOUNCED_HOST),
-        "expected every entry to announce {ANNOUNCED_HOST:?}, got {dns_names:?}"
+        dns_names.iter().take(2).all(|name| name
+            .starts_with(&format!("{endpoint_id}-"))
+            && name.ends_with(&format!(".logs.{REGION}.{PRIVATE_LINK_DOMAIN}"))),
+        "expected the endpoint's own entries to name the endpoint under the service's endpoint \
+         domain, got {dns_names:?}"
     );
     assert!(
-        !dns_names.contains(&format!("logs.{REGION}.amazonaws.com")),
-        "the service's own public hostname must not be announced as an address, got \
-         {dns_names:?}"
+        dns_names.contains(&format!("logs.{REGION}.amazonaws.com")),
+        "expected the service's default public name among the entries, got {dns_names:?}"
     );
     // Two hosted zones, because the private name is served by a zone of its own.
     let zones: BTreeSet<String> = set_members("with private DNS", &body, "dnsEntrySet", "hostedZoneId")
@@ -1230,6 +1233,10 @@ struct DnsCase {
     case: &'static str,
     /// The endpoint service the endpoint is created to.
     service_name: &'static str,
+    /// The host form of that service's label — its dotted components in reverse order, a service
+    /// name being the reverse-domain spelling of the host its service answers on — which is the
+    /// label the endpoint's own names sit under.
+    service_labels: &'static str,
     /// How many of the network's subnets the endpoint is created in, which is how many zonal
     /// entries it carries.
     subnets: usize,
@@ -1254,6 +1261,7 @@ fn dns_cases() -> Vec<DnsCase> {
         DnsCase {
             case: "a one-component service label in one subnet",
             service_name: "com.amazonaws.us-east-1.logs",
+            service_labels: "logs",
             subnets: 1,
             private_dns_names: &["logs.us-east-1.amazonaws.com", "logs.us-east-1.api.aws"],
             intercepted: 2,
@@ -1261,6 +1269,7 @@ fn dns_cases() -> Vec<DnsCase> {
         DnsCase {
             case: "a two-component service label in two subnets",
             service_name: "com.amazonaws.us-east-1.ecr.dkr",
+            service_labels: "dkr.ecr",
             subnets: 2,
             private_dns_names: &[
                 "dkr.ecr.us-east-1.amazonaws.com",
@@ -1271,6 +1280,7 @@ fn dns_cases() -> Vec<DnsCase> {
         DnsCase {
             case: "a service published under the api.aws label",
             service_name: "api.aws.us-east-1.cassandra-streams",
+            service_labels: "cassandra-streams",
             subnets: 1,
             private_dns_names: &["cassandra-streams.us-east-1.api.aws"],
             intercepted: 1,
@@ -1278,6 +1288,7 @@ fn dns_cases() -> Vec<DnsCase> {
         DnsCase {
             case: "a service that publishes no private DNS name",
             service_name: "com.amazonaws.us-east-1.iot.data",
+            service_labels: "data.iot",
             subnets: 1,
             private_dns_names: &[],
             intercepted: 0,
@@ -1287,12 +1298,54 @@ fn dns_cases() -> Vec<DnsCase> {
 
 /// The entries `endpoint_id` must report, in the order AWS reports them: its own regional
 /// entry, one per Availability Zone it is served in, then one per name its private hosted zones
-/// answer — every one of them announcing the host this emulator is reached at, since a
-/// `DnsEntry$DnsName` is an address a client resolves and dials
+/// answer, each of those carried exactly as the service publishes it
 /// (`vpc_endpoint_announced_dns_entries.rs` is the suite that rule belongs to).
-fn expected_dns_names(row: &DnsCase) -> Vec<String> {
-    let announced = ANNOUNCED_HOST.to_string();
-    vec![announced; row.subnets + 1 + row.intercepted]
+///
+/// The endpoint's own names carry a discriminator minted per endpoint, which is not itself the
+/// requirement, so it is read out of the regional entry `announced` opens with rather than
+/// written down — that entry's own form being asserted here.
+fn expected_dns_names(
+    case: &str,
+    row: &DnsCase,
+    endpoint_id: &str,
+    zones: &[&str],
+    announced: &[String],
+) -> Vec<String> {
+    let suffix = format!(".{}.{REGION}.{PRIVATE_LINK_DOMAIN}", row.service_labels);
+    let regional = announced
+        .first()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a regional entry, got {announced:?}"));
+    let discriminator = regional
+        .strip_suffix(&suffix)
+        .and_then(|label| label.strip_prefix(&format!("{endpoint_id}-")))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a regional name of the endpoint {endpoint_id} under \
+                 {suffix:?}, got {regional:?}"
+            )
+        });
+    assert!(
+        discriminator.len() == 8
+            && discriminator
+                .chars()
+                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
+        "case {case:?}: expected an 8-character discriminator in {regional:?}, got \
+         {discriminator:?}"
+    );
+    ::std::iter::once(format!("{endpoint_id}-{discriminator}{suffix}"))
+        .chain(
+            zones
+                .iter()
+                .take(row.subnets)
+                .map(|zone| format!("{endpoint_id}-{discriminator}-{zone}{suffix}")),
+        )
+        .chain(
+            row.private_dns_names
+                .iter()
+                .take(row.intercepted)
+                .map(|name| (*name).to_string()),
+        )
+        .collect()
 }
 
 /// An interface endpoint reports its OWN entries first — in one hosted zone of its own — then
@@ -1325,19 +1378,20 @@ async fn dns_entries_are_the_endpoints_own_names_then_the_services() {
         let body = ok(case, &router, "CreateVpcEndpoint", &params).await;
         let endpoint_id = member(case, &body, "vpcEndpointId");
 
-        let expected = expected_dns_names(&row);
         let announced = set_members(case, &body, "dnsEntrySet", "dnsName");
+        let expected = expected_dns_names(case, &row, &endpoint_id, &zones, &announced);
         assert_eq!(
             announced, expected,
             "case {case:?}: expected one entry per name the endpoint answers on, got {body}"
         );
-        // None of the names the SERVICE publishes is announced as an address: an entry carries
-        // the host this emulator is reached at, never the service's own public hostname.
-        for published in row.private_dns_names {
-            assert!(
-                !announced.iter().any(|name| name == published),
-                "case {case:?}: the published name {published:?} must not be announced as an \
-                 address, got {announced:?}"
+        // Each name the SERVICE publishes is carried exactly as the catalogue publishes it, for
+        // the names this endpoint's private hosted zones answer and for no others.
+        for (index, published) in row.private_dns_names.iter().enumerate() {
+            assert_eq!(
+                announced.iter().any(|name| name == published),
+                index < row.intercepted,
+                "case {case:?}: expected the published name {published:?} among the entries \
+                 exactly while the endpoint answers on it, got {announced:?}"
             );
         }
         // The endpoint's own names sit in ONE hosted zone of its own, and every name the
@@ -1854,23 +1908,24 @@ async fn an_absent_private_dns_flag_takes_the_services_own_default() {
             },
             service_name = row.service_name
         );
-        // An endpoint that holds the zone carries an ENTRY for the service's default public
-        // name beside its own entries; one that does not is reached only through its own, so
-        // it carries nothing but them. Every entry announces the host this emulator is reached
-        // at, so what says whether the zone is held is the NUMBER of entries rather than the
-        // name in them — and the advertised name itself is never announced as an address.
+        // An endpoint that holds the zone carries an ENTRY for each name the service publishes
+        // beside its own entries; one that does not is reached only through its own, so it
+        // carries nothing but them. Each of those entries carries the advertised name exactly as
+        // the catalogue publishes it, that being the name the private hosted zone answers.
         let own_entries = 1 + 1;
+        let intercepts = row.reported == "true" && row.advertises_private_name;
         assert_eq!(
             dns_names.len() > own_entries,
-            row.reported == "true" && row.advertises_private_name,
+            intercepts,
             "case {case:?}: expected the endpoint to carry an entry per intercepted name only \
              while private DNS is on, got {dns_names:?}"
         );
         for advertised_name in &advertised {
-            assert!(
-                !dns_names.contains(advertised_name),
-                "case {case:?}: the advertised name {advertised_name:?} is the service's own \
-                 host and must not be announced as an address, got {dns_names:?}"
+            assert_eq!(
+                dns_names.contains(advertised_name),
+                intercepts,
+                "case {case:?}: expected the advertised name {advertised_name:?} among the \
+                 entries exactly while private DNS is on, got {dns_names:?}"
             );
         }
     }

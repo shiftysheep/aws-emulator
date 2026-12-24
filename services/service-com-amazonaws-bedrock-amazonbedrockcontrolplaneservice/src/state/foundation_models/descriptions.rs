@@ -102,25 +102,6 @@ const PUBLISHED_MODEL_DESCRIPTIONS: &[(&str, PublishedDescription)] = &[
         },
     ),
     (
-        "anthropic.claude-sonnet-4-20250514-v1:0",
-        PublishedDescription {
-            short_description: "Claude Sonnet 4 is Anthropic's mid-size model, with several \
-                                major improvements - especially for coding.",
-            full_description: "Claude Sonnet 4 balances impressive performance for coding \
-                               with the right speed and cost for high-volume use cases: it \
-                               is a hybrid reasoning model with extended thinking, it \
-                               follows instructions precisely over long tasks, and it is the \
-                               model of the line to pick for production coding assistants and \
-                               customer-facing agents.",
-            model_attributes: "Hybrid reasoning, extended thinking, efficient code \
-                               generation, enhanced text generation, agentic search, \
-                               efficient research, computer use, tool use, real-time \
-                               support, task efficiency, text and image inputs, steering and \
-                               memory.",
-            max_context_window: Some("200K"),
-        },
-    ),
-    (
         "cohere.embed-v4:0",
         PublishedDescription {
             short_description: "Embed 4 embeds text, images and mixed documents in over 100 \

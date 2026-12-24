@@ -252,10 +252,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     CreateDataIntegrationAssociationErrorModeled::InvalidRequestException(
                         InvalidRequestException {
-                            message: Some(format!(
-                                "The ClientToken of this request already created an \
-                                 association of another DataIntegration than \
-                                 {integration_id}."
+                            message: Some(crate::state::client_token_minted_other_resource(
+                                crate::state::DATA_INTEGRATION_ASSOCIATION_RESOURCE,
+                                &[(
+                                    crate::state::ADDRESSED_BY_DATA_INTEGRATION_NAME,
+                                    &integration_id,
+                                )],
                             )),
                         },
                     )

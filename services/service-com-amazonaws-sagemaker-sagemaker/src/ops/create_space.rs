@@ -230,7 +230,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::user_profile_not_found(owner),
                 ));
             };
-            owner_user_settings = owner_profile.user_settings.clone();
+            owner_user_settings = Some(owner_profile.user_settings.clone());
         }
 
         // The store is bounded, so a caller creating space after space cannot grow it

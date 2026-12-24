@@ -76,7 +76,7 @@
 use super::types::*;
 
 use crate::state::{
-    snapshot_policy_is_deleting_message, snapshot_policy_not_found_message,
+    snapshot_policy_is_deleting_message, snapshot_policy_not_found_message, OntapLookup,
     ONTAP_LIFECYCLE_DELETING,
 };
 
@@ -169,9 +169,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = store.snapshot_policies.get_mut(&input.snapshot_policy_id) else {
             return Err(UpdateSnapshotPolicyErrorModeled::SnapshotPolicyNotFound(
                 SnapshotPolicyNotFound {
-                    // Built from the id the caller asked about, so the response says WHICH
-                    // policy was missing.
-                    message: Some(snapshot_policy_not_found_message(&input.snapshot_policy_id)),
+                    // The sentence AWS words this class with names what was asked and the
+                    // resource, and echoes no id.
+                    message: Some(snapshot_policy_not_found_message(OntapLookup::Update)),
                 },
             )
             .into());

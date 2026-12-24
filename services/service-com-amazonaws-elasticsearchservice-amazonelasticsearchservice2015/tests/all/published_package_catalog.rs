@@ -35,7 +35,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::{
-    catalog_fits_this_surface, published_packages, PACKAGE_STATUS_AVAILABLE,
+    catalog_fits_this_surface, published_packages, PACKAGE_NOT_FOUND_MESSAGE,
+    PACKAGE_STATUS_AVAILABLE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -366,19 +367,19 @@ async fn the_published_catalog_is_served_to_an_account_that_created_nothing() {
         );
         let read = history_in(&router, REGION, package_id).await;
         assert_eq!(
-            read.status, 404,
-            "case {case:?}: an id nothing holds must be refused, got {} {}",
+            read.status, 400,
+            "case {case:?}: an id nothing holds must be refused as invalid input, got {} {}",
             read.status, read.body
         );
         assert!(
-            read.error_type.contains("ResourceNotFoundException"),
-            "case {case:?}: the error must be ResourceNotFoundException, got {:?} / {}",
+            read.error_type.contains("ValidationException"),
+            "case {case:?}: the error must be ValidationException, got {:?} / {}",
             read.error_type,
             read.body
         );
         assert_eq!(
             read.text(case, "/message"),
-            format!("Package not found: {package_id}"),
+            PACKAGE_NOT_FOUND_MESSAGE,
             "case {case:?}: unexpected message, got {}",
             read.body
         );
@@ -468,7 +469,7 @@ async fn the_listing_is_the_published_catalog_and_what_this_account_created_here
             // unlike a published one, which every Region reports.
             let elsewhere = history_in(&router, OTHER_REGION, id).await;
             assert_eq!(
-                elsewhere.status, 404,
+                elsewhere.status, 400,
                 "case {case:?}: {name:?} must not resolve in another Region, got {} {}",
                 elsewhere.status, elsewhere.body
             );

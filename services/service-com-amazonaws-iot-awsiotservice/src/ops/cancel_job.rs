@@ -229,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already cancelled. A job in a status it never leaves has no rollout left to
         // stop, and this operation models no state-transition error, so the refusal is
         // the modelled client error for a request the service cannot act on.
-        let reached = crate::state::job_progress(job, &pending).status;
+        let reached = crate::state::job_progress(job, &pending, now).status;
         if ::service_common::iot_jobs::is_terminal_job_status(&reached) {
             return Err(CancelJobErrorModeled::InvalidRequestException(
                 InvalidRequestException {

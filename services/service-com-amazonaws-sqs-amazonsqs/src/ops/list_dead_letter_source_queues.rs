@@ -9,6 +9,12 @@
 //! the very next listing, and a queue that is deleted stops being a source with its
 //! record.
 //!
+//! `MaxResults` is the page a caller asks for: a value outside the range the member
+//! publishes is refused, while a ZEROED one names no page size at all and is served the
+//! page a request naming none is served ([`crate::state::supplied_page_size`]). A page
+//! holding no url is reported with an EMPTY BODY, which is why this operation's result
+//! carries its member optionally (see `super::types`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -170,11 +176,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let state = store.lock();
 
-        // `MaxResults` is the page size the caller asks for: "Value range is 1 to 1000."
-        // A value outside that range is refused rather than quietly replaced with a page
-        // size the caller did not ask for, exactly as every other listing of this
-        // service refuses it.
-        if let Some(requested) = input.max_results {
+        // "Maximum number of results to include in the response. Value range is 1 to 1000":
+        // a page size the range excludes is refused rather than quietly replaced with one
+        // the caller did not ask for, exactly as the sibling queue listing refuses it.
+        //
+        // ZERO is not such a value: the member is boxed, so it carries a page size only when
+        // it names one, and a request asking for no result at all names no page size — it is
+        // the request that sets none, which is served with this listing's default page.
+        // RECORDED: this listing answers a request that zeroes `MaxResults` with the listing
+        // itself, and refuses a value the range excludes with the sentence below.
+        let requested_page = sqs::supplied_page_size(input.max_results);
+        if let Some(requested) = requested_page {
             if let Some(why) = sqs::max_results_refusal(
                 "MaxResults",
                 sqs::LIST_DEAD_LETTER_SOURCE_QUEUES_MAX_RESULTS_RANGE,
@@ -210,11 +222,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let start = sqs::count_cursor(input.next_token.as_deref(), sources.len())
             .map_err(crate::scaffolded::Scaffolded::invalid_parameter_value)?;
         // "If you do not set MaxResults, the response includes a maximum of 1,000
-        // results": the upper end of the range the parameter itself publishes.
-        let page_size = input
-            .max_results
+        // results": the upper end of the range the parameter itself publishes, which is
+        // also the page a request naming no page size is served.
+        let page_size = requested_page
             // Inside the range checked above, so the conversion holds.
-            .and_then(|max| usize::try_from(max).ok())
+            .and_then(|requested| usize::try_from(requested).ok())
             .unwrap_or(sqs::LIST_DEAD_LETTER_SOURCE_QUEUES_DEFAULT_RESULTS);
 
         // The page is the slice of the listing the cursor and the page size name, so the
@@ -233,7 +245,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         Ok(ListDeadLetterSourceQueuesOutput {
-            queue_urls,
+            // RECORDED: a page holding no url is reported with an EMPTY BODY rather than
+            // with an empty list, the way the sibling queue listing reports an empty page.
+            queue_urls: (!queue_urls.is_empty()).then_some(queue_urls),
             // "If you set MaxResults and there are additional results to display, the
             // response includes a value for NextToken."
             next_token: sqs::next_count_cursor(start, page.len(), sources.len()),

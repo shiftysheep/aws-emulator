@@ -15,7 +15,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cognitoidentityprovider
 #[derive(Debug, Clone, Default)]
 pub struct CreateTermsInput {
     pub user_pool_id: String,
-    pub client_id: String,
+    pub client_id: Option<String>,
     pub terms_name: String,
     pub terms_source: String,
     pub enforcement: String,

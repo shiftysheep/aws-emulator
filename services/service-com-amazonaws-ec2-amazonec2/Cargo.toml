@@ -127,6 +127,13 @@ aws-sdk-acm = { version = "1", default-features = false, features = ["rt-tokio",
 # permissions on it are KMS's own to judge, so a volume under a key that will not produce a
 # data key is withdrawn rather than created.
 aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# A KMS GRANT is the KMS service's own resource: the authorization an instance's infrastructure
+# holds to decrypt an attached, customer-key-encrypted volume lives in that service's store —
+# the one `kms:ListGrants` and `kms:RevokeGrant` report and move — so
+# `state::attached_volume_key_grants` writes it through that service's own state accessor rather
+# than keeping a second copy of it. Neither principal of such a grant is a form `kms:CreateGrant`
+# takes from a caller, so it cannot be taken over the in-process callback.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # `state::ssm_image_aliases`: the AWS Systems Manager client an `ImageId` of the
 # `resolve:ssm:` form is resolved through, over the in-process callback into this same
 # emulator — the parameter such a value names is Parameter Store's own resource, so the launch
@@ -200,10 +207,10 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # Logs. TEST-ONLY — `src/` reaches both over the in-process callback instead.
 service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
-# The KMS service, so the encrypted-volume suite can create, disable and schedule deletion of a
-# real key through the service that OWNS keys and watch what EC2 does with a volume under it.
-# TEST-ONLY — `src/` reaches that service over the in-process callback instead.
-service-com-amazonaws-kms-trentservice = { workspace = true }
+# The KMS service is a dependency of `src/` above (`state::attached_volume_key_grants`), so the
+# encrypted-volume suite reaches it from the tests as well: it creates, disables and schedules
+# deletion of a real key through the service that OWNS keys and watches what EC2 does with a
+# volume under it.
 # The EventBridge and Amazon SQS services, so the volume-notification suite can read the event a
 # volume's create outcome is published as off the queue a real rule on the real default bus
 # delivered it to, rather than from this crate's own state.

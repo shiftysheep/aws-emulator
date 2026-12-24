@@ -50,8 +50,9 @@ const SECONDS_PER_MINUTE: f64 = 60.0;
 /// The latest second of a minute a burst may start in. CloudWatch anchors the windows an alarm
 /// grades at multiples of its period, so a burst split across two of them is graded as two
 /// shares rather than as the one share it is; starting it before this second leaves the whole
-/// burst — milliseconds of in-process requests — inside one window.
-const LATEST_BURST_SECOND: f64 = 50.0;
+/// burst — milliseconds of in-process requests — inside one window, with the rest of the minute
+/// as room for a host that serves those requests slowly.
+const LATEST_BURST_SECOND: f64 = 40.0;
 
 /// How long the wait for that point in the minute may take before the burst is driven anyway:
 /// the alignment is a precaution, not the property under test, so it never fails a row.
@@ -213,19 +214,24 @@ async fn only_a_4xx_share_past_the_threshold_fires_the_alarm_to_its_queue() {
         deployed(&router, row.case, &wiring.distribution).await;
     }
 
-    // The bursts, all of them inside one graded window so each row's share is one share.
-    within_one_window().await;
-    let at = now_secs();
+    // The bursts, each inside one graded window so each row's share is one share. The
+    // alignment is taken again for every row: the rows are driven one after another, so a row
+    // that waited for the rows before it may start late in its own minute however early the
+    // first one started, and a burst split over two windows is graded as the shares of its two
+    // halves — one of which can breach a threshold the whole burst does not.
+    let mut ats: Vec<f64> = Vec::with_capacity(rows.len());
     for (row, wiring) in rows.iter().zip(&wirings) {
+        within_one_window().await;
+        ats.push(now_secs());
         burst(&viewers, row, wiring, missing_key, present_key).await;
     }
 
     // What the edge counted for each row is that row's own share, and whether it breaches the
     // threshold is what the rows differ by.
-    for (row, wiring) in rows.iter().zip(&wirings) {
+    for ((row, wiring), at) in rows.iter().zip(&wirings).zip(&ats) {
         let case = row.case;
         let expected = row.share();
-        let reported = reported_rate(&router, case, &wiring.distribution, at).await;
+        let reported = reported_rate(&router, case, &wiring.distribution, *at).await;
         assert!(
             (reported - expected).abs() < SHARE_TOLERANCE,
             "case {case:?}: expected the edge to report a 4xx rate of {expected}, got {reported}"

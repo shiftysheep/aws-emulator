@@ -12,12 +12,15 @@
 //! written block in ascending order of their block index, concatenate them to form a single
 //! string, and then generate the checksum on the entire string using the SHA256 algorithm",
 //! `smithy_query(query="doc",shape="com.amazonaws.ebs#CompleteSnapshotRequest",member="Checksum")`),
-//! so the service recomputes that value from the blocks the snapshot holds and serves only
-//! the completion whose declared aggregate IS it: a completion declaring any other
-//! well-formed value does not correspond to this snapshot's content, is refused through the
-//! service's own modelled `ValidationException` (HTTP 400, `Reason`
-//! `INVALID_PARAMETER_VALUE`) naming both checksums, and seals nothing. The member is
-//! optional, so a completion that declares no aggregate is unaffected.
+//! so the service recomputes that value from the blocks the snapshot holds and compares the
+//! declared one against it. What the comparison decides is the status the record FINALISES
+//! to, never whether the request is served: every completion whose members satisfy their
+//! modelled form is ACCEPTED with the operation's 202, and a completion whose declared
+//! aggregate is not the one this snapshot's content produces did not describe that content,
+//! so the record finalises to `error` — which no read resolves and whose blocks the store
+//! releases — while one that declares the aggregate the content does produce completes it.
+//! The member is optional, so a completion that declares no aggregate has nothing to
+//! disagree with and is decided by its `ChangedBlocksCount` alone.
 //!
 //! The string the aggregation concatenates is the per-block DIGESTS, not the Base64 text a
 //! checksum travels as: a checksum is the value the algorithm produced and Base64 is only
@@ -28,34 +31,28 @@
 //! that parent, are no part of its aggregate, exactly as they are no part of its
 //! `ChangedBlocksCount`.
 //!
-//! Each half is asserted over a TABLE. The served rows differ along how many blocks were
+//! Each half is asserted over a TABLE. The completed rows differ along how many blocks were
 //! written (none, one, two, three), where they sit (adjacent, sparse, the last index the
 //! volume addresses), the order they were WRITTEN in (ascending, descending, interleaved —
 //! the aggregation order is the block INDEX, not the write order), whether an index was
-//! rewritten, and whether the snapshot inherited blocks from a parent. The refused rows
-//! differ along HOW the declared value misses: the aggregate of no block at all, of the
-//! same checksums in descending index order, of the Base64 text of the checksums instead of
-//! the digests they carry, of a subset or a superset of the blocks written, one block's own
-//! per-block checksum, and a well-formed value that is the checksum of nothing.
+//! rewritten, and whether the snapshot inherited blocks from a parent. The rows that
+//! finalise to `error` differ along HOW the declared value misses: the aggregate of no block
+//! at all, of the same checksums in descending index order, of the Base64 text of the
+//! checksums instead of the digests they carry, of a subset or a superset of the blocks
+//! written, one block's own per-block checksum, and a well-formed value that is the checksum
+//! of nothing.
 
 use std::collections::BTreeMap;
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::declared_block_inputs::assert_validation;
-// The two checksums a mismatch names, worded once by the suite that owns that sentence for
-// the `x-amz-Checksum` header: the value the service computed, then the one the request
-// supplied.
-use crate::payload_checksum_integrity::mismatch_message;
-use crate::snapshot_block_loop::{
-    block_bytes, checksum, complete_snapshot, list_blocks, listed_blocks, member, put_block,
-    router, send, start_snapshot, write_snapshot, Reply, BLOCK_SIZE,
+use crate::changed_blocks_count_decides_the_terminal_status::{
+    assert_finalised_completed, assert_finalised_error,
 };
-
-/// The reason a refused aggregate carries: the value of a parameter is not one the service
-/// accepts for it (`ValidationExceptionReason`,
-/// `smithy_query(query="shape",shape="com.amazonaws.ebs#ValidationExceptionReason")`).
-const REFUSAL_REASON: &str = "INVALID_PARAMETER_VALUE";
+use crate::snapshot_block_loop::{
+    block_bytes, checksum, list_blocks, listed_blocks, member, put_block, router, send,
+    start_snapshot, write_snapshot, Reply, BLOCK_SIZE,
+};
 
 /// The LINEAR aggregation of `block_checksums`, computed here independently of the service:
 /// the per-block checksums — already in ascending block-index order — concatenated into a
@@ -263,10 +260,10 @@ async fn pending_snapshot(router: &MultiServiceRouter, row: &Row) -> String {
     snapshot_id
 }
 
-/// RULE, served half: a completion whose declared aggregate IS the linear aggregation of
-/// the per-block checksums of the blocks written into the snapshot is accepted — the
-/// operation's 202 reporting the status the snapshot was in — and seals the snapshot, which
-/// every later call reads back as `completed` and the read path then resolves.
+/// RULE, the completed half: a completion whose declared aggregate IS the linear aggregation
+/// of the per-block checksums of the blocks written into the snapshot is accepted — the
+/// operation's 202 acknowledging the sealing request — and the record it finalises is
+/// `completed`, which the read path then resolves.
 #[tokio::test]
 async fn a_completion_declaring_the_aggregate_of_its_written_blocks_seals_the_snapshot() {
     for row in ROWS {
@@ -292,22 +289,13 @@ async fn a_completion_declaring_the_aggregate_of_its_written_blocks_seals_the_sn
         assert_eq!(
             member(&sealed, "Status"),
             "pending",
-            "case {:?}: the 202 must report the status the snapshot was in when the completion \
-             was accepted, got {}",
+            "case {:?}: the 202 must acknowledge the sealing request, got {}",
             row.case,
             sealed.json()
         );
 
-        // The seal the completion applied is what every later call reads off the record.
-        let repeated = complete_snapshot(&router, &snapshot_id, row.written_count()).await;
-        assert_eq!(
-            member(&repeated, "Status"),
-            "completed",
-            "case {:?}: the snapshot the accepted completion sealed must read back completed, \
-             got {}",
-            row.case,
-            repeated.json()
-        );
+        // The record that completion finalised, read through the calls that report it.
+        assert_finalised_completed(&router, row.case, &snapshot_id).await;
 
         // And the sealed snapshot holds exactly the blocks the aggregate was taken over,
         // plus the ones it inherited.
@@ -339,26 +327,26 @@ struct Miss {
     declared: fn(&[String]) -> String,
 }
 
-/// RULE, refused half: a well-formed aggregate that is not the one the snapshot's content
-/// produces is refused with the modelled `ValidationException` naming both checksums, and
-/// changes nothing — the snapshot is still pending afterwards, so the completion the
-/// control at the end makes is the first one it accepts.
+/// RULE, the `error` half: a well-formed aggregate that is not the one the snapshot's content
+/// produces is ACCEPTED — the operation's 202, never a refusal — and finalises the record to
+/// `error`, which no read then resolves and which takes no further block.
 ///
 /// Rows differ along HOW the declared value misses, which is what pins the composition the
 /// aggregation is: order (descending instead of ascending), form of the parts (the Base64
 /// text of the checksums instead of the digests it carries), the set of blocks aggregated (a
 /// subset, a superset, none), whether the aggregation hashes at all (one block's own
 /// checksum), and a value that is the checksum of nothing.
+///
+/// Each row completes a snapshot of its own: a completion is accepted, so the row before it
+/// has already finalised the record it was applied to.
 #[tokio::test]
-async fn a_completion_declaring_any_other_aggregate_is_refused_and_seals_nothing() {
+async fn a_completion_declaring_any_other_aggregate_finalises_the_record_to_error() {
     let row = Row {
         case: "three written blocks",
         volume_size: 1,
         inherited: &[],
         writes: &[(0, 131), (1, 132), (7, 133)],
     };
-    let router = router();
-    let snapshot_id = pending_snapshot(&router, &row).await;
     let block_checksums = row.written_block_checksums();
 
     let misses: &[Miss] = &[
@@ -410,6 +398,9 @@ async fn a_completion_declaring_any_other_aggregate_is_refused_and_seals_nothing
             "case {case:?}: the row must declare a value other than the aggregate the content \
              produces"
         );
+        // A fresh router per row: no row can pass on another's state.
+        let router = router();
+        let snapshot_id = pending_snapshot(&router, &row).await;
         let reply = complete_with_aggregate(
             &router,
             &snapshot_id,
@@ -417,17 +408,33 @@ async fn a_completion_declaring_any_other_aggregate_is_refused_and_seals_nothing
             Some(&declared),
         )
         .await;
-        assert_validation(
-            case,
-            &reply,
-            REFUSAL_REASON,
-            &mismatch_message(&computed, &declared),
+        assert_eq!(
+            reply.status, 202,
+            "case {case:?}: a completion inside its modelled form must be accepted 202, got {} \
+             with body {}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
         );
+        assert!(
+            reply.error_code().is_empty(),
+            "case {case:?}: an accepted completion carries no error code, got {:?}",
+            reply.error_code()
+        );
+        assert_eq!(
+            member(&reply, "Status"),
+            "pending",
+            "case {case:?}: the 202 must acknowledge the sealing request, got {}",
+            reply.json()
+        );
+        assert_finalised_error(&router, case, &snapshot_id).await;
     }
 
     // The control that makes every row above mean something: the SAME request with the
-    // aggregate the snapshot's content really produces is served, and it reports `pending` —
-    // so not one of the refusals above sealed the snapshot on its way out.
+    // aggregate the snapshot's content really produces is accepted too, and the record it
+    // finalises is `completed` — so the rows above are about what the aggregate SAYS and not
+    // about the request.
+    let router = router();
+    let snapshot_id = pending_snapshot(&router, &row).await;
     let accepted = complete_with_aggregate(
         &router,
         &snapshot_id,
@@ -442,21 +449,14 @@ async fn a_completion_declaring_any_other_aggregate_is_refused_and_seals_nothing
         accepted.status,
         String::from_utf8_lossy(&accepted.body)
     );
-    assert_eq!(
-        member(&accepted, "Status"),
-        "pending",
-        "case \"the aggregate the content produces\": the 202 must report the status the \
-         snapshot was in when the completion was accepted, so every refusal above left it \
-         pending, got {}",
-        accepted.json()
-    );
+    assert_finalised_completed(&router, "the aggregate the content produces", &snapshot_id).await;
 }
 
 /// RULE, the blocks the aggregate is over: "each written block" is the blocks this
 /// snapshot's own producer wrote, so a snapshot that inherited blocks from a
 /// `ParentSnapshotId` aggregates only its own writes — and a producer that aggregates the
-/// inherited blocks too is refused, with the aggregate of its own writes named as the
-/// computed value.
+/// inherited blocks too declared an aggregate its content does not produce, so its record
+/// finalises to `error`.
 #[tokio::test]
 async fn the_aggregate_is_over_the_blocks_written_not_the_blocks_inherited() {
     let row = Row {
@@ -476,16 +476,32 @@ async fn the_aggregate_is_over_the_blocks_written_not_the_blocks_inherited() {
         checksum(&block_bytes(142)),
         checksum(&block_bytes(143)),
     ]);
-    let refused =
-        complete_with_aggregate(&router, &snapshot_id, 1, Some(&over_everything)).await;
-    assert_validation(
-        "the aggregate of the inherited blocks and the written one",
-        &refused,
-        REFUSAL_REASON,
-        &mismatch_message(&computed, &over_everything),
+    assert_ne!(
+        over_everything, computed,
+        "case \"the aggregate of the inherited blocks and the written one\": the two \
+         aggregations must differ for the case to mean anything"
     );
+    let accepted_miss =
+        complete_with_aggregate(&router, &snapshot_id, 1, Some(&over_everything)).await;
+    assert_eq!(
+        accepted_miss.status, 202,
+        "case \"the aggregate of the inherited blocks and the written one\": CompleteSnapshot \
+         must answer 202, got {} with body {}",
+        accepted_miss.status,
+        String::from_utf8_lossy(&accepted_miss.body)
+    );
+    assert_finalised_error(
+        &router,
+        "the aggregate of the inherited blocks and the written one",
+        &snapshot_id,
+    )
+    .await;
 
-    let accepted = complete_with_aggregate(&router, &snapshot_id, 1, Some(&computed)).await;
+    // The control, on a snapshot of its own: the aggregate of the one block this producer
+    // WROTE completes the record.
+    let control_router = crate::snapshot_block_loop::router();
+    let control_id = pending_snapshot(&control_router, &row).await;
+    let accepted = complete_with_aggregate(&control_router, &control_id, 1, Some(&computed)).await;
     assert_eq!(
         accepted.status, 202,
         "case \"the aggregate of the one block written\": CompleteSnapshot must answer 202, got \
@@ -493,24 +509,23 @@ async fn the_aggregate_is_over_the_blocks_written_not_the_blocks_inherited() {
         accepted.status,
         String::from_utf8_lossy(&accepted.body)
     );
-    let repeated = complete_snapshot(&router, &snapshot_id, 1).await;
-    assert_eq!(
-        member(&repeated, "Status"),
-        "completed",
-        "case \"the aggregate of the one block written\": the sealed snapshot must read back \
-         completed, got {}",
-        repeated.json()
-    );
+    assert_finalised_completed(
+        &control_router,
+        "the aggregate of the one block written",
+        &control_id,
+    )
+    .await;
 }
 
-/// RULE, the member's optionality: `Checksum` is not `@required`
+/// RULE, the member's optionality and the two halves of the account a completion declares:
+/// `Checksum` is not `@required`
 /// (`smithy_query(query="operation",operation="CompleteSnapshot")`), so a completion that
-/// declares no aggregate has nothing to disagree with and is served on the evidence the
-/// service does have — and the aggregate decides the REQUEST while `ChangedBlocksCount`
-/// decides the STATUS, so a correct aggregate beside a count the content disagrees with is
-/// still accepted and still finalises the snapshot to `error`.
+/// declares no aggregate has nothing to disagree with and is decided by its
+/// `ChangedBlocksCount` alone — and a correct aggregate beside a count the content disagrees
+/// with still finalises the snapshot to `error`, because the record completes only when the
+/// whole account describes the content.
 #[tokio::test]
-async fn an_undeclared_aggregate_refuses_nothing_and_a_declared_one_decides_only_the_request() {
+async fn an_undeclared_aggregate_leaves_the_count_to_decide_the_status_alone() {
     let row = Row {
         case: "two written blocks",
         volume_size: 1,
@@ -518,7 +533,7 @@ async fn an_undeclared_aggregate_refuses_nothing_and_a_declared_one_decides_only
         writes: &[(0, 151), (1, 152)],
     };
 
-    // No aggregate declared: the completion is served and seals the snapshot.
+    // No aggregate declared: the completion is accepted and the count completes the record.
     let router = router();
     let undeclared_id = pending_snapshot(&router, &row).await;
     let undeclared = complete_with_aggregate(&router, &undeclared_id, 2, None).await;
@@ -528,13 +543,7 @@ async fn an_undeclared_aggregate_refuses_nothing_and_a_declared_one_decides_only
         undeclared.status,
         String::from_utf8_lossy(&undeclared.body)
     );
-    let sealed = complete_snapshot(&router, &undeclared_id, 2).await;
-    assert_eq!(
-        member(&sealed, "Status"),
-        "completed",
-        "case \"no aggregate declared\": the snapshot must read back completed, got {}",
-        sealed.json()
-    );
+    assert_finalised_completed(&router, "no aggregate declared", &undeclared_id).await;
 
     // The right aggregate beside a count the content disagrees with: accepted, and finalised
     // to the status that count decides.
@@ -548,12 +557,10 @@ async fn an_undeclared_aggregate_refuses_nothing_and_a_declared_one_decides_only
         accepted.status,
         String::from_utf8_lossy(&accepted.body)
     );
-    let finalised = complete_snapshot(&router, &mismatched_count_id, 1).await;
-    assert_eq!(
-        member(&finalised, "Status"),
-        "error",
-        "case \"the right aggregate beside a count one short\": the count must still decide the \
-         status the record finalises to, got {}",
-        finalised.json()
-    );
+    assert_finalised_error(
+        &router,
+        "the right aggregate beside a count one short",
+        &mismatched_count_id,
+    )
+    .await;
 }

@@ -46,6 +46,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{form_encode, opt_element};
 
+// The ONE wire every Pipes suite of this directory drives: written once in the sibling that
+// owns it rather than copied in here.
+use crate::pipes_wire::{authorization, pipes, sqs};
+
 /// The Region every call below is signed for, which is what each handler reads its Region from.
 const REGION: &str = "us-east-1";
 
@@ -334,63 +338,6 @@ fn emulator() -> MultiServiceRouter {
         engine,
     ));
     router
-}
-
-/// A SigV4 `Authorization` header whose credential scope names `service` in [`REGION`], which is
-/// what routes the request. The signature is never checked: this router runs with request
-/// authentication off.
-fn authorization(service: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
-    )
-}
-
-/// One Amazon SQS call over its `awsJson1.0` wire.
-async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("sqs.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.0")
-        .header("x-amz-target", format!("AmazonSQS.{operation}"))
-        .header("authorization", authorization("sqs"))
-        .body(Bytes::from(body.to_string()))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload = response.into_body();
-    let parsed = if payload.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice::<Value>(&payload).unwrap_or(Value::Null)
-    };
-    (status, parsed)
-}
-
-/// One EventBridge Pipes call over its `restJson1` wire, on the URI the operation's `@http`
-/// binding declares (`/v1/pipes/{Name}`).
-async fn pipes(
-    router: &MultiServiceRouter,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-) -> (u16, Value) {
-    let payload = body
-        .map(|body| Bytes::from(body.to_string()))
-        .unwrap_or_default();
-    let request = http::Request::builder()
-        .method(method)
-        .uri(path)
-        .header("host", format!("pipes.{REGION}.amazonaws.com"))
-        .header("content-type", "application/json")
-        .header("authorization", authorization("pipes"))
-        .body(payload)
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    (status, parsed)
 }
 
 /// One IAM call: IAM speaks `awsQuery`, so its parameters travel as a form body and its answer

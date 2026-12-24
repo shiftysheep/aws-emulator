@@ -302,7 +302,7 @@ const ROWS: &[Row] = &[
     // wafv2 — the RATE-BASED STATEMENTS of one web ACL and of one RULE GROUP, the second
     // counted on the rule group rather than on a web ACL; the patterns of one regex pattern
     // set, counted for the account; and the token domains and App Runner associations of one
-    // web ACL, raised per web ACL as well as account-wide. Every sentence is the regional
+    // web ACL, raised for an individual web ACL. Every sentence is the regional
     // class worded as AWS publishes it, down to which of them opens on `The number of`.
     row(
         "wafv2",
@@ -341,7 +341,7 @@ const ROWS: &[Row] = &[
         "Number of token domains per web ACL for regional",
         10.0,
     )
-    .of_resource("AWS::WAFv2::WebACL", "ALL")
+    .of_resource("AWS::WAFv2::WebACL", "PER_RESOURCE")
     .describe("The number of token domains per web ACL for regional."),
     row(
         "wafv2",
@@ -350,7 +350,7 @@ const ROWS: &[Row] = &[
          regional",
         100.0,
     )
-    .of_resource("AWS::WAFv2::WebACL", "ALL")
+    .of_resource("AWS::WAFv2::WebACL", "PER_RESOURCE")
     .describe(
         "The maximum number of AWS App Runner service associations per web ACL for regional.",
     ),

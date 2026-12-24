@@ -90,6 +90,20 @@ where
         + Send
         + 'static,
 {
+    // The body is handed on as a trait object, so the thread, the runtime and the wait below
+    // are compiled ONCE for this test target instead of once per calling suite: this target
+    // links every service crate and its compiled code has to stay inside the link budget.
+    on_a_sized_thread(name, Box::new(body));
+}
+
+/// [`driven`] with the body already a trait object: the ONE copy of the sized thread, the
+/// current-thread runtime and the wait, named by no caller's own closure type.
+pub(crate) type DrivenBody =
+    Box<dyn FnOnce() -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ()>>> + Send>;
+
+/// Run `body` the way [`driven`] documents. Takes the body as [`DrivenBody`] so every suite
+/// shares one compiled copy of this driver.
+pub(crate) fn on_a_sized_thread(name: &'static str, body: DrivenBody) {
     ::std::thread::Builder::new()
         .name(name.to_string())
         .stack_size(BOOT_STACK_SIZE)

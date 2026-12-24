@@ -66,7 +66,7 @@ const APPLICATION_ARN_TOKEN: &str = "opensearch";
 /// implementation mints by, so this expectation does not move with it.
 const APPLICATION_ID_WIDTH: usize = 20;
 
-/// The prefix the host a VPC-access domain publishes carries, from
+/// The prefix the host AWS names a VPC-access domain's endpoint by carries, from
 /// `DomainStatus$Endpoints`'s own example
 /// `vpc-endpoint-h2dsd34efgyghrtguk5gt6j2foh4.us-east-1.es.amazonaws.com`.
 const VPC_ACCESS_PREFIX: &str = "vpc-endpoint-";
@@ -116,7 +116,8 @@ fn is_vpc_endpoint_id(id: &str) -> bool {
 /// The kinds of identifier the CONTROL plane mints, each read where a client sees it.
 #[derive(Debug, Clone, Copy)]
 enum ControlPlaneKind {
-    /// The opaque host id a VPC-access domain publishes in `DomainStatus$Endpoints`.
+    /// The opaque host id a VPC-access domain's own endpoint host carries, which the data
+    /// plane answers beside the address `DomainStatus$Endpoints` publishes.
     VpcAccessHost,
     /// A service-managed VPC endpoint's `VpcEndpointId`.
     VpcEndpointId,
@@ -155,31 +156,31 @@ async fn control_plane_identity(kind: ControlPlaneKind) -> Minted {
             let name = "drawn-identity-vpc";
             vpc_domain(&emulator, name).await;
             // A domain still being provisioned publishes no address yet, so the CONDITION
-            // — the hosts its access mode gives it having appeared — is polled for rather
+            // — the addresses its access mode gives it having appeared — is polled for rather
             // than waited out.
-            let looking = format!("{case}: the VPC-access domain publishing its hosts");
+            let looking = format!("{case}: the VPC-access domain publishing its addresses");
             poll_until(&looking, || async {
                 emulator.describe(name).await.body["DomainStatus"]["Endpoints"]
                     [ENDPOINTS_KEY_VPC]
                     .is_string()
             })
             .await;
-            let described = emulator.describe(name).await;
-            assert_eq!(
-                described.status, 200,
-                "case {case}: expected 200 from DescribeDomain, got {} with {:?}",
-                described.status, described.body
-            );
-            let host = described.body["DomainStatus"]["Endpoints"][ENDPOINTS_KEY_VPC]
-                .as_str()
-                .unwrap_or_else(|| {
-                    panic!(
-                        "case {case}: expected a VPC-access host under {ENDPOINTS_KEY_VPC:?}, got \
-                         {:?}",
-                        described.body
-                    )
-                })
-                .to_owned();
+            // The drawn suffix is carried by the HOST AWS names that endpoint by, which the
+            // data plane answers beside the address the control plane publishes
+            // (`crate::service::domain_rest`): what the control plane publishes under each key
+            // is the address this emulator answers the domain at, which names no resource.
+            // Read out of the store the way that plane reads it.
+            let host = {
+                let store = emulator.store();
+                let held = store.lock();
+                held.domains
+                    .get(name)
+                    .and_then(|record| record.vpc_access_hosts())
+                    .and_then(|hosts| hosts.get(ENDPOINTS_KEY_VPC).cloned())
+                    .unwrap_or_else(|| {
+                        panic!("case {case}: expected a VPC-access host for {name:?}")
+                    })
+            };
             let drawn = host
                 .strip_prefix(VPC_ACCESS_PREFIX)
                 .and_then(|rest| rest.split('.').next())

@@ -12,20 +12,20 @@
 //! harness, reused from `rest_api_lifecycle`, `method_integration`, `integration_response`
 //! and `base_path_mapping`.
 //!
-//! THE RULE UNDER TEST: a `NotFoundException` names the record the CALL has to find already
-//! standing, not a link of the URI above it. A read that reaches for an integration reports
-//! the INTEGRATION whichever way none stands at the addressed verb — the resource holds no
-//! method under it, the method was removed by `DeleteMethod` (which takes the integration
-//! with it), or the method stands with an empty slot — while the calls that write that slot
-//! themselves, and the calls whose own target IS the method, report the METHOD. Once the
-//! integration stands, a `statusCode` it holds no response under is reported as the status
-//! code.
+//! THE RULE UNDER TEST: a `NotFoundException` names the FIRST LINK of the
+//! `.../methods/{httpMethod}/integration[/responses/{statusCode}]` address that does not
+//! resolve, so a caller reads off the sentence which record it has to create. A verb the
+//! resource holds no method under is reported as the METHOD — by the read of the integration
+//! and of one of its responses exactly as by the calls whose own target IS the method —
+//! because the method is the link that is missing; a method that STANDS with an empty slot is
+//! reported as the INTEGRATION; and once the integration stands, a `statusCode` it holds no
+//! response under is reported as the status code.
 //!
-//! The rows span what the rule generalises over: the way the integration came to be absent
-//! (never created, the method never created, the method created and removed, the
-//! integration created and removed, a verb addressed in another letter case), whether the
-//! resource carries another method or none at all, the verb the address carries, and the
-//! status code the integration-response read is keyed by.
+//! The rows span what the rule generalises over: the way the address comes to be
+//! unresolvable (the method never created, the method created and removed, the integration
+//! never created, the integration created and removed, a verb addressed in another letter
+//! case), whether the resource carries another method or none at all, the verb the address
+//! carries, and the status code the integration-response read is keyed by.
 
 use serde_json::json;
 
@@ -37,17 +37,16 @@ use crate::method_integration::{
 };
 use crate::rest_api_lifecycle::{create_api, create_resource, string_member, Answer, Gateway};
 
-/// The sentence a call that has to find an INTEGRATION earns when none stands at the
-/// addressed verb, spelled out here rather than imported from the crate so a change of
-/// wording is caught rather than followed. Source: API Gateway's recorded refusals of
-/// `GetIntegration` on a resource whose method was removed, on a resource that never
-/// carried the addressed method, and of `GetIntegrationResponse` for a verb the resource
-/// holds no method under.
+/// The sentence a call addressed BELOW a method that stands earns when that method's
+/// integration slot is empty, spelled out here rather than imported from the crate so a change
+/// of wording is caught rather than followed. Source: API Gateway's recorded refusal of
+/// `GetIntegration` on a method whose integration was never created or was cleared.
 const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
-/// The sentence a call that has to find the METHOD earns when the addressed verb names
-/// none; see [`NO_SUCH_INTEGRATION`]. Source: API Gateway's recorded refusal of
-/// `PutIntegration` on a resource with no method under the addressed verb.
+/// The sentence every call addressed at or THROUGH a method the resource holds none of earns;
+/// see [`NO_SUCH_INTEGRATION`]. Source: API Gateway's recorded refusals of `PutIntegration` on
+/// a resource with no method under the addressed verb and of `GetIntegration` for a verb no
+/// method was materialised under.
 const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
 /// The sentence a `statusCode` naming no response of a STANDING integration earns; see
@@ -93,7 +92,7 @@ async fn wired_resource(gateway: &Gateway, api: &str, root: &str, part: &str, ve
 }
 
 #[tokio::test]
-async fn a_read_of_an_absent_integration_reports_the_integration_however_it_is_absent() {
+async fn a_read_below_an_unresolvable_address_names_the_first_link_that_is_missing() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "absent-integration-read").await;
 
@@ -131,73 +130,80 @@ async fn a_read_of_an_absent_integration_reports_the_integration_however_it_is_a
     // letter case — a spelling that names no method of the resource.
     let spelling = wired_resource(&gateway, &api, &root, "spelling", "DELETE").await;
 
-    let conditions: Vec<(&str, &str, &str)> = vec![
-        ("a resource that carries no method at all", orphan.as_str(), "GET"),
+    // (the condition, the resource, the verb, the link of the address that is missing)
+    let conditions: Vec<(&str, &str, &str, &str)> = vec![
+        (
+            "a resource that carries no method at all",
+            orphan.as_str(),
+            "GET",
+            NO_SUCH_METHOD,
+        ),
         (
             "a verb the resource holds no method under, carrying another",
             other_verb.as_str(),
             "DELETE",
+            NO_SUCH_METHOD,
         ),
         (
             "a method removed with the integration it carried",
             removed.as_str(),
             "GET",
+            NO_SUCH_METHOD,
         ),
         (
             "a method that never carried an integration",
             bare.as_str(),
             "POST",
+            NO_SUCH_INTEGRATION,
         ),
         (
             "a method whose integration was deleted",
             cleared.as_str(),
             "ANY",
+            NO_SUCH_INTEGRATION,
         ),
         (
             "a standing method addressed in another letter case",
             spelling.as_str(),
             "delete",
+            NO_SUCH_METHOD,
         ),
     ];
 
-    for (condition, resource, verb) in &conditions {
+    for (condition, resource, verb, expected) in &conditions {
         // The integration's own read ...
         let case = format!("GetIntegration on {condition}");
         let answer = get_integration(&gateway, &api, resource, verb).await;
-        assert_refusal(&answer, NOT_FOUND, NO_SUCH_INTEGRATION, &case);
+        assert_refusal(&answer, NOT_FOUND, expected, &case);
 
         // ... and the read of one of its responses, over a code a standing integration of
         // this API does hold a response under and one it does not: neither code is reached
-        // while no integration stands, so both report the integration.
+        // while the address above it does not resolve, so both report the same link.
         for code in [STORED_CODE, "404"] {
             let case = format!("GetIntegrationResponse({code}) on {condition}");
             let answer = get_integration_response(&gateway, &api, resource, verb, code).await;
-            assert_refusal(&answer, NOT_FOUND, NO_SUCH_INTEGRATION, &case);
+            assert_refusal(&answer, NOT_FOUND, expected, &case);
         }
     }
 }
 
 #[tokio::test]
-async fn the_calls_that_need_the_method_itself_keep_reporting_the_method() {
+async fn every_call_through_a_missing_method_reports_the_method() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "absent-integration-contrast").await;
     // A resource carrying a GET method with no integration, so the same resource serves the
     // address whose method stands and the one whose method does not.
     let resource = resource_with_a_method(&gateway, &api, &root, "pets", "GET", json!({})).await;
 
-    // The read reaches for the integration, so it reports the integration for the verb no
-    // method stands under ...
-    let read = get_integration(&gateway, &api, &resource, "POST").await;
-    assert_refusal(
-        &read,
-        NOT_FOUND,
-        NO_SUCH_INTEGRATION,
-        "GetIntegration on a verb the resource holds no method under",
-    );
-    // ... while the calls that have to find the METHOD — its own read, the call that
-    // attaches an integration to it and the one that clears that slot — report the method
-    // for the same address, which is the distinction a client branches on.
+    // For a verb no method stands under, the missing link is the METHOD, so every call —
+    // the read that reaches THROUGH the method for its integration as much as the method's
+    // own read, the call that attaches an integration and the one that clears that slot —
+    // reports the method.
     let method_addressed: Vec<(&str, Answer)> = vec![
+        (
+            "GetIntegration on a verb the resource holds no method under",
+            get_integration(&gateway, &api, &resource, "POST").await,
+        ),
         (
             "GetMethod on a verb the resource holds no method under",
             get_method(&gateway, &api, &resource, "POST").await,
@@ -213,12 +219,15 @@ async fn the_calls_that_need_the_method_itself_keep_reporting_the_method() {
     ];
     for (case, answer) in &method_addressed {
         assert_refusal(answer, NOT_FOUND, NO_SUCH_METHOD, case);
-        assert_ne!(
-            answer.body["message"], read.body["message"],
-            "case {case}: expected a sentence of its own beside the read's, got {:?} for both",
-            answer.body["message"]
-        );
     }
+    // The method that STANDS with an empty slot is the distinction a client branches on: the
+    // same read now names the integration, the record it has to create.
+    assert_refusal(
+        &get_integration(&gateway, &api, &resource, "GET").await,
+        NOT_FOUND,
+        NO_SUCH_INTEGRATION,
+        "GetIntegration on a standing method with an empty slot",
+    );
 
     // And the method that DOES stand is served by the same three calls, so the refusals
     // above are about the record each call needs and not about the verb.

@@ -2,18 +2,18 @@
 
 //! End-to-end tests for the one state a `DeleteEventSourceMapping` is REFUSED in.
 //!
-//! The rule under test: a mapping that has not SETTLED is not available to be deleted.
-//! `ResourceInUseException` names that window itself — "The
+//! The rule under test: a mapping that is applying a change a caller ACCEPTED on it is not
+//! available to be deleted. `ResourceInUseException` names that window itself — "The
 //! operation conflicts with the resource's availability. For example, you tried to update
 //! an event source mapping in the CREATING state, or you tried to delete an event source
-//! mapping currently UPDATING" — so while the mapping is still being stood up by its own
-//! create (`State=Creating`) or still applying a change it accepted (`Updating`,
-//! `Enabling`, `Disabling`) the delete is refused with that
+//! mapping currently UPDATING" — so while the mapping is still applying a change it accepted
+//! (`Updating`, `Enabling`, `Disabling`) the delete is refused with that
 //! modelled error (HTTP 400) and the fixed sentence `Cannot delete the event source
 //! mapping because it is in use.`, the mapping stays readable, and the IDENTICAL delete is
 //! accepted once the clock has closed the window. A mapping whose create opened no window
 //! at all, because it asked for polling to be paused, is deletable at once — which is the
-//! positive control every row carries.
+//! positive control every row carries — and so is one still being stood up by its own create,
+//! which accepted no change beyond that create.
 //!
 //! The rows differ along what the rule generalises over: the event source the mapping
 //! polls (a queue, a Kinesis stream, a DynamoDB stream), the member the update stated (the
@@ -25,7 +25,7 @@
 //! waits past the instant the update made due.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_lambda_awsgirapiservice::state::EVENT_SOURCE_MAPPING_SETTLE_DELAY;
@@ -33,7 +33,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
     call, create_function, create_mapping, create_request, get_mapping, router_on, Answer,
-    DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI, QUEUE_SOURCE,
+    DYNAMODB_SOURCE, KINESIS_SOURCE, LOOK_AGAIN, MAPPINGS_URI, QUEUE_SOURCE,
 };
 
 /// The `State` a mapping whose accepted update changed its CONFIGURATION carries, from
@@ -58,6 +58,11 @@ const IN_USE_MESSAGE: &str = "Cannot delete the event source mapping because it 
 
 /// How long past a due instant this suite waits before calling.
 const SLACK: Duration = Duration::from_millis(100);
+
+/// How long the teardown a delete accepted is looked for before the suite gives up: a
+/// generous ceiling on a removal the clock owes
+/// (`state::EVENT_SOURCE_MAPPING_DELETE_DELAY`), not a measurement of it.
+const REMOVAL_BUDGET: Duration = Duration::from_secs(30);
 
 /// `UpdateEventSourceMapping` on the mapping `uuid` names.
 async fn update_mapping(router: &MultiServiceRouter, uuid: &str, body: &Value) -> Answer {
@@ -267,25 +272,50 @@ async fn a_delete_is_refused_while_the_mapping_is_applying_an_update() {
     }
 }
 
-/// RULE: the window a CREATE opens is one of those windows too — a mapping still being stood
-/// up by its own create is refused the same delete, with the same sentence, and the identical
-/// delete is accepted once the clock has settled it.
+/// RULE: the window a CREATE opens is NOT one of those windows — the modelled sentence pairs
+/// the delete with a mapping "currently UPDATING", and a mapping still being stood up by its
+/// own create has accepted no change beyond that create, so its teardown is taken inside that
+/// window exactly as it is once the window has closed.
+///
+/// The rows differ along the event source the mapping polls and along whether the create
+/// opened a window at all (a mapping created with polling paused settles at once), and the
+/// teardown the delete accepted is carried through to the end: the mapping is gone, which is
+/// what makes the acceptance a deletion rather than an answer.
 #[tokio::test]
-async fn a_mapping_still_being_created_is_not_deletable_until_it_settles() {
-    for (name, settled) in [
-        ("inside its own creating window", false),
-        ("once it has settled", true),
-    ] {
+async fn a_mapping_still_being_created_is_deletable_at_once() {
+    let rows: Vec<(&str, &str, &str, Value)> = vec![
+        (
+            "a queue mapping inside its own creating window",
+            "esm-create-window-queue",
+            QUEUE_SOURCE,
+            json!({ "BatchSize": 5 }),
+        ),
+        (
+            "a kinesis mapping inside its own creating window",
+            "esm-create-window-kinesis",
+            KINESIS_SOURCE,
+            json!({ "StartingPosition": "LATEST" }),
+        ),
+        (
+            "a dynamodb stream mapping inside its own creating window",
+            "esm-create-window-dynamodb",
+            DYNAMODB_SOURCE,
+            json!({ "StartingPosition": "TRIM_HORIZON" }),
+        ),
+        (
+            "a queue mapping whose create asked for polling to be paused",
+            "esm-create-window-paused",
+            QUEUE_SOURCE,
+            json!({ "BatchSize": 5, "Enabled": false }),
+        ),
+    ];
+    for (name, function, event_source, create_extras) in rows {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
-        create_function(&router, "esm-inuse-control").await;
+        create_function(&router, function).await;
         let created = create_mapping(
             &router,
-            &create_request(
-                "esm-inuse-control",
-                Some(QUEUE_SOURCE),
-                &json!({ "BatchSize": 5 }),
-            ),
+            &create_request(function, Some(event_source), &create_extras),
         )
         .await;
         assert_eq!(
@@ -296,52 +326,33 @@ async fn a_mapping_still_being_created_is_not_deletable_until_it_settles() {
             created.text()
         );
         let uuid = uuid_of(name, &created);
-        if settled {
-            tokio::time::sleep(EVENT_SOURCE_MAPPING_SETTLE_DELAY + SLACK).await;
-        }
 
+        // No wait at all between the create and the delete: the delete is the next call the
+        // client makes, which is the window under test.
         let deleted = delete_mapping(&router, &uuid).await;
-        if settled {
-            assert_eq!(
-                (deleted.status, deleted.string("State")),
-                (202, Some(STATE_DELETING.to_string())),
-                "case {name:?}: a settled mapping must delete cleanly, got {} {}",
-                deleted.status,
-                deleted.text()
+        assert_eq!(
+            (deleted.status, deleted.string("State")),
+            (202, Some(STATE_DELETING.to_string())),
+            "case {name:?}: a mapping still being created must be deletable, got {} {}",
+            deleted.status,
+            deleted.text()
+        );
+
+        // And the accepted teardown is carried out: the UUID stops addressing a mapping this
+        // account holds, which is looked for rather than slept for.
+        let deadline = Instant::now() + REMOVAL_BUDGET;
+        loop {
+            let read = get_mapping(&router, &uuid).await;
+            if read.status == 404 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {name:?}: the deleted mapping must stop being held, got {} {}",
+                read.status,
+                read.text()
             );
-        } else {
-            assert_eq!(
-                (deleted.status, deleted.error_code().contains(RESOURCE_IN_USE)),
-                (400, true),
-                "case {name:?}: expected 400 {RESOURCE_IN_USE}, got {} {}",
-                deleted.status,
-                deleted.text()
-            );
-            let reported = message(&deleted);
-            assert_eq!(
-                reported, IN_USE_MESSAGE,
-                "case {name:?}: expected {IN_USE_MESSAGE:?}, got {reported:?}"
-            );
-            // A refused delete deletes nothing, and the identical delete is accepted once
-            // the clock has closed the create's own window.
-            let still_there = get_mapping(&router, &uuid).await;
-            assert_eq!(
-                still_there.status,
-                200,
-                "case {name:?}: the refused mapping must still read back, got {} {}",
-                still_there.status,
-                still_there.text()
-            );
-            tokio::time::sleep(EVENT_SOURCE_MAPPING_SETTLE_DELAY + SLACK).await;
-            let accepted = delete_mapping(&router, &uuid).await;
-            assert_eq!(
-                (accepted.status, accepted.string("State")),
-                (202, Some(STATE_DELETING.to_string())),
-                "case {name:?}: the identical delete must be accepted once the create \
-                 settled, got {} {}",
-                accepted.status,
-                accepted.text()
-            );
+            tokio::time::sleep(LOOK_AGAIN).await;
         }
     }
 }

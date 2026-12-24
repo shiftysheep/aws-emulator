@@ -3564,6 +3564,17 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// one. Cleared for a report that is removed, so a token cannot name a report that is
     /// gone ([`Self::remove_image_usage_report`]).
     pub image_usage_report_client_tokens: HashMap<String, String>,
+    /// Every Networking Flexible Cost Allocation policy the account holds, by `FcaPolicyId`,
+    /// as a [`FlexCostAllocationPolicyRecord`]: the modelled
+    /// `FlexCostAllocationPolicyDescription` shape the describe reports beside the version
+    /// list `GetNetworkingFlexCostAllocationPolicyVersions` reports — see
+    /// [`networking_flex_cost_allocation_policies`], the submodule that owns this slice.
+    /// Ordered by id, the one stable order a describe reports and pages over.
+    pub flex_cost_allocation_policies: BTreeMap<String, FlexCostAllocationPolicyRecord>,
+    /// A `ClientToken` a flex cost allocation policy was created under and the `FcaPolicyId` it
+    /// minted, so a repeat of the same request answers with that policy instead of creating a
+    /// second one — the policy counterpart of [`Self::image_usage_report_client_tokens`].
+    pub flex_cost_allocation_policy_client_tokens: HashMap<String, String>,
     /// Every instance export task the account holds, by `ExportTaskId` — see
     /// [`ExportTaskRecord`]. `CreateInstanceExportTask` is the operation that starts one and
     /// `CancelExportTask` the one that cancels it.

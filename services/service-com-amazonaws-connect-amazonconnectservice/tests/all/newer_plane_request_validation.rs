@@ -1013,11 +1013,15 @@ async fn an_identifier_past_its_bound_is_resolved_rather_than_measured() {
         ),
     ];
     for (case, instance, test_case, status, sentence) in executions {
+        // Every row carries an idempotency token this plane admits, so the one requirement each
+        // row is about is the identifier's: a START whose token holds no characters is refused for
+        // THAT member ahead of every lookup
+        // (`crate::state::client_token_clauses`, pinned by the suite that owns it).
         let answer = connect
             .send_answer(
                 "PUT",
                 &format!("/test-cases/{instance}/{test_case}/start-execution"),
-                Some(json!({})),
+                Some(json!({ "ClientToken": "label-resolution" })),
             )
             .await;
         let actual = sentence_of(&answer.body);

@@ -393,7 +393,13 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
             "no-settings-at-all",
             Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
             json!({}),
-            json!({ "ExecutionRole": EXECUTION_ROLE }),
+            // An update that carries no settings leaves the stored collection standing,
+            // which is the one the CREATE resolved: the role it carried plus the auto-mount
+            // value the create resolves for a profile.
+            json!({
+                "ExecutionRole": EXECUTION_ROLE,
+                "AutoMountHomeEFS": "DefaultAsDomain",
+            }),
         ),
     ];
 
@@ -415,8 +421,9 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
             "case {case}: expected HTTP 200 from CreateUserProfile, got {status} {created}"
         );
 
-        // A profile reports the settings it was GIVEN: one created without any reports no
-        // `UserSettings` at all, rather than an empty collection or a member nobody sent.
+        // A profile reports the configuration it CARRIES: one created without any settings
+        // reports the one member the create resolves for a profile — the auto-mount value
+        // that says it follows its domain — and nothing else.
         if created_settings.is_none() {
             let (_, before) = emulator
                 .call_in(
@@ -425,10 +432,11 @@ async fn update_user_profile_replaces_the_settings_it_carries() {
                     &json!({ "DomainId": domain_id, "UserProfileName": profile }),
                 )
                 .await;
-            assert!(
-                before.get("UserSettings").is_none(),
-                "case {case}: a profile created without settings must report none, \
-                 got {before:?}"
+            assert_eq!(
+                before.get("UserSettings"),
+                Some(&json!({ "AutoMountHomeEFS": "DefaultAsDomain" })),
+                "case {case}: a profile created without settings must report the resolved \
+                 auto-mount value alone, got {before:?}"
             );
         }
 

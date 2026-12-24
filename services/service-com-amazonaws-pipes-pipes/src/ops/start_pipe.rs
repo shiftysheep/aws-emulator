@@ -4,7 +4,10 @@
 //! IMPLEMENTED: moves the stored pipe's `DesiredState` to `RUNNING` and its
 //! `CurrentState` through `STARTING`, and starts the data-plane poller that a RUNNING
 //! pipe is. A start that lands while a move is already in flight is
-//! `ConflictException` (409); an unknown name is `NotFoundException` (404). A pipe that
+//! `ConflictException` (409); an unknown name is `NotFoundException` (404), including a name
+//! outside `PipeName`'s own form, which no stored pipe can carry and which is therefore
+//! reported absent rather than graded (see "A name this service resolves rather than grades"
+//! in [`crate::service`]). A pipe that
 //! cannot be brought up ([`crate::state::bring_up`]: a stored `RoleArn` this service cannot
 //! assume or that may not take the source's records, or a source that does not exist)
 //! cannot be started: it settles in `START_FAILED` carrying the `StateReason` that says so,
@@ -185,7 +188,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut state = store.lock();
             state.settle_due_transitions();
             let pipe = state.pipes.get(&input.name).ok_or_else(|| {
-                StartPipeErrorModeled::NotFoundException(crate::state::pipe_not_found(&input.name))
+                StartPipeErrorModeled::NotFoundException(crate::state::pipe_not_found(
+                    &crate::state::addressed_pipe_name(ctx.parts(), &input.name),
+                ))
             })?;
             if pipe.transient_state().is_some() {
                 return Err(StartPipeErrorModeled::ConflictException(
@@ -218,7 +223,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = store.lock();
         state.settle_due_transitions();
         let pipe = state.pipes.get_mut(&input.name).ok_or_else(|| {
-            StartPipeErrorModeled::NotFoundException(crate::state::pipe_not_found(&input.name))
+            StartPipeErrorModeled::NotFoundException(crate::state::pipe_not_found(
+                &crate::state::addressed_pipe_name(ctx.parts(), &input.name),
+            ))
         })?;
         // The pipe may have been moved while the owner of its source was asked, and a move
         // in flight is still what refuses this one.

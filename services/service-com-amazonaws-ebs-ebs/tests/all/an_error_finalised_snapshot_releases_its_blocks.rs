@@ -316,19 +316,17 @@ async fn a_completion_that_finalises_to_error_releases_the_blocks() {
             String::from_utf8_lossy(&accepted.body)
         );
 
-        // The status the completion finalised the record to, read back off it.
-        let read_back = complete_snapshot(&router, &started.snapshot_id, row.mismatched_count).await;
-        assert_eq!(
-            member(&read_back, "Status"),
-            "error",
-            "case {:?}: a mismatched count must finalise the record to error, got {}",
-            row.case,
-            read_back.json()
-        );
-
-        // Nothing can reach the content again: the read path resolves the snapshot nowhere.
+        // Nothing can reach the content again: the read path resolves the snapshot nowhere,
+        // and the write path refuses it as a snapshot whose completion has been taken, which
+        // is what tells the finalised record from one still pending.
         let listing = list_blocks(&router, &started.snapshot_id, "").await;
         assert_not_found(row.case, &listing, &started.snapshot_id);
+        crate::changed_blocks_count_decides_the_terminal_status::assert_finalised_error(
+            &router,
+            row.case,
+            &started.snapshot_id,
+        )
+        .await;
 
         assert_blocks_released(&engine, row, &started);
         assert_parent_intact(&router, row, &started).await;
@@ -381,15 +379,6 @@ async fn a_completion_that_completes_keeps_the_blocks() {
             accepted.status,
             String::from_utf8_lossy(&accepted.body)
         );
-        let read_back = complete_snapshot(&router, &started.snapshot_id, row.matching_count()).await;
-        assert_eq!(
-            member(&read_back, "Status"),
-            "completed",
-            "case {:?}: a matching count must finalise the record to completed, got {}",
-            row.case,
-            read_back.json()
-        );
-
         let listing = list_blocks(&router, &started.snapshot_id, "").await;
         assert_eq!(
             listing.status, 200,

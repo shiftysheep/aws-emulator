@@ -2708,6 +2708,19 @@ impl Bucket {
             }
         }
         let retaining = self.keeps_superseded(key);
+        // A key holds at most ONE null version: "Suspended … All objects added to the bucket
+        // receive the version ID null", and a write that stores that version DISPLACES the one
+        // the key already held — wherever in the chain it sits, which is the displacement
+        // [`Self::remove_object`] makes for the marker it lays. The one that is not the key's
+        // CURRENT version is the case left here: a key written before versioning was enabled
+        // keeps its null version behind the ids minted while it was, and a write made once the
+        // status is suspended stores the null version again. Without this the key would report
+        // two `null` versions, and an address naming that id resolves to one of them.
+        if object.version_id.is_none()
+            && self.null_version_position(key).is_some_and(|held| held > 0)
+        {
+            self.remove_null_version(key);
+        }
         let held = self.object(key).is_some();
         // The write adds an entry unless it replaces the key's current version in place,
         // which it does only when that version is not retained and there is one.

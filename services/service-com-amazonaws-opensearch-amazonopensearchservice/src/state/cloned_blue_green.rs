@@ -333,15 +333,58 @@ pub fn no_clone_in_progress(domain_name: &str) -> BaseException {
     }
 }
 
-/// What it says of a request that does not name exactly one of the three option blocks:
-/// "specify exactly one of `TrafficSplitOptions`, `CutoverOptions`, or `RetentionOptions` in
-/// each request" (`smithy_query(query="doc",shape="UpdateClone")`).
+/// What it says of a request that does not name one manageable setting: the service's
+/// documented constraint, "specify exactly one of `TrafficSplitOptions`, `CutoverOptions`, or
+/// `RetentionOptions` in each request" (`smithy_query(query="doc",shape="UpdateClone")`),
+/// which the doc states without a terminating stop.
 #[must_use]
 pub fn one_clone_option_required() -> ValidationException {
     ValidationException {
         message: Some(
             "Specify exactly one of TrafficSplitOptions, CutoverOptions, or RetentionOptions"
                 .to_string(),
+        ),
+    }
+}
+
+/// What it says of a request that carries `RetentionInHours` without cutting the domain over
+/// to the cloned cluster.
+///
+/// The period counts "the retention period, in hours, for the cluster that you cut over from"
+/// and starts when that cutover completes (`RetentionOptions$RetentionInHours`), so it is a
+/// parameter OF the cutover onto the cloned cluster: a request making no such cutover names no
+/// cluster to keep. The whole sentence is fixed text naming the member the request carries.
+#[must_use]
+pub fn retention_in_hours_needs_clone_cutover() -> ValidationException {
+    ValidationException {
+        message: Some(
+            "RetentionInHours is only valid when cutting over to the cloned cluster".to_string(),
+        ),
+    }
+}
+
+/// What it says of a request that names NONE of the three option blocks: at least one of
+/// them must be there for the call to manage anything. The whole sentence is fixed text
+/// naming the three input members, with no variable part.
+#[must_use]
+pub fn one_clone_option_missing() -> ValidationException {
+    ValidationException {
+        message: Some(
+            "One of TrafficSplitOptions, CutoverOptions or RetentionOptions must be provided."
+                .to_string(),
+        ),
+    }
+}
+
+/// What it says of a request that asks for a traffic shift and a cutover at once: a cutover
+/// carries the whole of the read traffic onto the cluster it cuts over to by itself, so the
+/// two moves cannot be asked for in one request. The whole sentence is fixed text naming the
+/// two input members, with no variable part.
+#[must_use]
+pub fn traffic_split_and_cutover_together() -> ValidationException {
+    ValidationException {
+        message: Some(
+            "TrafficSplitOptions and CutoverOptions cannot be provided together.".to_string(),
         ),
     }
 }

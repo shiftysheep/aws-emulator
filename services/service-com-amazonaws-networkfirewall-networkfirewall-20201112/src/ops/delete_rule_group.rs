@@ -220,10 +220,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DeleteFirewallPolicy` do for theirs.
         record.status = crate::state::RESOURCE_DELETING.to_string();
         record.last_modified_time = ::std::time::SystemTime::now();
-        // The response projects the removed record rather than echoing a
-        // request, so the rule group's tag collection is reported as a list —
-        // empty when it carries no tags (see `state::projected_resource_tags`).
-        record.tags = crate::state::projected_resource_tags(record.tags.take());
+        // The delete released the rule group's tags with the rule group, so the
+        // response reports an empty tag collection rather than the set it held
+        // (see `state::released_resource_tags`).
+        record.tags = crate::state::released_resource_tags();
 
         Ok(DeleteRuleGroupOutput {
             // Every reference to this rule group had to be gone for the delete to

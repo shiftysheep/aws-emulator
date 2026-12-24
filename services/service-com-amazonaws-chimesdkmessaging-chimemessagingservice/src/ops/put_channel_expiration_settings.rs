@@ -13,14 +13,16 @@
 //! What those settings then OWE — the channel's deletion once the configured interval has
 //! elapsed, counted from the instant the criterion names — is served by the store's own
 //! sweep ([`crate::state::delete_expired_channels`]), so a channel this call gives an
-//! interval to stops being readable and listable once that interval runs out, however the
-//! settings were written. The settings this call writes are the ones in force from then on
-//! — "the system honors the new settings" — so a longer interval put over a shorter one
-//! keeps a channel the shorter one would have deleted. What it cannot do is bring one back:
-//! the sweep runs whenever a request reaches the store, which is this emulator's choice of
-//! "within 6 hours of expiration", so by the time this call is served a channel whose
-//! interval had already elapsed is one the service no longer holds and the call is refused
-//! for it, exactly as it is for a channel `DeleteChannel` took away.
+//! interval to stops being readable and listable once that interval, and the deletion window
+//! that follows it, have both run out, however the settings were written. The settings this
+//! call writes are the ones in force from then on — "the system honors the new settings" —
+//! so a longer interval put over a shorter one keeps a channel the shorter one would have
+//! deleted, and that holds for a channel whose interval has ALREADY elapsed: such a channel
+//! is still held for the documented window ([`crate::state::DELETION_WINDOW_MILLIS`]), this
+//! call resolves it as the active channel it still is, and the new settings it writes move
+//! the due instant — so the one recovery path the operation's documentation calls out is
+//! served. Only a channel the sweep has already removed is refused, exactly as one
+//! `DeleteChannel` took away is.
 //!
 //! ## Shape of an operation
 //!

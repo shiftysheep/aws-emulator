@@ -14,9 +14,9 @@
 //! * `Untag` DELETES from the addressed group's stored tag map every key its `Keys`
 //!   list names, together with the value that key carried, and leaves a key it does
 //!   not name at the value it had;
-//! * it reports the group's stored ARN beside the keys whose tag the call actually
-//!   removed, so a key the group does not carry removes nothing and is reported in
-//!   nothing — which makes repeating the call idempotent;
+//! * it reports the group's stored ARN beside EVERY key its `Keys` list named, so a
+//!   key the group does not carry removes nothing and is still echoed — which makes
+//!   repeating the call idempotent;
 //! * a group is addressed by its own stored ARN, so an ARN for another region or
 //!   another account addresses no group and is `NotFoundException` (404);
 //! * a key a caller may not change — in the reserved key namespace, or outside the
@@ -96,7 +96,8 @@ fn starting_tags() -> Vec<(String, String)> {
 /// several), whether a key is stored or not, whether the list repeats a key, and
 /// the spelling of the key.
 ///
-/// Each row is `(case, keys sent, keys the call must report as removed)`.
+/// Each row is `(case, keys sent, the keys the removal actually takes out of the
+/// stored map)` — the response echoes the keys SENT whatever the second list holds.
 fn removal_rows() -> Vec<(&'static str, Vec<String>, Vec<String>)> {
     vec![
         (
@@ -146,10 +147,10 @@ fn removal_rows() -> Vec<(&'static str, Vec<String>, Vec<String>)> {
     ]
 }
 
-/// Untagging deletes the keys it names from the stored map, reports the keys it
-/// removed, leaves every other key alone, and reads back through `GetTags` — in
-/// whichever region the group was created in, and however many times the same list
-/// is repeated.
+/// Untagging deletes the keys it names from the stored map, echoes every key the
+/// request named, leaves every other key alone, and reads back through `GetTags` —
+/// in whichever region the group was created in, and however many times the same
+/// list is repeated.
 #[tokio::test]
 async fn untagging_removes_the_keys_it_names_and_reports_what_it_removed() {
     for (region, name) in [
@@ -194,9 +195,9 @@ async fn untagging_removes_the_keys_it_names_and_reports_what_it_removed() {
             );
             assert_eq!(
                 answered_keys(case, &answered),
-                removed,
-                "case {case:?}: expected Untag to report the keys it removed {removed:?}, \
-                 got {answered}",
+                keys,
+                "case {case:?}: expected Untag to echo the keys the request named \
+                 {keys:?}, got {answered}",
             );
 
             for key in &removed {
@@ -208,8 +209,9 @@ async fn untagging_removes_the_keys_it_names_and_reports_what_it_removed() {
                 "case {case:?}: expected the stored map {expected:?}, got {stored:?}",
             );
 
-            // The same list again removes nothing and reports nothing: the keys it
-            // named are already gone.
+            // The same list again removes nothing and leaves the same map behind,
+            // and still echoes every key it named: the keys it names are already
+            // gone, which is not an error.
             let (repeat_status, repeated) = untag(&emulator, region, &arn, &keys).await;
             assert_eq!(
                 repeat_status, 200,
@@ -217,8 +219,9 @@ async fn untagging_removes_the_keys_it_names_and_reports_what_it_removed() {
             );
             assert_eq!(
                 answered_keys(case, &repeated),
-                Vec::<String>::new(),
-                "case {case:?}: repeating the list must remove nothing, got {repeated}",
+                keys,
+                "case {case:?}: repeating the list must echo the keys it named {keys:?}, \
+                 got {repeated}",
             );
             let after = stored_tags(&emulator, region, case, &arn).await;
             assert_eq!(

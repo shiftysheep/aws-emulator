@@ -3178,6 +3178,13 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         ),
         service("amplify", "AWS Amplify", amplify_quotas()),
         service(
+            // The GEN 3 plane of AWS Amplify, a service code of its own beside `amplify`
+            // with a catalog of its own.
+            "amplifygen3",
+            "AWS Amplify Gen3",
+            amplifygen3_quotas(),
+        ),
+        service(
             "amplifyuibuilder",
             "Amplify UI Builder",
             amplifyuibuilder_quotas(),
@@ -3642,6 +3649,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             emr_containers_quotas(),
         ),
         service(
+            "emr-serverless",
+            "Amazon EMR Serverless",
+            emr_serverless_quotas(),
+        ),
+        service(
             "entityresolution",
             "AWS Entity Resolution",
             entityresolution_quotas(),
@@ -3713,6 +3725,7 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         // The CLASSIC plane of Amazon Inspector, a service code of its own beside
         // `inspector2` with a catalog of its own.
         service("inspector", "Amazon Inspector Classic", inspector_quotas()),
+        service("inspector2", "Amazon Inspector", inspector2_quotas()),
         service("interconnect", "AWS Interconnect", interconnect_quotas()),
         service(
             "internetmonitor",
@@ -3831,6 +3844,13 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
                 )],
         ),
         service(
+            // The ANALYTICS plane of Kinesis, a service code of its own beside `kinesis`
+            // with a catalog of its own.
+            "kinesisanalytics",
+            "Amazon Managed Service for Apache Flink",
+            kinesisanalytics_quotas(),
+        ),
+        service(
             "kinesisvideo",
             "Amazon Kinesis Video Streams",
             vec![quota("Streams per account", 10000.0)],
@@ -3848,6 +3868,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         service("lambda", "AWS Lambda", lambda_quotas()),
         service("lex", "Amazon Lex", lex_quotas()),
         service(
+            "license-manager",
+            "AWS License Manager",
+            license_manager_quotas(),
+        ),
+        service(
             "lightsail",
             "Amazon Lightsail",
             vec![
@@ -3855,10 +3880,27 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
                 quota("Static IP addresses", 5.0),
             ],
         ),
+        service("logs", "Amazon CloudWatch Logs", logs_quotas()),
+        service(
+            "lookoutvision",
+            "Amazon Lookout for Vision",
+            lookoutvision_quotas(),
+        ),
+        service("m2", "AWS Mainframe Modernization", m2_quotas()),
+        service(
+            "mediaconnect",
+            "AWS Elemental MediaConnect",
+            mediaconnect_quotas(),
+        ),
         service(
             "mediaconvert",
             "AWS Elemental MediaConvert",
             vec![quota("Queues per Region", 10.0)],
+        ),
+        service(
+            "medialive",
+            "AWS Elemental MediaLive",
+            medialive_quotas(),
         ),
         service("monitoring", "Amazon CloudWatch", monitoring_quotas()),
         service(
@@ -4367,6 +4409,8 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("acm-pca", "AWS Private Certificate Authority"),
     ("airflow", "Amazon Managed Workflows for Apache Airflow"),
     ("amplify", "AWS Amplify"),
+    // The GEN 3 plane of AWS Amplify, registered beside it under the plane's own name.
+    ("amplifygen3", "AWS Amplify Gen3"),
     ("amplifyuibuilder", "Amplify UI Builder"),
     ("aoss", "Amazon OpenSearch Serverless"),
     ("apigateway", "Amazon API Gateway"),
@@ -4382,6 +4426,7 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("appstudio", "AWS App Studio"),
     ("appsync", "AWS AppSync"),
     ("aps", "Amazon Managed Prometheus"),
+    ("assurance", "AWS Assurance"),
     ("athena", "Amazon Athena"),
     ("auditmanager", "AWS Audit Manager"),
     ("autoscaling", "Amazon EC2 Auto Scaling"),
@@ -4416,6 +4461,7 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // which is the display name the inventory reports for it.
     ("cloudwatch", "Amazon CloudWatch Omni"),
     ("cloudwatchpredictions", "Amazon CloudWatch Anomaly Detection"),
+    ("cloudwatchprofiles", "Amazon CloudWatch Profiles"),
     ("codeartifact", "AWS CodeArtifact"),
     ("codebuild", "AWS CodeBuild"),
     ("codecatalyst", "Amazon CodeCatalyst"),
@@ -4481,6 +4527,7 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("elemental-inference", "AWS Elemental Inference"),
     ("emr-containers", "Amazon EMR on EKS"),
     ("emr-serverless", "Amazon EMR Serverless"),
+    ("end-user-messaging", "AWS End User Messaging"),
     ("entityresolution", "AWS Entity Resolution"),
     ("es", "Amazon OpenSearch Service"),
     // The display name AWS's own Service Quotas data reports for this code, which
@@ -4590,6 +4637,7 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     ("neptune", "Amazon Neptune"),
     ("neptune-graph", "Amazon Neptune Analytics"),
     ("network-firewall", "AWS Network Firewall"),
+    ("network-security-manager", "AWS Network Security Manager"),
     // The reachability-analysis plane, registered under the feature's own two words
     // alone: no `Amazon`/`AWS` prefix on them at all.
     ("networkinsights", "Network Insights"),
@@ -4605,6 +4653,9 @@ const SEED_SERVICE_CATALOG: &[(&str, &str)] = &[
     // name of the `es` code, under which Amazon OpenSearch Service itself is integrated.
     ("opensearch", "OpenSearch Application"),
     ("organizations", "AWS Organizations"),
+    // The MEMORY plane of OpenSearch, registered under the plane's own name — NOT the name
+    // of the `es` code, under which Amazon OpenSearch Service itself is integrated.
+    ("osm", "Amazon OpenSearch Memory"),
     ("outposts", "AWS Outposts"),
     ("panorama", "AWS Panorama"),
     ("payment-cryptography", "AWS Payment Cryptography"),

@@ -157,6 +157,10 @@ emulator-core-build-support = { workspace = true }
 # Declares one module per `tests/all/<name>.rs` for the crate's single test target, so a
 # new suite is picked up by being a file rather than by a hand-kept `mod` list.
 automod = { workspace = true }
+# `proptest`: the generator behind the drawn cluster ARNs of
+# `cluster_not_found_sentence_over_drawn_arns`, whose rule is an invariant over the whole
+# space the `ClusterArn` pattern admits rather than over a list of written rows.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # Amazon S3, mounted beside SageMaker on one engine by the training-run suite: a run reads
 # the channel objects a test staged with `PutObject` and writes its model artifact where
 # `GetObject` then reads it back.
@@ -189,6 +193,11 @@ service-com-amazonaws-servicecatalog-aws242servicecatalogservice = { workspace =
 # STANDARD project is that service's resource, so the suite holds an existing repository through
 # its own API and reads the created one back through `GetRepository`.
 service-com-amazonaws-codecommit-codecommit-20150413 = { workspace = true }
+# The SageMaker FeatureStore Runtime, mounted beside SageMaker on one engine by the feature-store
+# suites: the records of a group this control plane defines are served by that data plane, which
+# carries no feature-group definition of its own, so the hand-off is only observable with both
+# halves on the same router and the same engine.
+service-com-amazonaws-sagemakerfeaturestoreruntime-amazonsagemakerfeaturestoreruntime = { workspace = true }
 
 [lints]
 workspace = true

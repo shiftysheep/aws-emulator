@@ -8,9 +8,10 @@
 //! for every shape EITHER period holds, the clustering each of the two periods holds for it
 //! (`@timelinePattern` for the queried window, `@baselinePattern` for the window of the same
 //! length immediately before it, each carrying that shape's abstracted text and that period's
-//! count of it, and absent where the period holds the shape not at all), which of the two hold
+//! count of it, and EMPTY where the period holds the shape not at all), which of the two hold
 //! it (`@findingType`: NEW, MISSING or CHANGE_IN_COUNT) and the change in its count
-//! (`@diffCount`). A pipeline whose stages produced no such clusters has nothing for the
+//! (`@diffCount`). Every row of a comparison carries every one of those fields. A pipeline whose
+//! stages produced no such clusters has nothing for the
 //! comparison to compare, so the comparison does not compile and `StartQuery` refuses the query.
 //!
 //! Every case drives the service the way a client does — `POST /` with
@@ -150,14 +151,22 @@ async fn finished(
 }
 
 /// What one period's clustering object states: the shape's abstracted text and that period's
-/// count of it, or `None` for a period the row carries no clustering of — a period that holds
-/// the shape not at all.
+/// count of it, or `None` for a period the row states no clustering of — a period that holds the
+/// shape not at all, which the row carries as an EMPTY value under that period's own field.
+///
+/// The field itself is on every row of a comparison, whether or not the period holds the shape,
+/// so a row missing one fails here.
 fn clustering(
     case: &str,
     row: &BTreeMap<String, String>,
     column: &str,
 ) -> Option<(String, String)> {
-    let raw = row.get(column)?;
+    let raw = row.get(column).unwrap_or_else(|| {
+        panic!("case {case:?}: every row of a comparison carries {column}, got {row:?}")
+    });
+    if raw.is_empty() {
+        return None;
+    }
     let parsed: Value = serde_json::from_str(raw).unwrap_or_else(|failure| {
         panic!("case {case:?}: {column} carries a JSON object, got {raw:?} ({failure})")
     });

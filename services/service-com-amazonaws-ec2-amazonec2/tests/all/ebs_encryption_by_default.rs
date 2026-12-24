@@ -590,10 +590,7 @@ async fn a_volume_copy_takes_the_encryption_state_from_the_account_setting() {
             &router,
             region,
             "CopyVolumes",
-            &[
-                p("SourceVolumeId", source_id.clone()),
-                p("AvailabilityZone", zone.clone()),
-            ],
+            &[p("SourceVolumeId", source_id.clone())],
         )
         .await;
         assert_eq!(

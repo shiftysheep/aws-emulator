@@ -218,10 +218,10 @@ async fn an_enumerated_clause_lists_the_values_the_front_door_offers() {
 }
 
 /// A value that breaks a BOUND and an expression at once is one refusal of two clauses, the
-/// bound stated first — whichever bound it broke, and whether the expression is one the model
-/// declares or a class the front door publishes.
+/// EXPRESSION stated first — whichever bound it broke, and whether the expression is one the
+/// model declares or a class the front door publishes.
 #[tokio::test]
-async fn a_bound_is_stated_before_the_expression_it_measures() {
+async fn an_expression_is_stated_before_the_bound_that_measures_it() {
     let router = router();
     let key = create_key(&router, &json!({"Description": "clause order"})).await;
     let key_id = text("setup", &key, "KeyId");
@@ -235,56 +235,56 @@ async fn a_bound_is_stated_before_the_expression_it_measures() {
     // (case, the operation, the request, the clauses in the order the refusal states them)
     let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
         (
-            "an empty policy name: the floor, then the modelled expression",
+            "an empty policy name: the modelled expression, then the floor",
             "GetKeyPolicy",
             json!({"KeyId": key_id, "PolicyName": ""}),
             vec![
-                length_clause("", "policyName", "length greater than or equal to 1"),
                 pattern_clause("", "policyName", r"[\w]+"),
+                length_clause("", "policyName", "length greater than or equal to 1"),
             ],
         ),
         (
-            "an empty target key id: the floor, then the published class",
+            "an empty target key id: the published class, then the floor",
             "CreateAlias",
             json!({"AliasName": "alias/empty-target", "TargetKeyId": ""}),
             vec![
-                length_clause("", "targetKeyId", "length greater than or equal to 1"),
                 pattern_clause("", "targetKeyId", r"^\p{ASCII}+$"),
+                length_clause("", "targetKeyId", "length greater than or equal to 1"),
             ],
         ),
         (
-            "an empty new store name: the floor, then the published class",
+            "an empty new store name: the published class, then the floor",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "NewCustomKeyStoreName": ""}),
             vec![
-                length_clause("", "newCustomKeyStoreName", "length greater than or equal to 1"),
                 pattern_clause("", "newCustomKeyStoreName", "[ -~]+"),
+                length_clause("", "newCustomKeyStoreName", "length greater than or equal to 1"),
             ],
         ),
         (
-            "a cluster id past its maximum: the ceiling, then the modelled expression",
+            "a cluster id past its maximum: the modelled expression, then the ceiling",
             "UpdateCustomKeyStore",
             json!({"CustomKeyStoreId": STORE_ID, "CloudHsmClusterId": &long_cluster_id}),
             vec![
-                length_clause(
-                    &long_cluster_id,
-                    "cloudHsmClusterId",
-                    "length less than or equal to 24",
-                ),
                 pattern_clause(
                     &long_cluster_id,
                     "cloudHsmClusterId",
                     "cluster-[2-7a-zA-Z]{11,16}",
                 ),
+                length_clause(
+                    &long_cluster_id,
+                    "cloudHsmClusterId",
+                    "length less than or equal to 24",
+                ),
             ],
         ),
         (
-            "a key id past its maximum and outside ASCII: the ceiling, then the class",
+            "a key id past its maximum and outside ASCII: the class, then the ceiling",
             "DescribeKey",
             json!({"KeyId": &long_key_id}),
             vec![
-                length_clause(&long_key_id, "keyId", "length less than or equal to 2048"),
                 pattern_clause(&long_key_id, "keyId", r"^\p{ASCII}+$"),
+                length_clause(&long_key_id, "keyId", "length less than or equal to 2048"),
             ],
         ),
     ];

@@ -21,7 +21,7 @@
 ///
 /// Shared by every [`crate::ops::types::ConflictException`] whose message states WHICH
 /// conflict it is, so the opening cannot drift between them. The one conflict that is not
-/// about a resource's state — two runs of one flow racing
+/// about a resource's state — two `StartFlow` calls on one flow racing
 /// ([`CONCURRENT_RUN_CONFLICT`]) — states the race itself and carries no resource at all.
 const CONFLICT_OPENING: &str = "Conflict executing request: ";
 
@@ -229,8 +229,11 @@ pub fn flow_already_activated(flow_name: &str) -> String {
     format!("{CONFLICT_OPENING}Flow is already activated: {flow_name}")
 }
 
-/// The message of the `ConflictException` the LOSER of two concurrent `StartFlow` calls on
-/// one flow is refused with: the conflict is between the two calls rather than with the
-/// state of a resource, so the sentence names neither the flow nor the run that won — it
-/// has no variable part at all.
+/// The message of the `ConflictException` the LOSER of two `StartFlow` calls being served
+/// at the same moment on one flow is refused with: the conflict is between the two calls
+/// rather than with the state of a resource, so the sentence names neither the flow nor the
+/// run that won — it has no variable part at all.
+///
+/// A run that is merely still going is NOT such a conflict: an on-demand flow runs whenever
+/// it is asked, so a start issued after the previous one answered is served.
 pub const CONCURRENT_RUN_CONFLICT: &str = "Conflicts detected while executing request";

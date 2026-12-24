@@ -376,6 +376,56 @@ pub(crate) const ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE: &str =
 /// is.
 pub(crate) const INVALID_LOOKUP_ATTRIBUTE_MESSAGE: &str = "Lookup attribute key is invalid.";
 
+/// The longest `AttributeValue` a lookup filters on: the limit the member publishes
+/// (`LookupAttributeValue` is `@length` 1..2000, which the member's own doc repeats as "the
+/// maximum length for the `AttributeValue` is 2000 characters").
+const MAX_ATTRIBUTE_VALUE_MEASURE: usize = 2_000;
+
+/// The characters the member documents as weighing TWO towards that limit: "The following
+/// characters ('_', ' ', ',', '\n') count as two characters towards the 2000 character
+/// limit".
+const DOUBLE_WEIGHT_CHARACTERS: [char; 4] = ['_', ' ', ',', '\n'];
+
+/// What one `AttributeValue` MEASURES against [`MAX_ATTRIBUTE_VALUE_MEASURE`]: its
+/// characters, each of [`DOUBLE_WEIGHT_CHARACTERS`] counted twice.
+///
+/// The weighing is the member's own documented accounting, so it is what the limit is
+/// applied to wherever that limit is read — a value inside the bound in plain characters can
+/// still be past it once weighed. Characters, not bytes: the doc states the limit of the
+/// value's characters, so one multi-byte character weighs one.
+fn attribute_value_measure(value: &str) -> usize {
+    value
+        .chars()
+        .map(
+            |character| match DOUBLE_WEIGHT_CHARACTERS.contains(&character) {
+                true => 2,
+                false => 1,
+            },
+        )
+        .sum()
+}
+
+/// How CloudTrail words an `AttributeValue` whose measure is past the published limit: the
+/// fixed sentence naming that limit, followed — for a value past it ONLY because of the
+/// weighing — by the fixed sentence stating the weighing.
+///
+/// Neither half carries any part of the request: the value is not quoted back and neither is
+/// its length, so every refusal of this class reads the same. The second sentence is
+/// appended exactly when the value's PLAIN characters are inside the limit and its weighed
+/// measure is not, which is the one case where a caller counting characters cannot otherwise
+/// see why the value was refused.
+fn attribute_value_too_long_message(weighed_past_the_limit_alone: bool) -> String {
+    let stated =
+        format!("The maximum attribute value length is {MAX_ATTRIBUTE_VALUE_MEASURE} characters.");
+    match weighed_past_the_limit_alone {
+        false => stated,
+        true => format!(
+            "{stated} The following characters ('_', ' ', ',', '\\n') count as two \
+             characters towards this limit."
+        ),
+    }
+}
+
 /// How CloudTrail words a `NextToken` it cannot read AT ALL: the fixed sentence for that
 /// error class, carrying no part of the request.
 ///
@@ -582,9 +632,18 @@ fn invalid_lookup_attributes(message: String) -> LookupEventsError {
 ///
 /// All four refusals are `InvalidLookupAttributesException` ones, each worded with the
 /// fixed sentence CloudTrail states that class with — the absent-key sentence for a key it
-/// cannot read, the absent-value sentence for a value it cannot read, the limit sentence
-/// for a value past the longest one a lookup reads, the attribute-not-valid sentence for a
-/// value outside its key's domain.
+/// cannot read, the absent-value sentence for a value it cannot read, the length sentence
+/// for a value whose measure is past the published limit, the attribute-not-valid sentence
+/// for a value outside its key's domain.
+///
+/// The LENGTH rule is the member's own: `LookupAttributeValue` declares `@length 1..2000`
+/// and the member's doc states the accounting the service applies to it ("the maximum length
+/// for the `AttributeValue` is 2000 characters. The following characters ('_', ' ', ',',
+/// '\n') count as two characters towards the 2000 character limit"), so the value is held to
+/// that limit under the WEIGHING ([`attribute_value_measure`]) rather than to its plain
+/// character count. The member carries `skip_validation`
+/// (`crate::ops::types::lookup_events_types`) because a weighed measure is not a bound a
+/// `@length` trait can state, so this is the only reader of that limit.
 fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsError> {
     if !LOOKUP_ATTRIBUTE_KEY_VALUES.contains(&attribute.attribute_key.as_str()) {
         return Err(invalid_lookup_attributes(
@@ -596,8 +655,14 @@ fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsErr
             ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE.to_string(),
         ));
     }
-    if let Some(message) = over_long_value_message(&attribute.attribute_value) {
-        return Err(invalid_lookup_attributes(message));
+    if attribute_value_measure(&attribute.attribute_value) > MAX_ATTRIBUTE_VALUE_MEASURE {
+        // A value whose PLAIN characters are inside the limit is past it only because of the
+        // weighing, which is the case the second sentence states.
+        let weighed_past_the_limit_alone =
+            attribute.attribute_value.chars().count() <= MAX_ATTRIBUTE_VALUE_MEASURE;
+        return Err(invalid_lookup_attributes(attribute_value_too_long_message(
+            weighed_past_the_limit_alone,
+        )));
     }
     if attribute.attribute_key == READ_ONLY_ATTRIBUTE_KEY
         && !READ_ONLY_VALUES.contains(&attribute.attribute_value.as_str())
@@ -608,67 +673,6 @@ fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsErr
     }
     Ok(())
 }
-
-/// The longest `AttributeValue` a lookup reads, as the model's `@length` maximum states it
-/// (`smithy_query(query="shape", shape="LookupAttributeValue")` -> `length 1..2000`, which
-/// the member's own doc repeats as "the maximum length for the `AttributeValue` is 2000
-/// characters").
-const MAX_ATTRIBUTE_VALUE_LENGTH: usize = 2_000;
-
-/// The characters that weigh TWO towards that limit, as the member documents them: "The
-/// following characters ('_', ' ', ',', '\n') count as two characters towards the 2000
-/// character limit" (`smithy_query(query="doc", shape="LookupAttribute",
-/// member="AttributeValue")`).
-const DOUBLE_WEIGHT_CHARACTERS: [char; 4] = ['_', ' ', ',', '\n'];
-
-/// What `value` weighs against [`MAX_ATTRIBUTE_VALUE_LENGTH`]: one per character, two for
-/// each of [`DOUBLE_WEIGHT_CHARACTERS`].
-///
-/// Counted no further than one past the limit: every value beyond it is refused with the
-/// same words, so what one request costs is bounded by the limit rather than by the length
-/// of the value a caller wrote.
-fn attribute_value_weight(value: &str) -> usize {
-    let mut weight = 0;
-    for character in value.chars() {
-        weight += if DOUBLE_WEIGHT_CHARACTERS.contains(&character) {
-            2
-        } else {
-            1
-        };
-        if weight > MAX_ATTRIBUTE_VALUE_LENGTH {
-            break;
-        }
-    }
-    weight
-}
-
-/// The refusal text for an `AttributeValue` past the limit, or `None` for one inside it.
-///
-/// The sentence states the LIMIT, which is the one thing a caller cannot work out from the
-/// refusal otherwise, and nothing of the value. A value that is past the limit only because
-/// its separators weigh two — one whose plain character count is inside the limit — is told
-/// that rule as well, appended as the fixed second sentence, since the count the caller made
-/// and the count the service made differ precisely there.
-fn over_long_value_message(value: &str) -> Option<String> {
-    if attribute_value_weight(value) <= MAX_ATTRIBUTE_VALUE_LENGTH {
-        return None;
-    }
-    let mut message =
-        format!("The maximum attribute value length is {MAX_ATTRIBUTE_VALUE_LENGTH} characters.");
-    // Counted only as far as it has to be, as the weighing above is.
-    let plain_characters = value.chars().take(MAX_ATTRIBUTE_VALUE_LENGTH + 1).count();
-    if plain_characters <= MAX_ATTRIBUTE_VALUE_LENGTH {
-        message.push_str(DOUBLE_WEIGHT_CHARACTERS_SENTENCE);
-    }
-    Some(message)
-}
-
-/// The sentence appended when the separators are what carried the value past the limit: the
-/// member's own rule, as a refusal states it, counting characters "towards this limit"
-/// rather than naming the number twice.
-const DOUBLE_WEIGHT_CHARACTERS_SENTENCE: &str =
-    " The following characters ('_', ' ', ',', '\\n') count as two characters towards this \
-     limit.";
 
 /// The `LookupAttributeKey` whose value is a boolean rather than free text.
 const READ_ONLY_ATTRIBUTE_KEY: &str = "ReadOnly";

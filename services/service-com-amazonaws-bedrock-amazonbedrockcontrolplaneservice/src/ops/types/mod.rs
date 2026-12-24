@@ -31,6 +31,11 @@ pub mod catalog_reporting;
 // spells for the family. Hand-written, for the reason its own note states.
 pub mod prompt_router_addressing;
 
+// The one structure whose published constraint is not the one the service enforces, declared
+// from the overlay model beside the snapshot. Hand-written, for the reason its own note states
+// (`smithy-model/LOCAL-ADDITIONS.md`).
+pub mod evaluation_task_type;
+
 pub mod archive_project_types;
 pub mod batch_delete_advanced_prompt_optimization_job_types;
 pub mod batch_delete_evaluation_job_types;
@@ -170,6 +175,8 @@ pub mod update_provisioned_model_throughput_types;
 pub use catalog_reporting::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use prompt_router_addressing::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use evaluation_task_type::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use archive_project_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

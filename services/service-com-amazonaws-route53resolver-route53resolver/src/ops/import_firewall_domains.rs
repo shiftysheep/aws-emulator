@@ -324,7 +324,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 record.domains = domains;
                 record.settled_status =
                     Some(crate::state::FIREWALL_DOMAIN_LIST_STATUS_COMPLETE.to_string());
-                record.settled_status_message = None;
+                // The step this change reaches is the import's own, so the
+                // sentence it leaves on the list is the import's and not the one
+                // a write through `UpdateFirewallDomains` leaves
+                // (`crate::state::FIREWALL_DOMAIN_LIST_STATUS_MESSAGE_IMPORTED`).
+                record.settled_status_message = Some(
+                    crate::state::FIREWALL_DOMAIN_LIST_STATUS_MESSAGE_IMPORTED.to_string(),
+                );
                 // The import writes the list's domains, so once it has landed
                 // the list reports that change and no longer its creation.
                 record.change = crate::state::FirewallChange::Changed;

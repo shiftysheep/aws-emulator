@@ -14,14 +14,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-account-account.json");
 #[smithy_macros::smithy(shape = "com.amazonaws.account#AcceptPrimaryEmailUpdateRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct AcceptPrimaryEmailUpdateInput {
-    pub account_id: String,
+    pub account_id: Option<String>,
     pub primary_email: String,
     pub otp: String,
+    pub requester_comment: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.account#AcceptPrimaryEmailUpdateResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct AcceptPrimaryEmailUpdateOutput {
     pub status: Option<String>,
+    pub mpa_session_arn: Option<String>,
 }
 

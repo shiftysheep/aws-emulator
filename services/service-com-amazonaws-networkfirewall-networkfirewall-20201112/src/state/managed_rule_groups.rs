@@ -35,6 +35,9 @@
 //! groups published under `stateful-rulegroup`, its engine form an `IPS` rule
 //! group published under `ips-rulegroup`.
 
+use std::sync::OnceLock;
+use std::time::SystemTime;
+
 use super::{
     DEFAULT_RULE_ORDER, RULE_GROUP_IPS, RULE_GROUP_STATEFUL, RULE_GROUP_STATELESS, RuleGroupFilter,
     STRICT_RULE_ORDER,
@@ -124,6 +127,21 @@ pub const PUBLISHED_IPS_TYPE: &str = RULE_GROUP_IPS;
 /// with: the catalog records the 1,000 units a published stateful rule group
 /// reserves.
 pub const MANAGED_RULE_GROUP_CAPACITY: i32 = 1_000;
+
+/// When the rule groups this catalog publishes were last changed here.
+///
+/// `RuleGroupResponse$LastModifiedTime` and the metadata read's own
+/// `LastModifiedTime` are "a timestamp indicating when the rule group was last
+/// modified". Nothing in this API modifies a published rule group — the catalog
+/// is a fixed collection, seeded rather than created ([`CATALOG`]) — so the one
+/// change this service can report for its rows is the instant it published them,
+/// which is the instant this collection first became readable. It is fixed on the
+/// first read and never moves after that, so two reads of the same published rule
+/// group report the same instant.
+pub fn published_at() -> SystemTime {
+    static PUBLISHED_AT: OnceLock<SystemTime> = OnceLock::new();
+    *PUBLISHED_AT.get_or_init(SystemTime::now)
+}
 
 /// One rule group Amazon Web Services publishes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

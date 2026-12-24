@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the store is read, because the bind is awaited and a store guard cannot be held
         // across an await; a deployment that could open none announces no contribution
         // address.
-        let contribute = crate::state::ensure_ingest_plane(&*self.engine, &state).await;
+        let contribute = crate::state::ensure_ingest_plane(&*self.engine, &state, ctx.parts()).await;
         let mut store = state.lock();
 
         // The configuration's documented defaults are applied, and the storage

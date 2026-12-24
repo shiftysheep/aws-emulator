@@ -111,18 +111,9 @@ pub struct ServiceRecord {
     /// service's AvailabilityZoneRebalancing value. If the service never had an
     /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
     ///
-    /// The create resolves the value every report of the service renders; whether the
-    /// service HAS one set is [`Self::availability_zone_rebalancing_named`], which is what the
-    /// closing sentence of the doc turns on.
+    /// The create resolves the value every report of the service renders, and an update that
+    /// names none leaves it standing ([`az_rebalancing_after_update`]).
     pub availability_zone_rebalancing: String,
-    /// Whether a request ever NAMED this service's `availabilityZoneRebalancing`, as against
-    /// the value above being the default the create reported for a request that named none.
-    ///
-    /// It is the "never had an AvailabilityZoneRebalancing value set" of the member's doc: an
-    /// update that names no value defaults to the existing service's value when one was set,
-    /// and is treated as `DISABLED` when none ever was
-    /// ([`az_rebalancing_after_update`]).
-    pub availability_zone_rebalancing_named: bool,
     pub tags: Vec<Tag>,
     /// `Service$createdBy`: "The principal that created the service" — the authenticated
     /// caller of the request that created it, resolved by [`caller_identity_arn`].
@@ -191,6 +182,17 @@ pub struct ServiceRecord {
     /// above its desired count while the two overlap ([`super::rolling_update`]). A span the
     /// CLOCK settles ([`ROLLOUT_OVERLAP_SPAN`]), stored rather than slept on.
     pub retirement_due_at: Option<SystemTime>,
+    /// The launch attempts of the CURRENT deployment that its scheduler could not place at
+    /// all, and when the latest of them was made
+    /// ([`super::UnplaceableLaunches`]).
+    ///
+    /// `Deployment$failedTasks` counts a task "if the service scheduler can't launch the
+    /// task", and an attempt that found nowhere to put the task leaves NO task record to read
+    /// that off: "a placement the cluster cannot satisfy places nothing"
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::scale_service`]). So the
+    /// attempts themselves are what the scheduler counts, beside the tasks it placed and lost
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::launch_failures_of`]).
+    pub unplaceable_launches: super::UnplaceableLaunches,
     /// Whether the current deployment's rollout has reached its steady state at least
     /// once, and so whether that deployment has TAKEN OVER the service: the share of the
     /// service's desired count it is scaled to (`Deployment$scale`) follows from it.
@@ -542,6 +544,12 @@ impl ServiceRecord {
         // The rollback the circuit breaker owed the superseded rollout is not owed to the
         // new one: whatever starts a new rollout decides where the service goes from here.
         self.deployment_rollback_due_at = None;
+        // And the launches the scheduler could not place are the SUPERSEDED rollout's: the
+        // count is per deployment ("the number of consecutively failed tasks in the
+        // deployment"), so the new one starts from none — which is what lets a repair of the
+        // placement the previous rollout could not make be observable as a rollout that is
+        // no longer failing.
+        self.unplaceable_launches = super::UnplaceableLaunches::default();
     }
 }
 

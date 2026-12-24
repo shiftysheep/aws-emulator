@@ -63,6 +63,21 @@
 //!   flywheel-reporting operation performs.
 //! * `flywheel_idempotency_tokens` — an entry is dropped together with the flywheel
 //!   it points at, so this index cannot outgrow `flywheels`.
+//! * `flywheel_iterations` — [`MAX_FLYWHEEL_ITERATION_RECORDS`], enforced by the ONE
+//!   insertion path,
+//!   [`ComAmazonawsComprehendComprehend20171127State::insert_flywheel_iteration`],
+//!   with oldest-first eviction; a record also leaves with the flywheel whose
+//!   history it belongs to. The bound caps the lock-held `settle` sweep and the
+//!   selection `ListFlywheelIterationHistory` performs.
+//! * `flywheel_iteration_idempotency_tokens` — an entry is dropped together with the
+//!   iteration it points at, so this index cannot outgrow `flywheel_iterations`.
+//! * `datasets` — [`MAX_DATASET_RECORDS`], enforced by the ONE insertion path,
+//!   [`ComAmazonawsComprehendComprehend20171127State::insert_dataset`], with
+//!   oldest-first eviction; a record also leaves with the flywheel whose data it
+//!   belongs to. The bound caps the lock-held `settle` sweep and the selection
+//!   `ListDatasets` performs.
+//! * `dataset_idempotency_tokens` — an entry is dropped together with the dataset it
+//!   points at, so this index cannot outgrow `datasets`.
 //!
 //! Every analysis-job `List*DetectionJobs` bounds the RESPONSE the same way, with
 //! [`DEFAULT_JOB_PAGE_SIZE`] and the modelled [`MAX_JOB_PAGE_SIZE`] ceiling, and
@@ -129,8 +144,12 @@ use regex::Regex;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
+mod datasets;
+mod flywheel_iterations;
 mod flywheels;
 
+pub use datasets::*;
+pub use flywheel_iterations::*;
 pub use flywheels::*;
 
 use crate::ops::types::{
@@ -1722,7 +1741,7 @@ pub fn documents_in<'a>(
 /// An input URI that names ONE file — "if the prefix is a single file, Amazon
 /// Comprehend uses that file as input" (`InputDataConfig$S3Uri`) — leaves nothing
 /// under the prefix, so the entry names that object.
-fn output_entry_file<'a>(input: &S3Location, key: &'a str) -> &'a str {
+pub fn output_entry_file<'a>(input: &S3Location, key: &'a str) -> &'a str {
     let relative = key
         .strip_prefix(input.key.as_str())
         .unwrap_or(key)
@@ -3101,15 +3120,16 @@ pub const DEFAULT_JOB_PAGE_SIZE: usize = 100;
 /// records into one response even if a value reaches a handler outside that range.
 pub const MAX_JOB_PAGE_SIZE: usize = 500;
 
-/// The message a `List*DetectionJobs` request whose `Filter` sets more than one
-/// criterion is refused with.
+/// The message a `List*` request whose `Filter` sets more than one criterion is
+/// refused with.
 ///
-/// Every family's `Filter` member carries the same cardinality rule — "You can filter
-/// jobs on their name, status, or the date and time that they were submitted. You can
-/// only set one filter at a time." — and Amazon Comprehend refuses an
-/// over-specified filter in ONE fixed sentence that states the rule: no member name,
-/// value or count from the request is interpolated into it, so the refusal reads the
-/// same whichever members were combined and whichever family was asked.
+/// Every analysis-job family's `Filter` member carries the same cardinality rule —
+/// "You can filter jobs on their name, status, or the date and time that they were
+/// submitted. You can only set one filter at a time." — and every resource listing
+/// whose `Filter` member states it too reads the same rule, so Amazon Comprehend
+/// refuses an over-specified filter in ONE fixed sentence that states it: no member
+/// name, value or count from the request is interpolated into it, so the refusal reads
+/// the same whichever members were combined and whichever list was asked.
 pub const MULTI_CRITERION_FILTER_MESSAGE: &str =
     "Filters, if specified, must specify exactly 1 filter.";
 
@@ -3286,22 +3306,46 @@ pub struct ComAmazonawsComprehendComprehend20171127State {
     /// Monotonic creation counter, the source of a flywheel's `seq` — the stable
     /// creation order of the records.
     pub flywheel_seq: u64,
+    /// Every persisted flywheel iteration, keyed by its flywheel's `FlywheelArn` and
+    /// its own `FlywheelIterationId`. Bounded by
+    /// [`MAX_FLYWHEEL_ITERATION_RECORDS`]: insert through
+    /// [`Self::insert_flywheel_iteration`], never directly.
+    pub flywheel_iterations: BTreeMap<(String, String), FlywheelIteration>,
+    /// The first iteration a `ClientRequestToken` started, so a retried
+    /// `StartFlywheelIteration` resolves to the iteration it already started rather
+    /// than starting a second one. An entry is dropped with the iteration it points
+    /// at.
+    pub flywheel_iteration_idempotency_tokens: HashMap<String, (String, String)>,
+    /// Monotonic start counter, the source of an iteration's `seq` — the stable order
+    /// `ListFlywheelIterationHistory` pages on.
+    pub flywheel_iteration_seq: u64,
+    /// Every persisted dataset, keyed by its `DatasetArn`. Bounded by
+    /// [`MAX_DATASET_RECORDS`]: insert through [`Self::insert_dataset`], never
+    /// directly.
+    pub datasets: BTreeMap<String, Dataset>,
+    /// The first dataset ARN minted for a `ClientRequestToken`, so a retried
+    /// `CreateDataset` resolves to the dataset it already created rather than
+    /// colliding with it. An entry is dropped with the dataset it points at.
+    pub dataset_idempotency_tokens: HashMap<String, String>,
+    /// Monotonic creation counter, the source of a dataset's `seq` — the stable order
+    /// `ListDatasets` pages on.
+    pub dataset_seq: u64,
 }
 
 impl ComAmazonawsComprehendComprehend20171127State {
     /// The tag set of the resource `resource_arn` names, for every kind of resource
-    /// this service persists: a custom document classifier, keyed by the ARN its
-    /// creation minted, and an asynchronous analysis job, found by the `JobArn` its
-    /// submission minted.
+    /// this service persists: a custom document classifier, a flywheel and a dataset,
+    /// each keyed by the ARN its creation minted, and an asynchronous analysis job,
+    /// found by the `JobArn` its submission minted.
     ///
     /// The ONE ARN lookup every tagging operation uses, so `TagResource`,
     /// `UntagResource` and `ListTagsForResource` cannot disagree about which ARNs
     /// name a resource, and so a tag associated through one of them is the tag the
     /// others see. The job scan is bounded by [`MAX_ANALYSIS_JOB_RECORDS`].
     ///
-    /// A resource kind whose creating operation is still a scaffold stub (a dataset,
-    /// an entity recognizer) has no records here, so its ARN resolves to nothing —
-    /// which is what a store holding no such resource means, and what the modelled
+    /// A resource kind whose creating operation is still a scaffold stub (an entity
+    /// recognizer) has no records here, so its ARN resolves to nothing — which is what
+    /// a store holding no such resource means, and what the modelled
     /// `ResourceNotFoundException` reports.
     /// Callers settle the clock-owed changes first, so an ARN whose record a due
     /// deletion has already removed is not found either.
@@ -3321,6 +3365,12 @@ impl ComAmazonawsComprehendComprehend20171127State {
                 .flywheels
                 .get_mut(resource_arn)
                 .map(|flywheel| &mut flywheel.tags);
+        }
+        if self.datasets.contains_key(resource_arn) {
+            return self
+                .datasets
+                .get_mut(resource_arn)
+                .map(|dataset| &mut dataset.tags);
         }
         self.analysis_jobs
             .values_mut()

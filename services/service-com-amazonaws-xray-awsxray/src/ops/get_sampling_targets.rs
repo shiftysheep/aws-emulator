@@ -10,7 +10,9 @@
 //! recomputed from the stored rule and from what every service using it
 //! reported, never echoed from the request.
 //!
-//! So one `SamplingTargetDocument` per rule the request reported for carries:
+//! So one `SamplingTargetDocument` per ACCEPTED STATISTICS DOCUMENT — what a
+//! document allocates is one reporting service's, so several services reporting
+//! for one rule in a single call are each answered their own — carries:
 //!
 //! * the rule's STORED `FixedRate`, so a rule created or updated with another
 //!   rate serves that rate from the next call on;
@@ -23,7 +25,9 @@
 //!   service is told its share — a service that was not in the division is told
 //!   what the division left UNCLAIMED
 //!   ([`crate::state::SamplingStatisticsStore::unclaimed`]), the pool being
-//!   zero-sum, which is nothing once it is fully claimed;
+//!   zero-sum, which is nothing once it is fully claimed. A share that comes to
+//!   NOTHING is no allocation, so the document reports no quota at all rather
+//!   than a quota of zero;
 //! * when that share expires, and when to come back for the next one.
 //!
 //! `Interval` goes WITH the share a document grants: a service that was given
@@ -41,11 +45,13 @@
 //! names a rule the account does not hold AND no division of its reservoir
 //! stands, so there is nothing to compute an allocation from. Boost statistics
 //! are answered with a `SamplingBoost` only for a rule whose configuration
-//! asked for one.
+//! asked for one, at the rate that would have RECORDED every anomaly the report
+//! describes ([`crate::state::SamplingStatisticsStore::grant_boost`]).
 //!
 //! The documents are ordered by the `Priority` of the rule each one is for, the
 //! order a service applies its rules in, so a rule that matches first is
-//! answered first.
+//! answered first; within one priority they keep the order their reports were
+//! submitted in, so the answer stands one-for-one against the request.
 //!
 //! ## Shape of an operation
 //!
@@ -199,21 +205,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let now = crate::state::now_epoch_seconds();
-        let quota_ttl = crate::state::timestamp_of(
+        // The instant a grant made by this call expires, in WHOLE epoch
+        // seconds: X-Ray's sampling instants carry no fractional component on
+        // the wire, so the span is reported in the unit the member publishes
+        // rather than to the resolution the clock happened to be read at.
+        let quota_ttl = crate::state::whole_second_timestamp_of(
             now + crate::state::SAMPLING_ALLOCATION_TTL_SECONDS,
         );
         let mut store = state.lock();
 
-        // One document per RULE: `SamplingTargetDocument` identifies what it
-        // allocates by `RuleName` alone, so a call that reports twice for one
-        // rule is answered ONE allocation for it — the last such document's,
-        // since that is the report that stands as the service's claim. Every
-        // report is recorded whichever way, so no reported result is lost.
-        let mut targets: ::std::collections::BTreeMap<String, SamplingTargetDocument> =
-            ::std::collections::BTreeMap::new();
-        // The `Priority` of each answered rule, which orders the documents.
-        let mut priorities: ::std::collections::BTreeMap<String, i32> =
-            ::std::collections::BTreeMap::new();
+        // One document per ACCEPTED STATISTICS DOCUMENT: each document is one
+        // reporting service's report, and what a target document carries is
+        // that service's own allocation, so every reporting service is answered
+        // its own — including several reporting for the SAME rule in one call,
+        // each of which is answered the share of the rule's pool it holds.
+        let mut targets: Vec<AnsweredTarget> = Vec::new();
         let mut unprocessed: Vec<UnprocessedStatistics> = Vec::new();
         let mut unprocessed_boost: Vec<UnprocessedStatistics> = Vec::new();
         // Whether any reported document resolved against the account's sampling
@@ -313,11 +319,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                 );
             }
-            priorities.insert(entry.rule_name.clone(), priority);
-            let reservoir_quota = entry.share;
-            targets.insert(
-                entry.rule_name.clone(),
-                SamplingTargetDocument {
+            // The quota a document REPORTS is one the cycle actually
+            // allocated: a share of nothing is no allocation at all, so the
+            // document carries no quota, no expiry for one and no cadence to
+            // come back for the next — the reporting service is left at the
+            // rule's fixed rate, which is what a target with no reservoir is.
+            let reservoir_quota = entry.share.filter(|share| *share > 0);
+            targets.push(AnsweredTarget {
+                priority,
+                rule_name: entry.rule_name.clone(),
+                document: SamplingTargetDocument {
                     rule_name: Some(entry.rule_name),
                     fixed_rate,
                     reservoir_quota,
@@ -335,7 +346,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .map(|_| crate::state::SAMPLING_TARGET_INTERVAL_SECONDS),
                     sampling_boost: None,
                 },
-            );
+            });
         }
 
         for document in input.sampling_boost_statistics_documents.iter().flatten() {
@@ -350,40 +361,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(configured) = stored.rule.sampling_rate_boost.clone() else {
                 continue;
             };
-            let anomaly_rate = if document.total_count > 0 {
-                f64::from(document.anomaly_count) / f64::from(document.total_count)
-            } else {
-                0.0
+            let reported = crate::state::ReportedAnomalyCounts {
+                anomaly_count: i64::from(document.anomaly_count),
+                total_count: i64::from(document.total_count),
+                sampled_anomaly_count: i64::from(document.sampled_anomaly_count),
             };
+            // The rate a triggered boost carries is the one that would have
+            // RECORDED EVERY ANOMALY the reporting service saw — the rule's own
+            // fixed rate lifted by the factor its anomalies went unrecorded by,
+            // held to the configured maximum. The store states the rule
+            // ([`crate::state::SamplingStatisticsStore::grant_boost`]).
             let Some(boost_rate) = store.sampling.grant_boost(
                 &document.rule_name,
                 &document.service_name,
-                anomaly_rate,
+                reported,
+                stored.rule.fixed_rate,
                 &configured,
                 now,
             ) else {
                 continue;
             };
-            let rule_name = document.rule_name.clone();
-            priorities.insert(rule_name.clone(), stored.rule.priority);
-            let target = targets
-                .entry(rule_name.clone())
-                .or_insert_with(|| SamplingTargetDocument {
-                    rule_name: Some(rule_name),
-                    fixed_rate: stored.rule.fixed_rate,
-                    // No sampling statistics were reported for this rule, so
-                    // this service has claimed no share of its reservoir.
-                    reservoir_quota: None,
-                    reservoir_quota_ttl: None,
-                    // No share of the reservoir is granted here, so no cadence
-                    // is assigned with one; see above.
-                    interval: None,
-                    sampling_boost: None,
-                });
-            target.sampling_boost = Some(SamplingBoost {
+            let boost = SamplingBoost {
                 boost_rate,
                 boost_rate_ttl: quota_ttl,
-            });
+            };
+            // A boost belongs to the RULE: `SamplingBoost` is the "temporary
+            // boost sampling rate" X-Ray applies to it, and what a boost
+            // statistics document identifies its reporter by is a `ServiceName`
+            // while a sampling statistics document identifies its reporter by a
+            // `ClientID` — two different namings, so no report of one kind can
+            // be matched to a report of the other. The grant therefore goes on
+            // every document this call answers for that rule, each reporting
+            // service being told the same temporary rate, and a rule no
+            // statistics document reported for is answered a document of its
+            // own, carrying the boost alone.
+            let mut boosted = false;
+            for answered in targets
+                .iter_mut()
+                .filter(|answered| answered.rule_name == document.rule_name)
+            {
+                answered.document.sampling_boost = Some(boost.clone());
+                boosted = true;
+            }
+            if !boosted {
+                targets.push(AnsweredTarget {
+                    priority: stored.rule.priority,
+                    rule_name: document.rule_name.clone(),
+                    document: SamplingTargetDocument {
+                        rule_name: Some(document.rule_name.clone()),
+                        fixed_rate: stored.rule.fixed_rate,
+                        // No sampling statistics were reported for this rule, so
+                        // this service has claimed no share of its reservoir.
+                        reservoir_quota: None,
+                        reservoir_quota_ttl: None,
+                        // No share of the reservoir is granted here, so no cadence
+                        // is assigned with one; see above.
+                        interval: None,
+                        sampling_boost: Some(boost),
+                    },
+                });
+            }
         }
 
         // "The last time a user changed the sampling rule configuration": the
@@ -402,15 +439,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         drop(store);
 
-        let mut sampling_target_documents: Vec<SamplingTargetDocument> =
-            targets.into_values().collect();
-        sampling_target_documents.sort_by_key(|target| {
-            let rule_name = target.rule_name.clone().unwrap_or_default();
-            (
-                priorities.get(&rule_name).copied().unwrap_or(i32::MAX),
-                rule_name,
-            )
-        });
+        // The documents are ordered by the `Priority` of the rule each one is
+        // for, the order a service applies its rules in. The sort is STABLE, so
+        // documents answering the same rule keep the order their reports were
+        // submitted in: the answer stands one-for-one against the request.
+        targets.sort_by_key(|answered| answered.priority);
+        let sampling_target_documents: Vec<SamplingTargetDocument> = targets
+            .into_iter()
+            .map(|answered| answered.document)
+            .collect();
 
         Ok(GetSamplingTargetsOutput {
             sampling_target_documents: Some(sampling_target_documents),
@@ -419,6 +456,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             unprocessed_boost_statistics: Some(unprocessed_boost),
         })
     }
+}
+
+/// One `SamplingTargetDocument` this call answers, beside the `Priority` of the
+/// rule it is for — the key the documents are ordered by.
+struct AnsweredTarget {
+    /// The `Priority` of the rule the document is for.
+    priority: i32,
+    /// The rule the document is for, which the boost pass matches on.
+    rule_name: String,
+    /// The document itself.
+    document: SamplingTargetDocument,
 }
 
 /// One accepted statistics document, between the pass that RECORDS the reports

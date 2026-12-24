@@ -1135,10 +1135,9 @@ fn precondition_message(clause: impl ::std::fmt::Display) -> String {
 /// the ARN of that resource, and a terminating `.`.
 ///
 /// The one place this service words that refusal, for every operation that has such a
-/// precondition — `CreateChallenge` over the connector it mints a password under — so no two
-/// of them can state one precondition in two sentences. A resource a call only REFERENCES is
-/// not among them: `CreateConnector` reports the status of the private CA it links on the
-/// connector it creates ([`REASON_PRIVATECA_INVALID_STATE`]) rather than refusing the call.
+/// precondition — `CreateConnector` over the private certificate authority it links, and
+/// `CreateChallenge` over the connector it mints a password under — so no two of them can
+/// state one precondition in two sentences.
 pub fn resources_not_active_message(resource_arn: &str) -> String {
     precondition_message(format_args!("Resource(s) are not active: {resource_arn}"))
 }

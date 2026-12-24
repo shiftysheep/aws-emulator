@@ -12,8 +12,9 @@
 //! * a read that names no version reports the blueprint's LIVE state, so an accepted update
 //!   is what a later read answers, while a read that pins a version reports that immutable
 //!   cut;
-//! * `ListBlueprints` reports a blueprint once there is an immutable version of it, while a
-//!   read by ARN resolves one that has never been versioned.
+//! * `ListBlueprints` reports a blueprint from the moment the create stores it until the
+//!   delete removes it, whether or not a version has ever been cut from it — an unversioned
+//!   blueprint is reported with its optional `BlueprintVersion` absent.
 //!
 //! The resolution every instant of this control plane is reported at is
 //! `crate::reported_instant_precision`' rule, not this suite's.
@@ -107,9 +108,9 @@ async fn cut_version(router: &MultiServiceRouter, blueprint_arn: &str) -> String
     string_member(&body, "BlueprintVersion")
 }
 
-/// The `BlueprintArn`s a `ListBlueprints` request reports, paged to the end.
-async fn listed(router: &MultiServiceRouter, request: &Value) -> Vec<String> {
-    let mut seen: Vec<String> = Vec::new();
+/// The `BlueprintSummary`s a `ListBlueprints` request reports, paged to the end.
+async fn listed_summaries(router: &MultiServiceRouter, request: &Value) -> Vec<Value> {
+    let mut seen: Vec<Value> = Vec::new();
     let mut next: Option<String> = None;
     // A generous page budget: the tables below hold a handful of blueprints, so a listing
     // still handing out cursors after 32 pages is a defect rather than a slow host.
@@ -129,7 +130,7 @@ async fn listed(router: &MultiServiceRouter, request: &Value) -> Vec<String> {
             .cloned()
             .unwrap_or_default()
         {
-            seen.push(string_member(&entry, "BlueprintArn"));
+            seen.push(entry);
         }
         next = body
             .get("NextToken")
@@ -144,6 +145,15 @@ async fn listed(router: &MultiServiceRouter, request: &Value) -> Vec<String> {
         "case {request}: the listing must end, still holding {next:?}"
     );
     seen
+}
+
+/// The `BlueprintArn`s a `ListBlueprints` request reports, paged to the end.
+async fn listed(router: &MultiServiceRouter, request: &Value) -> Vec<String> {
+    listed_summaries(router, request)
+        .await
+        .iter()
+        .map(|entry| string_member(entry, "BlueprintArn"))
+        .collect()
 }
 
 /// RULE: a `Schema` is checked against the Textract Blueprint schema, and a document outside
@@ -507,47 +517,53 @@ async fn a_read_with_no_version_reports_the_live_schema() {
     }
 }
 
-/// RULE: `ListBlueprints` reports a blueprint once there is an immutable version of it, so a
-/// never-versioned blueprint is absent from every page whatever the filters say — while a
-/// read by ARN resolves it, and the published catalogue is reported as it is published.
+/// RULE: `ListBlueprints` reports a blueprint from the moment `CreateBlueprint` stores it
+/// until `DeleteBlueprint` removes it, whatever versions have been cut from it — the summary
+/// agrees with a read of the same ARN, and the optional `BlueprintVersion` reports the latest
+/// cut or stays absent while the blueprint has none.
 #[tokio::test]
-async fn the_listing_reports_a_blueprint_once_a_version_of_it_exists() {
+async fn the_listing_holds_a_blueprint_from_its_create_until_its_delete() {
     let router = harness();
-    // Rows differ along whether the blueprint has been versioned, and the versioned ones
-    // along how many cuts they hold.
-    let unversioned = create_blueprint(&router, "never-versioned", &["TrackingCode"]).await;
-    let one_cut = create_blueprint(&router, "one-cut", &["TrackingCode"]).await;
-    let two_cuts = create_blueprint(&router, "two-cuts", &["TrackingCode"]).await;
-    let first = cut_version(&router, &one_cut).await;
-    for _ in 0..2u32 {
-        cut_version(&router, &two_cuts).await;
+    // Rows differ along how many immutable versions the blueprint holds when the listing is
+    // taken: none at all, one, and several.
+    let rows: Vec<(&str, u32)> = vec![
+        ("a blueprint with no version cut", 0),
+        ("a blueprint with one version cut", 1),
+        ("a blueprint with three versions cut", 3),
+    ];
+    // (case, name, arn, every version cut from it)
+    let mut subjects: Vec<(&str, String, String, Vec<String>)> = Vec::new();
+    for (case, cuts) in &rows {
+        let name = format!("listed-after-{cuts}-cuts");
+        let arn = create_blueprint(&router, &name, &["TrackingCode"]).await;
+        let mut versions: Vec<String> = Vec::new();
+        for _ in 0..*cuts {
+            versions.push(cut_version(&router, &arn).await);
+        }
+        subjects.push((case, name, arn, versions));
     }
+    let all: Vec<String> = subjects
+        .iter()
+        .map(|(_, _, arn, _)| arn.clone())
+        .collect();
 
+    // Every row is reported under each filter that admits it, at every page size.
     for (case, request, expected) in [
+        ("no filter reports every stored blueprint", json!({}), all.clone()),
         (
-            "no filter reports the versioned blueprints alone",
-            json!({}),
-            vec![one_cut.clone(), two_cuts.clone()],
-        ),
-        (
-            "the ACCOUNT owner reports the versioned blueprints alone",
+            "the ACCOUNT owner reports every stored blueprint",
             json!({ "ResourceOwner": intelligence::RESOURCE_OWNER_ACCOUNT }),
-            vec![one_cut.clone(), two_cuts.clone()],
+            all.clone(),
         ),
         (
-            "an ARN filter naming a versioned blueprint reports it",
-            json!({ "BlueprintArn": one_cut.clone() }),
-            vec![one_cut.clone()],
-        ),
-        (
-            "an ARN filter naming a never-versioned blueprint reports nothing",
-            json!({ "BlueprintArn": unversioned.clone() }),
-            vec![],
-        ),
-        (
-            "a page smaller than the listing still reports the versioned blueprints",
+            "a page smaller than the listing still reports every stored blueprint",
             json!({ "MaxResults": 1 }),
-            vec![one_cut.clone(), two_cuts.clone()],
+            all.clone(),
+        ),
+        (
+            "a page the size of the listing reports every stored blueprint",
+            json!({ "MaxResults": 3 }),
+            all.clone(),
         ),
     ] {
         let mut reported = listed(&router, &request).await;
@@ -560,41 +576,92 @@ async fn the_listing_reports_a_blueprint_once_a_version_of_it_exists() {
         );
     }
 
-    // The never-versioned blueprint is absent from the listing and present to a read.
-    let (status, body) = call(
-        &router,
-        "GetBlueprint",
-        &json!({ "BlueprintArn": unversioned.clone() }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "a never-versioned blueprint must still read back, got {status} with {body}"
-    );
+    // Each row's summary agrees with a read of the same ARN, and reports the latest cut or
+    // no version at all while none has been cut.
+    for (case, name, arn, versions) in &subjects {
+        let summaries = listed_summaries(&router, &json!({ "BlueprintArn": arn.clone() })).await;
+        assert_eq!(
+            summaries.len(),
+            1,
+            "case {case:?}: an ARN filter must report that blueprint alone, got {summaries:?}"
+        );
+        let summary = &summaries[0];
+        assert_eq!(
+            &string_member(summary, "BlueprintName"),
+            name,
+            "case {case:?}: expected BlueprintName {name:?}, got {summary}"
+        );
+        assert_eq!(
+            string_member(summary, "ResourceOwner"),
+            intelligence::RESOURCE_OWNER_ACCOUNT,
+            "case {case:?}: a blueprint this account created is owned by it, got {summary}"
+        );
+        let reported_version = summary.get("BlueprintVersion").and_then(Value::as_str);
+        let expected_version = versions.last().map(String::as_str);
+        assert_eq!(
+            reported_version, expected_version,
+            "case {case:?}: expected BlueprintVersion {expected_version:?}, got {summary}"
+        );
+        let (status, read) = call(
+            &router,
+            "GetBlueprint",
+            &json!({ "BlueprintArn": arn.clone() }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the blueprint must read back, got {status} with {read}"
+        );
+        assert_eq!(
+            summary.get("CreationTime"),
+            read.get("CreationTime"),
+            "case {case:?}: the listing must report the CreationTime the read does, got \
+             {summary} against {read}"
+        );
+    }
 
-    // And it enters the listing when a version is cut, leaving it again when that version is
-    // deleted: membership follows the versions, not the moment of the create.
-    cut_version(&router, &unversioned).await;
-    let reported = listed(&router, &json!({})).await;
-    assert!(
-        reported.contains(&unversioned),
-        "a blueprint that has been versioned must be listed, got {reported:?}"
-    );
-    let (status, body) = call(
-        &router,
-        "DeleteBlueprint",
-        &json!({ "BlueprintArn": one_cut.clone(), "BlueprintVersion": first }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "deleting the only version must succeed, got {status} with {body}"
-    );
-    let reported = listed(&router, &json!({})).await;
-    assert!(
-        !reported.contains(&one_cut),
-        "a blueprint whose last version was deleted must leave the listing, got {reported:?}"
-    );
+    // And each row leaves the listing when it is deleted, every other row staying put.
+    let mut standing: Vec<String> = all.clone();
+    for (case, _, arn, versions) in &subjects {
+        for version in versions {
+            let (status, body) = call(
+                &router,
+                "DeleteBlueprint",
+                &json!({ "BlueprintArn": arn.clone(), "BlueprintVersion": version }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: deleting version {version:?} must succeed, got {status} with \
+                 {body}"
+            );
+            let reported = listed(&router, &json!({})).await;
+            assert!(
+                reported.contains(arn),
+                "case {case:?}: deleting version {version:?} must leave the blueprint listed, \
+                 got {reported:?}"
+            );
+        }
+        let (status, body) = call(
+            &router,
+            "DeleteBlueprint",
+            &json!({ "BlueprintArn": arn.clone() }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the delete must succeed, got {status} with {body}"
+        );
+        standing.retain(|listed_arn| listed_arn != arn);
+        let mut reported = listed(&router, &json!({})).await;
+        reported.sort();
+        let mut wanted = standing.clone();
+        wanted.sort();
+        assert_eq!(
+            reported, wanted,
+            "case {case:?}: after the delete expected {wanted:?}, got {reported:?}"
+        );
+    }
 
     // The blueprints Amazon Textract publishes are published, so the SERVICE listing reports
     // the whole catalogue.

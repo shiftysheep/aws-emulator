@@ -250,18 +250,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // A change the clock still owes this application is an operation already under
-        // way on it, which is what `ConflictException` reports — decided and worded in
-        // the one place every control call of this service refuses that condition from.
-        // The settings an update leaves outstanding do not move the application's
-        // `Status`, so what the refusal states is the work in flight rather than the
-        // status it is in.
-        crate::state::application_control_available(
-            &application,
-            crate::state::ApplicationControl::SettingsUpdate,
-        )
-        .map_err(UpdateApplicationSettingsErrorModeled::ConflictException)?;
-
         // The settings of an application are the settings of the SAP system its
         // registration established, so an application whose registration has not
         // completed successfully has no such system for an update to apply to: the
@@ -275,14 +263,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation record nor a database derived from the credentials is left behind for
         // an application the service manages nothing behind.
         //
-        // Asked AFTER the in-flight gate above, because a registration still UNDER WAY is
-        // itself the change the clock owes this application: that gate decides and words
-        // what is in flight on it for every control call of this service, so what this
-        // call reports in that window is the operation it has to wait for. Past the gate
-        // the registration has settled, and this is the answer for one that settled
-        // without completing.
+        // Asked BEFORE the in-flight gate below, as every other call carrying this
+        // precondition asks it: the precondition is the application's registration
+        // outcome alone, so a registration still under way — which has by definition not
+        // completed successfully — is answered with that one sentence rather than with
+        // whatever else happens to be owed on the application, and the three calls that
+        // carry it cannot answer one application's registration outcome in two ways.
         crate::state::registration_complete(&application)
             .map_err(UpdateApplicationSettingsErrorModeled::ConflictException)?;
+
+        // A change the clock still owes this application is an operation already under
+        // way on it, which is what `ConflictException` reports — decided and worded in
+        // the one place every control call of this service refuses that condition from.
+        // The settings an update leaves outstanding do not move the application's
+        // `Status`, so what the refusal states is the work in flight rather than the
+        // status it is in.
+        crate::state::application_control_available(
+            &application,
+            crate::state::ApplicationControl::SettingsUpdate,
+        )
+        .map_err(UpdateApplicationSettingsErrorModeled::ConflictException)?;
 
         // What the credentials of this application become. Computed — and refused —
         // BEFORE anything is written, so an update the application cannot take leaves

@@ -240,13 +240,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .values()
             .filter(|channel| channel.is_moderator(moderator))
             .collect();
-        view.sort_by(|left, right| left.arn.cmp(&right.arn));
+        crate::state::ordered_by_cursor(&mut view, |channel| channel.arn.as_str());
 
-        // A `NextToken` names the last channel of the previous page, so this page resumes
-        // at the one after it in THIS ordered view — the one paging rule every listing of
-        // this service cuts its page by ([`crate::state::page_of`]).
+        // A `NextToken` names the last channel of the previous page AND the view it was
+        // issued for — the channels THIS identity moderates — so this page resumes at the
+        // one after it in THAT ordered view, and a token presented to another identity's
+        // moderated channels is refused instead ([`crate::state::page_of`]).
+        let identity = crate::state::view_identity(&[Some(moderator)]);
         let page = crate::state::page_of(
             &view,
+            &identity,
             page_size,
             token_key,
             input.next_token.as_deref(),

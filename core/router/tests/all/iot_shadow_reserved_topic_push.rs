@@ -329,14 +329,15 @@ impl Device {
     }
 }
 
-/// The emulator for one case: the whole router on one shared engine.
-fn emulator() -> MultiServiceRouter {
+/// The emulator for one case: the whole router on one shared engine, and the engine it is
+/// assembled on.
+fn emulator() -> (MultiServiceRouter, Arc<InMemoryEngine>) {
     let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
-    let mut router = build_router(engine);
+    let mut router = build_router(Arc::clone(&engine));
     router.set_request_authentication(false);
     router
         .set_url_base(EndpointUrl::parse(SERVED_AT).expect("the served base is a usable endpoint"));
-    router
+    (router, engine)
 }
 
 /// Run `body` on a thread with the stack the router's assembly needs, inside a runtime with
@@ -345,6 +346,32 @@ pub(crate) fn on_the_emulator<Body>(name: &'static str, body: Body)
 where
     Body: FnOnce(MultiServiceRouter, tokio::runtime::Runtime) + Send + 'static,
 {
+    on_the_emulator_with_engine(name, move |router, _engine, runtime| body(router, runtime));
+}
+
+/// [`on_the_emulator`], handing the body the ENGINE the router is assembled on as well.
+///
+/// It is what a case needs to reach a SHARED store directly — to bring a span the clock owes
+/// forward on a stored record (`account_the_job_rollout`) rather than waiting for the clock to
+/// pass it, which is what keeps such a case off the wall clock.
+pub(crate) fn on_the_emulator_with_engine<Body>(name: &'static str, body: Body)
+where
+    Body: FnOnce(MultiServiceRouter, Arc<InMemoryEngine>, tokio::runtime::Runtime) + Send + 'static,
+{
+    // The body is handed on as a trait object, so the sized thread, the runtime and the
+    // assembly below are compiled ONCE for this test target instead of once per calling
+    // suite: this target links every service crate and its compiled code has to stay inside
+    // the link budget.
+    on_the_assembled_emulator(name, Box::new(body));
+}
+
+/// The body [`on_the_emulator_with_engine`] drives, as a trait object.
+pub(crate) type EmulatorBody =
+    Box<dyn FnOnce(MultiServiceRouter, Arc<InMemoryEngine>, tokio::runtime::Runtime) + Send>;
+
+/// Run `body` the way [`on_the_emulator_with_engine`] documents, taking it as [`EmulatorBody`]
+/// so every suite shares one compiled copy of this driver.
+pub(crate) fn on_the_assembled_emulator(name: &'static str, body: EmulatorBody) {
     std::thread::Builder::new()
         .name(name.to_string())
         .stack_size(BOOT_STACK_SIZE)
@@ -353,12 +380,39 @@ where
                 .enable_all()
                 .build()
                 .expect("a current-thread runtime with IO");
-            let router = emulator();
-            body(router, runtime);
+            let (router, engine) = emulator();
+            body(router, engine, runtime);
         })
         .unwrap_or_else(|error| panic!("spawn the {name} thread: {error}"))
         .join()
         .unwrap_or_else(|_| panic!("{name} must hold"));
+}
+
+/// Bring the ACCOUNTING of `job_id`'s rollout forward on the stored executions: every one of
+/// them was queued a whole accounting span ago, which is the state a live service reaches once
+/// that span passes.
+///
+/// A job's `jobProcessDetails` counts the things its rollout has been accounted for
+/// (`service_com_amazonaws_iot_awsiotservice::state::ROLLOUT_ACCOUNTING_SPAN_SECONDS`), so a
+/// case that reads those counters brings the accounting forward instead of waiting on the
+/// clock — the idiom the IoT suites use for any span a record carries.
+pub(crate) fn account_the_job_rollout(engine: &Arc<InMemoryEngine>, job_id: &str) {
+    let store = ::service_com_amazonaws_iot_awsiotservice::state::job_execution_store(&**engine)
+        .expect("the shared IoT job-execution store");
+    let mut store = store.lock();
+    let executions: Vec<(String, i64)> = store
+        .executions_of_job(job_id)
+        .map(|record| (record.thing_name.clone(), record.execution_number))
+        .collect();
+    for (thing_name, execution_number) in executions {
+        let Some(index) = store.execution_index(&thing_name, job_id, Some(execution_number)) else {
+            continue;
+        };
+        if let Some(record) = store.record_mut(&thing_name, index) {
+            record.queued_at -=
+                ::service_com_amazonaws_iot_awsiotservice::state::ROLLOUT_ACCOUNTING_SPAN_SECONDS;
+        }
+    }
 }
 
 /// The member one announcement must carry, read with the case in the failure.

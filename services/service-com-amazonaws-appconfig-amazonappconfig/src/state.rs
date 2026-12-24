@@ -50,6 +50,9 @@ pub mod configuration_sources;
 /// What a configuration profile's `Type` makes of a configuration version's stored bytes,
 /// and that projection as a value a reader of an external source can carry.
 pub mod content_projection;
+/// The configuration content a deployment DELIVERED, captured as its rollout started.
+mod delivered_configuration;
+pub use delivered_configuration::*;
 /// The component a stop settles a deployment through, and how a refusal that component
 /// answers is relayed to the caller.
 pub mod deployment_backend;
@@ -2633,6 +2636,9 @@ pub struct Deployment {
     pub kms_key_arn: Option<String>,
     pub version_label: Option<String>,
     pub tags: HashMap<String, String>,
+    /// The configuration content this deployment DELIVERED, captured by the call that
+    /// started it ([`Deployment::delivered_configuration`]).
+    delivered: Option<DeliveredConfiguration>,
 }
 
 /// What `StartDeployment` persists about a new deployment, beside the strategy that
@@ -2729,6 +2735,10 @@ impl Deployment {
             kms_key_arn: new.kms_key_arn,
             version_label: new.version_label,
             tags: new.tags,
+            // Captured by the call that starts the deployment, which reads the version this
+            // deployment names out of the store that version lives in
+            // ([`Deployment::deliver`]).
+            delivered: None,
         };
         // Whatever the clock already owes this deployment at the instant it started: for a
         // strategy that paces a stage that is nothing at all, and for one that paces none

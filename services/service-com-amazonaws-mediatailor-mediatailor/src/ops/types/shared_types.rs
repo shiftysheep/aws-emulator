@@ -264,6 +264,15 @@ pub struct HlsTagProcessorConfiguration {
     pub run_condition: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#DashNodeProcessorConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct DashNodeProcessorConfiguration {
+    pub runtime: String,
+    pub output: Option<std::collections::HashMap<String, String>>,
+    pub node_filter: Vec<String>,
+    pub run_condition: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.mediatailor#HttpPackageConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct HttpPackageConfiguration {
@@ -561,6 +570,10 @@ pub const CLIENT_SIDE_BEACONING_MODE_VALUES: &[&str] = &["DISABLED", "INSIGHTS"]
 pub const COMPRESSION_METHOD_VALUES: &[&str] = &["GZIP", "NONE"];
 
 
+/// The values `DashNodeFilter` accepts on the wire.
+pub const DASH_NODE_FILTER_VALUES: &[&str] = &["EVENT_SCTE_35_BINARY", "EVENT_SCTE_35_SPLICE_INFO"];
+
+
 /// The values `EventName` accepts on the wire.
 pub const EVENT_NAME_VALUES: &[&str] = &["POST_ADS_RESPONSE", "POST_ORIGIN_RESPONSE", "PRE_ADS_REQUEST", "PRE_MANIFEST_INSERTION", "PRE_SESSION_INITIALIZATION"];
 
@@ -570,7 +583,7 @@ pub const FILL_POLICY_VALUES: &[&str] = &["FULL_AVAIL_ONLY", "PARTIAL_AVAIL"];
 
 
 /// The values `FunctionType` accepts on the wire.
-pub const FUNCTION_TYPE_VALUES: &[&str] = &["AWS_SERVICE_REQUEST", "CONCURRENT_EXECUTOR", "CUSTOM_OUTPUT", "HLS_TAG_PROCESSOR", "HTTP_REQUEST", "SEQUENTIAL_EXECUTOR", "VAST_REQUEST"];
+pub const FUNCTION_TYPE_VALUES: &[&str] = &["AWS_SERVICE_REQUEST", "CONCURRENT_EXECUTOR", "CUSTOM_OUTPUT", "DASH_NODE_PROCESSOR", "HLS_TAG_PROCESSOR", "HTTP_REQUEST", "SEQUENTIAL_EXECUTOR", "VAST_REQUEST"];
 
 
 /// The values `HlsTagName` accepts on the wire.

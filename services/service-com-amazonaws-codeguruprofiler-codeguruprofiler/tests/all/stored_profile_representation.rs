@@ -346,7 +346,7 @@ async fn reported_series(
         &format!(
             "?startTime={}&endTime={}&targetResolution=PT1H",
             iso(metric_window_start()),
-            iso(metric_window_start() + HOUR - 1)
+            iso(metric_window_start() + HOUR)
         ),
         std::slice::from_ref(&requested),
     )
@@ -416,8 +416,9 @@ async fn a_frame_metric_reads_a_stored_profile_by_the_same_rule() {
             .await;
             assert_eq!(
                 values.len(),
-                1,
-                "case {label:?}: expected one value per reported step, got {values:?}"
+                2,
+                "case {label:?}: expected one value per reported step — the window the period \
+                 opens in and the one its end opens — got {values:?}"
             );
             assert_value(&values, 0, metric.expected, &label);
         }
@@ -485,8 +486,9 @@ async fn a_step_counts_every_stored_profile_whatever_it_was_announced_under() {
         let values = reported_series(&harness, name, frame_name, &["RUNNABLE"], &label).await;
         assert_eq!(
             values.len(),
-            1,
-            "case {label:?}: expected one value per reported step, got {values:?}"
+            2,
+            "case {label:?}: expected one value per reported step — the window the period \
+             opens in and the one its end opens — got {values:?}"
         );
         assert_value(&values, 0, expected, &label);
     }

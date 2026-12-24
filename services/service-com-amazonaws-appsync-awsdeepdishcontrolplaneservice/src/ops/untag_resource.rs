@@ -220,10 +220,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A key's alphabet and the prefix AWS reserves are stated by a pattern with a
         // negative lookahead, which the boundary's regex engine cannot compile and therefore
         // treats as satisfied — so the key's own rule is enforced here, through the same
-        // refusal the tag write uses. Checked before anything is removed, so a refused call
-        // leaves the stored tags as they were.
+        // refusal the tag write uses: the namespace is AWS's whichever way a caller reaches
+        // for a key in it, so asking for one to be REMOVED is refused exactly as asking for it
+        // to be set is, and the in-process provisioning path may name one
+        // (`crate::state::tag_key_origin`). Checked before anything is removed, so a refused
+        // call leaves the stored tags as they were.
+        let origin = crate::state::tag_key_origin(ctx);
         for key in &input.tag_keys {
-            if let Some(message) = crate::state::tag_key_refusal(key) {
+            if let Some(message) = crate::state::tag_key_refusal(key, origin) {
                 return Err(UntagResourceErrorModeled::BadRequestException(
                     BadRequestException {
                         message: Some(message),

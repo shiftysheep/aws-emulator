@@ -12,6 +12,16 @@
 //!   ([`crate::state::STREAM_DELETION_SPAN`]), which
 //!   [`crate::state::ComAmazonawsKinesisvideoKinesisvideo20170930State::settle_clock`]
 //!   then performs.
+//! * The stream's DATA is inaccessible from the moment this call accepts the delete,
+//!   not from the moment the clock removes the record: a media plane resolves a stream
+//!   through THIS service's registry, and a record this call has marked
+//!   ([`crate::state::Stream::marked_for_deletion`]) is resolved there by nothing, so a
+//!   read of its fragments — and a produce into it — is answered as the missing resource
+//!   it is for the whole span. The mark is what the planes ask about, because the crates
+//!   that hold a stream's media depend on this one and not the other way round; the
+//!   channel surface, whose signaling data plane this crate can reach, drops the
+//!   channel's entry from that plane here instead
+//!   ([`crate::ops::delete_signaling_channel`]).
 //! * A stream whose creation `CreateStream` has acknowledged is deletable from that
 //!   moment, `CREATING` or `ACTIVE`: the delete the caller makes on the ARN the create
 //!   returned is served. The one state that refuses it is a deletion already under
@@ -211,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let stream_name = stream.stream_name.clone();
         let stream_arn = stream.stream_arn.clone();
         let stored_version = stream.version.clone();
-        let deletion_under_way = stream.status == crate::state::STATUS_DELETING;
+        let deletion_under_way = stream.marked_for_deletion();
 
         // The state gate, before the version guard: the ONE state that blocks marking a
         // stream for deletion is a deletion already under way, and that is the condition

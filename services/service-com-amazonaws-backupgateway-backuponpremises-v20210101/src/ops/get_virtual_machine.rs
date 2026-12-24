@@ -64,17 +64,36 @@
 //! ## Errors
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
-//!   wasn't found: the refusal for a well-formed `ResourceArn` the store holds no virtual
-//!   machine under, whether no inventory ever reported one under that id or the hypervisor
-//!   that reported it is gone. Answered at HTTP 400 — not the 404 the shape declares — with
+//!   wasn't found: the refusal for a well-formed `ResourceArn` this service reports no
+//!   virtual machine under AT THE INSTANT the request is answered, which is a fact of the
+//!   store and the clock together
+//!   ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::virtual_machine_as_of`],
+//!   the lookup below). So the refusal is answered for an id no inventory ever reported a
+//!   machine under, for a machine whose hypervisor is gone — its inventory went with it
+//!   ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::remove_hypervisor`])
+//!   — and for a machine this store DOES hold a record under whose discovering metadata sync
+//!   has not fallen due yet ([`crate::state::StoredVirtualMachine::discovered_as_of`]): until
+//!   that instant the machine is part of no inventory this service reports, and
+//!   `ListVirtualMachines` does not hand out its ARN either, so a stored record is not on its
+//!   own a 200 here. Answered at HTTP 400 — not the 404 the shape declares — with
 //!   `ErrorCode` [`crate::state::VIRTUAL_MACHINE_NOT_FOUND`] and the fixed sentence
 //!   [`crate::state::VIRTUAL_MACHINE_NOT_FOUND_MESSAGE`], which carries no part of the
 //!   request: all three parts are read off [`crate::state::MissingResource`], the one place
-//!   this service chooses how it refuses an ARN it holds no record under.
+//!   this service chooses how it refuses an ARN it reports no record under.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
 //!   a `ResourceArn` that identifies no virtual machine of this endpoint at all: one whose
 //!   region segment is not this endpoint's, or whose resource type is not a virtual machine.
 //!   `ErrorCode` [`crate::state::INVALID_RESOURCE_ARN`].
+//! * `InternalServerException` (HTTP 500) — the server failure this operation answers when
+//!   the engine it is mounted on holds no store for this service
+//!   ([`crate::state::service_state`] resolves none), so there is no state for the call to
+//!   read or write; answered with no `ErrorCode` member at all, stating that the state is
+//!   unavailable. One of the errors this SERVICE models for every operation, which
+//!   `extra_errors` below therefore widens the generated enum with.
+//! * `ThrottlingException` (HTTP 429) — modelled for every operation of this SERVICE as
+//!   well, but this emulator meters no caller: no path of this handler constructs the shape,
+//!   `extra_errors` below does not widen the generated enum with it, and so this operation
+//!   never answers it.
 
 #[allow(unused_imports)]
 use super::types::*;

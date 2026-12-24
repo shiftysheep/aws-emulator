@@ -11,8 +11,8 @@
 //! name nor re-points it — refuses an unresolvable level, and a triple into which that
 //! configuration profile has never been deployed, with the modelled
 //! `ResourceNotFoundException`, and a triple whose deployed configuration cannot be read
-//! at all — a hosted version the profile no longer holds, an external source holding no
-//! such version — with the same modelled refusal naming the `Configuration`, and otherwise
+//! at all — an external source holding no such version — with the same modelled refusal
+//! naming the `Configuration`, and otherwise
 //! mints a configuration session over that triple and persists it in this service's
 //! engine state, keyed by the opaque token it returns. `GetLatestConfiguration`
 //! resolves that token back to the session.
@@ -418,12 +418,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no configuration to poll, the missing resource is the deployment, and no token
         // is minted (a client bootstrapping against the service reads that refusal as
         // "nothing deployed yet" and keeps waiting). The same holds for a triple whose
-        // deployed configuration cannot be READ — a hosted version the profile no longer
-        // holds, an external source that holds no such version: the resolution answers the
+        // deployed configuration cannot be READ — an external source that holds no such
+        // version: the resolution answers the
         // `Configuration` refusal a poll of that triple is given, and that refusal is this
         // call's answer rather than a token whose every poll is refused. A rollout that has
         // not reached this session yet is NOT that: the deployment stands and will reach it,
-        // so the session is minted, bound to no configuration until it does.
+        // so the session is minted, bound to no configuration until it does. Nor is a hosted
+        // configuration version a caller pruned after the deployment that delivered it: the
+        // deployment carries the content it put in service, so that content keeps being
+        // served and a new session over the triple is minted exactly as before.
         //
         // Resolving the triple is also where the session records WHICH three records its
         // identifiers named (`crate::state::Session::resolved`): that resolution is what

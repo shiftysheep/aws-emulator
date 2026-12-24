@@ -20,6 +20,12 @@
 //!
 //! The deletion half is a row of the same rule: deleting the stack deletes the cluster it
 //! created, so ElastiCache no longer holds it afterwards.
+//!
+//! The refusal half is the same rule read from the other side: a declaration the owning
+//! service REFUSES fails the resource, and the reason the stack's event carries is that
+//! service's own sentence as the exception its SDK raised — naming the service and the HTTP
+//! status it answered with — inside CloudFormation's quoted-answer envelope, with no cluster
+//! left behind.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -408,5 +414,164 @@ async fn deleting_the_stack_deletes_the_cache_cluster_it_created() {
              with body {reported}"
         );
         tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// One declaration the owning service REFUSES: the cluster it asks for, and the sentence
+/// ElastiCache answers that request with.
+struct RefusedRow {
+    case: &'static str,
+    stack_name: &'static str,
+    cluster_name: &'static str,
+    engine: &'static str,
+    /// Further properties the row declares, as template JSON members (each with its leading
+    /// comma).
+    extra_properties: &'static str,
+    /// ElastiCache's own sentence for the rule the declaration breaks, written out here so a
+    /// change to that wording fails this suite.
+    sentence: &'static str,
+}
+
+/// The refused rows: one per RULE of the owning service a declaration can break, so what is
+/// asserted is that the create is that service's own — and that its answer reaches the stack's
+/// events as the SDK of that service raised it — rather than that one template fails. The
+/// snapshotting rows are the capability rule ("This parameter is only valid if the `Engine`
+/// parameter is `redis`", which a Memcached cluster cannot satisfy); the last row is a value
+/// outside that service's engine vocabulary, so the envelope is read over more than one class
+/// of refusal.
+const REFUSED_ROWS: &[RefusedRow] = &[
+    RefusedRow {
+        case: "a snapshot retention limit on a Memcached cluster",
+        stack_name: "ecc-memcached-retention",
+        cluster_name: "cfn-ecc-retention",
+        engine: "memcached",
+        extra_properties: r#","SnapshotRetentionLimit":5"#,
+        sentence: "Engine does not support snapshotting. Snapshot retention limit parameter \
+                   should not be specified.",
+    },
+    RefusedRow {
+        case: "a snapshot window on a Memcached cluster",
+        stack_name: "ecc-memcached-window",
+        cluster_name: "cfn-ecc-window",
+        engine: "memcached",
+        extra_properties: r#","SnapshotWindow":"05:00-09:00""#,
+        sentence: "Engine does not support snapshotting. Snapshot window parameter should not \
+                   be specified.",
+    },
+    RefusedRow {
+        case: "an engine no cache cluster runs",
+        stack_name: "ecc-unknown-engine",
+        cluster_name: "cfn-ecc-engine",
+        engine: "dynamo",
+        extra_properties: "",
+        sentence: "Invalid Cache engine: dynamo.",
+    },
+];
+
+/// The name the SDK of the service that owns these types reports it under, and the shape of
+/// the diagnostic that SDK appends to the exception it raises for a refused call: the service,
+/// the HTTP status and the call's own request id, then how many attempts it made — one, since
+/// a refusal of the REQUEST is not a condition that clears on its own.
+const SDK_SERVICE: &str = "ElastiCache";
+const SDK_ATTEMPTS: &str = ") (SDK Attempt Count: 1)";
+
+/// The `HandlerErrorCode` class CloudFormation files such a refusal under: the owning service
+/// refused the request the declaration asked for.
+const HANDLER_ERROR_CLASS: &str = "InvalidRequest";
+
+#[tokio::test]
+async fn a_declaration_elasticache_refuses_is_reported_as_its_sdk_raised_it() {
+    let router = build_router();
+
+    for row in REFUSED_ROWS {
+        let case = row.case;
+        let template = template_of(&Row {
+            case,
+            stack_name: row.stack_name,
+            cluster_name: row.cluster_name,
+            engine: row.engine,
+            nodes: "1",
+            node_type: "cache.t3.micro",
+            extra_properties: row.extra_properties,
+            reported: &[],
+        });
+        let body = create_and_settle(&router, case, row.stack_name, &template).await;
+
+        // THE RULE, first half: the create is the owning service's own, so its refusal fails
+        // the resource and the stack unwinds.
+        assert_eq!(
+            opt_element(&body, "StackStatus").as_deref(),
+            Some("ROLLBACK_COMPLETE"),
+            "case {case:?}: expected the stack to roll back, got {body} with the failure \
+             reasons {:?}",
+            failure_reasons(&router, row.stack_name).await
+        );
+
+        // THE RULE, second half: the reason the resource's event carries is the provider's
+        // answer, quoted — and that answer is the exception the SDK of the owning service
+        // raised, so it names that service and the status it answered with beside the
+        // service's own sentence.
+        let reasons = failure_reasons(&router, row.stack_name).await;
+        let reason = reasons
+            .iter()
+            .find(|reason| reason.starts_with("Resource handler returned message: \""))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: no quoted handler answer among the reasons {reasons:?}")
+            });
+        let (quoted, class) =
+            crate::cloudformation_provisions_cleanroomsml_training_datasets::quoted_and_class(
+                case, reason,
+            );
+        assert_eq!(
+            class, HANDLER_ERROR_CLASS,
+            "case {case:?}: expected the refusal to be filed under {HANDLER_ERROR_CLASS:?}, got \
+             {reason:?}"
+        );
+        let opening = format!(
+            "{} (Service: {SDK_SERVICE}, Status Code: 400, Request ID: ",
+            row.sentence
+        );
+        assert!(
+            quoted.starts_with(&opening),
+            "case {case:?}: expected the quoted answer to open {opening:?}, got {quoted:?}"
+        );
+        assert!(
+            quoted.ends_with(SDK_ATTEMPTS),
+            "case {case:?}: expected the quoted answer to close {SDK_ATTEMPTS:?}, got {quoted:?}"
+        );
+        let request_id = quoted
+            .strip_prefix(opening.as_str())
+            .and_then(|rest| rest.strip_suffix(SDK_ATTEMPTS))
+            .unwrap_or_default();
+        assert!(
+            !request_id.is_empty() && !request_id.contains(' '),
+            "case {case:?}: expected the diagnostic to carry this call's own request id, got \
+             {quoted:?}"
+        );
+
+        // And nothing is left behind: the cluster the template asked for was never created,
+        // so the owning service answers its own not-found for that name.
+        let (status, reported) = elasticache(
+            &router,
+            "DescribeCacheClusters",
+            &[("CacheClusterId", row.cluster_name)],
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected no cluster to be left behind, got {status} with body \
+             {reported}"
+        );
+        assert_eq!(
+            opt_element(&reported, "Code").as_deref(),
+            Some("CacheClusterNotFound"),
+            "case {case:?}: expected the modelled not-found code, got {reported}"
+        );
+        let not_found = format!("CacheCluster not found: {}", row.cluster_name);
+        assert_eq!(
+            opt_element(&reported, "Message").as_deref(),
+            Some(not_found.as_str()),
+            "case {case:?}: expected the not-found sentence {not_found:?}, got {reported}"
+        );
     }
 }

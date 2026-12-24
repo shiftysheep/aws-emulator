@@ -14,7 +14,9 @@
 //! A configuration that declares the group an APPLICATION group gives it an
 //! application identity: its ARN qualifies its name with an application id minted
 //! here, and every `Group` it is reported in carries the membership tag whose value
-//! is that ARN.
+//! is that ARN. `Criticality`, `Owner` and `DisplayName` describe such a group, so a
+//! request that names one of them beside a `ResourceQuery` is `BadRequestException`
+//! (400) and creates nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -218,6 +220,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "Please use only 'configuration' or 'query' in the request, but not both.",
             ));
         }
+        // `Criticality`, `Owner` and `DisplayName` describe an APPLICATION group
+        // ("The critical rank of the application group", "the owner of this
+        // application group", "The name of the application group"), so a request
+        // that defines a group populated by a `ResourceQuery` instead carries a
+        // parameter that group cannot hold: it is refused, before anything is
+        // stored, with the service's own FIXED sentence rather than creating a group
+        // that would then report an attribute of a kind it is not.
+        if input.resource_query.is_some() && application_group_members_named(&input) {
+            return Err(bad_request(UNSUPPORTED_PARAMETER_MESSAGE));
+        }
         // The service-configuration rules this service decides in one place, so
         // every operation that takes a `Configuration` refuses the same documents
         // ([`crate::state::check_configuration`]).
@@ -278,10 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .map_err(bad_request)?;
             if tags.len() > crate::state::MAX_TAGS_PER_GROUP {
-                return Err(bad_request(format!(
-                    "this emulator holds at most {} tags per resource group",
-                    crate::state::MAX_TAGS_PER_GROUP,
-                )));
+                return Err(bad_request(crate::state::too_many_tags_message()));
             }
         }
 
@@ -375,6 +384,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         Ok(output)
     }
+}
+
+/// The fixed sentence a create is refused with when it carries a parameter the kind
+/// of group it defines cannot hold.
+const UNSUPPORTED_PARAMETER_MESSAGE: &str = "Unsupported parameter for this operation";
+
+/// Whether `input` names any of the application-group members — `Criticality`,
+/// `Owner` or `DisplayName`, the three `CreateGroupInput` members the model
+/// documents as attributes of an application group
+/// (`smithy_query(query="operation",operation="CreateGroup")`).
+fn application_group_members_named(input: &CreateGroupInput) -> bool {
+    input.criticality.is_some() || input.owner.is_some() || input.display_name.is_some()
 }
 
 /// A `BadRequestException` (HTTP 400) — the modelled refusal for a request whose

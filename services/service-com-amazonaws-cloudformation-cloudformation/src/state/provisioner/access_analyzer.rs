@@ -47,6 +47,13 @@
 //! a name outside `AnalyzerName`'s own pattern, a second account analyzer past the quota that
 //! type publishes — each is refused BY IAM Access Analyzer, and that refusal is what fails the
 //! resource and rolls the stack back, worded by the side that owns it.
+//!
+//! ONE of its refusals is MAPPED rather than passed on: the name the declaration asks for being
+//! one the account already holds an analyzer under ([`ACCESS_ANALYZER_CONFLICT`]). A provider
+//! answers a refusal it has a mapping for as a failure of its own, under the class it files it in,
+//! so that collision is reported as the plugin's ALREADY-EXISTS failure about the identity the
+//! create was made under — which is what a replacement created under an identity the resource it
+//! replaces still holds comes to.
 
 use super::*;
 
@@ -120,6 +127,16 @@ const TAGS_URI: &str = "/tags";
 /// (`ResourceNotFoundException`, the modelled 404 of its reads, its updates and its deletes),
 /// which is what says a delete has nothing left to remove.
 const ACCESS_ANALYZER_NOT_FOUND: &str = "ResourceNotFoundException";
+
+/// The error code IAM Access Analyzer answers a create whose `analyzerName` the account
+/// already holds an analyzer under (`ConflictException`, the modelled 409 of `CreateAnalyzer`),
+/// which is the ONE refusal of that service the analyzer's resource provider MAPS: it answers it
+/// as the plugin's own ALREADY-EXISTS failure about the identity the declaration asked for
+/// ([`already_in_use`]), the class a client reads as a name to change rather than as a conflict
+/// that clears on its own. Every other refusal of that service this provider maps none of, and
+/// each reaches the resource's event as that service's own SDK exception, which is what the
+/// per-refusal half of `super::super::provisioning::Owner` decides.
+const ACCESS_ANALYZER_CONFLICT: &str = "ConflictException";
 
 /// The members `CreateAnalyzer` takes the analyzer's own name and its type as.
 const ANALYZER_NAME_MEMBER: &str = "analyzerName";
@@ -298,7 +315,7 @@ pub(super) async fn create_access_analyzer_resource(
             if !tags.is_empty() {
                 request.insert(TAGS_MEMBER.to_string(), Value::Object(tags));
             }
-            let answered = call_access_analyzer(
+            let answered = match call_access_analyzer(
                 ctx,
                 region,
                 CREATE_ANALYZER,
@@ -306,7 +323,19 @@ pub(super) async fn create_access_analyzer_resource(
                 ANALYZER_URI,
                 Some(&Value::Object(request)),
             )
-            .await?;
+            .await
+            {
+                Ok(answered) => answered,
+                // The one refusal of that service this provider MAPS: the name the declaration
+                // asked for is one an analyzer of the account already holds
+                // ([`ACCESS_ANALYZER_CONFLICT`], judged on the CODE and never on a message that
+                // carries the request's own values), which the provider answers as the plugin's
+                // already-exists failure about the identity it was asked to create.
+                Err(refusal) if refusal.code == ACCESS_ANALYZER_CONFLICT => {
+                    return Err(already_in_use(resource))
+                }
+                Err(refusal) => return Err(refusal),
+            };
             // The create answers the ARN that service recorded for the analyzer, which is the
             // identity this resource publishes; one it answered without is a create with no
             // handle for a client to call that service with, so the computed form is not

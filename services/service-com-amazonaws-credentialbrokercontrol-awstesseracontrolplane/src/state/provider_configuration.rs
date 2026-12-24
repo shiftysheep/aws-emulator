@@ -325,6 +325,118 @@ pub async fn resolve(
     }
 }
 
+/// The OAuth client a provider authenticates to its authorization server as: the `clientId`
+/// its vendor configuration was created with, whichever vendor that is.
+///
+/// `None` for a provider of another type and for a vendor configuration that names no client
+/// at all — there is then no client for anything to report.
+pub fn client_id_of(configuration: &CredentialProviderConfigurationOutput) -> Option<&str> {
+    let CredentialProviderConfigurationOutput::oauthConfiguration(oauth) = configuration else {
+        return None;
+    };
+    let vendor = oauth.vendor_configuration_output.as_ref()?;
+    super::managed_secrets::vendor_client_authentication(vendor)?
+        .client_id
+        .as_deref()
+}
+
+/// The ISSUER IDENTIFIER of the authorization server a provider's vendor configuration names
+/// — what a token that server issues names itself as issued by (RFC 9068 §2.2, "iss").
+///
+/// It is a function of the vendor's own tenant value, which the create carries and no output
+/// shape of this API has a member for, so it is read off the INPUT here and kept on the
+/// provider's record rather than recomputed anywhere else.
+///
+/// `None` where the configuration states no issuer and the vendor publishes none for an OAuth
+/// app of its own (a plain OAuth 2.0 vendor, which issues opaque tokens): there is then no
+/// issuer to name, and nothing invents one.
+pub fn authorization_server_issuer(
+    input: &CredentialProviderConfigurationInput,
+    region: &str,
+) -> Option<String> {
+    use crate::ops::types::OAuthVendorConfigurationInput as Vendor;
+
+    let CredentialProviderConfigurationInput::oauthConfiguration(oauth) = input else {
+        return None;
+    };
+    match oauth.vendor_configuration_input.as_ref()? {
+        // "https://cognito-idp.<Region>.amazonaws.com/<userPoolId>" is the issuer of an Amazon
+        // Cognito user pool, and the `iss` of every token that pool issues. The pool's own
+        // Region when the configuration names one, else the Region of the request that
+        // created the provider.
+        Vendor::cognitoConfiguration(cognito) => {
+            let pool_region = cognito
+                .cognito_region
+                .as_deref()
+                .filter(|named| !named.is_empty())
+                .unwrap_or(region);
+            Some(format!(
+                "https://cognito-idp.{pool_region}.amazonaws.com/{}",
+                cognito.user_pool_id
+            ))
+        }
+        // The Microsoft identity platform issues v2.0 tokens as
+        // "https://login.microsoftonline.com/<tenantId>/v2.0"; a configuration naming no
+        // tenant names no issuer.
+        Vendor::microsoftConfiguration(microsoft) => microsoft
+            .tenant_id
+            .as_deref()
+            .filter(|tenant| !tenant.is_empty())
+            .map(|tenant| format!("https://login.microsoftonline.com/{tenant}/v2.0")),
+        // An Okta org's authorization server issues tokens as its own domain.
+        Vendor::oktaConfiguration(okta) => Some(https_url(&okta.okta_domain)),
+        // A Salesforce org issues tokens as the instance (My Domain) URL the provider names.
+        Vendor::salesforceConfiguration(salesforce) => Some(https_url(&salesforce.instance_url)),
+        // Google's OpenID Provider Issuer, which is fixed for every client.
+        Vendor::googleConfiguration(_) => Some("https://accounts.google.com".to_string()),
+        // A custom authorization server states its own: the `issuer` of the metadata the
+        // caller supplied, or the issuer the discovery document is published under, which
+        // OpenID Connect Discovery §4 fixes as the URL without its well-known suffix.
+        Vendor::customConfiguration(custom) => issuer_of_discovery(&custom.oauth_discovery),
+        // github, slack, atlassian and linkedin publish no issuer identifier for an OAuth app:
+        // their tokens are opaque, so there is nothing for this to name.
+        _ => None,
+    }
+}
+
+/// The path a discovery document is published at, under the issuer that publishes it (OpenID
+/// Connect Discovery §4, and RFC 8414 §3 for an OAuth 2.0 authorization server).
+const DISCOVERY_SUFFIXES: [&str; 2] = [
+    "/.well-known/openid-configuration",
+    "/.well-known/oauth-authorization-server",
+];
+
+/// The issuer `discovery` states: the metadata's own `issuer`, or the issuer the discovery
+/// URL is published under.
+fn issuer_of_discovery(discovery: &crate::ops::types::OAuthDiscovery) -> Option<String> {
+    use crate::ops::types::OAuthDiscovery as Discovery;
+
+    match discovery {
+        Discovery::authorizationServerMetadata(metadata) => Some(metadata.issuer.clone()),
+        Discovery::discoveryUrl(url) => {
+            let trimmed = url.trim_end_matches('/');
+            Some(
+                DISCOVERY_SUFFIXES
+                    .iter()
+                    .find_map(|suffix| trimmed.strip_suffix(suffix))
+                    .unwrap_or(trimmed)
+                    .to_string(),
+            )
+        }
+    }
+}
+
+/// `host_or_url` as the https URL an issuer identifier is: a value already naming its scheme
+/// is left as it stands, and a bare host is the https origin it names.
+fn https_url(host_or_url: &str) -> String {
+    let trimmed = host_or_url.trim_end_matches('/');
+    if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    }
+}
+
 /// Which key a provider's cached tokens are encrypted under, and whether that is
 /// the pool's or the provider's own.
 ///
@@ -348,6 +460,30 @@ fn provider_encryption(
             Some(pool.encryption_configuration.clone()),
             Some(ENCRYPTION_SOURCE_INHERITED.to_string()),
         ),
+    }
+}
+
+/// Re-point `configuration` at `pool_encryption` where it INHERITS the pool's
+/// encryption, and leave it alone where the provider overrode the pool.
+///
+/// `UpdateCredentialProviderPool$encryptionConfiguration` "changes how cached tokens
+/// are encrypted at rest for the providers in this pool … Providers that override the
+/// pool with a key of their own are unaffected", so what a provider reports follows
+/// the pool it inherits from for the whole life of the provider, rather than being a
+/// copy of what the pool happened to use when the provider was created.
+///
+/// An `API_KEY` provider's stored configuration carries no encryption members at all
+/// (`ApiKeyCredentialProviderConfigurationOutput` has only the secret), so there is
+/// nothing on it to re-point.
+pub fn follow_pool_encryption(
+    configuration: &mut CredentialProviderConfigurationOutput,
+    pool_encryption: &EncryptionConfiguration,
+) {
+    let CredentialProviderConfigurationOutput::oauthConfiguration(oauth) = configuration else {
+        return;
+    };
+    if oauth.encryption_source.as_deref() == Some(ENCRYPTION_SOURCE_INHERITED) {
+        oauth.encryption_configuration = Some(pool_encryption.clone());
     }
 }
 
@@ -797,4 +933,158 @@ fn invalid_secret_reference(field: &str, detail: &str) -> ValidationException {
     let mut refusal = invalid_field_value(field, detail);
     refusal.reason = REASON_INVALID_SECRET_REFERENCE.to_string();
     refusal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::types::{
+        ApiKeyCredentialProviderConfigurationInput, AuthorizationServerMetadata,
+        CognitoOAuthConfigurationInput, CustomOAuthConfigurationInput,
+        GithubOAuthConfigurationInput, MicrosoftOAuthConfigurationInput, OAuthDiscovery,
+        OAuthCredentialProviderConfigurationInput, OktaOAuthConfigurationInput,
+    };
+
+    /// One OAuth provider configuration of `vendor`, as a create carries it.
+    fn oauth(vendor: OAuthVendorConfigurationInput) -> CredentialProviderConfigurationInput {
+        CredentialProviderConfigurationInput::oauthConfiguration(
+            OAuthCredentialProviderConfigurationInput {
+                allowed_grant_types: Some(vec!["CLIENT_CREDENTIALS".to_string()]),
+                vendor_configuration_input: Some(vendor),
+                allowed_session_binding_urls: None,
+                provider_encryption_configuration: None,
+            },
+        )
+    }
+
+    /// RULE: the issuer a provider's tokens name is the one its vendor configuration states —
+    /// the user pool's own issuer for Amazon Cognito, the tenant's for the Microsoft identity
+    /// platform, the org's domain for Okta, and what a custom authorization server declares —
+    /// and nothing is invented for a vendor that publishes none.
+    #[test]
+    fn the_issuer_is_the_one_the_vendor_configuration_names() {
+        let cases: Vec<(&str, CredentialProviderConfigurationInput, Option<&str>)> = vec![
+            (
+                "a Cognito user pool in the request's Region",
+                oauth(OAuthVendorConfigurationInput::cognitoConfiguration(
+                    CognitoOAuthConfigurationInput {
+                        client_authentication_configuration: None,
+                        user_pool_id: "us-east-1_abc123".to_string(),
+                        cognito_region: None,
+                        on_behalf_of_token_exchange_configuration: None,
+                    },
+                )),
+                Some("https://cognito-idp.us-east-1.amazonaws.com/us-east-1_abc123"),
+            ),
+            (
+                "a Cognito user pool in another Region",
+                oauth(OAuthVendorConfigurationInput::cognitoConfiguration(
+                    CognitoOAuthConfigurationInput {
+                        client_authentication_configuration: None,
+                        user_pool_id: "eu-west-1_xyz789".to_string(),
+                        cognito_region: Some("eu-west-1".to_string()),
+                        on_behalf_of_token_exchange_configuration: None,
+                    },
+                )),
+                Some("https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_xyz789"),
+            ),
+            (
+                "an Entra tenant",
+                oauth(OAuthVendorConfigurationInput::microsoftConfiguration(
+                    MicrosoftOAuthConfigurationInput {
+                        tenant_id: Some("00000000-1111-2222-3333-444444444444".to_string()),
+                        ..Default::default()
+                    },
+                )),
+                Some(
+                    "https://login.microsoftonline.com/00000000-1111-2222-3333-444444444444/v2.0",
+                ),
+            ),
+            (
+                "a Microsoft configuration naming no tenant",
+                oauth(OAuthVendorConfigurationInput::microsoftConfiguration(
+                    MicrosoftOAuthConfigurationInput::default(),
+                )),
+                None,
+            ),
+            (
+                "an Okta org given as a bare domain",
+                oauth(OAuthVendorConfigurationInput::oktaConfiguration(
+                    OktaOAuthConfigurationInput {
+                        client_authentication_configuration: None,
+                        okta_domain: "dev-12345.okta.com".to_string(),
+                        on_behalf_of_token_exchange_configuration: None,
+                    },
+                )),
+                Some("https://dev-12345.okta.com"),
+            ),
+            (
+                "an Okta org given as a URL",
+                oauth(OAuthVendorConfigurationInput::oktaConfiguration(
+                    OktaOAuthConfigurationInput {
+                        client_authentication_configuration: None,
+                        okta_domain: "https://dev-12345.okta.com/".to_string(),
+                        on_behalf_of_token_exchange_configuration: None,
+                    },
+                )),
+                Some("https://dev-12345.okta.com"),
+            ),
+            (
+                "a custom server stating its own metadata",
+                oauth(OAuthVendorConfigurationInput::customConfiguration(
+                    CustomOAuthConfigurationInput {
+                        client_authentication_configuration: None,
+                        oauth_discovery: OAuthDiscovery::authorizationServerMetadata(
+                            AuthorizationServerMetadata {
+                                issuer: "https://auth.partner.example".to_string(),
+                                token_endpoint: "https://auth.partner.example/token".to_string(),
+                                authorization_endpoint: None,
+                            },
+                        ),
+                        on_behalf_of_token_exchange_configuration: None,
+                    },
+                )),
+                Some("https://auth.partner.example"),
+            ),
+            (
+                "a custom server given by its discovery document",
+                oauth(OAuthVendorConfigurationInput::customConfiguration(
+                    CustomOAuthConfigurationInput {
+                        client_authentication_configuration: None,
+                        oauth_discovery: OAuthDiscovery::discoveryUrl(
+                            "https://auth.partner.example/.well-known/openid-configuration"
+                                .to_string(),
+                        ),
+                        on_behalf_of_token_exchange_configuration: None,
+                    },
+                )),
+                Some("https://auth.partner.example"),
+            ),
+            (
+                "a vendor that publishes no issuer for an OAuth app",
+                oauth(OAuthVendorConfigurationInput::githubConfiguration(
+                    GithubOAuthConfigurationInput::default(),
+                )),
+                None,
+            ),
+            (
+                "an API key provider, which talks to no authorization server",
+                CredentialProviderConfigurationInput::apiKeyConfiguration(
+                    ApiKeyCredentialProviderConfigurationInput {
+                        api_key_secret_input: None,
+                    },
+                ),
+                None,
+            ),
+        ];
+
+        for (case, input, expected) in cases {
+            let issuer = authorization_server_issuer(&input, "us-east-1");
+            assert_eq!(
+                issuer.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {issuer:?}"
+            );
+        }
+    }
 }

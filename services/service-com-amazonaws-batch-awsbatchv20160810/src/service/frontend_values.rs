@@ -41,13 +41,13 @@
 //!   apart from its case is read as that declared value, wherever a retry strategy arrives in
 //!   the request, and only an action that is no declared value in any case is refused — in
 //!   that member's own words.
-//! * **A service job's client token is read whatever its length.**
-//!   `SubmitServiceJob$clientToken` targets `ClientRequestToken`, which carries
-//!   `@length(min: 1, max: 64)`, and the token is the CALLER's own idempotency key: a submit
-//!   carrying a longer one is ACCEPTED, and the job it mints is keyed by that token. So a
-//!   token past the modelled maximum is taken out of the document the walk sees and read back
-//!   from the request as sent ([`sent_client_token`]), rather than the submit being refused
-//!   for the length of a value this plane holds to none.
+//! * **An idempotency token is read whatever its length.** Every `clientToken` this service
+//!   takes targets `ClientRequestToken`, which carries `@length(min: 1, max: 64)`, and the
+//!   token is the CALLER's own idempotency key: a request carrying a longer one is ACCEPTED on
+//!   each operation that takes the token, and what that request minted or applied is keyed by
+//!   the token as sent. So a token past the modelled maximum is taken out of the document the
+//!   walk sees and read back from the request as sent ([`sent_client_token`]), rather than the
+//!   call being refused for the length of a value this service holds to none.
 //! * **A zero job execution timeout states no timeout.**
 //!   `UpdatePolicy$jobExecutionTimeoutMinutes` is `@range(min: 1, max: 7200)`, so no policy can
 //!   hold a job execution to zero minutes: zero is what a caller sends for a timeout it is not
@@ -113,16 +113,29 @@ const EVALUATE_ON_EXIT_MEMBER: &str = "evaluateOnExit";
 /// `ServiceJobEvaluateOnExit$action`).
 const ACTION_MEMBER: &str = "action";
 
-/// The operation whose request carries a service job's idempotency token
-/// (`SubmitServiceJob$clientToken`).
+/// The operation whose request carries a service job's retry strategy and idempotency token
+/// (`SubmitServiceJob`).
 const SERVICE_JOB_SUBMIT_OPERATION: &str = "SubmitServiceJob";
+
+/// The operation whose request carries a consumable resource's idempotency token
+/// (`UpdateConsumableResource`).
+const CONSUMABLE_RESOURCE_UPDATE_OPERATION: &str = "UpdateConsumableResource";
+
+/// The operations whose request carries an idempotency token — every operation of this model
+/// with a `clientToken` member (`smithy_query(query="operation",
+/// operation="SubmitServiceJob,UpdateConsumableResource")`: each targets `ClientRequestToken`
+/// and is `@idempotencyToken`).
+const CLIENT_TOKEN_OPERATIONS: [&str; 2] = [
+    SERVICE_JOB_SUBMIT_OPERATION,
+    CONSUMABLE_RESOURCE_UPDATE_OPERATION,
+];
 
 /// The member an idempotency token arrives on.
 const CLIENT_TOKEN_MEMBER: &str = "clientToken";
 
 /// The longest token the model's `ClientRequestToken` declares
 /// (`smithy_query(query="shape", shape="ClientRequestToken")`: `@length(min: 1, max: 64)`),
-/// which is the bound the service-job plane is recorded NOT holding its token to.
+/// which is the bound this service is recorded NOT holding a caller's idempotency token to.
 const MAX_CLIENT_REQUEST_TOKEN_LEN: usize = 64;
 
 /// The header a request states the length of its body in, which a rewritten body changes.
@@ -405,16 +418,17 @@ fn status_selector(operation: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// Take a service job's `clientToken` out of the document the constraint walk sees when it is
+/// Take a request's `clientToken` out of the document the constraint walk sees when it is
 /// longer than the modelled maximum, reporting whether it was there.
 ///
-/// The token is the caller's own idempotency key and this plane holds it to no length, so a
-/// submit carrying a longer one is accepted; the member is removed here and the handler reads
-/// the token back from the request as sent ([`sent_client_token`]), which is the token the
-/// minted job is keyed by. A token WITHIN the bound is dispatched exactly as sent, so the walk
-/// still reads it and every other rule about it stands.
+/// The token is the caller's own idempotency key and this service holds it to no length, so a
+/// request carrying a longer one is accepted on every operation that takes the token
+/// ([`CLIENT_TOKEN_OPERATIONS`]); the member is removed here and the handler reads the token
+/// back from the request as sent ([`sent_client_token`]), which is the token what the request
+/// minted or applied is keyed by. A token WITHIN the bound is dispatched exactly as sent, so
+/// the walk still reads it and every other rule about it stands.
 fn hold_long_client_token(operation: &str, body: &mut Map<String, Value>) -> bool {
-    if operation != SERVICE_JOB_SUBMIT_OPERATION {
+    if !CLIENT_TOKEN_OPERATIONS.contains(&operation) {
         return false;
     }
     let long = body
@@ -900,16 +914,40 @@ mod tests {
         }
     }
 
-    /// RULE: a service job's `clientToken` is taken out of the document the constraint walk
-    /// sees only when it is longer than the modelled maximum, and is then readable as sent.
+    /// RULE: an idempotency token is taken out of the document the constraint walk sees only
+    /// when it is longer than the modelled maximum, on every operation that takes the token,
+    /// and is then readable as sent.
     #[test]
-    fn a_long_service_job_client_token_is_held_out_of_the_walk() {
+    fn a_long_client_token_is_held_out_of_the_walk() {
         // (case, operation, the token's length, whether the member survives the read)
         for (case, operation, length, survives) in [
-            ("the published maximum", SERVICE_JOB_SUBMIT_OPERATION, 64, true),
-            ("one past it", SERVICE_JOB_SUBMIT_OPERATION, 65, false),
-            ("far past it", SERVICE_JOB_SUBMIT_OPERATION, 512, false),
-            ("another operation's token", "UpdateConsumableResource", 65, true),
+            ("a submit at the published maximum", SERVICE_JOB_SUBMIT_OPERATION, 64, true),
+            ("a submit one past it", SERVICE_JOB_SUBMIT_OPERATION, 65, false),
+            ("a submit far past it", SERVICE_JOB_SUBMIT_OPERATION, 512, false),
+            (
+                "a quantity update at the published maximum",
+                CONSUMABLE_RESOURCE_UPDATE_OPERATION,
+                64,
+                true,
+            ),
+            (
+                "a quantity update one past it",
+                CONSUMABLE_RESOURCE_UPDATE_OPERATION,
+                65,
+                false,
+            ),
+            (
+                "a quantity update far past it",
+                CONSUMABLE_RESOURCE_UPDATE_OPERATION,
+                512,
+                false,
+            ),
+            (
+                "an operation that takes no token",
+                "CreateConsumableResource",
+                65,
+                true,
+            ),
         ] {
             let sent = "t".repeat(length);
             let body = ::serde_json::json!({"jobName": "j", "clientToken": &sent});

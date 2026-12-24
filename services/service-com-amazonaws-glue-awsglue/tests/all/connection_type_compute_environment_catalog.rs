@@ -98,8 +98,8 @@ struct EnvironmentRow {
 
 /// One row per shape of per-environment configuration the catalog records: a Spark connector
 /// that stages a bulk load, a Spark connector that addresses the engine by its driver's own
-/// address keys, the federated catalog of that same connector, and two engines the catalog
-/// records no configuration of their own for.
+/// address keys, the federated catalog of that same connector, and the two runtimes of an
+/// engine this service reaches through its own JDBC driver.
 const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
     EnvironmentRow {
         case: "a Spark connector that stages a bulk load",
@@ -142,22 +142,36 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
         ],
     },
     EnvironmentRow {
-        case: "an engine the catalog records no configuration of its own for",
+        case: "the Spark runtime of an engine reached through this service's own JDBC driver",
         connection_type: "MYSQL",
         environment: "SPARK",
         own_options: &[],
-        renamed: &[("JDBC_ENFORCE_SSL", "ssl")],
+        renamed: &[("HOST", "JDBC_CONNECTION_URL"), ("ENFORCE_SSL", "JDBC_ENFORCE_SSL")],
         excluded: &[],
-        own_properties: &["ssl"],
+        own_properties: &["JDBC_CONNECTION_URL", "JDBC_ENFORCE_SSL"],
+    },
+    EnvironmentRow {
+        case: "the federated catalog of that same engine",
+        connection_type: "MYSQL",
+        environment: "ATHENA",
+        own_options: &[],
+        renamed: &[],
+        excluded: &[],
+        own_properties: &[
+            "spill_bucket",
+            "spill_prefix",
+            "spill_kms_key_id",
+            "disable_spill_encryption",
+        ],
     },
     EnvironmentRow {
         case: "a second engine reached the same way",
         connection_type: "ORACLE",
         environment: "SPARK",
         own_options: &[],
-        renamed: &[("JDBC_ENFORCE_SSL", "ssl")],
+        renamed: &[("HOST", "JDBC_CONNECTION_URL"), ("ENFORCE_SSL", "JDBC_ENFORCE_SSL")],
         excluded: &[],
-        own_properties: &["ssl"],
+        own_properties: &["JDBC_CONNECTION_URL", "JDBC_ENFORCE_SSL"],
     },
 ];
 

@@ -237,9 +237,19 @@ pub const INVALID_SCHEDULE: &str =
 pub const UNSUPPORTED_SCHEDULE_FORM: &str =
     "Only schedule expressions of type rate, cron, and at are supported.";
 
-/// How this service states that `Targets` and `TargetMaps` were both named: "Both Targets
-/// and TargetMaps can't be specified together" (`CreateAssociationRequest$TargetMaps`).
-pub const TARGETS_AND_TARGET_MAPS: &str = "Both Targets and TargetMaps can't be specified together";
+/// How this service states that `Targets` and `TargetMaps` were both named on an association
+/// write: a FIXED sentence naming the two members, the rate control they are both a way of
+/// targeting, and nothing of the request.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-update-automation-association-refuses-target-maps-beside-targets` step `task#4`): an
+/// association write naming both is refused `InvalidTargetMaps` with this sentence — which
+/// states what the two members are both a way of doing rather than restating the model's own
+/// "Both Targets and TargetMaps can't be specified together"
+/// (`CreateAssociationRequest$TargetMaps`). The Automation plane words the same refusal its own
+/// way ([`super::automation::TARGETS_AND_TARGET_MAPS_MESSAGE`]).
+pub const TARGETS_AND_TARGET_MAPS: &str =
+    "Both Targets and TargetMaps cannot be specified for rate control.";
 
 /// How this service states `TargetMaps` named for an association that does not run an
 /// Automation runbook: entirely fixed text, naming neither the document nor the maps.

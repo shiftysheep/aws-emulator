@@ -188,12 +188,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The one member this operation takes: a request that carries it replaces the
-        // stored collection, one that does not leaves it as it stands. The settings are
-        // stored exactly as they were sent, the way the create stores them
-        // (`crate::state::UserProfile::user_settings`).
-        if input.user_settings.is_some() {
-            profile.user_settings = input.user_settings;
+        // The one member this operation takes: a request that carries it REPLACES the stored
+        // collection, one that does not leaves it as it stands. The settings replace it
+        // exactly as they were sent — the member the service resolves for a profile is
+        // resolved when the profile is CREATED
+        // (`crate::state::resolved_user_profile_settings`), and an update that replaces the
+        // collection reports what it carried, which is recorded behaviour: a profile whose
+        // settings were replaced reports those settings and nothing beside them.
+        if let Some(settings) = input.user_settings {
+            profile.user_settings = settings;
         }
         // This call is a mutation, so `LastModifiedTime` moves to now even when the request
         // carried no member that changed a value.

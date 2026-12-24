@@ -11,7 +11,7 @@
 //! across pages reads the wrong service entirely when it moves.
 //!
 //! The suite is a TABLE whose rows differ along what the rule generalises over: where in the
-//! ascending order the run sits (four neighbourhoods, each straddling a prefix the data does
+//! ascending order the run sits (seven neighbourhoods, each straddling a prefix the data does
 //! not cover), the page size the report is read at, and whether the run falls inside the first
 //! page or inside one reached through a `Marker`.
 //!
@@ -47,7 +47,10 @@ const PAGE_SIZES: &[usize] = &[10, 37, 200];
 /// `b2bi` between `aws-portal` and `backup` in the first run, `arsenal` between
 /// `arc-zonal-shift` and `artifact` in the second, `ds-data` between `ds` and `dsql`, `ebs`
 /// between `dynamodb` and `ec2` and `ec2-instance-connect` between `ec2` and `ec2messages` in
-/// the third, and `eks-auth` between `eks` and `elasticache` in the fourth — so an entry
+/// the third, `eks-auth` between `eks` and `elasticache` in the fourth, `cases` between
+/// `budgets` and `cassandra` in the fifth, `docdb-elastic` between `dms` and `drs` in the
+/// sixth, and the activation and support prefixes of one appliance family around its two
+/// covered services in the seventh — so an entry
 /// enumerated for a prefix the data does not cover is caught here as the shift it is rather
 /// than being read as the service at the next position.
 const CONSECUTIVE_RUNS: &[&[&str]] = &[
@@ -63,6 +66,21 @@ const CONSECUTIVE_RUNS: &[&[&str]] = &[
     &["arc-region-switch", "arc-zonal-shift", "artifact", "athena"],
     &["drs", "ds", "dsql", "dynamodb", "ec2", "ec2messages", "ecr"],
     &["ecs", "eks", "elasticache", "elasticbeanstalk"],
+    &[
+        "budgets",
+        "cassandra",
+        "ce",
+        "chatbot",
+        "chime",
+        "cleanrooms",
+    ],
+    &["dlm", "dms", "drs"],
+    &[
+        "elastictranscoder",
+        "elemental-appliances-software",
+        "elemental-inference",
+        "emr-containers",
+    ],
 ];
 
 /// Create the principal the report is about, holding [`EVERY_ACTION`], and answer its ARN.

@@ -16,7 +16,9 @@
 //! resolves its owning project through, so the listing and the subscriptions on it follow
 //! the asset by being read back out of this one store rather than by being copied.
 
-use super::{date_time, Asset, AssetRevision, Domain, ENTITY_TYPE_ASSET, PROJECT_STATUS_ACTIVE};
+use super::{
+    date_time, Asset, AssetRevision, Domain, Project, ENTITY_TYPE_ASSET, PROJECT_STATUS_ACTIVE,
+};
 
 /// The `AssetOwnershipTransferStatus` members (model enum
 /// `com.amazonaws.datazone#AssetOwnershipTransferStatus`: FAILED | IN_PROGRESS |
@@ -37,6 +39,93 @@ pub const OWNERSHIP_TRANSFER_STATUS_FAILED: &str = "FAILED";
 /// shape="UpdateAssetOwner"), so a caller that reads the asset immediately after the call
 /// must still observe the in-progress transfer and the refusals it carries.
 pub const OWNERSHIP_TRANSFER_SETTLE_MS: i64 = 3_000;
+
+/// Whether an asset created against the asset type `type_identifier` may have its
+/// ownership transferred at all.
+///
+/// Ownership transfer is a capability of an asset BACKED BY a table of the AWS Glue Data
+/// Catalog — the move carries the backing table's catalog registration across to the
+/// target project — so the only transferable asset is one of the Glue table asset type the
+/// service itself publishes ([`super::GLUE_TABLE_ASSET_TYPE_NAME`]). An asset of any other
+/// type, whether another type the service defines or one a `CreateAssetType` in the
+/// caller's own domain minted, carries no such backing and is refused
+/// ([`OWNERSHIP_TRANSFER_UNSUPPORTED_TYPE_MESSAGE`]). The comparison is over the WHOLE
+/// type name, as every other predicate over the service's catalog is
+/// ([`super::managed_asset_type`]): a caller's type whose name merely ends in the
+/// service's is not the service's type.
+///
+/// SOURCE: recorded behaviour of `UpdateAssetOwner` addressing an asset of a type the
+/// caller created, which the service refuses with that message; the model's documentation
+/// of the operation states the restriction on the pair of PROJECTS only (smithy_query
+/// query="doc" shape="UpdateAssetOwner").
+#[must_use]
+pub fn ownership_transfer_supported_for_type(type_identifier: &str) -> bool {
+    type_identifier == super::GLUE_TABLE_ASSET_TYPE_NAME
+}
+
+/// The `ValidationException` message an ownership transfer of an asset that is not backed
+/// by a Glue table is refused with.
+///
+/// Entirely FIXED text for this error class: the sentence names neither the asset, nor the
+/// type it is of, nor the projects the request named, so nothing of the request or the
+/// store appears in it. Recorded from the service.
+pub const OWNERSHIP_TRANSFER_UNSUPPORTED_TYPE_MESSAGE: &str =
+    "Ownership transfer is only supported for Glue table assets.";
+
+/// The `projectCategory` that makes a project its domain's ADMINISTRATION project: "Set to
+/// 'ADMIN' designates this as an administrative project for the Amazon DataZone domain"
+/// (smithy_query query="doc" shape="CreateProjectInput" member="projectCategory").
+///
+/// The category is stored as the create supplied it ([`Project::project_category`]), so this
+/// is the one place that says which value designates one.
+pub const PROJECT_CATEGORY_ADMIN: &str = "ADMIN";
+
+/// The administration project of `domain`, when a project of that category has been created
+/// in it.
+///
+/// A domain has at most one administration project; where the store holds more than one
+/// project carrying the category, the first in its own project order is answered, so every
+/// reader resolves the same one.
+#[must_use]
+pub fn administration_project(domain: &Domain) -> Option<&Project> {
+    domain
+        .projects
+        .values()
+        .find(|project| project.project_category.as_deref() == Some(PROJECT_CATEGORY_ADMIN))
+}
+
+/// The `ValidationException` message a transfer asked for in a domain that has NO
+/// administration project is refused with.
+///
+/// Entirely fixed text for this error class: every transfer has the administration project
+/// at one end ("You can transfer an asset from the domain's administration project to any
+/// project. You can also transfer an asset from any project to the administration project",
+/// smithy_query query="doc" shape="UpdateAssetOwner"), so a domain holding none supports no
+/// transfer at all, and the sentence names neither the domain nor the asset. Recorded from
+/// the service.
+pub const OWNERSHIP_TRANSFER_WITHOUT_ADMINISTRATION_PROJECT_MESSAGE: &str =
+    "Ownership transfer is not supported in this domain because it has no administration project.";
+
+/// The `ValidationException` message a transfer whose two projects are BOTH ordinary
+/// projects is refused with: the asset is not owned by the administration project, so that
+/// project is the only target it can be transferred to.
+///
+/// Fixed text around three variable parts read from the request and the store — the target
+/// the request named, the administration project the domain holds, and the asset addressed.
+/// The fixed text is this service's own convention, the one its other `ValidationException`s
+/// over the pair of projects follow, rather than text recorded from the service: no
+/// recording exercises this refusal, so a later one can correct the wording.
+#[must_use]
+pub fn transfer_not_to_administration_project_message(
+    target_project_id: &str,
+    administration_project_id: &str,
+    asset_id: &str,
+) -> String {
+    format!(
+        "targetProjectIdentifier {target_project_id} must be the administration project \
+         {administration_project_id}, because asset {asset_id} is not owned by it"
+    )
+}
 
 /// One recorded ownership transfer of an asset: the move `UpdateAssetOwner` started, as
 /// it stands now.

@@ -33,6 +33,7 @@
 //! ```
 
 use serde_json::{json, Value};
+use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::PACKAGE_NOT_FOUND_MESSAGE;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     PublishedBuild, PublishedPackage, PUBLISHED_PACKAGES,
 };
@@ -320,13 +321,13 @@ async fn a_published_id_is_the_catalog_s_own_and_only_the_catalog_s() {
         );
         let read = history_in(&router, REGION, package_id).await;
         assert_eq!(
-            read.status, 404,
+            read.status, 400,
             "case {case:?}: an id the catalog states no build for resolves to nothing, got {} {}",
             read.status, read.body
         );
         assert_eq!(
             read.text(case, "/message"),
-            format!("Package not found: {package_id}"),
+            PACKAGE_NOT_FOUND_MESSAGE,
             "case {case:?}: unexpected message, got {}",
             read.body
         );

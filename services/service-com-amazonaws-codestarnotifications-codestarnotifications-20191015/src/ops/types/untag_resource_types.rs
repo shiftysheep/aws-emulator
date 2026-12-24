@@ -11,12 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-codestarnotifications-codestarnotifications-20191015.json");
 
-// Every member keeps its modelled constraints, `Arn` included: the `@pattern`
-// `NotificationRuleArn` carries is judged by the boundary walk, which is where this
-// service judges every modelled constraint. The member travels in the URI (`@httpLabel`)
-// rather than the body, which changes where the value is read from and nothing about
-// which layer judges it.
-#[smithy_macros::smithy(shape = "com.amazonaws.codestarnotifications#UntagResourceRequest")]
+// `Arn` carries `skip_validation` — the same member, the same reason as
+// `DescribeNotificationRuleRequest`: the operation judges it, because an ARN naming another
+// resource type is an authorization failure rather than a malformed parameter
+// (`crate::state::rule_arn`). The member travels in the URI (`@httpLabel`) rather than the
+// body, which changes where the value is read from and nothing about which layer judges it.
+// `TagKeys` keeps its modelled constraints, which the boundary walk judges.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.codestarnotifications#UntagResourceRequest",
+    skip_validation = ["Arn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UntagResourceInput {
     pub arn: String,

@@ -14,14 +14,21 @@
 //!
 //! The other identifiers SES mints take the forms SES hands them back in, and each has
 //! its own renderer here: a fixed count of hexadecimal characters behind a per-resource
-//! prefix ([`minted_hex`], a tenant's `TenantId`), and a pair of dot-separated
-//! alphanumeric labels ([`minted_label_pair`], a multi-region endpoint's `EndpointId`).
+//! prefix ([`minted_hex`], a tenant's `TenantId`), a pair of dot-separated
+//! alphanumeric labels ([`minted_label_pair`], a multi-region endpoint's `EndpointId`),
+//! and a run of hexadecimal characters with a decimal sequence behind it
+//! ([`minted_identity_resource_id`], the id of an email identity RESOURCE).
 //!
-//! The bytes stay this store's own: every renderer derives them from the minting store's
-//! monotonic sequence number, the instant of the mint and whatever else names the
-//! resource, so an id is unique across the resources of its kind and stable for as long
-//! as the resource holds it (it is minted once, at create, and read back from the record
-//! afterwards).
+//! The bytes stay this store's own: every renderer derives them from a monotonic sequence
+//! number, the instant of the mint and whatever else names the resource, so an id is
+//! unique across the resources of its kind and stable for as long as the resource holds it
+//! (it is minted once, at create, and read back from the record afterwards). That sequence
+//! is the MINTING STORE's counter wherever the operation that mints the id holds the store
+//! ([`super::ComAmazonawsSesv2SimpleemailserviceV2State::next_tenant_id`] and the other
+//! `next_*` minters beside it); the one id minted by the record's own constructor, where
+//! no store is in hand, counts this process's mints of that kind instead
+//! ([`minted_identity_resource_id`]) — one store per engine either way, and all the
+//! sequence has to do is keep two mints in one instant apart.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -66,6 +73,51 @@ pub fn minted_hex(
         .collect();
     hex.truncate(digits);
     hex
+}
+
+/// How many lowercase hexadecimal characters the first part of an email identity
+/// RESOURCE id carries ([`minted_identity_resource_id`]).
+const IDENTITY_RESOURCE_HEX_DIGITS: usize = 16;
+
+/// How many identity resources this process has minted an id for: the decimal the id ends
+/// in, and part of what its hexadecimal half is derived from, so two identities minted in
+/// the same instant still differ.
+///
+/// This kind's counter is the process's rather than the minting store's, because the id is
+/// minted by the record's own constructor — the one place every identity passes through,
+/// whether this API created it or it was adopted from the account's identity registry,
+/// where no store is in hand — so the id is minted WITH the record and never written to it
+/// later by a read.
+static IDENTITY_RESOURCE_SEQUENCE: ::std::sync::atomic::AtomicU64 =
+    ::std::sync::atomic::AtomicU64::new(0);
+
+/// The id of ONE email identity RESOURCE — `<hex>/<sequence>` — minted for the identity
+/// `name`.
+///
+/// SES addresses an email identity two ways, and they are not the same value: a POLICY
+/// names the identity by the address or domain it was created for
+/// ([`super::identity_arn`]), while the identity RESOURCE SES created carries an opaque
+/// id of its own, which another service naming the resource that references something
+/// of its own reports instead. That id is [`IDENTITY_RESOURCE_HEX_DIGITS`] lowercase
+/// hexadecimal characters, a `/`, and a decimal sequence number — it carries nothing of
+/// the address, so nothing that reports it discloses the mailbox.
+///
+/// Minted ONCE, when the identity record is created, and read back off the record on
+/// every report, so the resource is named by one value for as long as the account holds
+/// it; an identity deleted and created again is a new resource and is minted a new id.
+#[must_use]
+pub fn minted_identity_resource_id(name: &str, now: SystemTime) -> String {
+    let sequence = IDENTITY_RESOURCE_SEQUENCE
+        .fetch_add(1, ::std::sync::atomic::Ordering::Relaxed)
+        .wrapping_add(1);
+    let hex = minted_hex(
+        b"SesIdnty",
+        sequence,
+        now,
+        &[name],
+        IDENTITY_RESOURCE_HEX_DIGITS,
+    );
+    format!("{hex}/{sequence}")
 }
 
 /// The characters a label of a [`minted_label_pair`] identifier is drawn from: the

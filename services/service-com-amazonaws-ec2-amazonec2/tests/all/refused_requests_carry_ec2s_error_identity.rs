@@ -847,7 +847,7 @@ fn copy_params(name: &str, source_image_id: &str) -> Vec<(String, String)> {
 /// that is not there.
 ///
 /// The rows span the forms a value can take outside the id this service issues: the wrong
-/// number of hexadecimal digits, the documentation-shaped long id no mint ever allots, another
+/// number of hexadecimal digits, a long id under a leading digit no issued id carries, another
 /// resource kind's id, a bare prefix and a word that is no id at all. The readable id and the
 /// copy of an AMI that EXISTS are each driven too, so the refusal is about the value and not
 /// about the operation.
@@ -859,7 +859,10 @@ async fn an_image_copy_tells_an_unreadable_ami_id_from_an_absent_one() {
     // (case, the value the request sends as its SourceImageId)
     let unreadable: &[(&str, &str)] = &[
         ("one digit short of the issued long form", "ami-0123456789abcdef"),
-        ("the documentation-shaped long id", "ami-0123456789abcdef0"),
+        (
+            "a long id whose leading digit is not the form digit",
+            "ami-1234567890abcdef0",
+        ),
         ("a long id outside the hexadecimal alphabet", "ami-0123456789abcdefg"),
         ("another resource kind's id", "snap-0123456789abcdef0"),
         ("the prefix alone", "ami-"),

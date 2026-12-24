@@ -14,9 +14,12 @@
 //!    first probe is — reports the table `ACTIVE`, in no more than one transition span,
 //!    for every one of the three calls that create a table and whatever shape the table
 //!    has;
-//! 2. a transition a LATER call asks for — a delete, an update — is reported as it
-//!    stands, with no wait at all: the caller asked for that change and is watching it
-//!    happen;
+//! 2. a transition a LATER call asks for is reported by the rule the CALLER's wait follows:
+//!    an update is reported as it stands, because the table goes on serving and nothing is
+//!    gated on that span, while an accepted DELETE is the transition a teardown waiter is
+//!    blocked on — the name is not free and `DescribeTable` is the only way to observe the
+//!    removal — so that poll is answered once the removal has fallen due, which is the
+//!    `ResourceNotFoundException` a completed delete is observed by;
 //! 3. so the documented backup-and-restore sequence converges in one probe per table: the
 //!    backup restored to a free name carries the source items, and a restore onto the name
 //!    of a settled table is refused HTTP 400 `TableAlreadyExistsException` with the
@@ -313,7 +316,7 @@ async fn the_first_poll_after_a_table_is_created_reports_it_settled() {
 }
 
 #[tokio::test]
-async fn a_transition_a_later_call_asked_for_is_reported_as_it_stands() {
+async fn a_transition_a_later_call_asked_for_is_reported_by_the_rule_its_wait_follows() {
     let router = emulator();
     let provisioned = json!({
         "KeySchema": [{"AttributeName": "Part", "KeyType": "HASH"}],
@@ -322,47 +325,48 @@ async fn a_transition_a_later_call_asked_for_is_reported_as_it_stands() {
         "ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1},
     });
 
-    // Rows: the two transitions a call made on a table that ALREADY serves requests, each
-    // of which the reader reports in flight rather than waiting out.
-    let rows: [(&str, &str, Value, &str); 2] = [
+    // Rows: the two transitions a call makes on a table that ALREADY serves requests. The
+    // update leaves the table serving, so the reader reports it in flight; the delete is the
+    // removal a teardown waiter polls for, so the reader answers it once that removal has
+    // fallen due — which is the not-found, since the status enum has no terminal deleted
+    // value.
+    let rows: [(&str, &str, &str, Value, Option<&str>); 2] = [
         (
             "a delete in flight",
             "Dropping",
-            json!({"ProvisionedThroughput": {"ReadCapacityUnits": 1, "WriteCapacityUnits": 1}}),
-            "DELETING",
+            "DeleteTable",
+            json!({}),
+            None,
         ),
         (
             "a capacity update in flight",
             "Moving",
+            "UpdateTable",
             json!({"ProvisionedThroughput": {"ReadCapacityUnits": 9, "WriteCapacityUnits": 9}}),
-            "UPDATING",
+            Some("UPDATING"),
         ),
     ];
-    for (case, name, change, expected) in rows {
+    for (case, name, operation, change, expected) in rows {
         active_table(&router, name, &provisioned).await;
-        let operation = if expected == "DELETING" {
-            "DeleteTable"
-        } else {
-            "UpdateTable"
-        };
         let mut body = change.clone();
         body["TableName"] = json!(name);
-        if operation == "DeleteTable" {
-            body = json!({"TableName": name});
-        }
         ok(&router, operation, body).await;
 
-        let (elapsed, reported) = timed_describe(&router, name).await;
-        assert_eq!(
-            reported["TableStatus"],
-            json!(expected),
-            "case {case}: the reader must report the transition in flight, got {reported}"
-        );
-        assert!(
-            elapsed < STATUS_TRANSITION,
-            "case {case}: reporting a transition in flight must not wait for it, took \
-             {elapsed:?}"
-        );
+        let (status, reported) = call(&router, "DescribeTable", json!({"TableName": name})).await;
+        match expected {
+            Some(in_flight) => assert_eq!(
+                (status, reported["Table"]["TableStatus"].clone()),
+                (200, json!(in_flight)),
+                "case {case}: the reader must report the transition in flight, got {status} \
+                 with {reported}"
+            ),
+            None => assert_eq!(
+                (status, error_code(&reported).as_str()),
+                (400, "ResourceNotFoundException"),
+                "case {case}: the reader must answer the poll once the removal has fallen \
+                 due, got {status} with {reported}"
+            ),
+        }
     }
 }
 

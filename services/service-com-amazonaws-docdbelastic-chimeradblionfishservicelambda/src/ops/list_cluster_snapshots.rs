@@ -179,20 +179,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // The cursor names the key the next page starts at, and it is a position in THIS
         // listing's walk over the snapshots: a token this listing did not issue — one a
-        // sibling listing of this service handed out included — is a bad request rather
-        // than an empty page. Both are the shared rule in `state`, which every list
-        // operation reads its cursor through under its own tag.
-        let first = state::page_start_bound(
-            state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
-            input.next_token.as_deref(),
-        )
-        .map_err(ListClusterSnapshotsErrorModeled::ValidationException)?;
+        // sibling listing of this service handed out, and one a caller wrote itself,
+        // included — is a bad request rather than an empty page. Both are the shared rule
+        // in `state`, which every list operation reads its cursor through under its own
+        // tag, against the secret the store answering this read authenticates its own
+        // cursors with.
         // `maxResults` is modelled range(20, 100), so the boundary validator has
         // already refused anything outside it by the time this runs; a request naming
         // none gets the largest page the member can ask for.
         let page_size = input.max_results.unwrap_or(state::DEFAULT_PAGE_SIZE) as usize;
 
         let mut guard = store.lock();
+        // `PageTokenKey` is `Copy`, so the key comes off the store before the records it
+        // reports are borrowed, and nothing of it outlives this call.
+        let token_key = guard.page_token_key();
+        let first = state::page_start_bound(
+            &token_key,
+            state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
+            input.next_token.as_deref(),
+        )
+        .map_err(ListClusterSnapshotsErrorModeled::ValidationException)?;
         // The page-boundary walk is the shared rule in `state`, which every list
         // operation of this service answers its page from: it settles every snapshot it
         // looks at — including one a filter excludes and the one the page has no room
@@ -204,6 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         } = state::page_of(
             &mut guard.snapshots,
+            &token_key,
             state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
             first,
             page_size,

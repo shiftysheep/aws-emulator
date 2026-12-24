@@ -73,6 +73,10 @@ aws-sdk-iam = { version = "1", default-features = false }
 # suite that drives the create's file-system resolution mounts that service beside this one
 # on ONE engine: every file system a case names is one Amazon EFS really minted.
 service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
+# Applies the `@pattern` the model states for a reported `SecretArn` to the value a
+# location read answers with, so the suite asserts the modelled constraint itself rather
+# than a hand-written copy of it.
+regex = "1.13"
 
 [lints]
 workspace = true

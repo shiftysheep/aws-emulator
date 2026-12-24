@@ -174,8 +174,17 @@ fn stated_refusal(
     req: &RtRequest,
     served: &ServedOperation,
 ) -> Option<(Vec<Violation>, Refused)> {
-    let unapplied = (served.unapplied)(protocol, req, super::declared_patterns::NESTED_BODY_SHAPES);
-    let walked = (served.collect)(protocol, req);
+    // Both sets are taken as the expressions this service APPLIES decide them
+    // ([`super::enforced_expressions`]): one member of this surface is measured against a
+    // different expression from the one the published model declares at it, and that holds
+    // whichever walk read the value.
+    let unapplied = super::enforced_expressions::as_this_service_applies_them((served.unapplied)(
+        protocol,
+        req,
+        super::declared_patterns::NESTED_BODY_SHAPES,
+    ));
+    let walked =
+        super::enforced_expressions::as_this_service_applies_them((served.collect)(protocol, req));
     if walked.is_empty() && unapplied.is_empty() {
         return None;
     }

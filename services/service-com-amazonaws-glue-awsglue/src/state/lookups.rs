@@ -146,11 +146,13 @@ pub const CATALOG_ID_SIZE_LIMIT_BYTES: usize = 255;
 /// path a request may name is the limit minus the qualification the catalog adds to it.
 ///
 /// The CATALOG holds this member to that size itself, in its own sentence, rather than
-/// leaving it to the request boundary: the operations whose recordings show that sentence
-/// carry the member off the centralized constraint walk (`skip_validation` on their input
-/// shapes in `src/ops/types/`) and ask this instead, before the id is resolved — so an id
+/// leaving it to the request boundary: the operations that resolve a `CatalogId` carry the
+/// member off the centralized constraint walk (`skip_validation` on their input shapes in
+/// `src/ops/types/`) and reach this instead — through the shared pre-check every such handler
+/// already asks ([`catalog_refusal`]), or directly where the handler can state only the
+/// authorization refusal ([`foreign_catalog_refusal`]) — before the id is resolved. So an id
 /// past the limit is a verdict on the REQUEST, ahead of the grammar verdict
-/// ([`invalid_data_catalog_id`]) and of the catalog's own miss ([`catalog_refusal`]). An
+/// ([`invalid_data_catalog_id`]) and of the catalog's own miss. An
 /// operation that models no `InvalidInputException` cannot state it, and keeps the
 /// boundary's own refusal of the member's modelled `@length`.
 pub fn catalog_id_size_refusal(catalog_id: &str) -> Option<String> {
@@ -797,6 +799,10 @@ pub enum CatalogRefusal {
 ///   input stating the grammar ([`messages::CATALOG_ID_INVALID`]) — rather than a catalog
 ///   that happens to be absent. Told the miss, a client concludes the catalog has yet to be
 ///   created and provisions one, which can never make the call succeed.
+/// * An id LONGER than the size the Data Catalog admits for the member
+///   ([`catalog_id_size_refusal`]) is the same kind of verdict, stated ahead of all three:
+///   the catalog reads no id that long, so it addresses nothing whatever the store holds, and
+///   the sentence names the limit it crossed.
 ///
 /// `action` is the operation's own name, which the authorization refusal names as the IAM
 /// action ([`IAM_ACTION_PREFIX`]) the caller may not perform.
@@ -817,6 +823,15 @@ pub fn catalog_refusal(
     // create can change, so it is refused as invalid input with the grammar sentence
     // ([`messages::CATALOG_ID_INVALID`]) rather than reported as a catalog that is merely
     // absent. The MISS is what a WELL-FORMED id naming no catalog earns, below.
+    //
+    // The SIZE the Data Catalog admits for the member is measured BEFORE even that
+    // ([`catalog_id_size_refusal`]): the catalog will not read an id past it at all, so
+    // neither how the id is spelled, nor whose account it names, nor which catalog it selects
+    // is a question this decision can reach for one — and the sentence it states names the
+    // limit rather than the grammar ([`messages::catalog_id_above_size_limit`]).
+    if let Some(message) = catalog_id_size_refusal(catalog_id) {
+        return Some(CatalogRefusal::Invalid(message));
+    }
     if !is_data_catalog_id(catalog_id) {
         return Some(CatalogRefusal::Invalid(
             messages::CATALOG_ID_INVALID.to_string(),

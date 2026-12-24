@@ -89,6 +89,81 @@ pub(super) fn refusal_response_of_call(
     response
 }
 
+/// One gateway-response refusal, rendered as the API serves it AND RECORDED as the gateway
+/// response it was answered through.
+///
+/// Every refusal of a request this plane is serving goes through here rather than through
+/// [`refusal_response_of_call`] directly, because the stage's own access log names the
+/// gateway response the request was answered through — `$context.error.responseType` — and
+/// nothing a reader of the answer holds names it: one status is shared by several response
+/// types and one exception class by more. So the type is recorded where it is known, which is
+/// where the refusal is rendered ([`stage_logs::Recorded::refused_through`]).
+///
+/// `deployed` and `call` are what [`refusal_response_of_call`] takes: the customizations the
+/// deployment captured, and the call every template of the refusal is rendered against.
+pub(super) fn recorded_refusal(
+    recorded: &mut stage_logs::Recorded,
+    deployed: Option<&GatewayResponses>,
+    call: Option<&TemplateInputs>,
+    refusal: GatewayRefusal,
+) -> RtResponse {
+    PreparedRefusal::of_call(deployed, call, refusal).answered(recorded)
+}
+
+/// A refusal RENDERED AHEAD of the decision that may answer the request with it, carrying the
+/// gateway response type it was rendered through.
+///
+/// Some refusals cannot be rendered where they are answered: the `429`s a usage plan's quota
+/// and a stage's own throttle earn are rendered under the store lock that read the api's
+/// customizations and answered after it is released, and a web ACL's block is rendered where
+/// the ACL decided and answered by the serving above. The type travels with the response so
+/// that answering it still records which gateway response the request was answered through
+/// ([`Self::answered`]), exactly as a refusal rendered in place does
+/// ([`recorded_refusal`]).
+#[derive(Debug)]
+pub(super) struct PreparedRefusal {
+    /// The `GatewayResponseType` the refusal was rendered through, or `None` for an answer API
+    /// Gateway did not author through a gateway response at all — the custom response and the
+    /// interstitial envelope a web ACL in front of the stage serves itself, which no gateway
+    /// response of the api shapes.
+    response_type: Option<&'static str>,
+    /// The response as it goes on the wire.
+    response: RtResponse,
+}
+
+impl PreparedRefusal {
+    /// `refusal` rendered now, for a decision taken later; see [`refusal_response_of_call`]
+    /// for what `deployed` and `call` are.
+    pub(super) fn of_call(
+        deployed: Option<&GatewayResponses>,
+        call: Option<&TemplateInputs>,
+        refusal: GatewayRefusal,
+    ) -> Self {
+        Self {
+            response_type: Some(refusal.response_type()),
+            response: refusal_response_of_call(deployed, call, refusal),
+        }
+    }
+
+    /// A refusal API Gateway did not author at all, which is served as it was handed over and
+    /// names no gateway response type; see [`Self::response_type`].
+    pub(super) fn authored_elsewhere(response: RtResponse) -> Self {
+        Self {
+            response_type: None,
+            response,
+        }
+    }
+
+    /// Answer the request with this refusal, recording the gateway response it was answered
+    /// through for the stage's own access log.
+    pub(super) fn answered(self, recorded: &mut stage_logs::Recorded) -> RtResponse {
+        if let Some(response_type) = self.response_type {
+            recorded.refused_through = Some(response_type);
+        }
+        self.response
+    }
+}
+
 /// One data-plane response: a status, a content type and a body.
 ///
 /// The data plane is plain HTTPS rather than a modelled operation, so it answers in the

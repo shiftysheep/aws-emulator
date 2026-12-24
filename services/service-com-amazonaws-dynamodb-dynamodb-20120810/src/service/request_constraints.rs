@@ -37,8 +37,7 @@ use aws_smithy_schema_server::constraints::{EnumTrait, LengthTrait, Violation, V
 use smithy_server_runtime::{DeserializableStruct, ServerHttpProtocol};
 
 /// The transactional WRITE: the operation whose elements must each state one of a set of
-/// members the model leaves all four optional, and whose action list is quoted back in a
-/// refusal of the member it carries them in.
+/// members the model leaves all four optional.
 const TRANSACT_WRITE_ITEMS: &str = "TransactWriteItems";
 
 /// The list member that carries those elements on either transaction operation, as the
@@ -339,22 +338,18 @@ pub fn conditional_operator_companion_entries(operation: &str, req: &RtRequest) 
 // The BOUND is read off the same generated input schema the walk reads it off, never off a
 // second transcription of the model.
 //
-// It is that list and the two TRANSACTIONAL item lists, which are quoted back the same way
-// past their own maximum — one `TransactGetItem(get=Get(…))` or `TransactWriteItem(…)` frame
-// per action the request listed, under the path the validator reports the list at. BELOW the
-// minimum there is no element to render, so the empty list keeps the walk's own clause, as
-// every other capped collection of this service does at both ends of its bound
-// (`RequestItems`, and the `Keys` list nested under one of its entries), those members being
-// named with nothing of the request echoed (`tests/all/transact_items_cap_refusal.rs`,
+// It is that list ALONE. Every other capped collection of this service — the two
+// TRANSACTIONAL item lists, `RequestItems`, and the `Keys` list nested under one of its
+// entries — is refused by naming the member and the bound it broke with nothing of the
+// request echoed, in the clause form the served operation states its own input's bounds in
+// (`super`'s "Which form a constraint clause takes"), which is the same form each of them
+// takes at the OTHER end of the same bound (`tests/all/transact_items_cap_refusal.rs`,
 // `tests/all/capped_list_refusal_forms.rs` stand the two forms side by side, and
 // `tests/all/collection_cap_constraint_reports.rs` pins both ends of the bound).
 // =============================================================================
 
 /// The PartiQL transaction, whose own statement list is quoted back that way.
 const EXECUTE_TRANSACTION: &str = "ExecuteTransaction";
-
-/// The transactional READ, whose action list is quoted back the same way.
-const TRANSACT_GET_ITEMS: &str = "TransactGetItems";
 
 /// The list member of `ExecuteTransaction`, as the model spells it on the wire.
 const TRANSACT_STATEMENTS_MEMBER: &str = "TransactStatements";
@@ -401,28 +396,6 @@ pub fn capped_list_clause(
                 crate::state::TRANSACT_STATEMENTS_MEMBER_PATH,
                 requirement,
                 crate::state::rendered_parameterized_statements(&input.transact_statements),
-            )
-        }
-        TRANSACT_GET_ITEMS => {
-            let schema = crate::ops::types::TRANSACT_GET_ITEMS_INPUT_SCHEMA;
-            let input: crate::ops::types::TransactGetItemsInput = decoded(protocol, req, schema)?;
-            let requirement =
-                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
-            (
-                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
-                requirement,
-                crate::state::rendered_transact_get_items(&input.transact_items),
-            )
-        }
-        TRANSACT_WRITE_ITEMS => {
-            let schema = crate::ops::types::TRANSACT_WRITE_ITEMS_INPUT_SCHEMA;
-            let input: crate::ops::types::TransactWriteItemsInput = decoded(protocol, req, schema)?;
-            let requirement =
-                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
-            (
-                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
-                requirement,
-                crate::state::rendered_transact_write_items(&input.transact_items),
             )
         }
         _ => return None,

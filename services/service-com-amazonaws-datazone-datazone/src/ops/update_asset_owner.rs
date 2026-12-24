@@ -11,12 +11,17 @@
 //! The answer is a 202: the transfer is `IN_PROGRESS` when this call returns, and
 //! `GetAsset` is what reports it reaching `SUCCEEDED` or `FAILED`.
 //!
-//! One documented restriction on the pair of projects is NOT applied: an asset may be
-//! transferred out of the domain's administration project to any project, and otherwise
-//! only INTO that project. This store holds no administration project — a project is
-//! created by `CreateProject`, whose input and output carry no marker that distinguishes
-//! one (smithy_query operation="CreateProject") — so there is nothing here to decide that
-//! restriction against, and a transfer between two projects of the domain is admitted.
+//! Only an asset BACKED BY a Glue table can be transferred at all
+//! ([`crate::state::ownership_transfer_supported_for_type`]): an asset of any other type
+//! is refused with `ValidationException` before anything is written, so nothing a refused
+//! transfer would have recorded — no transfer on the asset, no revision of it — is there
+//! for a later read, change or delete to trip over.
+//!
+//! The documented restriction on the pair of projects is applied as well: every transfer
+//! has the domain's ADMINISTRATION project ([`crate::state::administration_project`]) at
+//! one end — the project a `CreateProject` designated with the `ADMIN` category — so a
+//! domain that holds no such project supports no transfer at all, and in one that does, an
+//! asset the administration project does not own can only be transferred INTO it.
 //!
 //! ## Shape of an operation
 //!
@@ -184,10 +189,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_principal_arn, caller_user_id, now_ms, record_transfer, requester,
-            started_transfer, transfer_in_progress_message, transfer_revision, ResourceKind,
-            DOMAIN_STATUS_AVAILABLE, MAX_ASSET_REVISIONS, OWNERSHIP_TRANSFER_SETTLE_MS,
-            PROJECT_STATUS_ACTIVE,
+            administration_project, caller_principal_arn, caller_user_id, now_ms,
+            ownership_transfer_supported_for_type, record_transfer, requester, started_transfer,
+            transfer_in_progress_message, transfer_not_to_administration_project_message,
+            transfer_revision, ResourceKind, DOMAIN_STATUS_AVAILABLE, MAX_ASSET_REVISIONS,
+            OWNERSHIP_TRANSFER_SETTLE_MS, OWNERSHIP_TRANSFER_UNSUPPORTED_TYPE_MESSAGE,
+            OWNERSHIP_TRANSFER_WITHOUT_ADMINISTRATION_PROJECT_MESSAGE, PROJECT_STATUS_ACTIVE,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -244,6 +251,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // Ownership transfer is a capability of an asset BACKED BY a Glue table, so the
+        // asset's own type decides whether the transfer can be asked for at all
+        // (`crate::state::ownership_transfer_supported_for_type`). Checked on the asset
+        // as it stands and BEFORE anything is written — before the idempotency replay
+        // too, since a refused transfer is never recorded for such a token to match — so
+        // a refusal leaves the asset exactly as it was: no transfer, no new revision.
+        if !ownership_transfer_supported_for_type(&asset.type_identifier) {
+            return Err(UpdateAssetOwnerErrorModeled::ValidationException(ValidationException {
+                message: OWNERSHIP_TRANSFER_UNSUPPORTED_TYPE_MESSAGE.to_string(),
+            })
+            .into());
+        }
+
+        // "You can transfer an asset from the domain's administration project to any
+        // project. You can also transfer an asset from any project to the administration
+        // project": EVERY transfer has that project at one end, so a domain in which no
+        // project carries the administration category
+        // (`crate::state::administration_project`) supports no transfer at all, whichever
+        // pair of projects the request names.
+        let Some(administration) = administration_project(domain).map(|project| project.id.clone())
+        else {
+            return Err(UpdateAssetOwnerErrorModeled::ValidationException(ValidationException {
+                message: OWNERSHIP_TRANSFER_WITHOUT_ADMINISTRATION_PROJECT_MESSAGE.to_string(),
+            })
+            .into());
+        };
+
         // The `@idempotencyToken`: "If this token matches a previous request while its
         // transfer is in progress, the service returns that transfer and doesn't start a
         // new one." The token is remembered on the transfer, so it is released with the
@@ -289,6 +323,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: format!(
                     "targetProjectIdentifier {} already owns asset {}",
                     target.id, asset.id
+                ),
+            })
+            .into());
+        }
+        // The other half of the same sentence: an asset the administration project does
+        // NOT own can only be transferred INTO that project, so a pair of two ordinary
+        // projects is not a transfer the service performs.
+        if asset.owning_project_id != administration && target.id != administration {
+            return Err(UpdateAssetOwnerErrorModeled::ValidationException(ValidationException {
+                message: transfer_not_to_administration_project_message(
+                    &target.id,
+                    &administration,
+                    &asset.id,
                 ),
             })
             .into());

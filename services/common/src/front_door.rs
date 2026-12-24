@@ -97,6 +97,11 @@
 //! status; this one answers a shape no model declares, on its own status, which a wording
 //! seam cannot do.
 //!
+//! That layer reaches the same verdict about a request it has no RESOURCE to authorize the
+//! caller against — one the service reads off the request itself rather than off the
+//! verification layer — and answers it the same way, served ahead of dispatch through
+//! [`UnauthorizedTarget`].
+//!
 //! # The stage ahead of both: how LARGE the request is
 //!
 //! Before a front door reads who is calling or what the call says, it decides whether the
@@ -427,6 +432,55 @@ impl ErasedOperation for UnroutedRoute {
         // `None` is "defer to the modelled operation the routing key names", so a request
         // that names one is signed exactly as that operation's model declares it: answering
         // an unbound route cannot weaken any scheme.
+        None
+    }
+}
+
+/// The front door's refusal of a request it has no RESOURCE to authorize the caller against,
+/// as the one [`ErasedOperation`] a service hands back from
+/// [`smithy_server_runtime::Service::override_operation`] for such a request.
+///
+/// A REST front door that authorizes per resource resolves the resource a call acts on before
+/// anything behind it reads the call, and a request that names none gives it nothing to
+/// authorize the caller against: it is refused with the SAME answer as a caller the layer
+/// could not verify at all ([`unauthorized_response`]), because both are that one layer's
+/// verdict about who may do what — the status, the code, the member and the sentence are all
+/// the shared statement's, so an endpoint cannot word one of its front-door refusals
+/// differently from the other.
+///
+/// WHICH requests those are is each endpoint's own fact — which member of which operation
+/// names the resource, and what counts as naming one — so a service reads its own request and
+/// serves this for the ones that name none.
+///
+/// Stateless: its answer is computed from nothing at all, and nothing it is handed is read or
+/// written — a refused request reaches no handler, so it mints nothing and leaves every store
+/// as it was.
+///
+/// # Services still carrying their own copy
+///
+/// `grep -rln 'fn unauthorized\|UnauthorizedCaller\|UnauthorizedTarget' services/*/src` lists
+/// the crates that answered this before there was anywhere shared to put it (today:
+/// `route53recoverycontrolconfig`, `deadline`, `artifact`). Those copies are to be MIGRATED
+/// onto this one; they are left in place only because this change does not own those
+/// services' issues. Nothing new should restate it — call this module.
+#[derive(Debug, Clone, Copy)]
+pub struct UnauthorizedTarget;
+
+impl ErasedOperation for UnauthorizedTarget {
+    fn run<'r>(
+        &'r self,
+        _svc: &'r dyn Service,
+        _req: &'r RtRequest,
+        _ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        crate::served_future::answered(unauthorized_response())
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // `None` is "defer to the modelled operation the routing key names", so a request this
+        // stage passes is signed exactly as that operation's model declares it: refusing one
+        // the door has nothing to authorize cannot weaken any scheme, and the authentication
+        // layer still refuses a caller it cannot verify ahead of this stage.
         None
     }
 }

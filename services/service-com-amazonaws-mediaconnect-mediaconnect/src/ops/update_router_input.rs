@@ -426,7 +426,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         if let Some(configuration) = input.content_quality_analysis_configuration.clone() {
-            router_input.content_quality_analysis_configuration = configuration;
+            // The replacement is resolved the way the create resolves one: a feature the
+            // request did not configure is one the service configured itself, so the input
+            // keeps reporting all three features rather than losing the ones this request
+            // left out (`crate::state::resolved_router_content_quality_analysis_configuration`).
+            router_input.content_quality_analysis_configuration =
+                crate::state::resolved_router_content_quality_analysis_configuration(Some(
+                    configuration,
+                ));
         }
         // The update changed the resource, so the record's `UpdatedAt` moves with it.
         //

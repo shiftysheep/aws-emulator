@@ -282,6 +282,29 @@ const POLICY_CASES: &[PolicyCase] = &[
     },
 ];
 
+/// The ARN of the role one action below is carried out under: a role of this account, named
+/// as IAM names one.
+fn mail_writer_role() -> String {
+    format!("arn:aws:iam::{}:role/MailWriter", account())
+}
+
+/// The `S3Action` fields of an action that saves the message into `bucket` and notifies
+/// `topic_arn`, carried out under `role_arn` when the row names one.
+///
+/// `S3Action` is the one action whose topic sits beside a role member
+/// (`smithy_query(query="shape",shape="S3Action")`), which is what makes it the member this
+/// rule is driven through.
+fn s3_action_fields(bucket: &str, topic_arn: &str, role_arn: Option<&str>) -> Vec<Field> {
+    let mut fields = vec![
+        field("Rule.Actions.member.1.S3Action.BucketName", bucket),
+        field("Rule.Actions.member.1.S3Action.TopicArn", topic_arn),
+    ];
+    if let Some(role_arn) = role_arn {
+        fields.push(field("Rule.Actions.member.1.S3Action.IamRoleArn", role_arn));
+    }
+    fields
+}
+
 /// The ARN of the receipt rule `rule_name` of [`RULE_SET`], which is the value the publish
 /// Amazon SES makes for that rule carries in `aws:SourceArn`.
 fn receipt_rule_arn(rule_name: &str) -> String {
@@ -626,4 +649,154 @@ async fn the_refusal_follows_the_deny_statement_onto_and_off_the_topic() {
         "case {case:?}: expected the set to hold only {rule:?}"
     );
     assert_topic_untouched(&router, case, &topic_arn, &restored).await;
+}
+
+/// WHOSE publish the topic's policy decides is the action's own: an action carried out under
+/// a ROLE publishes as that role and not as the Amazon SES service principal, so a deny
+/// addressed to that principal says nothing about it — `S3Action$IamRoleArn` states the rule
+/// ("If an IAM role ARN is provided, the role (and only the role) is used to access all the
+/// given resources (Amazon S3 bucket, Amazon Web Services KMS customer managed key and Amazon
+/// SNS topic). Therefore, setting up individual resource access permissions is not
+/// required."). The topic still has to BE there, which is not a permission the caller could
+/// have set up.
+///
+/// One topic, one deny, and the rows differing in the only thing the rule turns on: whether
+/// the action names a role, and whether the topic exists.
+#[tokio::test]
+async fn an_action_under_its_own_role_is_not_held_to_its_topics_access_policy() {
+    let router = crate::harness::emulator_with_sns();
+    create_rule_set(&router).await;
+    let setup = "a topic denying the service principal the publish";
+    let topic_arn = create_topic(&router, setup, "role-reached-topic").await;
+    set_topic_policy(
+        &router,
+        setup,
+        &topic_arn,
+        &policy(json!([deny_ses_publish(&topic_arn)])).to_string(),
+    )
+    .await;
+    let absent_topic = format!("arn:aws:sns:{REGION}:{}:no-such-topic-here", account());
+    let role = mail_writer_role();
+
+    for (case, rule, topic, role_arn, refused) in [
+        (
+            "the service's own publish, which the deny is about",
+            "own-publish",
+            topic_arn.as_str(),
+            None,
+            Some(topic_arn.as_str()),
+        ),
+        (
+            "the same action carried out under a role",
+            "under-a-role",
+            topic_arn.as_str(),
+            Some(role.as_str()),
+            None,
+        ),
+        (
+            "an action under a role naming a topic Amazon SNS does not hold",
+            "role-and-no-topic",
+            absent_topic.as_str(),
+            Some(role.as_str()),
+            Some(absent_topic.as_str()),
+        ),
+    ] {
+        let action = s3_action_fields("inbound-mail", topic, role_arn);
+        let (status, body) = create_rule(&router, rule, &action).await;
+        match refused {
+            Some(topic) => {
+                assert_refused(case, status, &body, topic);
+                assert!(
+                    described_rule(&router, rule).await.is_none(),
+                    "case {case:?}: expected the refused rule not to be stored"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the rule to be stored, got {status} with {body}"
+                );
+                // The stored rule is what proves the action was taken whole: the role and the
+                // topic it was written with are reported back.
+                let described = described_rule(&router, rule)
+                    .await
+                    .unwrap_or_else(|| panic!("case {case:?}: expected the rule to be readable"));
+                assert_eq!(
+                    (
+                        element(&described, "IamRoleArn").as_deref(),
+                        element(&described, "TopicArn").as_deref()
+                    ),
+                    (role_arn, Some(topic)),
+                    "case {case:?}: expected the stored action to carry the role and the \
+                     topic, got {described}"
+                );
+            }
+        }
+    }
+    // Nothing of this was a write to the topic: the policy the row stored is the policy it
+    // still carries, and the topic has no subscription.
+    let stored = stored_topic_policy(&router, setup, &topic_arn).await;
+    assert_topic_untouched(&router, setup, &topic_arn, &stored).await;
+}
+
+/// WHOSE publish is asked about is decided per ACTION, not once per topic: a rule whose
+/// first action reaches the topic under a role and whose SECOND action reaches it as the
+/// service principal is still held to that topic's own policy, whichever order the actions
+/// are written in — the role-scoped existence check does not stand in for the grant the
+/// later action needs.
+#[tokio::test]
+async fn an_action_without_a_role_is_held_to_the_topic_a_role_bearing_action_also_names() {
+    let router = crate::harness::emulator_with_sns();
+    create_rule_set(&router).await;
+    let setup = "a topic denying the service principal the publish";
+    let topic_arn = create_topic(&router, setup, "two-authorities-topic").await;
+    set_topic_policy(
+        &router,
+        setup,
+        &topic_arn,
+        &policy(json!([deny_ses_publish(&topic_arn)])).to_string(),
+    )
+    .await;
+    let role = mail_writer_role();
+
+    // The two orders the same pair of actions can be written in: the role-bearing action
+    // first, and the service-principal one first. Neither may store the rule.
+    for (case, rule, role_first) in [
+        ("the action under a role first", "role-then-service", true),
+        ("the service principal's action first", "service-then-role", false),
+    ] {
+        let under_the_role = s3_action_fields("inbound-mail", &topic_arn, Some(role.as_str()));
+        let as_the_service = vec![
+            field("Rule.Actions.member.2.SNSAction.TopicArn", &topic_arn),
+            field("Rule.Actions.member.2.SNSAction.Encoding", "UTF-8"),
+        ];
+        // The second action's member index is the one the request writes it at, so the two
+        // orders are the same two actions in the opposite positions.
+        let action: Vec<Field> = if role_first {
+            under_the_role.into_iter().chain(as_the_service).collect()
+        } else {
+            let first = vec![
+                field("Rule.Actions.member.1.SNSAction.TopicArn", &topic_arn),
+                field("Rule.Actions.member.1.SNSAction.Encoding", "UTF-8"),
+            ];
+            let second: Vec<Field> = under_the_role
+                .into_iter()
+                .map(|(name, value)| {
+                    (
+                        name.replace("Actions.member.1.", "Actions.member.2."),
+                        value,
+                    )
+                })
+                .collect();
+            first.into_iter().chain(second).collect()
+        };
+        let (status, body) = create_rule(&router, rule, &action).await;
+        assert_refused(case, status, &body, &topic_arn);
+        assert!(
+            described_rule(&router, rule).await.is_none(),
+            "case {case:?}: expected the refused rule not to be stored"
+        );
+    }
+    let stored = stored_topic_policy(&router, setup, &topic_arn).await;
+    assert_topic_untouched(&router, setup, &topic_arn, &stored).await;
 }

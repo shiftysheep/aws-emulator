@@ -46,24 +46,20 @@ const OPTIONAL_CREATE_MEMBERS: &[&str] = &[
 /// The `SourceParameters` members whose source type this service POLLS a source of, each
 /// with the batch size a read reports where that source's parameters name none — read from
 /// the crate rather than restated here. Source: the source types
-/// `state::SOURCE_TYPE_MEMBERS` reports an effective batch size for, each under its own
-/// default: a queue source's (`state::DEFAULT_BATCH_SIZE`) and, for a source read per shard,
-/// the stream default (`state::DEFAULT_STREAM_BATCH_SIZE`).
+/// `state::SOURCE_TYPE_MEMBERS` reports an effective batch size for, each under the one
+/// default this service polls every source with (`state::DEFAULT_BATCH_SIZE`).
 const POLLED_SOURCE_PARAMETERS: &[(&str, i64)] = &[
     ("SqsQueueParameters", DEFAULT_BATCH_SIZE),
-    ("KinesisStreamParameters", DEFAULT_STREAM_BATCH_SIZE),
-    ("DynamoDBStreamParameters", DEFAULT_STREAM_BATCH_SIZE),
+    ("KinesisStreamParameters", DEFAULT_BATCH_SIZE),
+    ("DynamoDBStreamParameters", DEFAULT_BATCH_SIZE),
 ];
 
 /// The batch size a read reports where a polled source's parameters name none, written out
 /// here rather than imported from the crate, so a row fails if the service's number changes:
-/// the QUEUE default is RECORDED (a read of an Amazon SQS-sourced pipe created with no
-/// `SourceParameters` at all reports `BatchSize` 1), and the STREAM default is the number
-/// this service's own refusal names as the default a batch may not pass without a batching
-/// window. The whole projection has its own table in
-/// `tests/all/pipe_reported_configuration.rs`.
-pub(crate) const DEFAULT_BATCH_SIZE: i64 = 1;
-pub(crate) const DEFAULT_STREAM_BATCH_SIZE: i64 = 100;
+/// it is RECORDED (a read of a pipe created with no `SourceParameters` at all, and a read of a
+/// stream-sourced pipe whose parameters name no `BatchSize`, both report `BatchSize` 10). The
+/// whole projection has its own table in `tests/all/pipe_reported_configuration.rs`.
+pub(crate) const DEFAULT_BATCH_SIZE: i64 = 10;
 
 /// One emulator holding only this service, reached exactly as the router reaches it.
 pub(crate) fn router() -> MultiServiceRouter {
@@ -232,8 +228,8 @@ pub(crate) async fn describe(router: &MultiServiceRouter, name: &str) -> Reply {
 }
 
 /// `configured` as a read of the pipe REPORTS it: the parameters of a source this service
-/// POLLS carry the batch size in force for THAT KIND of source
-/// (`POLLED_SOURCE_PARAMETERS`) where the request named
+/// POLLS carry the batch size in force (`POLLED_SOURCE_PARAMETERS`, one number for every
+/// source type) where the request named
 /// none, because a read reports the configuration the pipe is polled under and not a record
 /// of which members its create request mentioned.
 ///
@@ -917,8 +913,10 @@ async fn unknown_pipe_is_not_found_and_a_taken_name_conflicts() {
     );
 }
 
-/// RULE: a request outside a modelled constraint, or carrying a `NextToken` this service
-/// did not issue, is refused with `ValidationException` (400) — never accepted silently.
+/// RULE: a request outside a modelled constraint the service APPLIES, or carrying a
+/// `NextToken` this service did not issue, is refused with `ValidationException` (400) —
+/// never accepted silently. A name a request RESOLVES and a filter that narrows a listing
+/// are not among them: `tests/all/front_door_refusals.rs` holds their tables.
 #[tokio::test]
 async fn requests_outside_a_modelled_constraint_are_refused() {
     let router = router();
@@ -933,8 +931,8 @@ async fn requests_outside_a_modelled_constraint_are_refused() {
     );
 
     // (case, method, uri, body). Each row is outside one modelled constraint: the
-    // `Limit` range, the `PipeName` length and pattern, the `RequestedPipeState` enum,
-    // or the `NextToken` this service issues.
+    // `Limit` range, the `PipeName` length and pattern a CREATE is graded against, the
+    // `RequestedPipeState` enum, or the `NextToken` this service issues.
     let rows: Vec<(&str, &str, String, Option<Value>)> = vec![
         ("Limit below the range", "GET", "/v1/pipes?Limit=0".into(), None),
         ("Limit above the range", "GET", "/v1/pipes?Limit=101".into(), None),
@@ -962,16 +960,16 @@ async fn requests_outside_a_modelled_constraint_are_refused() {
             }),
         ),
         (
-            "name outside the PipeName pattern",
-            "GET",
+            "a minted name outside the PipeName pattern",
+            "POST",
             "/v1/pipes/bad~name".into(),
-            None,
+            Some(body.clone()),
         ),
         (
-            "name longer than PipeName allows",
-            "GET",
+            "a minted name longer than PipeName allows",
+            "POST",
             format!("/v1/pipes/{}", "p".repeat(65)),
-            None,
+            Some(body.clone()),
         ),
     ];
 

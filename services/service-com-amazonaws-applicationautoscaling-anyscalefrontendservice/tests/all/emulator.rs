@@ -1038,6 +1038,43 @@ pub fn is_not_scaled_record(activity: &Value) -> bool {
     describes_the_trigger(activity) && activity["NotScaledReasons"].is_array()
 }
 
+/// Whether `activity` is the record of a DELIVERED capacity movement: the one carrying NO
+/// `NotScaledReasons`, which is the documented way to tell a movement that happened from a
+/// decision that was withheld. Spelled HERE, once, so every suite separating the two reads one
+/// predicate.
+///
+/// Not the negation of [`is_not_scaled_record`], which asks for the trigger wording as well: a
+/// record carrying `NotScaledReasons` is not a delivered one whatever it is described by, so a
+/// suite counting delivered movements reads THIS and a suite reading the withheld record's own
+/// wording reads that one.
+pub fn is_delivered_record(activity: &Value) -> bool {
+    !activity["NotScaledReasons"].is_array()
+}
+
+/// The records of DELIVERED movements among `listed`, in the order the log reported them
+/// ([`is_delivered_record`]).
+pub fn delivered_records(listed: &[Value]) -> Vec<&Value> {
+    listed.iter().filter(|a| is_delivered_record(a)).collect()
+}
+
+/// The two instants `activity` reports, as the epoch seconds the protocol rendered them as:
+/// `StartTime`, "the Unix timestamp for when the scaling activity began", and `EndTime`, "the
+/// Unix timestamp for when the scaling activity ended".
+///
+/// Read as numbers rather than as one JSON shape: an instant that falls on a whole second is
+/// rendered without a fraction, so an epoch-seconds timestamp can arrive either way. Panics
+/// naming `case` for a record carrying neither — a caller asks for both only of a record it has
+/// already found terminal.
+pub fn reported_instants(activity: &Value, case: &str) -> (f64, f64) {
+    let started = activity["StartTime"].as_f64().unwrap_or_else(|| {
+        panic!("case {case:?}: expected an activity to carry a StartTime, got {activity:?}")
+    });
+    let ended = activity["EndTime"].as_f64().unwrap_or_else(|| {
+        panic!("case {case:?}: expected an ended activity to carry an EndTime, got {activity:?}")
+    });
+    (started, ended)
+}
+
 /// How many hexadecimal digits a scalable target's own identifier carries.
 const TARGET_ID_HEX_DIGITS: usize = 32;
 

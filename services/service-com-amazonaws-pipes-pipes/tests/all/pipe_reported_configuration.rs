@@ -47,14 +47,15 @@ const BATCH_SIZE_MAX: i64 = 10_000;
 
 /// The `BatchSize` a source polls with when its parameters name none, written out here
 /// rather than imported from the crate, so a row fails if the service's number changes:
-/// one default per kind of source.
+/// ONE default for every kind of source.
 ///
-/// The QUEUE one is RECORDED — a read of an Amazon SQS-sourced pipe created with no
-/// `SourceParameters` at all reports `BatchSize` 1 — and the STREAM one is the number this
-/// service's own refusal names as the default a batch may not pass without a batching window
-/// (`"… greater than the default 100 value."`), so the value a read reports as in force and
-/// the value that sentence names are one number.
-const DEFAULT_BATCH_SIZE: i64 = 1;
+/// It is RECORDED — a read of an Amazon SQS-sourced pipe created with no `SourceParameters` at
+/// all, and a read of a stream-sourced pipe whose parameters name no `BatchSize`, both report
+/// `BatchSize` 10. The STREAM number beside it is not a default a read reports at all: it is
+/// the largest batch a source read per shard may be configured for without a batching window,
+/// the number this service's own refusal of such a configuration calls the default
+/// (`"… greater than the default 100 value."`).
+const DEFAULT_BATCH_SIZE: i64 = 10;
 const DEFAULT_STREAM_BATCH_SIZE: i64 = 100;
 
 /// One row of the reported-configuration table.
@@ -163,7 +164,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // A stream source: its own parameters are required for the pipe to be legal at
-            // all, and the batch size a stream source polls with is the stream default.
+            // all, and the batch size a stream source polls with is the one default.
             case: "dynamodb-stream-source-without-a-batch-size",
             source: SOURCE_DDB,
             configured: json!({
@@ -172,7 +173,7 @@ fn rows() -> Vec<Row> {
             source_parameters: json!({
                 "DynamoDBStreamParameters": {
                     "StartingPosition": "LATEST",
-                    "BatchSize": DEFAULT_STREAM_BATCH_SIZE,
+                    "BatchSize": DEFAULT_BATCH_SIZE,
                 },
             }),
             enrichment_parameters: json!({}),
@@ -208,7 +209,7 @@ fn rows() -> Vec<Row> {
             source_parameters: json!({
                 "KinesisStreamParameters": {
                     "StartingPosition": "LATEST",
-                    "BatchSize": DEFAULT_STREAM_BATCH_SIZE,
+                    "BatchSize": DEFAULT_BATCH_SIZE,
                 },
             }),
             enrichment_parameters: json!({}),
@@ -475,7 +476,7 @@ async fn the_reported_batch_size_is_the_supplied_one_or_that_kind_of_sources_def
         },
         InForce {
             // A source read per shard: its parameters are required, and the default in
-            // force under them is the stream one.
+            // force under them is the one every source has.
             case: "dynamodb-stream-without-a-batch-size",
             source: SOURCE_DDB,
             member: "DynamoDBStreamParameters",
@@ -484,7 +485,7 @@ async fn the_reported_batch_size_is_the_supplied_one_or_that_kind_of_sources_def
             }),
             reported: json!({
                 "StartingPosition": "LATEST",
-                "BatchSize": DEFAULT_STREAM_BATCH_SIZE,
+                "BatchSize": DEFAULT_BATCH_SIZE,
             }),
         },
         InForce {
@@ -520,8 +521,8 @@ async fn the_reported_batch_size_is_the_supplied_one_or_that_kind_of_sources_def
             }),
         },
         InForce {
-            // The other kind of stream: one default for both, because both are read per
-            // shard.
+            // The other kind of stream: the same default, because one number answers for
+            // every source this service polls.
             case: "kinesis-stream-without-a-batch-size",
             source: SOURCE_KINESIS,
             member: "KinesisStreamParameters",
@@ -530,7 +531,7 @@ async fn the_reported_batch_size_is_the_supplied_one_or_that_kind_of_sources_def
             }),
             reported: json!({
                 "StartingPosition": "LATEST",
-                "BatchSize": DEFAULT_STREAM_BATCH_SIZE,
+                "BatchSize": DEFAULT_BATCH_SIZE,
             }),
         },
         InForce {

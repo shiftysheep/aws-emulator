@@ -11,7 +11,9 @@
 //! (`InvalidAutomationExecutionParametersException`) states WHICH value was refused — the
 //! parameter, the value and the enumeration it is outside of for a parameter declaring
 //! `allowedValues`, and the parameter and the type it declares for a value that is not of
-//! that type. A value the declaration does admit is served.
+//! that type. A value the declaration does admit is served — and for a parameter of a LIST
+//! type the values supplied are the list's own ELEMENTS, so one value of a `MapList` is one of
+//! its maps, exactly as a declared default of such a parameter states its elements.
 //!
 //! A start may supply several values its runbook does not admit, and the refusal names ONE
 //! parameter: the second rule under test is WHICH one — the first the request's own inputs are
@@ -141,6 +143,63 @@ async fn a_parameter_value_the_runbook_does_not_admit_is_refused() {
             case: "a list of mappings where the runbook declares one",
             declared: json!({"rows": {"type": "MapList"}}),
             supplied: json!({"rows": [r#"[{"k":"v"}]"#]}),
+            refused: None,
+        },
+        ConstraintRow {
+            // A parameter of a LIST type is supplied as the list's own ELEMENTS, so one value
+            // of a `MapList` is one of its maps — the reading a declared default of such a
+            // parameter is read back with.
+            case: "one mapping as one element of a list of mappings",
+            declared: json!({"rows": {"type": "MapList"}}),
+            supplied: json!({"rows": [r#"{"k":"v"}"#]}),
+            refused: None,
+        },
+        ConstraintRow {
+            case: "several mappings, one per element",
+            declared: json!({"rows": {"type": "MapList"}}),
+            supplied: json!({"rows": [r#"{"k":"v"}"#, r#"{"other":"value"}"#, "{}"]}),
+            refused: None,
+        },
+        ConstraintRow {
+            case: "an element that is a number where a mapping belongs",
+            declared: json!({"rows": {"type": "MapList"}}),
+            supplied: json!({"rows": [r#"{"k":"v"}"#, "7"]}),
+            refused: Some(
+                "Parameter type error. The value supplied for rows is not a valid MapList."
+                    .to_string(),
+            ),
+        },
+        ConstraintRow {
+            case: "an element that is no JSON at all where a mapping belongs",
+            declared: json!({"rows": {"type": "MapList"}}),
+            supplied: json!({"rows": ["not-a-mapping"]}),
+            refused: Some(
+                "Parameter type error. The value supplied for rows is not a valid MapList."
+                    .to_string(),
+            ),
+        },
+        ConstraintRow {
+            // The list type a `MapList` is a list OF MAPS: a list of anything else is not one,
+            // whichever of the two forms carries it.
+            case: "a list of mappings carrying a list of text",
+            declared: json!({"rows": {"type": "MapList"}}),
+            supplied: json!({"rows": [r#"[{"k":"v"},["a"]]"#]}),
+            refused: Some(
+                "Parameter type error. The value supplied for rows is not a valid MapList."
+                    .to_string(),
+            ),
+        },
+        ConstraintRow {
+            // A declared DEFAULT of a list type states the list's elements, and a start that
+            // names no value for the parameter runs at that default: the two readings are one,
+            // so the default of a `MapList` is admitted by the same reading. The start names
+            // the other parameter, since `Parameters` carries at least one member.
+            case: "a list of mappings left at the default the runbook declares",
+            declared: json!({
+                "rows": {"type": "MapList", "default": [{"k": "v"}, {"other": "value"}]},
+                "note": {"type": "String"},
+            }),
+            supplied: json!({"note": ["anything"]}),
             refused: None,
         },
         ConstraintRow {

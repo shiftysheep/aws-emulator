@@ -94,6 +94,22 @@ pub fn status_body(code: i32, message: &str) -> Vec<u8> {
     .encode_to_vec()
 }
 
+/// The body a REFUSED export is answered with where the refusal carries NO canonical code:
+/// the `google.rpc.Status` with its `message` field and nothing before it, protobuf-encoded.
+///
+/// A `google.rpc.Status` states its code in the body OR leaves the classification to the
+/// answer's own HTTP status and error-type header; an endpoint that does the latter writes a
+/// message-only `Status`, and a client decoding it reads the sentence at field 2 with no code
+/// field ahead of it. The two forms share this one definition of the message, so no endpoint
+/// of this emulator writes `google.rpc.Status` with a layout of its own.
+#[must_use]
+pub fn status_message_body(message: &str) -> Vec<u8> {
+    StatusMessage {
+        message: message.to_string(),
+    }
+    .encode_to_vec()
+}
+
 /// The log records one protobuf `ExportLogsServiceRequest` carries, each projected onto the
 /// protocol's JSON encoding of a log record, or `None` when `body` is not such a message at
 /// all.
@@ -403,6 +419,14 @@ fn nested_key_value_document(pair: &KeyValue, depth: usize) -> Value {
 struct Status {
     #[prost(int32, tag = "1")]
     code: i32,
+    #[prost(string, tag = "2")]
+    message: String,
+}
+
+/// The same `google.rpc.Status` carrying its `message` field ALONE, with the field number that
+/// definition assigns it ([`status_message_body`]).
+#[derive(Clone, PartialEq, ::prost::Message)]
+struct StatusMessage {
     #[prost(string, tag = "2")]
     message: String,
 }

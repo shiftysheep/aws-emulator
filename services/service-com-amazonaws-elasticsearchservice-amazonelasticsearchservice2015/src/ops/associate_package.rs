@@ -192,16 +192,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for: a domain installs a package this account HOLDS, so an id nothing
         // created installs nothing.
         let Some(package) = store.visible_package(&region, &input.package_id) else {
-            // The resource named is not there: HTTP 404
-            // (`crate::scaffolded::RESOURCE_NOT_FOUND_STATUS`), not the
-            // `@httpError(409)` the model annotates on the shape.
-            return Err(crate::scaffolded::Scaffolded::not_found(
-                AssociatePackageErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(format!("Package not found: {}", input.package_id)),
-                    },
-                ),
-            ));
+            // An id that resolves to no package visible here is refused as the bad
+            // input VALUE the service treats it as — see
+            // [`crate::state::PACKAGE_NOT_FOUND_MESSAGE`]. The DOMAIN below misses
+            // differently: that refusal is the missing-resource one this API records
+            // for a domain it cannot resolve.
+            return Err(AssociatePackageErrorModeled::ValidationException(
+                crate::state::package_not_found(),
+            )
+            .into());
         };
         let Some(domain) = store
             .domains

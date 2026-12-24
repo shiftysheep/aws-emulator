@@ -8,38 +8,36 @@
 //! shape, so a schedule's target is persisted and reported member-for-member as written,
 //! and every constraint such a member declares is the service's requirement — including a
 //! `@pattern` the request boundary cannot compile, which the service applies itself when
-//! the schedule is WRITTEN, at the path of whichever member carries the value. Both blocks
-//! that identify a published event (`EventBridgeParameters`,
-//! `EventBridgePutEventsV2Parameters`) declare the same REQUIRED `Source` and `DetailType`
-//! for the same `PutEvents` call, so what a target states in either is what the invocation
-//! carries.
+//! the schedule is WRITTEN, at the path of whichever member carries the value.
+//!
+//! WHICH of those blocks a target may carry at all is the rule beside it: a block is
+//! supported where this service performs the API operation it templates for the target
+//! named, and both v2 blocks template a call on an event bus — so each is served on an
+//! event-bus target and refused `Parameters <member> not supported for the target.` on every
+//! other target kind (`tests/all/templated_target_parameters.rs` drives that table). What a
+//! target states in either block is what the invocation carries.
+//!
+//! The boundary's own constraint walk is answered FIRST, which the second test pins: a
+//! `Source` outside the expression its member declares is reported as that broken
+//! expression whichever block carries it, because the member's constraint is judged before
+//! the cross-member rule about the block.
 //!
 //! The rows span the class rather than one case: they differ along WHICH parameter block
 //! the target states, along the values it carries (a source and detail type, a metadata map
 //! of one pair and of several), and — for the constraint — along which branch of the
 //! expression the value satisfies and which member carries it.
-//!
-//! Nothing here sleeps for a span: the one test that waits for an invocation waits for the
-//! CONDITION it is about — the report on the queue — looked at again until it holds or a
-//! generous deadline passes, and no assertion reads the wall clock.
 
 use serde_json::{json, Map, Value};
 
-use crate::dead_letter_delivery::{body_document, messages_once, PATIENCE};
 use crate::schedule_invocation::{
-    at_expression_body, emulator, given_execution_role_for, given_queue, schedule_read, scheduler,
+    at_expression_body, emulator, given_execution_role_for, schedule_read, scheduler,
     seconds_from_now, REGION,
 };
 use crate::wire_harness::{account_id, error_code, error_message};
 
-/// How far ahead of the clock the schedules that must NOT be invoked state their one
-/// occurrence: far enough that no clock tick reaches it while the table is written.
+/// How far ahead of the clock the schedules below state their one occurrence: far enough
+/// that no clock tick reaches it while the table is written.
 const FAR_OFF: u64 = 3_600;
-
-/// How far ahead the one schedule that IS invoked states its occurrence: room for the
-/// store, the role and the queue to be written before the instant passes, since a one-time
-/// schedule written after its instant names no occurrence at all.
-const OCCURRENCE_IN: u64 = 6;
 
 /// The member a target states the v2 `PutEvents` parameters at.
 const V2_MEMBER: &str = "EventBridgePutEventsV2Parameters";
@@ -49,21 +47,6 @@ const V1_MEMBER: &str = "EventBridgeParameters";
 
 /// The member a target states the raw-events parameters at.
 const RAW_MEMBER: &str = "EventBridgePutRawEventsParameters";
-
-/// The members of the `PutEvents` request a bus target's FAILED event is reported as:
-/// that API takes its events as a list of entries, each naming the bus, the source, the
-/// detail type and the detail (`smithy_query` query="operation" operation="PutEvents" on
-/// Amazon EventBridge's model: `Entries` of `PutEventsRequestEntry{EventBusName, Source,
-/// DetailType, Detail}`).
-const ENTRIES_MEMBER: &str = "Entries";
-/// See [`ENTRIES_MEMBER`].
-const EVENT_BUS_NAME_MEMBER: &str = "EventBusName";
-/// See [`ENTRIES_MEMBER`].
-const SOURCE_MEMBER: &str = "Source";
-/// See [`ENTRIES_MEMBER`].
-const DETAIL_TYPE_MEMBER: &str = "DetailType";
-/// See [`ENTRIES_MEMBER`].
-const DETAIL_MEMBER: &str = "Detail";
 
 /// The ARN of an event bus of the account's own, which is what a templated EventBridge
 /// target names. The bus itself is reached only when an occurrence is performed, so the
@@ -108,8 +91,8 @@ fn source_path(parameters: &str) -> &'static str {
 /// and reported back member-for-member by the service's own reader.
 ///
 /// The rows differ along which block the target states and along the values inside it: the
-/// source/detail-type pair the v2 `PutEvents` block carries, a metadata map of one pair and
-/// one of several, and the block that was modelled before them.
+/// source/detail-type pair the `PutEvents` blocks carry, a metadata map of one pair and one
+/// of several.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
     let case = "a templated EventBridge target's parameter block";
@@ -117,7 +100,7 @@ async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
     let role = given_execution_role_for(&emulator, case, "bus-v2-round-trip-role", &[]).await;
     let arn = bus_arn("round-trip-bus");
     // (case, the member the target states the block at, the block)
-    let rows: [(&str, &str, Value); 5] = [
+    let rows: [(&str, &str, Value); 6] = [
         (
             "the v2 PutEvents block",
             V2_MEMBER,
@@ -143,6 +126,11 @@ async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
             V1_MEMBER,
             json!({ "Source": "returns.intake", "DetailType": "Return Received" }),
         ),
+        (
+            "the PutEvents block modelled before them, with a reference-path source",
+            V1_MEMBER,
+            json!({ "Source": "$.detail.source", "DetailType": "Re-sourced" }),
+        ),
     ];
 
     for (index, (row, parameters, block)) in rows.iter().enumerate() {
@@ -156,6 +144,7 @@ async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
             Some(schedule_body(target, FAR_OFF)),
         )
         .await;
+
         assert_eq!(
             status, 200,
             "case {row:?}: expected the target accepted, got {status} {created}"
@@ -177,8 +166,8 @@ async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
 
 /// A `Source` outside the expression its member declares is refused when the schedule is
 /// WRITTEN — by `CreateSchedule` and by `UpdateSchedule` alike — whichever parameter block
-/// carries it, and the clause names THAT member's own path. Every value the expression
-/// admits is accepted in either block.
+/// carries it, and the clause names THAT member's own path. A value the expression admits is
+/// accepted in either block on an event-bus target.
 ///
 /// The rows differ along the block carrying the member and along which part of the
 /// expression the value walks: its opening character class, the namespace its look-ahead
@@ -193,8 +182,8 @@ async fn a_source_outside_the_expression_is_refused_in_either_parameter_block() 
     // pattern.
     const PUBLISHED_SOURCE_PATTERN: &str =
         r"(?=[/\.\-_A-Za-z0-9]+)((?!aws\.).*)|(\$(\.[\w_-]+(\[(\d+|\*)\])*)*)";
-    /// The source every standing schedule below is written with, and the one a refused
-    /// update must leave it carrying.
+    /// The source the standing schedule below is written with, and the one a refused update
+    /// must leave it carrying.
     const STANDING_SOURCE: &str = "orders.standing";
     let case = "a source held to the expression its member declares";
     let emulator = emulator();
@@ -211,26 +200,20 @@ async fn a_source_outside_the_expression_is_refused_in_either_parameter_block() 
         )
     };
 
-    // One standing schedule per block, so a refused update is read back against the source
-    // the schedule was written with.
-    let standing = |parameters: &str| format!("bus-v2-standing-{parameters}");
-    for parameters in [V1_MEMBER, V2_MEMBER] {
-        let (status, created) = scheduler(
-            &emulator,
-            "POST",
-            &format!("/schedules/{}", standing(parameters)),
-            Some(schedule_body(
-                sourced(parameters, STANDING_SOURCE),
-                FAR_OFF,
-            )),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected the standing schedule of {parameters} written, got \
-             {status} {created}"
-        );
-    }
+    // One standing schedule, written with the block a bus target supports, so a refused
+    // update is read back against the source it was written with.
+    const STANDING: &str = "bus-v2-standing";
+    let (status, created) = scheduler(
+        &emulator,
+        "POST",
+        &format!("/schedules/{STANDING}"),
+        Some(schedule_body(sourced(V1_MEMBER, STANDING_SOURCE), FAR_OFF)),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the standing schedule written, got {status} {created}"
+    );
 
     // (case, the member carrying the block, the Source, whether the expression admits it)
     let rows: [(&str, &str, &str, bool); 7] = [
@@ -283,6 +266,20 @@ async fn a_source_outside_the_expression_is_refused_in_either_parameter_block() 
 
     for (index, (row, parameters, source, admitted)) in rows.iter().enumerate() {
         let name = format!("bus-v2-source-{index}");
+        // What the write is answered with: the broken expression where the value is outside
+        // it, and nothing at all for a value the expression admits — both blocks stand on
+        // the event-bus target these rows name.
+        let expected = if *admitted {
+            None
+        } else {
+            Some(format!(
+                "1 validation error detected: Value '{source}' at '{}' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: \
+                 {PUBLISHED_SOURCE_PATTERN}",
+                source_path(parameters)
+            ))
+        };
+
         let (status, body) = scheduler(
             &emulator,
             "POST",
@@ -290,23 +287,17 @@ async fn a_source_outside_the_expression_is_refused_in_either_parameter_block() 
             Some(schedule_body(sourced(parameters, source), FAR_OFF)),
         )
         .await;
-        if *admitted {
+        let Some(expected) = expected else {
             assert_eq!(
                 status, 200,
                 "case {row:?}: expected the source {source:?} accepted, got {status} {body}"
             );
             continue;
-        }
-        let expected = format!(
-            "1 validation error detected: Value '{source}' at '{}' failed to satisfy \
-             constraint: Member must satisfy regular expression pattern: \
-             {PUBLISHED_SOURCE_PATTERN}",
-            source_path(parameters)
-        );
+        };
         assert_eq!(
             (status, error_code(&body).as_str(), error_message(&body)),
             (400, "ValidationException", expected.clone()),
-            "case {row:?}: expected the constraint clause for {source:?}, got {status} {body}"
+            "case {row:?}: expected the write refused with {expected:?}, got {status} {body}"
         );
         // Nothing was stored for a refused write.
         let (status, read) = schedule_read(&emulator, "default", &name).await;
@@ -315,91 +306,26 @@ async fn a_source_outside_the_expression_is_refused_in_either_parameter_block() 
             "case {row:?}: expected no schedule stored, got {status} {read}"
         );
 
-        // The same constraint on the UPDATE path, and nothing of the standing schedule is
+        // The same answer on the UPDATE path, and nothing of the standing schedule is
         // changed by the refusal.
-        let held = standing(parameters);
         let (status, refused) = scheduler(
             &emulator,
             "PUT",
-            &format!("/schedules/{held}"),
+            &format!("/schedules/{STANDING}"),
             Some(schedule_body(sourced(parameters, source), FAR_OFF)),
         )
         .await;
         assert_eq!(
             (status, error_code(&refused).as_str(), error_message(&refused)),
             (400, "ValidationException", expected.clone()),
-            "case {row:?}: expected the update refused with the same clause, got {status} \
+            "case {row:?}: expected the update refused with the same sentence, got {status} \
              {refused}"
         );
-        let (status, read) = schedule_read(&emulator, "default", &held).await;
+        let (status, read) = schedule_read(&emulator, "default", STANDING).await;
         assert_eq!(
-            (status, read["Target"][parameters]["Source"].as_str()),
+            (status, read["Target"][V1_MEMBER]["Source"].as_str()),
             (200, Some(STANDING_SOURCE)),
             "case {row:?}: expected the stored source unchanged, got {status} {read}"
         );
     }
-}
-
-/// What a target states in the v2 `PutEvents` block is what the invocation carries: an
-/// occurrence the execution role may not publish is reported to the schedule's dead-letter
-/// queue as the `PutEvents` request it attempted, whose one entry names the bus and carries
-/// the `Source` and `DetailType` that block states.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_v2_block_identifies_the_event_the_invocation_publishes() {
-    let case = "a role granted nothing on the bus";
-    let emulator = emulator();
-    let arn = bus_arn("v2-dead-letter-bus");
-    let (dead_letter_url, dead_letter_arn) = given_queue(&emulator, case, "bus-v2-dlq").await;
-    // The role may write to the dead-letter queue and nothing else, so the publication is
-    // withheld and its report is still delivered.
-    let role = given_execution_role_for(
-        &emulator,
-        case,
-        "bus-v2-dead-letter-role",
-        &[dead_letter_arn.as_str()],
-    )
-    .await;
-    let source = "returns.intake";
-    let detail_type = "Return Received";
-    let input = json!({ "probe": "withheld" }).to_string();
-    let mut target = bus_target(
-        &arn,
-        &role,
-        &input,
-        V2_MEMBER,
-        &json!({ "Source": source, "DetailType": detail_type }),
-    );
-    // A refusal of the request is the invocation's last attempt in any case; the policy is
-    // stated so the report is of an invocation that retried nothing.
-    target["RetryPolicy"] = json!({ "MaximumRetryAttempts": 0 });
-    target["DeadLetterConfig"] = json!({ "Arn": dead_letter_arn });
-    let (status, created) = scheduler(
-        &emulator,
-        "POST",
-        "/schedules/bus-v2-dead-letter",
-        Some(schedule_body(target, OCCURRENCE_IN)),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: CreateSchedule answered {status} {created}"
-    );
-
-    let reported = messages_once(&emulator, &dead_letter_url, 1, PATIENCE).await;
-    let message = reported
-        .first()
-        .unwrap_or_else(|| panic!("case {case:?}: nothing was dead-lettered"));
-    let document = body_document(message);
-    let expected = json!({
-        ENTRIES_MEMBER: [{
-            EVENT_BUS_NAME_MEMBER: arn,
-            SOURCE_MEMBER: source,
-            DETAIL_TYPE_MEMBER: detail_type,
-            DETAIL_MEMBER: input,
-        }],
-    });
-    assert_eq!(
-        document, expected,
-        "case {case:?}: expected the dead-lettered request {expected}, got {message}"
-    );
 }

@@ -358,9 +358,9 @@ async fn a_statement_states_its_effect_without_case() {
     }
 }
 
-/// A statement that leaves out an element it is made of is refused for that element, and a
-/// document that is no policy at all for its syntax — on the attaching channel, before
-/// anything is stored.
+/// A statement that leaves out an element it is made of is refused for that element, a
+/// statement naming no principal and a document that is no policy at all for their syntax —
+/// on the attaching channel, before anything is stored.
 ///
 /// The rows span WHICH element the statement leaves out (the effect, the actions, the
 /// principals, the resources, the statements themselves), each left out of a document whose
@@ -407,7 +407,7 @@ async fn a_statement_leaving_out_an_element_is_refused_for_that_element() {
             None,
         ),
         ("no effect", without("Effect"), Some(MISSING_POLICY_ELEMENT_MESSAGE)),
-        ("no principal", without("Principal"), Some(MISSING_POLICY_ELEMENT_MESSAGE)),
+        ("no principal", without("Principal"), Some(SYNTAX_ERROR_MESSAGE)),
         ("no action", without("Action"), Some(MISSING_POLICY_ELEMENT_MESSAGE)),
         ("no resource", without("Resource"), Some(MISSING_POLICY_ELEMENT_MESSAGE)),
         (

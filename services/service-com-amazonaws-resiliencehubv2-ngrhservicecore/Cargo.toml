@@ -45,6 +45,18 @@ emulator-core-build-support = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so the crate's single integration-test
 # target picks up every suite without a hand-maintained list.
 automod = { workspace = true }
+# The V1 Resilience Hub service, mounted beside this one in `tests/all/
+# shared_signing_name_routing.rs`: the two share the `resiliencehub` SigV4 signing name, so
+# only a router holding BOTH can show that each claims just the path space its own model
+# binds.
+service-com-amazonaws-resiliencehub-awsresiliencehub = { workspace = true }
+# CloudFormation and the two services whose resources the stacks in
+# `tests/all/function_resource_discovery.rs` declare: a `cfnStackArn` input source discovers
+# the resources of a stack, so only a router holding the component that OWNS each one can
+# answer what that source discovered.
+service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # Percent-encoding for the `resourceArn` @httpLabel a tag call carries in its URI path and
 # for the tag keys `UntagResource` carries as @httpQuery values: the encoding is the
 # crate's, as the sibling services' tag suites do it, rather than another hand-written copy

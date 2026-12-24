@@ -16,18 +16,20 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     AddBridgeOutputRequest, AddBridgeSourceRequest, AddMediaStreamRequest, AddOutputRequest,
     AutomaticEncryptionKeyConfiguration,
+    BlackFramesConfiguration,
     Bridge, BridgeFlowOutput, BridgeFlowSource, BridgeNetworkOutput, BridgeNetworkSource,
     BridgeOutput, BridgeSource,
     ContentQualityAnalysisFeatureConfiguration,
     DestinationConfiguration, DestinationEndpoint, DestinationEndpointAssociatedResourceDetails,
     DestinationEndpointConfiguration, DestinationEndpointConnectionDetails,
-    DestinationEndpointMessage, DestinationEndpointRouterInputStreamDetails,
+    DestinationEndpointMessage, DestinationEndpointRouterInputConfiguration,
+    DestinationEndpointRouterInputStreamDetails,
     EgressGatewayBridge, EncodingConfig, EncodingParameters, Encryption,
     EndpointEncryptionConfiguration, EndpointEncryptionSecretConfiguration,
     Entitlement, FabricConfiguration, FailoverConfig, FailoverRouterInputIndexedStreamDetails,
     FailoverRouterInputProtocolConfiguration,
     FailoverRouterInputStreamDetails, Flow, FlowTransitEncryption,
-    FlowTransitEncryptionKeyConfiguration, Gateway,
+    FlowTransitEncryptionKeyConfiguration, FrozenFramesConfiguration, Gateway,
     GatewayInstance,
     GatewayNetwork,
     GatewayBridgeSource, GrantEntitlementRequest, IngressGatewayBridge, InputConfiguration,
@@ -72,7 +74,9 @@ use crate::ops::types::{
     SetSourceRequest, Source,
     SourceEndpoint, SourceEndpointAssociatedResourceDetails, SourceEndpointConfiguration,
     SourceEndpointConnectionDetails, SourceEndpointMessage,
+    SourceEndpointRouterOutputConfiguration,
     SourceEndpointRouterOutputStreamDetails,
+    SilentAudioConfiguration,
     SourcePriority,
     StandardDestinationEndpointAssociatedResourceDetails,
     StandardDestinationEndpointConfiguration, StandardDestinationEndpointConnectionDetails,
@@ -2445,6 +2449,27 @@ impl ComAmazonawsMediaconnectMediaconnectState {
             .filter(|router_output| router_output.routed_input_arn.as_deref() == Some(input_arn))
             .count();
         i32::try_from(routed).unwrap_or(i32::MAX)
+    }
+
+    /// Why the router input `input_arn` cannot take ANOTHER router output's route, or `None`
+    /// while it still has room for one.
+    ///
+    /// `RouterInput$MaximumRoutedOutputs` is "the maximum number of outputs that can be
+    /// simultaneously routed to this input" ([`MAXIMUM_ROUTED_OUTPUTS_PER_ROUTER_INPUT`]), so
+    /// the number the input reports is the number of associations it holds at once: the call
+    /// that routes an output to it asks HERE, over the same relation
+    /// [`Self::routed_output_count`] counts, so the reported ceiling and the one applied are
+    /// one number. The detail states the precondition the caller resolves by unrouting an
+    /// output of that input.
+    pub fn routed_output_capacity_rejection(&self, input_arn: &str) -> Option<String> {
+        let routed = self.routed_output_count(input_arn);
+        (routed >= MAXIMUM_ROUTED_OUTPUTS_PER_ROUTER_INPUT).then(|| {
+            format!(
+                "Router input {input_arn} already has the maximum of \
+                 {MAXIMUM_ROUTED_OUTPUTS_PER_ROUTER_INPUT} router outputs routed to it, so \
+                 another router output cannot be routed to it."
+            )
+        })
     }
 
     /// Why the router input `router_input` cannot be given the routing scope

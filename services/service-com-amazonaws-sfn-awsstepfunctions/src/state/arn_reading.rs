@@ -295,6 +295,32 @@ pub fn states_arn_syntax(arn: &str) -> Option<String> {
     resource_path(arn, resource).err()
 }
 
+/// Whether `arn` NAMES a resource of this service at all: a value this service can read as
+/// one of its own ARNs, whatever resource type that ARN names and whichever Region it is
+/// in.
+///
+/// The same two readings of an ARN's shape as [`states_arn_syntax`] — its fields
+/// ([`states_arn_fields`]) and the path the type it names carries ([`resource_path`]) — with
+/// NO exemption for a value carrying no ARN prefix: such a value names no resource either,
+/// which is the question asked here. The Region is no part of it, for the reason that
+/// function gives: the shape of an ARN is what says whether it names a resource, and which
+/// endpoint serves that resource is a later question.
+///
+/// Asked where a decision has to be taken OVER a resource the request named: an access
+/// request the execution role is judged by ([`crate::state::integration::access_requests`])
+/// and the identity decision this service's front door takes
+/// ([`crate::service::identity_authorization`]). A request whose ARN member carries
+/// something that is no ARN names no resource for either of them to decide anything about,
+/// so the value is left to the modelled `InvalidArn` the operation answers a value it
+/// cannot read as an ARN with.
+#[must_use]
+pub fn names_a_states_resource(arn: &str) -> bool {
+    let Ok((_region, resource)) = states_arn_fields(arn) else {
+        return false;
+    };
+    resource_path(arn, resource).is_ok()
+}
+
 /// The state machine `name[/label][:qualifier]` the remaining resource fields name,
 /// shared by the readers that accept a state machine ARN.
 ///

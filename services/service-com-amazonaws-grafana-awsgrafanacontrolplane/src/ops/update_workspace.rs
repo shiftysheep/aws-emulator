@@ -4,8 +4,9 @@
 //! Mutates only the members the request carries, bumps `modified`, and leaves the
 //! workspace reporting `UPDATING` until the clock owes it `ACTIVE` again. The change is
 //! persisted in [`crate::state`], so the next `DescribeWorkspace` reports it. A request
-//! whose members would leave a combination the model's own member documentation rules out
-//! is refused with the modelled `ValidationException` before anything is written.
+//! whose members would leave a combination the model's own member documentation rules out,
+//! or that carries a member value outside the form that documentation states, is refused
+//! with the modelled `ValidationException` before anything is written.
 //!
 //! ## Shape of an operation
 //!
@@ -306,6 +307,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(refusal) = crate::state::duplicate_vpc_configuration_id(configuration) {
                 return Err(UpdateWorkspaceErrorModeled::ValidationException(refusal).into());
             }
+        }
+
+        // `workspaceDescription` states the FORM its value has in the member's own
+        // documentation ("Pattern: ^[\p{L}\p{Z}\p{N}\p{P}]{0,2048}$") while the target
+        // shape `Description` carries no `@pattern` trait, so the request walk has no
+        // constraint to check and admits every value within the member's length: the form
+        // is this handler's to enforce, and a value outside it is refused rather than
+        // stored for `DescribeWorkspace` and `ListWorkspaces` to report back. The
+        // judgement is the one `CreateWorkspace`, the other writer of this member, makes,
+        // through the same construction.
+        if let Some(refusal) = crate::state::description_outside_pattern(
+            "workspaceDescription",
+            input.workspace_description.as_deref(),
+        ) {
+            return Err(UpdateWorkspaceErrorModeled::ValidationException(refusal).into());
         }
 
         let now = ::std::time::SystemTime::now();

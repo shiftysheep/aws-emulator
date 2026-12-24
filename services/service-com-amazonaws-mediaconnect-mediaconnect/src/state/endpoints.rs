@@ -434,12 +434,18 @@ pub fn destination_endpoint_networking_type(
 /// Why a declared value and the configuration it describes disagree, or `None` when they
 /// agree.
 ///
-/// A STANDARD endpoint's `Protocol` and `NetworkingType` are each implied by the variant of
+/// A STANDARD endpoint's `Protocol` and `NetworkingType`, and an endpoint-backed router
+/// configuration's transit encryption or decryption TYPE, are each implied by the variant of
 /// the configuration union beside them, so a request that names a different one is refused
 /// rather than stored self-contradicting — the rule
 /// [`normalized_router_input_configuration`] applies to a router input's `Protocol`, stated
-/// once here so both endpoint kinds and both members are judged by it.
-fn declared_value_rejection(member: &str, declared: Option<&str>, configured: &str) -> Option<String> {
+/// once here so both endpoint kinds, both router sides and every such member are judged by
+/// it.
+pub fn declared_value_rejection(
+    member: &str,
+    declared: Option<&str>,
+    configured: &str,
+) -> Option<String> {
     let named = declared.filter(|value| !value.is_empty())?;
     (named != configured).then(|| {
         format!(

@@ -209,7 +209,7 @@ pub fn names_another_account(identifier: &str) -> bool {
 }
 
 /// Which of the three resources of the tree a refusal is about: what the service calls it in
-/// a sentence, singular and plural.
+/// a sentence, at its start and in the plural.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeResource {
     /// The parent: `CreateRuntime`'s "customer-managed runtime".
@@ -227,15 +227,6 @@ impl RuntimeResource {
             Self::Runtime => "Runtime",
             Self::Version => "Runtime version",
             Self::Alias => "Runtime alias",
-        }
-    }
-
-    /// The resource's name inside a sentence.
-    pub fn singular(self) -> &'static str {
-        match self {
-            Self::Runtime => "runtime",
-            Self::Version => "runtime version",
-            Self::Alias => "runtime alias",
         }
     }
 
@@ -276,23 +267,28 @@ pub fn not_found(resource: RuntimeResource) -> ResourceNotFoundException {
 /// ([`not_found`]).
 pub const NOT_FOUND_PREDICATE: &str = "does not exist";
 
-/// What a `Name` already held is refused with: the runtime `Name` is unique within the
-/// account and Region, and a child's `Name` within its runtime, so the sentence names the
-/// colliding name in its quoted slot and the scope it collides in.
-pub fn duplicate_name(
-    resource: RuntimeResource,
-    name: &str,
-    runtime: Option<&str>,
-) -> ResourceConflictException {
-    let scope = match runtime {
-        Some(runtime) => format!("for runtime '{runtime}'"),
-        None => "in this account".to_string(),
-    };
+/// What a `Name` already held is refused with: the one FIXED sentence this tree states a
+/// name collision in, naming the KIND of resource the request asked to create and nothing
+/// else.
+///
+/// The sentence carries no variable part at all — not the name the caller supplied, not the
+/// runtime a child would have been created under and not the scope the name is unique in
+/// (the account and Region for a runtime, its runtime for a child). A caller matching the
+/// refusal would otherwise have to match on its own input, and the collision is with a
+/// resource the answer deliberately says nothing about. This is the same shape the tree
+/// states a missing resource in ([`not_found`]). The connector family, whose recordings DO
+/// echo the colliding name, keeps its own sentence
+/// ([`crate::state::duplicate_connector_name`]).
+pub fn duplicate_name(resource: RuntimeResource) -> ResourceConflictException {
     super::connector_conflict(format!(
-        "A {} with name '{name}' already exists {scope}",
-        resource.singular()
+        "{} {ALREADY_EXISTS_PREDICATE}",
+        resource.sentence_start()
     ))
 }
+
+/// What this tree's name-collision sentence states of the resource kind it names
+/// ([`duplicate_name`]).
+pub const ALREADY_EXISTS_PREDICATE: &str = "already exists";
 
 /// What a request a resource's current state does not permit is refused with — which is what
 /// `ResourceConflictException` is modelled for ("for example, attempting to modify a

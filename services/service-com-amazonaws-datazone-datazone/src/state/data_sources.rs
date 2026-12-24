@@ -241,6 +241,20 @@ pub fn data_source_configuration_output(
 pub const REDSHIFT_STORAGE_REQUIRED_MESSAGE: &str =
     "configuration.redshiftRunConfiguration.redshiftStorage must name the Redshift cluster or workgroup the data source reads";
 
+/// The `ValidationException` message `CreateDataSource` refuses a request that names
+/// NEITHER an environment nor a connection with.
+///
+/// A data source imports into a project THROUGH one of the two, and the model marks both
+/// members optional on their own (smithy_query operation="CreateDataSource"), so the
+/// requirement is a cross-member one no modelled constraint states and the handler is where
+/// it is checked.
+///
+/// RECORDED behaviour, and fixed text with no variable part: nothing the caller sent and
+/// nothing from the store appears in it, so every request carrying neither is refused with
+/// exactly this sentence.
+pub const DATA_SOURCE_ENVIRONMENT_OR_CONNECTION_REQUIRED_MESSAGE: &str =
+    "Both ConnectionIdentifier and EnvironmentIdentifier cannot be empty, either one has to be present";
+
 /// The `ResourceNotFoundException` message answered for a DATA SOURCE the request
 /// addresses that the domain holds no record of.
 ///

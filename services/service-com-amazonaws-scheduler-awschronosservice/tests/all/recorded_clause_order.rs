@@ -7,13 +7,15 @@
 //! `@pattern` of the member carrying it, the refusal states both violations in one counted
 //! `ValidationException` envelope, and the sequence of those two clauses is this service's
 //! own recorded one for that position: the BOUND clause before the EXPRESSION clause
-//! everywhere but at `CreateSchedule`'s `clientToken`, whose refusals state its expression
-//! clause first — the same `ClientToken` shape, with the same two constraints, bound to the
-//! same member name of `CreateScheduleGroup` and `DeleteSchedule`, is stated bound-first, and
-//! so is `CreateSchedule`'s own `target.eventBridgeParameters.source`. A member whose value
-//! breaks ONE requirement states one clause whatever its position, and the MEMBERS of one
-//! message keep the order the operation's input shape declares them around each member's own
-//! pair.
+//! everywhere but at the positions whose own refusals are recorded the other way round —
+//! `CreateSchedule`'s and `DeleteSchedule`'s `clientToken`, and `UpdateSchedule`'s
+//! `target.eventBridgeParameters.source`. Neither the shape, nor the member name, nor the
+//! operation decides it: the same `ClientToken` shape under the same member name is stated
+//! bound-first on `CreateScheduleGroup` and expression-first on `CreateSchedule`, and the
+//! same `Source` member path is stated bound-first on `CreateSchedule` and expression-first
+//! on `UpdateSchedule`. A member whose value breaks ONE requirement states one clause
+//! whatever its position, and the MEMBERS of one message keep the order the operation's
+//! input shape declares them around each member's own pair.
 //!
 //! Every row is a REFUSAL answered before the request is resolved against anything this
 //! service holds, so no row needs a schedule or a group to exist. The constraints each row
@@ -159,13 +161,15 @@ async fn the_two_clauses_about_one_member_follow_that_positions_recorded_order()
             vec![min_length(1), pattern_requirement(TOKEN_PATTERN)],
         ),
         (
+            // ...and the same member on the DELETING operation, whose own refusals are
+            // recorded expression-first.
             "DeleteSchedule with an empty client token query parameter".to_string(),
             "DELETE",
             "/schedules/clause-order?clientToken=".to_string(),
             None,
             "clientToken",
             String::new(),
-            vec![min_length(1), pattern_requirement(TOKEN_PATTERN)],
+            vec![pattern_requirement(TOKEN_PATTERN), min_length(1)],
         ),
         (
             "DeleteSchedule with an empty group name query parameter".to_string(),
@@ -194,6 +198,25 @@ async fn the_two_clauses_about_one_member_follow_that_positions_recorded_order()
             SOURCE_PATH,
             String::new(),
             vec![min_length(1), pattern_requirement(SOURCE_PATTERN)],
+        ),
+        (
+            // ...and the SAME member path on the updating operation, whose own refusals are
+            // recorded expression-first: the member path alone decides nothing either.
+            "UpdateSchedule with an empty templated event source".to_string(),
+            "PUT",
+            "/schedules/clause-order".to_string(),
+            Some(serde_json::json!({
+                "ScheduleExpression": "rate(1 day)",
+                "FlexibleTimeWindow": { "Mode": "OFF" },
+                "Target": {
+                    "Arn": "arn:aws:events:eu-west-2:000000000000:event-bus/orders",
+                    "RoleArn": ROLE,
+                    "EventBridgeParameters": { "DetailType": "Roll-Up", "Source": "" }
+                }
+            })),
+            SOURCE_PATH,
+            String::new(),
+            vec![pattern_requirement(SOURCE_PATTERN), min_length(1)],
         ),
         (
             // A position with no recorded inversion of its own keeps the collected order.

@@ -80,24 +80,34 @@ pub const DEFAULT_PROJECT_RETENTION_STORAGE_NOT_SUPPORTED: &str =
 /// for the put, and "For an archived project, the operation returns ValidationException. You
 /// can read the archived project's stored configuration until Amazon Bedrock purges the
 /// project" for the delete — so the sentence belongs to the family rather than to one
-/// operation: an archived project's configuration stays READABLE and stops being writable.
-pub const ARCHIVED_PROJECT_RETENTION_STORAGE_NOT_WRITABLE: &str =
-    "You cannot modify the retention storage configuration of an archived project.";
-
-/// What a project-scoped retention storage READ answers while the project holds no
-/// configuration for the provider asked about.
+/// operation: an archived project's configuration stays READABLE and stops being writable,
+/// whether the write stores a record or removes one.
 ///
-/// `GetProjectDataRetentionStorage` documents the three cases as one answer — "Returns
-/// ResourceNotFoundException when the project does not exist, is not owned by the calling
-/// account, or has no configuration"
-/// (`smithy_query(query="doc",shape="GetProjectDataRetentionStorage")`) — so a project
-/// holding no record for the provider is reported absent the way the project itself is
-/// ([`project_not_found_message`]), which is the one sentence this service answers for a
-/// project-addressed read that resolved to nothing.
-#[must_use]
-pub fn data_retention_storage_not_found_message() -> String {
-    project_not_found_message()
-}
+/// RECORDED behaviour: the corpus records Amazon Bedrock refusing such a write with this
+/// sentence, which names the project's lifecycle rather than the configuration — an archived
+/// project is frozen, and the retention storage record is one of the things that freezes.
+/// Wholly FIXED text: it carries no part of the request.
+pub const ARCHIVED_PROJECT_RETENTION_STORAGE_NOT_WRITABLE: &str =
+    "cannot update an archived project";
+
+/// What a retention storage READ answers while the scope it resolved holds no configuration
+/// for the provider asked about.
+///
+/// `GetProjectDataRetentionStorage` gives the three cases one STATUS and one error class —
+/// "Returns ResourceNotFoundException when the project does not exist, is not owned by the
+/// calling account, or has no configuration"
+/// (`smithy_query(query="doc",shape="GetProjectDataRetentionStorage")`) — but the resource
+/// reported absent is not the same one in all three: a scope that does not resolve is the
+/// scope reported absent ([`project_not_found_message`] for a project), while a scope that
+/// DOES resolve and holds no record for the provider asked about reports the missing
+/// resource it was asked for, which is the configuration. The corpus records Amazon Bedrock
+/// answering this sentence for the latter — a project read before any write, one read after
+/// its record was deleted again, and an archived one that was never configured all give it —
+/// so it is the recorded sentence rather than a paraphrase of the operation's prose. Wholly
+/// FIXED text naming the two things the record is keyed by as prose: it carries no part of
+/// the request, so a scope and a provider cannot be read off it.
+pub const RETENTION_STORAGE_CONFIGURATION_NOT_FOUND: &str =
+    "No retention storage configuration exists for this scope and provider.";
 
 /// Which half of the destination/configuration rule a write BREAKS, or `None` for a request
 /// that satisfies it.
@@ -229,6 +239,24 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
             ::std::collections::btree_map::Entry::Vacant(entry) => entry.insert(record),
         }
     }
+
+    /// Take the retention storage record the project `project_arn` holds for
+    /// `model_provider` out of the store, and report the record that was removed, or `None`
+    /// where the pair held none.
+    ///
+    /// "Deleting an absent configuration on an active project succeeds"
+    /// (`smithy_query(query="doc",shape="DeleteProjectDataRetentionStorage")`), so the slot
+    /// being empty is no failure here: the caller is told what was removed rather than
+    /// refused. Keyed the way [`Self::project_data_retention_storage`] reads it, so a delete
+    /// of either spelling of a `ProjectIdentifier` removes the ONE record every read reports.
+    pub fn remove_project_data_retention_storage(
+        &mut self,
+        project_arn: &str,
+        model_provider: &str,
+    ) -> Option<DataRetentionStorageRecord> {
+        self.project_data_retention_storage
+            .remove(&(project_arn.to_string(), model_provider.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -283,6 +311,71 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: removing a stored record takes out the ONE (project, provider) pair it addresses
+    /// and reports what it removed, and removing a pair that holds none is no failure —
+    /// "deleting an absent configuration on an active project succeeds".
+    ///
+    /// The rows span the pairs two projects and two providers make, so a removal that reached
+    /// another project's or another provider's slot fails here.
+    #[test]
+    fn removing_a_record_empties_the_one_pair_it_addresses() {
+        let mut state = ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::default();
+        let one = project_arn("us-west-2", "proj_aaaaaaaaaaaaaaaaaaaa");
+        let other = project_arn("us-west-2", "proj_bbbbbbbbbbbbbbbbbbbb");
+        // (the provider the record is held for, the destination it names)
+        let providers = ["anthropic", "openai"];
+        for arn in [&one, &other] {
+            for provider in providers {
+                state.store_project_data_retention_storage(
+                    arn,
+                    provider,
+                    DataRetentionStorageRecord {
+                        storage_destination: STORAGE_DESTINATION_AMAZON_MANAGED.to_string(),
+                        storage_configuration: None,
+                        s3_bucket_status: None,
+                        kms_key_status: None,
+                        updated_at: SystemTime::UNIX_EPOCH,
+                    },
+                );
+            }
+        }
+
+        // (case, the project removed from, the provider removed, whether a record was there,
+        // how many records the store holds afterwards)
+        let rows = [
+            ("the first pair", &one, providers[0], true, 3),
+            ("that pair again", &one, providers[0], false, 3),
+            ("the same project's other provider", &one, providers[1], true, 2),
+            ("the other project's first provider", &other, providers[0], true, 1),
+            (
+                "a provider no project of this store holds",
+                &other,
+                providers[1],
+                true,
+                0,
+            ),
+        ];
+        for (case, arn, provider, was_there, left) in rows {
+            let removed = state.remove_project_data_retention_storage(arn, provider);
+            assert_eq!(
+                removed.is_some(),
+                was_there,
+                "case {case:?}: expected a removed record to be reported {was_there}, got \
+                 {removed:?}"
+            );
+            let absent = state.project_data_retention_storage(arn, provider);
+            assert!(
+                absent.is_none(),
+                "case {case:?}: expected the pair to hold nothing afterwards, got {absent:?}"
+            );
+            let count = state.project_data_retention_storage.len();
+            assert_eq!(
+                count, left,
+                "case {case:?}: expected {left} record(s) left in the store, got {count}"
             );
         }
     }

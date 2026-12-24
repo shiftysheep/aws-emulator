@@ -181,10 +181,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let name = input.configuration_set_name;
-        if !crate::state::configuration_set_name_is_valid(&name) {
-            return Err(bad_request(crate::state::configuration_set_name_invalid(
-                &name,
-            )));
+        if let Some(refusal) = crate::state::configuration_set_name_refusal(&name) {
+            return Err(bad_request(refusal));
         }
 
         // Every enum-valued member carries one of its own modelled values; the value
@@ -218,9 +216,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(options) = input.reputation_options {
             record.reputation_metrics_enabled = options.reputation_metrics_enabled;
-            // `LastFreshStart` is SES's own record of when the set's reputation
-            // metrics were last reset, not something a caller sets: the stored value
-            // is the create instant, whatever the request carried.
+            // `LastFreshStart` is SES's own record of WHEN the set's reputation metrics
+            // were last given a fresh start, not something a caller sets: a set being
+            // created has had none, so it carries none whatever the request stated.
         }
         if let Some(options) = input.sending_options {
             record.sending_enabled = options.sending_enabled;

@@ -7,18 +7,18 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so a
-//! request is refused as a no-op exactly when it asks for the rate the limit
-//! already STANDS at — the rate a read publishes as its `ProvisionedLimitValue`,
-//! which is the rate an adjustment stored, or the rate the category includes
-//! while nothing has adjusted it — and every other rate of the range is stored
-//! with the limit left reporting what it asked for.
+//! request is refused as a no-op exactly when it asks for the rate the ACCOUNT
+//! has already provisioned for that limit — provisioning it again provisions
+//! nothing — and every other rate of the range is stored with the limit left
+//! reporting what it asked for, the FIRST provisioning of a limit included,
+//! whichever rate of the range it asks for.
 //!
 //! The suite asserts that as a MATRIX, so the whole range of the rule is pinned
 //! in one place: the rows are every state the limit can be in before the write
 //! (nothing provisioned, and each position of the range above its floor
 //! provisioned) crossed with every rate the write can ask for (each position of
 //! the range), over every API category this account holds — whose included rates
-//! differ. A cell whose requested rate is the rate the limit stands at is
+//! differ. A cell whose requested rate is the rate the account has provisioned is
 //! refused and moves nothing; every other cell is stored, answers the limit at
 //! the rate it asked for and is read back.
 //!
@@ -66,15 +66,16 @@ impl Standing {
         }
     }
 
-    /// The rate the limit STANDS at in this state: the rate an adjustment of
-    /// this account stored, and the rate its category includes before one has —
-    /// a limit nothing has adjusted is enforced at the included rate, because
-    /// that is what Amazon Cognito enforces until the account provisions more,
-    /// and that is the rate a read of it publishes.
-    fn held(self, category: &cognito_idp::state::ApiCategory) -> i32 {
+    /// The rate the ACCOUNT has provisioned in this state, or `None` while it has
+    /// provisioned none — which is the state every account starts a limit in,
+    /// whatever rate that limit is enforced at: a limit nothing has adjusted is
+    /// enforced at the rate its category includes, because that is what Amazon
+    /// Cognito enforces until the account provisions more, but the account holds no
+    /// rate of its own for it.
+    fn provisioned_rate(self) -> Option<i32> {
         match self {
-            Self::Unadjusted => category.free_rate,
-            Self::Provisioned(rate) => rate,
+            Self::Unadjusted => None,
+            Self::Provisioned(rate) => Some(rate),
         }
     }
 }
@@ -92,7 +93,7 @@ fn positions(default_rate: i32, ceiling: i32) -> Vec<(&'static str, i32)> {
 }
 
 #[tokio::test]
-async fn a_request_is_refused_exactly_when_it_asks_for_the_rate_the_limit_stands_at() {
+async fn a_request_is_refused_exactly_when_it_asks_for_the_rate_the_account_has_provisioned() {
     for category in cognito_idp::state::API_CATEGORIES {
         // The account's range is opened by a granted Service Quotas increase —
         // the only thing that moves that ceiling — so that positions strictly
@@ -145,12 +146,12 @@ async fn a_request_is_refused_exactly_when_it_asks_for_the_rate_the_limit_stands
                 );
 
                 // The rule itself: a request is refused exactly when it asks
-                // for the rate the limit already STANDS at; every other rate of
+                // for the rate the account has already PROVISIONED; every other rate of
                 // the range is stored and answered as the limit at that rate.
-                if standing.held(category) == *requested {
+                if standing.provisioned_rate() == Some(*requested) {
                     assert_refused_as_no_op(
                         &router,
-                        &format!("{case} (asks for the rate the limit stands at)"),
+                        &format!("{case} (asks for the rate the account has provisioned)"),
                         category,
                         *requested,
                         &standing_reports,
@@ -173,9 +174,10 @@ async fn a_request_is_refused_exactly_when_it_asks_for_the_rate_the_limit_stands
 #[tokio::test]
 async fn reading_the_limit_never_moves_the_rate_it_reports() {
     // A read does not move the limit: reading it — any number of times — leaves
-    // the rate it publishes exactly where it was, so a write of that rate is
-    // refused after the reads just as it is before them, and the rate above it
-    // is still the adjustment that moves it.
+    // the rate it publishes exactly where it was, so the account still holds no rate
+    // of its own after the reads, the first write of that rate is stored and every
+    // write of it after that is refused, while the rate above it is still the
+    // adjustment that moves the limit.
     const READS: usize = 3;
 
     for category in cognito_idp::state::API_CATEGORIES {
@@ -197,9 +199,20 @@ async fn reading_the_limit_never_moves_the_rate_it_reports() {
             );
         }
 
-        // The reads moved nothing, so a write of the included rate asks for the
-        // rate the limit still stands at and is refused, twice over.
-        for attempt in ["the rate in force", "the rate in force repeated"] {
+        // The reads moved nothing, so the account still holds no rate of its own:
+        // the first write of the included rate is its first provisioning and is
+        // stored, and every write of that rate after it is refused.
+        assert_stored(
+            &router,
+            &format!("{case}, the first write of the rate in force"),
+            category,
+            category.free_rate,
+        )
+        .await;
+        for attempt in [
+            "the provisioned rate",
+            "the provisioned rate repeated",
+        ] {
             assert_refused_as_no_op(
                 &router,
                 &format!("{case}, {attempt}"),

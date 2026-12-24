@@ -434,134 +434,149 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let mut store = state.lock();
-        store.materialise_due(now, &native);
+        // Everything this call decides against the store, decided under ONE lock — and in a
+        // scope of its own, because the guard is not held across the call the request's work
+        // is made of, which is made below once this scope has released it.
+        let (request_token, progress_event) = {
+            let mut store = state.lock();
+            store.materialise_due(now, &native);
 
-        match store.judge_client_token(input.client_token.as_deref(), &fingerprint) {
-            crate::state::ClientTokenVerdict::Replay(request_token) => {
-                if let Some(record) = store.request(&request_token) {
-                    let progress_event = crate::state::progress_event(record);
-                    let resource = crate::state::resource_label(
-                        &record.type_name,
-                        record.identifier.as_deref().unwrap_or_default(),
-                    );
-                    crate::state::audit(
-                        ctx.parts(),
-                        Self::NAME,
-                        &resource,
-                        &request_token,
-                        crate::state::OUTCOME_REPLAYED,
-                    );
-                    return Ok(CreateResourceOutput {
-                        progress_event: Some(progress_event),
-                    });
+            match store.judge_client_token(input.client_token.as_deref(), &fingerprint) {
+                crate::state::ClientTokenVerdict::Replay(request_token) => {
+                    if let Some(record) = store.request(&request_token) {
+                        let progress_event = crate::state::progress_event(record);
+                        let resource = crate::state::resource_label(
+                            &record.type_name,
+                            record.identifier.as_deref().unwrap_or_default(),
+                        );
+                        crate::state::audit(
+                            ctx.parts(),
+                            Self::NAME,
+                            &resource,
+                            &request_token,
+                            crate::state::OUTCOME_REPLAYED,
+                        );
+                        return Ok(CreateResourceOutput {
+                            progress_event: Some(progress_event),
+                        });
+                    }
                 }
+                crate::state::ClientTokenVerdict::Conflict(first_use) => {
+                    return Err(CreateResourceErrorModeled::ClientTokenConflictException(
+                        ClientTokenConflictException {
+                            message: Some(crate::state::client_token_conflict_message(
+                                input.client_token.as_deref().unwrap_or_default(),
+                                &first_use,
+                            )),
+                        },
+                    )
+                    .into());
+                }
+                crate::state::ClientTokenVerdict::Fresh => {}
             }
-            crate::state::ClientTokenVerdict::Conflict(first_use) => {
-                return Err(CreateResourceErrorModeled::ClientTokenConflictException(
-                    ClientTokenConflictException {
-                        message: Some(crate::state::client_token_conflict_message(
-                            input.client_token.as_deref().unwrap_or_default(),
-                            &first_use,
-                        )),
+
+            // A resource is acted on by one operation at a time: while a request against
+            // this identifier is still running there is nothing to say whether the resource
+            // will exist, so a second one is refused rather than racing it — naming the
+            // resource under contention and the request that holds it.
+            //
+            // A create whose identifier the owning service has not assigned yet names no
+            // resource to contend for: what such a create would collide with is a resource of
+            // that service's own, which its create is what judges.
+            if let Some((identifier, holding)) = identifier.as_deref().and_then(|identifier| {
+                store
+                    .in_flight_request(&input.type_name, identifier)
+                    .map(|holding| (identifier, holding))
+            }) {
+                let message =
+                    crate::state::concurrent_operation_message(identifier, Some(holding));
+                return Err(CreateResourceErrorModeled::ConcurrentOperationException(
+                    ConcurrentOperationException {
+                        message: Some(message),
                     },
                 )
                 .into());
             }
-            crate::state::ClientTokenVerdict::Fresh => {}
-        }
-
-        // A resource is acted on by one operation at a time: while a request against
-        // this identifier is still running there is nothing to say whether the resource
-        // will exist, so a second one is refused rather than racing it — naming the
-        // resource under contention and the request that holds it.
-        //
-        // A create whose identifier the owning service has not assigned yet names no
-        // resource to contend for: what such a create would collide with is a resource of
-        // that service's own, which its create is what judges.
-        if let Some((identifier, holding)) = identifier.as_deref().and_then(|identifier| {
-            store
-                .in_flight_request(&input.type_name, identifier)
-                .map(|holding| (identifier, holding))
-        }) {
-            let message = crate::state::concurrent_operation_message(identifier, Some(holding));
-            return Err(CreateResourceErrorModeled::ConcurrentOperationException(
-                ConcurrentOperationException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
-        // A resource that is already there is the OWNING handler's verdict, not Cloud
-        // Control's: the request is accepted like any other create and the handler finds
-        // the resource when the work falls due, so the caller polls it to a terminal
-        // FAILED carrying that handler's error code and its own wording.
-        //
-        // Checked BEFORE anything is stored, so an accepted call is the only thing that
-        // can grow the store.
-        if store.resource_count() >= crate::state::MAX_RESOURCES {
-            return Err(CreateResourceErrorModeled::ServiceLimitExceededException(
-                ServiceLimitExceededException {
-                    message: Some(crate::state::resource_limit_message(&input.type_name)),
-                },
-            )
-            .into());
-        }
-
-        let Some(request_token) = store.allocate_request_token() else {
-            return Err(CreateResourceErrorModeled::ServiceInternalErrorException(
-                ServiceInternalErrorException {
-                    message: Some("could not allocate a free request token".to_string()),
-                },
-            )
-            .into());
-        };
-        // The request is answered while the create is still running: the resource is
-        // provisioned when the work this record owes falls due, and whichever call
-        // arrives then applies it.
-        let mut record = crate::state::RequestRecord::accepted(
-            request_token.clone(),
-            input.type_name.clone(),
-            identifier.clone(),
-            crate::state::OPERATION_CREATE,
-            now,
-            crate::state::ResourceEffect::Create {
-                properties,
-                identifier_property,
-                type_version_id: input.type_version_id.clone(),
-                // Where the resource is provisioned by the service that OWNS the type,
-                // this is the Region it is created in — the one this call was signed for.
-                region,
-            },
-            // The role this create is to be carried out as, whose permissions the work it
-            // owes is judged against when it falls due.
-            input.role_arn.clone(),
-        );
-        if let Some(hooks) = hooks {
-            // "FAIL: this will fail the Hook invocation and the request associated with it":
-            // the resource is never created, so the request is recorded in its terminal
-            // status owing nothing.
-            let refused = hooks.refused.clone();
-            record = record.with_hooks(hooks);
-            if let Some(reason) = refused {
-                record = record.vetoed(reason);
+            // A resource that is already there is the OWNING handler's verdict, not Cloud
+            // Control's: the request is accepted like any other create and the handler finds
+            // the resource when the work falls due, so the caller polls it to a terminal
+            // FAILED carrying that handler's error code and its own wording.
+            //
+            // Checked BEFORE anything is stored, so an accepted call is the only thing that
+            // can grow the store.
+            if store.resource_count() >= crate::state::MAX_RESOURCES {
+                return Err(CreateResourceErrorModeled::ServiceLimitExceededException(
+                    ServiceLimitExceededException {
+                        message: Some(crate::state::resource_limit_message(&input.type_name)),
+                    },
+                )
+                .into());
             }
-        }
-        let progress_event = crate::state::progress_event(&record);
-        if store.record_request(record).is_err() {
-            return Err(CreateResourceErrorModeled::ThrottlingException(
-                ThrottlingException {
-                    message: Some(crate::state::THROTTLING_MESSAGE.to_string()),
+
+            let Some(request_token) = store.allocate_request_token() else {
+                return Err(CreateResourceErrorModeled::ServiceInternalErrorException(
+                    ServiceInternalErrorException {
+                        message: Some("could not allocate a free request token".to_string()),
+                    },
+                )
+                .into());
+            };
+            // The request is answered while the create is still running: the resource is
+            // provisioned when the work this record owes falls due, and whichever call
+            // arrives then applies it.
+            let mut record = crate::state::RequestRecord::accepted(
+                request_token.clone(),
+                input.type_name.clone(),
+                identifier.clone(),
+                crate::state::OPERATION_CREATE,
+                now,
+                crate::state::ResourceEffect::Create {
+                    properties,
+                    identifier_property,
+                    type_version_id: input.type_version_id.clone(),
+                    // Where the resource is provisioned by the service that OWNS the type,
+                    // this is the Region it is created in — the one this call was signed for.
+                    region,
                 },
-            )
-            .into());
-        }
-        store.remember_client_token(
-            input.client_token.as_deref(),
-            fingerprint,
-            &request_token,
-            now,
-        );
+                // The role this create is to be carried out as, whose permissions the work it
+                // owes is judged against when it falls due.
+                input.role_arn.clone(),
+            );
+            if let Some(hooks) = hooks {
+                // "FAIL: this will fail the Hook invocation and the request associated with
+                // it": the resource is never created, so the request is recorded in its
+                // terminal status owing nothing.
+                let refused = hooks.refused.clone();
+                record = record.with_hooks(hooks);
+                if let Some(reason) = refused {
+                    record = record.vetoed(reason);
+                }
+            }
+            let progress_event = crate::state::progress_event(&record);
+            if store.record_request(record).is_err() {
+                return Err(CreateResourceErrorModeled::ThrottlingException(
+                    ThrottlingException {
+                        message: Some(crate::state::THROTTLING_MESSAGE.to_string()),
+                    },
+                )
+                .into());
+            }
+            store.remember_client_token(
+                input.client_token.as_deref(),
+                fingerprint,
+                &request_token,
+                now,
+            );
+            (request_token, progress_event)
+        };
+        // The work a type the OWNING service answers for owes is STARTED BY THIS CALL, not
+        // by whichever Cloud Control call happens to arrive after it: that service's own
+        // create is what provisions the resource, so the resource is there — and that
+        // service's own reads report it, while this request is still `IN_PROGRESS` — from
+        // the moment this call answers ([`crate::state::owning_api::settle`]). Made with no
+        // store of this service locked, for the reason the settle above it is, and after the
+        // request is recorded, because it is that record the work is owed by.
+        crate::state::owning_api::settle(&*self.engine, ctx, now).await;
         crate::state::audit(
             ctx.parts(),
             Self::NAME,

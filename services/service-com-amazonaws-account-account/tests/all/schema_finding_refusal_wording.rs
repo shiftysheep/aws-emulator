@@ -330,16 +330,16 @@ async fn an_absent_required_property_is_reported_as_the_schema_finding() {
             "PrimaryEmail",
         ),
         (
-            "the account id of an update",
-            "/startPrimaryEmailUpdate",
-            json!({"PrimaryEmail": "ada@example.com"}),
-            "AccountId",
-        ),
-        (
             "the one-time passcode of an update acceptance",
             "/acceptPrimaryEmailUpdate",
             json!({"AccountId": MEMBER_ACCOUNT, "PrimaryEmail": "ada@example.com"}),
             "Otp",
+        ),
+        (
+            "the approval team of a multi-party approval configuration",
+            "/putMpaConfiguration",
+            json!({"ProtectedActionsVersion": "V1"}),
+            "MpaApprovalTeamArn",
         ),
     ];
 

@@ -243,11 +243,14 @@ async fn a_mapping_takes_an_update_in_the_calls_straight_after_its_create() {
         )
         .await;
         // The create is accepted rather than applied, so what it answers is the transitional
-        // state whatever polling it asked for — read off the one statement of that rule these
-        // suites share rather than off the answer being checked.
+        // state where it left something to stand up — read off the one statement of that rule
+        // these suites share rather than off the answer being checked.
         assert_eq!(
             (created.status, created.string("State")),
-            (202, Some(created_state(&row.create_extras).to_string())),
+            (
+                202,
+                Some(created_state(Some(row.event_source), &row.create_extras).to_string())
+            ),
             "case {case:?}: the mapping under test must be created, got {} {}",
             created.status,
             created.text()
@@ -266,7 +269,7 @@ async fn a_mapping_takes_an_update_in_the_calls_straight_after_its_create() {
 
         // A create leaves the move the clock owes outstanding, so an update
         // sent inside that window is refused and changes nothing.
-        if created_state(&row.create_extras) == STATE_CREATING {
+        if created_state(Some(row.event_source), &row.create_extras) == STATE_CREATING {
             let refused = update_mapping(&router, &uuid, &row.steps[0].0).await;
             assert_eq!(
                 (refused.status, refused.error_code().contains(RESOURCE_IN_USE)),

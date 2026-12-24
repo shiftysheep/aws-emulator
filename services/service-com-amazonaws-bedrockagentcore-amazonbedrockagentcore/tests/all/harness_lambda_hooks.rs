@@ -67,7 +67,7 @@ pub(crate) const STOP_HOOK_STOPPED: &str = "hook_stopped";
 
 /// The reason reported for a decision a target's `failureMode` settled rather than the
 /// target itself.
-const FAILURE_MODE_REASON: &str = "The hook target did not return a valid decision.";
+pub(crate) const FAILURE_MODE_REASON: &str = "The hook target did not return a valid decision.";
 
 /// The media type an event-stream answer carries.
 pub(crate) const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";

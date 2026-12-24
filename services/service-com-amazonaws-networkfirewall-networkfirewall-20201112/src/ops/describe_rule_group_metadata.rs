@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeRuleGroupMetadata
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeRuleGroupMetadata`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeRuleGroupMetadata::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the high-level metadata of the rule group the request
+//! names — the capacity it reserves above all — from whichever collection holds
+//! it: the rule groups this account created, or the ones Amazon Web Services
+//! publishes (`crate::state::managed_rule_groups`).
 //!
 //! ## Shape of an operation
 //!
@@ -186,17 +181,153 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeRuleGroupMetadata` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeRuleGroupMetadataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeRuleGroupMetadata"))
+        // request metadata, which a read of stored state does not need.
+        let _ = ctx;
+        // A rule group Amazon Web Services publishes is addressed by its own ARN,
+        // in Amazon Web Services' account namespace rather than the caller's, so
+        // the ARN itself says which collection the request asks of — and the
+        // published catalog answers it without reaching the account's store.
+        if let Some(arn) = input.rule_group_arn.as_deref() {
+            if let Some(entry) = crate::state::managed_rule_groups::published(arn) {
+                return published_metadata(&input, arn, entry);
+            }
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeRuleGroupMetadataErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("the rule group store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let state = state.lock();
+
+        // A rule group's name is unique only within its type, so `Type` "is
+        // required for requests that do not include the RuleGroupARN"
+        // (`DescribeRuleGroupMetadataRequest$Type`) — the store resolves the whole
+        // triple, the same way every other rule-group read does.
+        let key = state
+            .resolve_rule_group_request(
+                input.rule_group_name.as_deref(),
+                input.r#type.as_deref(),
+                input.rule_group_arn.as_deref(),
+            )
+            .map_err(describe_rule_group_metadata_error)?;
+        let record = state.rule_groups.get(&key).ok_or_else(|| {
+            DescribeRuleGroupMetadataError::from(
+                DescribeRuleGroupMetadataErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        Ok(DescribeRuleGroupMetadataOutput {
+            rule_group_arn: record.rule_group_arn.clone(),
+            rule_group_name: record.rule_group_name.clone(),
+            description: record.description.clone(),
+            r#type: Some(record.rule_group_type.clone()),
+            // "Rule group capacity is fixed at creation", so the metadata reports
+            // the capacity the record was created with — the same number a policy
+            // that references this rule group reserves for it.
+            capacity: Some(record.capacity),
+            // "You can only use these for stateful rule groups": the options are
+            // the ones the stored document carries, and a document that states
+            // none has none to report.
+            stateful_rule_options: record.rule_group.stateful_rule_options.clone(),
+            last_modified_time: Some(crate::state::as_date_time(record.last_modified_time)),
+            // `VendorName`, `ProductId` and `ListingName` describe a rule group
+            // offered through a PRODUCT LISTING — "the name of the Amazon Web
+            // Services Marketplace vendor that provides this rule group" — which a
+            // rule group created through this API is not: it has no seller and no
+            // listing, exactly as its `ListRuleGroups` entry reports none.
+            vendor_name: None,
+            product_id: None,
+            listing_name: None,
+        })
     }
 }
+
+/// The metadata of a rule group Amazon Web Services publishes, as the catalog
+/// holds it.
+///
+/// The request may state the name and the type of the rule group it asks for
+/// beside the ARN, and both are part of identifying it: a name or a type naming a
+/// different rule group than the ARN does is the same bad request every other
+/// rule-group read answers it with, rather than the metadata of whatever the ARN
+/// happened to name.
+fn published_metadata(
+    input: &DescribeRuleGroupMetadataInput,
+    arn: &str,
+    entry: &crate::state::managed_rule_groups::ManagedRuleGroup,
+) -> Result<DescribeRuleGroupMetadataOutput, DescribeRuleGroupMetadataError> {
+    if input
+        .rule_group_name
+        .as_deref()
+        .is_some_and(|name| name != entry.name)
+    {
+        return Err(describe_rule_group_metadata_error(
+            crate::state::RuleGroupLookupError::Resolve(crate::state::ResolveError::Mismatch),
+        ));
+    }
+    if input
+        .r#type
+        .as_deref()
+        .is_some_and(|requested| requested != entry.rule_group_type)
+    {
+        return Err(describe_rule_group_metadata_error(
+            crate::state::RuleGroupLookupError::Resolve(
+                crate::state::ResolveError::WrongResourceType,
+            ),
+        ));
+    }
+    Ok(DescribeRuleGroupMetadataOutput {
+        // The ARN the request named it by: the same rule groups are published in
+        // every Region, so the Region in that ARN is the one the caller addressed
+        // this rule group in, and the listing of that Region hands out exactly
+        // this ARN.
+        rule_group_arn: arn.to_string(),
+        rule_group_name: entry.name.to_string(),
+        r#type: Some(entry.rule_group_type.to_string()),
+        // The capacity Amazon Web Services published it with, which is the number
+        // a firewall policy referencing it reserves for it: the policy's consumed
+        // stateful capacity reads the SAME catalog row
+        // (`consumed_policy_capacity`), so a client can reconcile the one against
+        // the other.
+        capacity: Some(entry.capacity()),
+        // The rule order this published form's rules are written for; the engine
+        // form is written for neither order and so states none.
+        stateful_rule_options: entry.rule_order.map(|rule_order| StatefulRuleOptions {
+            rule_order: Some(rule_order.to_string()),
+        }),
+        vendor_name: Some(crate::state::managed_rule_groups::MANAGED_VENDOR_NAME.to_string()),
+        // `Description` is "the metadata objects for the specified rule group",
+        // `ProductId` "the unique identifier for the product listing associated
+        // with this rule group" and `ListingName` "the display name of the product
+        // listing for this rule group": the catalog publishes no description and
+        // no Marketplace listing for its rows, so none is invented here.
+        description: None,
+        product_id: None,
+        listing_name: None,
+        // `LastModifiedTime` is "a timestamp indicating when the rule group was
+        // last modified". Nothing modifies a published rule group through this
+        // API, so the instant reported is the one this service published the
+        // catalog at (see `managed_rule_groups::published_at`), the same for every
+        // read of every row.
+        last_modified_time: Some(crate::state::as_date_time(
+            crate::state::managed_rule_groups::published_at(),
+        )),
+    })
+}
+
+crate::state::impl_resolve_error!(
+    describe_lookup_error -> DescribeRuleGroupMetadataError, DescribeRuleGroupMetadataErrorModeled,
+    name_member = "RuleGroupName", arn_member = "RuleGroupArn"
+);
+
+crate::state::impl_rule_group_lookup_error!(
+    describe_rule_group_metadata_error -> DescribeRuleGroupMetadataError, DescribeRuleGroupMetadataErrorModeled,
+    resolve = describe_lookup_error
+);

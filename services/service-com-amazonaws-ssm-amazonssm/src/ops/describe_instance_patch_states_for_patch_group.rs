@@ -15,7 +15,7 @@
 //! nodes have never been patched holds no state and this read reports none rather than
 //! compliance nobody collected.
 //!
-//! Three things are refused rather than served:
+//! Two things are refused rather than served:
 //!
 //! * a filter naming a key outside this read's own vocabulary
 //!   ([`crate::state::instance_patch_states::INSTANCE_PATCH_STATE_FILTER_KEYS`]), or a
@@ -24,10 +24,14 @@
 //!   compares a count against, which is a fault in the FILTER and so the modelled
 //!   `InvalidFilter`, naming the attribute and the value
 //!   ([`crate::state::instance_patch_states::instance_patch_state_filter_rejection`]);
-//! * a `NextToken` that is not a token this read hands out — the node id a page resumes
-//!   at — which is no page of this group to continue (`InvalidNextToken`);
 //! * a `MaxResults` outside the modelled range, which the centralized boundary walk
 //!   already refuses before this handler runs.
+//!
+//! A `NextToken` is not. The token this read hands out is the node id the next page starts
+//! at, so a token is a POSITION among this group's reports: one this read did not hand out
+//! names no position among them, which is a position past every one of them, so the read
+//! reports the empty remainder it reaches — the same reading as the sibling read of the patch
+//! states of named nodes ([`crate::ops::describe_instance_patch_states`]).
 //!
 //! ## Shape of an operation
 //!
@@ -173,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             instance_patch_state_filter_rejection, instance_patch_state_filter_value,
             instance_patch_state_page_size,
         };
-        use crate::state::{managed_node_id_is_well_formed, request_region, UNISSUED_NEXT_TOKEN};
+        use crate::state::{managed_node_id_is_well_formed, request_region};
 
         // The `Filters` list's length, each filter's `Values` count and the `MaxResults`
         // range are MODELLED constraints the centralized walk has already refused anything
@@ -219,20 +223,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = instance_patch_state_page_size(input.max_results)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
-        // The token this read hands out is the node id the next page starts at, so a token
-        // that is not shaped like a node id was never one of ours.
+        // The token this read hands out is the node id the next page starts at, so a token is
+        // a position among this group's reports. A token that is not shaped like a node id
+        // names no position among them, which is a position PAST them all: the read reports
+        // the empty remainder it reaches rather than refusing the call, the way the sibling
+        // read of the patch states of NAMED nodes does
+        // (`crate::ops::describe_instance_patch_states`).
         let resume_from = match input.next_token.as_deref() {
             None | Some("") => None,
             Some(token) if managed_node_id_is_well_formed(token) => Some(token),
             Some(_) => {
-                return Err(
-                    DescribeInstancePatchStatesForPatchGroupErrorModeled::InvalidNextToken(
-                        InvalidNextToken {
-                            message: UNISSUED_NEXT_TOKEN,
-                        },
-                    )
-                    .into(),
-                )
+                return Ok(DescribeInstancePatchStatesForPatchGroupOutput {
+                    instance_patch_states: Some(Vec::new()),
+                    next_token: None,
+                })
             }
         };
 

@@ -345,6 +345,14 @@ pub fn record_publisher_association(
 /// echoed back into it.
 pub const PUBLISHER_NOT_FOUND: &str = "Publisher not found.";
 
+/// How this service denies a caller a read it is not entitled to make.
+///
+/// Recorded behaviour: the whole sentence is FIXED text with no variable parts. A denial
+/// names neither the resource that was addressed nor whether one exists, because an
+/// authorization refusal that distinguished "not yours" from "not there" would let a caller
+/// enumerate resources it may not read.
+pub const ACCESS_DENIED: &str = "Access denied.";
+
 /// How this service states that the account already holds a publisher for the identifier a
 /// create asked for: "your account can have one publisher per domain".
 ///

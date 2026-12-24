@@ -1,22 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The principal TYPE a table's resource-based policy may name, decided before the document is
-//! stored.
+//! WHICH service a table's resource-based policy may be granted to, decided before the document
+//! is stored.
 //!
 //! RULE pinned here: **a resource-based policy of this service names an Amazon Web Services
-//! account, an IAM user or role, or a session of one, and a statement whose `Principal` names
-//! an AWS SERVICE principal is refused HTTP 400
-//! `ValidationException` worded `One or more parameter values were invalid: Invalid policy
-//! document: Policy contains invalid service principal` before anything is written, so the
-//! revision the resource carries and the document it reports are left exactly as they were.
-//! Every other principal type the IAM grammar writes under its own key is admitted and read
-//! back as it was attached, and both calls that attach a document — `PutResourcePolicy` and
-//! `CreateTable$ResourcePolicy` — are held to the same rule.**
+//! account, an IAM user or role, a session of one, or an AWS SERVICE this resource is granted
+//! to through such a policy — Amazon Redshift's `redshift.amazonaws.com`, the source
+//! authorization an integration that reads a table requires — and a statement whose `Principal`
+//! names ANY OTHER service is refused HTTP 400 `ValidationException` worded `One or more
+//! parameter values were invalid: Invalid policy document: Policy contains invalid service
+//! principal` before anything is written, so the revision the resource carries and the document
+//! it reports are left exactly as they were. A document naming a service this resource is
+//! granted to is admitted and read back as it was attached, as is every other principal type the
+//! IAM grammar writes under its own key, and both calls that attach a document —
+//! `PutResourcePolicy` and `CreateTable$ResourcePolicy` — are held to the same rule.**
 //!
-//! The rows differ along what the rule generalises over: whether the service principal stands
-//! alone or beside an admitted type, the form the type's value takes (one string, a list),
-//! the case the type key is written in, the effect the statement states, which statement of a
-//! document carries it, and which of the two attach paths the document arrives through.
+//! The rows differ along what the rule generalises over: WHICH service the statement names, the
+//! form the type's value takes (one string, a list mixing a granted service with another), the
+//! case the type key is written in, the effect the statement states, whether the statement is
+//! conditioned, which statement of a document carries the principal, and which of the two attach
+//! paths the document arrives through.
 //!
 //! The harness is the one the sibling resource-policy suites own
 //! (`tests/all/resource_policy_principal_admission.rs`), so a table is made, a document
@@ -36,14 +39,21 @@ const POLICY_VERSION: &str = "2012-10-17";
 /// actions, so no document takes this caller's own ability to change the policy away.
 const ACTION: &str = "dynamodb:GetItem";
 
-/// AWS's sentence for a document naming a service principal: FIXED text in its entirety — it
-/// reports that the document carries a principal type the service's policies do not take and
-/// names nothing of the request, so every refused row expects this one text.
+/// The service a table's resource-based policy is granted to: the source authorization an
+/// Amazon Redshift integration over a DynamoDB table requires, which names this principal over
+/// the table's export and describe actions.
+const GRANTED_SERVICE: &str = "redshift.amazonaws.com";
+
+/// AWS's sentence for a document naming a service this resource is not granted to: FIXED text
+/// in its entirety — it reports that the document carries a service principal the service's
+/// policies do not take and names nothing of the request, so every refused row expects this one
+/// text.
 const INVALID_SERVICE_PRINCIPAL: &str = "One or more parameter values were invalid: Invalid \
                                          policy document: Policy contains invalid service \
                                          principal";
 
-/// The account this emulator serves, whose root is the principal every admitted row names.
+/// The account this emulator serves, whose root is the principal every admitted identity row
+/// names.
 fn account_root() -> String {
     format!("arn:aws:iam::{}:root", engine::EMULATOR_ACCOUNT_ID)
 }
@@ -65,21 +75,21 @@ fn document(resource_arn: &str, effect: &str, element: &str, principal: Value) -
 struct Row {
     case: &'static str,
     document: fn(&str) -> Value,
-    /// Whether the document names a principal type a table's policy does not take.
+    /// Whether the document names a service this resource's policies do not grant to.
     refused: bool,
 }
 
 /// Every row, written against the ARN of the table it is attached to.
 fn rows() -> Vec<Row> {
     vec![
-    // REFUSED: a service principal, however it is written.
+    // REFUSED: a service this resource is not granted to, however it is written.
     Row {
-        case: "a service principal alone",
+        case: "a service this resource is not granted to, alone",
         document: |arn| document(arn, "Allow", "Principal", json!({"Service": "lambda.amazonaws.com"})),
         refused: true,
     },
     Row {
-        case: "a service principal beside an account root",
+        case: "such a service beside an account root",
         document: |arn| {
             document(
                 arn,
@@ -91,7 +101,7 @@ fn rows() -> Vec<Row> {
         refused: true,
     },
     Row {
-        case: "a list of service principals",
+        case: "a list of two services this resource is not granted to",
         document: |arn| {
             document(
                 arn,
@@ -103,17 +113,34 @@ fn rows() -> Vec<Row> {
         refused: true,
     },
     Row {
-        case: "a service principal under a type key in another case",
+        case: "a list mixing the granted service with one that is not",
+        document: |arn| {
+            document(
+                arn,
+                "Allow",
+                "Principal",
+                json!({"Service": [GRANTED_SERVICE, "lambda.amazonaws.com"]}),
+            )
+        },
+        refused: true,
+    },
+    Row {
+        case: "this resource's own service, which is granted nothing by a policy",
+        document: |arn| document(arn, "Allow", "Principal", json!({"Service": "dynamodb.amazonaws.com"})),
+        refused: true,
+    },
+    Row {
+        case: "such a service under a type key in another case",
         document: |arn| document(arn, "Allow", "Principal", json!({"service": "lambda.amazonaws.com"})),
         refused: true,
     },
     Row {
-        case: "a service principal a Deny names",
+        case: "such a service a Deny names",
         document: |arn| document(arn, "Deny", "Principal", json!({"Service": "lambda.amazonaws.com"})),
         refused: true,
     },
     Row {
-        case: "a service principal in the second statement of a document",
+        case: "such a service in the second statement of a document",
         document: |arn| {
             json!({
                 "Version": POLICY_VERSION,
@@ -127,8 +154,71 @@ fn rows() -> Vec<Row> {
         },
         refused: true,
     },
-    // ADMITTED: the principal types a table's policy does take, and the two other types the
-    // grammar writes under their own key, which name no IAM identity and match no caller.
+    // ADMITTED: the service this resource IS granted to, however it is written.
+    Row {
+        case: "the granted service alone",
+        document: |arn| document(arn, "Allow", "Principal", json!({"Service": GRANTED_SERVICE})),
+        refused: false,
+    },
+    Row {
+        case: "the granted service under a type key in another case",
+        document: |arn| document(arn, "Allow", "Principal", json!({"service": GRANTED_SERVICE})),
+        refused: false,
+    },
+    Row {
+        case: "the granted service beside an account root",
+        document: |arn| {
+            document(
+                arn,
+                "Allow",
+                "Principal",
+                json!({"AWS": account_root(), "Service": GRANTED_SERVICE}),
+            )
+        },
+        refused: false,
+    },
+    Row {
+        case: "the granted service a Deny names",
+        document: |arn| document(arn, "Deny", "Principal", json!({"Service": GRANTED_SERVICE})),
+        refused: false,
+    },
+    Row {
+        case: "the source authorization an integration over this table requires",
+        document: |arn| {
+            let account = engine::EMULATOR_ACCOUNT_ID;
+            let condition = json!({
+                "StringEquals": {"aws:SourceAccount": account},
+                "ArnEquals": {
+                    "aws:SourceArn": format!("arn:aws:redshift:{REGION}:{account}:integration:*"),
+                },
+            });
+            json!({
+                "Version": POLICY_VERSION,
+                "Statement": [
+                    {
+                        "Sid": "ReadsAndExportsTable",
+                        "Effect": "Allow",
+                        "Principal": {"Service": GRANTED_SERVICE},
+                        "Action": ["dynamodb:ExportTableToPointInTime", "dynamodb:DescribeTable"],
+                        "Resource": arn,
+                        "Condition": condition.clone(),
+                    },
+                    {
+                        "Sid": "FollowsExports",
+                        "Effect": "Allow",
+                        "Principal": {"Service": GRANTED_SERVICE},
+                        "Action": "dynamodb:DescribeExport",
+                        "Resource": format!("{arn}/export/*"),
+                        "Condition": condition,
+                    },
+                ],
+            })
+        },
+        refused: false,
+    },
+    // ADMITTED: the principal types a table's policy takes beside a service, and the two other
+    // types the grammar writes under their own key, which name no IAM identity and match no
+    // caller.
     Row {
         case: "the account's own root",
         document: |arn| document(arn, "Allow", "Principal", json!({"AWS": account_root()})),
@@ -171,10 +261,11 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: see the module docs — `PutResourcePolicy` refuses a document naming a service
-/// principal with AWS's fixed sentence for that defect, and admits every other principal type.
+/// RULE: see the module docs — `PutResourcePolicy` refuses a document naming a service this
+/// resource is not granted to with AWS's fixed sentence for that defect, and admits the service
+/// it is granted to beside every other principal type.
 #[tokio::test]
-async fn put_resource_policy_refuses_a_service_principal() {
+async fn put_resource_policy_decides_a_service_principal_by_the_service_it_names() {
     let router = emulator();
 
     for (index, row) in rows().iter().enumerate() {
@@ -191,8 +282,8 @@ async fn put_resource_policy_refuses_a_service_principal() {
         if !row.refused {
             assert_eq!(
                 status, 200,
-                "case {case:?}: the document names a principal type a table's policy takes, so \
-                 the attach must be admitted, got {status} with {body}"
+                "case {case:?}: the document names a principal a table's policy takes, so the \
+                 attach must be admitted, got {status} with {body}"
             );
             let revision = body["RevisionId"]
                 .as_str()
@@ -250,8 +341,8 @@ async fn a_refused_service_principal_leaves_the_current_revision_in_place() {
         .to_string();
     let before = read_when_revised(&router, case, &table_arn, &revision).await;
 
-    // The same statement PLUS one naming a service principal, which is the shape a caller
-    // reaches for when it wants to let a service read the table.
+    // The same statement PLUS one naming a service this resource is not granted to, which is the
+    // shape a caller reaches for when it wants to let some other service read the table.
     let mut offered = held.clone();
     offered["Statement"].as_array_mut().expect("a statement list").push(json!({
         "Effect": "Allow",
@@ -286,9 +377,10 @@ async fn a_refused_service_principal_leaves_the_current_revision_in_place() {
 }
 
 /// RULE: see the module docs — `CreateTable$ResourcePolicy` is the other call that attaches a
-/// document, so it refuses the same documents, and a refused create leaves no table behind.
+/// document, so it decides the same documents the same way, and a refused create leaves no table
+/// behind.
 #[tokio::test]
-async fn create_table_refuses_the_same_service_principals() {
+async fn create_table_decides_the_same_service_principals() {
     let router = emulator();
 
     for (index, row) in rows().iter().enumerate() {
@@ -316,7 +408,7 @@ async fn create_table_refuses_the_same_service_principals() {
         if !row.refused {
             assert_eq!(
                 status, 200,
-                "case {case:?}: the create carries a document naming a principal type a table's \
+                "case {case:?}: the create carries a document naming a principal a table's \
                  policy takes, got {status} with {body}"
             );
             continue;

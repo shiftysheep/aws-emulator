@@ -12,9 +12,9 @@
 //! caller before the prefix is taken, the `EnvironmentDescription$CNAME` of the
 //! environment that then takes it is the name it carries for that prefix — the
 //! member the model gives the same `DNSCname` shape, under a label of the
-//! environment's own — and "DNS name (…) is not available." quotes that published
-//! name, read off the environment holding the prefix, when a later launch asks for
-//! it.
+//! environment's own — and "DNS name (…) is not available." quotes the value that
+//! environment PUBLISHES for it, read off the environment holding the prefix, when
+//! a later launch asks for it.
 //!
 //! The rows span what the rule generalises over: the length of the prefix at both
 //! published bounds of `DNSCnamePrefix` (@length 4..63), its character classes and
@@ -191,8 +191,7 @@ async fn the_name_a_prefix_reserves_is_the_one_a_later_launch_is_refused_for() {
         let environment_id = launched.expect("EnvironmentId", row.case).to_string();
         let published = launched.expect("CNAME", row.case).to_string();
         assert_published_cname(row.case, &published);
-        // The NAME that environment carries for the prefix it took, which is the
-        // name a later launch asking for that prefix is refused for: one prefix,
+        // The NAME that environment carries for the prefix it took: one prefix,
         // one reservation, however it is read. It leads with the same prefix in
         // the same Region as the value the report handed out while the prefix was
         // free.
@@ -220,9 +219,10 @@ async fn the_name_a_prefix_reserves_is_the_one_a_later_launch_is_refused_for() {
             described.body
         );
 
-        // And the one that asks for it afterwards, refused for the name the holder
-        // publishes: one prefix in one Region is one reservation, and the refusal
-        // names the host already answering at it.
+        // And the one that asks for it afterwards, refused for the value the
+        // holder PUBLISHES: one prefix in one Region is one reservation, and the
+        // refusal names what a client already holds for the environment blocking
+        // it.
         let refused = launch(&emulator, row.region, row.contender, &row.prefix).await;
         assert_eq!(
             refused.status, 400,
@@ -230,7 +230,7 @@ async fn the_name_a_prefix_reserves_is_the_one_a_later_launch_is_refused_for() {
              and body {}",
             row.case, refused.status, refused.body
         );
-        let expected = format!("DNS name ({held}) is not available.");
+        let expected = format!("DNS name ({published}) is not available.");
         assert_eq!(
             refused.error_message(),
             expected,

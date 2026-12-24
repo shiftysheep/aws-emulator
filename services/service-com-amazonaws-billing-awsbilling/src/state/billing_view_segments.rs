@@ -68,6 +68,17 @@ pub struct BillingViewSegment {
     /// account's data into — is read from the service that owns that fact (see
     /// `super::account_relationships`).
     pub billing_group_primary_account_id: Option<String>,
+    /// Whether the Billing Conductor relationship this record reports is its
+    /// OWN: the domain it was recorded under and the
+    /// `billingGroupPrimaryAccountId` it states are what a read reports,
+    /// instead of the membership history of the account the view belongs to.
+    ///
+    /// True for the timeline of a view whose data IS one billing group's, which
+    /// it is whichever groups the account itself is a member of (see
+    /// `super::billing_group_views`). False for a view whose data is the
+    /// account's own, where an absent member is a fact the owning service holds
+    /// rather than a relationship that did not exist.
+    pub states_billing_group: bool,
     /// Whether this segment is hidden from the caller. The documented response
     /// "omits hidden segments, so the segments it returns might not cover the
     /// entire requested time period", so a hidden record is kept in the
@@ -103,6 +114,7 @@ impl BillingViewSegment {
             billing_transfer_account_id: None,
             management_account_id: None,
             billing_group_primary_account_id: None,
+            states_billing_group: false,
             hidden: false,
         }
     }
@@ -186,6 +198,10 @@ impl BillingViewSegment {
     /// too, and one stating no group takes both from the membership that held
     /// over the period — `PRO_FORMA` while the account was a member of a billing
     /// group, and the domain the record was recorded under while it was not.
+    /// A record that states the relationship ITSELF
+    /// ([`BillingViewSegment::states_billing_group`]) keeps both even when it
+    /// names no primary account, because the group whose data it reports may
+    /// have designated none: what it states is the group's, not the account's.
     fn reported(
         &self,
         key: &str,
@@ -194,7 +210,7 @@ impl BillingViewSegment {
         holds: &AccountRelationships,
     ) -> ReportedSegment {
         let (domain, billing_group_primary_account_id) =
-            if self.billing_group_primary_account_id.is_some() {
+            if self.states_billing_group || self.billing_group_primary_account_id.is_some() {
                 (
                     self.domain.clone(),
                     self.billing_group_primary_account_id.clone(),

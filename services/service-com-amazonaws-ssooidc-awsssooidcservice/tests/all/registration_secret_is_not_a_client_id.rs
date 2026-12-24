@@ -4,18 +4,18 @@
 //! for a `clientId`.
 //!
 //! The two members of the pair are vended in two different forms — the id begins with
-//! `CLIENT_ID_PREFIX` and carries its Region, the secret ends in the base64url of its
-//! compact-JWS protected header — and a secret is drawn from random bytes whose base64url
-//! can begin with ANY character of the alphabet, that prefix among them. So the
+//! `CLIENT_ID_PREFIX` and carries its Region, the secret is the compact serialization of a
+//! JWS and so LEADS with the base64url of its protected header, which is the base64url of a
+//! JSON object and begins with no other character. So the
 //! distinctness of the two forms is a property of the MINTER, not of one draw: a client
 //! holding a registration, or a tool reading a persisted one, must be able to tell which
 //! member it is looking at for every registration the service ever issues, not for most
 //! of them.
 //!
-//! Asserted over many registrations rather than over the handful one flow makes, because
-//! one draw colliding with the prefix has a 1-in-64 chance: a suite that registers a few
-//! clients passes against a minter that hands out an id-shaped secret, and this one does
-//! not. Every case drives the service through the router the production emulator serves,
+//! Asserted over many registrations rather than over the handful one flow makes, because a
+//! minter drawing the whole value at random collides with the prefix once in 64 draws: a
+//! suite that registers a few clients passes against such a minter, and this one does not.
+//! Every case drives the service through the router the production emulator serves,
 //! using the harness the device-flow suite beside this file builds.
 
 use std::collections::HashSet;
@@ -66,8 +66,8 @@ async fn no_registration_is_issued_a_secret_shaped_like_a_client_id() {
             "case {case}: the clientSecret wears the clientId's prefix: {client_secret:?}"
         );
 
-        // And the secret is still the secret: redrawing one that collided cannot cost it
-        // its own form, nor its uniqueness.
+        // And the secret is still the secret: every registration is issued its own
+        // credential, of the form only a client secret has.
         let header = client_secret_protected_header(&client_secret).unwrap_or_else(|| {
             panic!("case {case}: the clientSecret carries no protected header: {client_secret:?}")
         });

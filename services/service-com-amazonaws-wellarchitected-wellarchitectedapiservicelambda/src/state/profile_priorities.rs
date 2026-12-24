@@ -30,27 +30,38 @@ use std::collections::{BTreeMap, BTreeSet};
 /// `ChoiceId` that choice is published under ([`super::PROFILE_TEMPLATE_QUESTIONS`]).
 ///
 /// Only the selections that say what a review is FOR appear here: the business value the
-/// profile is built around, and the operational outcomes it names for its workloads. The
-/// remaining selections describe the organization and where its workloads are in their
-/// lifecycle — they say who is reviewing, not which best practices the review raises first
-/// — so they prioritize no pillar of their own.
+/// profile is built around, which is what its workloads are worth to the organization and so
+/// what a review of them has to protect first. The remaining selections describe the
+/// organization, the industries its workloads serve and the phase those workloads are at —
+/// they say who is reviewing, not which best practices the review raises first — so they
+/// prioritize no pillar of their own.
 ///
 /// A test pins that every `ChoiceId` here is one the published template offers and every
 /// `PillarId` one the framework publishes, so a revision of either catalog cannot leave a
 /// row naming something no caller can see.
 pub const PRIORITIZED_PILLARS_BY_CHOICE: &[(&str, &[&str])] = &[
-    ("cost-reduction", &["costOptimization"]),
-    ("operational-resilience", &["reliability"]),
-    ("security-and-compliance", &["security"]),
-    ("speed-to-market", &["operationalExcellence"]),
-    ("performance-at-scale", &["performance"]),
-    ("environmental-impact", &["sustainability"]),
-    // The operational outcomes the lifecycle question offers beside the points of the
-    // lifecycle: each names the pillar whose best practices a review has to raise first for
-    // it.
-    ("priority-availability", &["reliability"]),
-    ("priority-monitoring-observability", &["operationalExcellence"]),
-    ("priority-ops-incident-response", &["operationalExcellence"]),
+    // The business cannot operate without them, so a review raises staying available and
+    // staying protected first.
+    ("value-business-critical", &["reliability", "security"]),
+    // The people outside the organization judge them by how they respond and by what is done
+    // with the data they are trusted with.
+    ("value-external-strategic", &["performance", "security"]),
+    // The organization's own teams carry a strategic initiative on them, so how they are run
+    // is what a review raises first.
+    ("value-internal-strategic", &["operationalExcellence"]),
+    // They run the business day to day, which is weighed against how they are run and what
+    // they cost.
+    (
+        "value-internal-business",
+        &["operationalExcellence", "costOptimization"],
+    ),
+    // Nothing strategic rests on them, so a review raises what they cost.
+    ("value-general-use", &["costOptimization"]),
+    // They exist to try something out, so what they consume for it is what a review raises.
+    (
+        "value-experiment-test",
+        &["costOptimization", "sustainability"],
+    ),
 ];
 
 /// The pillars the answers `answered` records prioritize: the union of the pillars each

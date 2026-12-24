@@ -25,6 +25,12 @@
 //!   produced. "A server MAY ignore the Range header field", so the WHOLE representation is
 //!   served.
 //!
+//! A byte-range-spec is `first-byte-pos "-" [ last-byte-pos ]` over DIGITS alone: the grammar
+//! admits no whitespace inside one, so a specifier carrying any — around a position or around
+//! the hyphen — parses as no range at all and the whole representation is served, rather than
+//! being read as the range it resembles. Recorded behaviour: a server that best-effort parses
+//! such a header answers a client a PARTIAL representation it believes is whole.
+//!
 //! The three forms of the `bytes` unit are the ones RFC 9110's grammar defines:
 //! `bytes=<first>-<last>`, `bytes=<first>-` (to the end) and `bytes=-<suffix>` (the last
 //! `<suffix>` bytes). A `<last>` past the end is clamped to the final byte — "if the
@@ -162,10 +168,9 @@ pub fn requested_range(header: &str, total: usize) -> RangeRequest {
     let (Some(single), None) = (spans.next(), spans.next()) else {
         return RangeRequest::Ignored;
     };
-    let Some((first, last)) = single.trim().split_once('-') else {
+    let Some((first, last)) = single.split_once('-') else {
         return RangeRequest::Ignored;
     };
-    let (first, last) = (first.trim(), last.trim());
     match (first.is_empty(), last.is_empty()) {
         // `bytes=-<suffix>`: the last `suffix` bytes. A zero-length suffix selects nothing,
         // which is unsatisfiable, and so is any suffix of an empty representation; a suffix
@@ -410,9 +415,30 @@ mod tests {
     }
 
     /// A specifier that is no range at all is ignored rather than read as one.
+    ///
+    /// The rows differ along how the text fails the grammar: no digits at all, no positions,
+    /// a position that is not a number, a sign the grammar does not admit, a missing unit, no
+    /// header at all, and WHITESPACE inside the specifier — around the first position, around
+    /// the last, around the hyphen and inside a suffix — which the grammar admits nowhere in a
+    /// byte-range-spec.
     #[test]
     fn a_specifier_that_is_not_a_range_is_ignored() {
-        for case in ["bytes=abc", "bytes=", "bytes=-", "bytes=1-x", "bytes=+1-2", "0-9", ""] {
+        for case in [
+            "bytes=abc",
+            "bytes=",
+            "bytes=-",
+            "bytes=1-x",
+            "bytes=+1-2",
+            "0-9",
+            "",
+            "bytes= 0-9",
+            "bytes=0 -9",
+            "bytes=0- 9",
+            "bytes=0 - 9",
+            "bytes=10 -",
+            "bytes=- 10",
+            "bytes=0-9 9",
+        ] {
             let actual = requested_range(case, 2048);
             assert_eq!(
                 actual,

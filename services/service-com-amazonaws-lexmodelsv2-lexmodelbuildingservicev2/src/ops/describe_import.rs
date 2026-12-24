@@ -9,11 +9,13 @@
 //!
 //! The status is read SETTLED, so a job whose terminal status the clock has already made due
 //! reports that status here ([`crate::state::IMPORT_SETTLES_AFTER`]). An `importId` this
-//! service ISSUED a write URL for but holds no job under — one no import was started under,
-//! or one a delete removed — is reported as the import this read cannot find, in this read's
-//! own sentence for it ([`crate::state::IMPORT_NOT_FOUND_MESSAGE`]); an id this service never
-//! issued names nothing of the caller's, and is reported with the sentence this service
-//! states for a resource it does not hold ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]).
+//! service ISSUED a write URL for that no import has been started under names an upload still
+//! waiting for one, and is reported as the import this read cannot find, in this read's own
+//! sentence for it ([`crate::state::IMPORT_NOT_FOUND_MESSAGE`]); every id that names no
+//! resource of the caller's at all — one this service never issued, and one whose job a delete
+//! has removed — is reported with the sentence this service states for a resource it does not
+//! hold ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]), the one its other reads state for a
+//! resource a delete removed.
 //!
 //! Reads only, beyond the transitions and the retention drop the clock already owed the
 //! stored jobs.
@@ -179,19 +181,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // An `importId` this service ISSUED a write URL for names a resource of the
-        // caller's whether or not a job was recorded under it — an upload still waiting for
-        // its import, or a job this service removed — and a read of it states the sentence
-        // this read has for an import it cannot find. An id this service never issued names
-        // nothing of the caller's at all, so that read is answered with the sentence the
-        // service states for a resource it does not hold, as its other reads state it.
-        let issued = store.issued_import_upload(&input.import_id).is_some()
-            || store.imports.contains_key(&input.import_id);
+        // An `importId` this service ISSUED a write URL for that no import has been started
+        // under still names a resource of the caller's — an upload waiting for its import —
+        // and a read of it states the sentence this read has for an import it cannot find.
+        // Every other id this read finds no job under names nothing of the caller's: one this
+        // service never issued, and one whose job a delete has REMOVED, which is a resource
+        // this service no longer holds however it is read. Those are answered with the
+        // sentence this service states for a resource it does not hold, the one its other
+        // reads state for a resource a delete removed.
+        let awaiting_import = store.issued_import_upload(&input.import_id).is_some();
         let found = store.settled_import(&input.import_id);
         let import = match found {
             Some(import) if !import.deleted() => import,
             _ => {
-                let message = if issued {
+                let message = if awaiting_import {
                     crate::state::IMPORT_NOT_FOUND_MESSAGE
                 } else {
                     crate::state::RESOURCE_NOT_FOUND_MESSAGE

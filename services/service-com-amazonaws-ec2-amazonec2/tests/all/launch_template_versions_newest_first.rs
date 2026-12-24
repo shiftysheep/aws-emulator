@@ -4,12 +4,14 @@
 //! the request asks for them — driven end to end over the wire the service speaks
 //! (`ec2Query`) through the crate's shared [`super::ec2_query`] harness.
 //!
-//! RULE under test: `DescribeLaunchTemplateVersions` reports the selected versions of one
-//! template NEWEST FIRST — descending `versionNumber` — whatever order the request named them
-//! in and however many the template holds, and a page's token resumes that same order, so a
-//! client reading `launchTemplateVersionSet` positionally reads the newest version at the
-//! front. SOURCE: the recorded answers of this operation, which report a two-version template
-//! as `versionNumber` 2 and then 1.
+//! RULE under test: `DescribeLaunchTemplateVersions` reports the versions of one template it
+//! ENUMERATES — the versions of a request that names none — NEWEST FIRST, descending
+//! `versionNumber`, however many the template holds, and a page's token resumes that same
+//! order, so a client reading `launchTemplateVersionSet` positionally reads the newest version
+//! at the front. A request that NAMES the versions it asks for is answered item for item
+//! instead, each version at the position its own entry of `Versions` holds. SOURCE: the
+//! recorded answers of this operation, whose enumerated page carries the newest versions held
+//! and whose named request carries the versions in the order it named them.
 //!
 //! [`super::launch_template_version_set_order`] is the suite that owns the rule over the
 //! SELECTION a request makes (numbers, aliases, bounds) and the `defaultVersion` flag; this
@@ -122,9 +124,9 @@ fn newest_first(held: i64) -> Vec<i64> {
     (1..=held).rev().collect()
 }
 
-/// RULE: however many versions a template holds, one read reports them newest first — and the
-/// same holds when the request NAMES them, in the order a client would most plausibly mistake
-/// for the reported one (oldest first).
+/// RULE: however many versions a template holds, one read that names none reports them newest
+/// first — and a read that NAMES them, in the order a client would most plausibly mistake for
+/// the enumerated one (oldest first), answers that order instead.
 #[tokio::test]
 async fn a_template_of_any_size_reports_its_versions_newest_first() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -165,7 +167,8 @@ async fn a_template_of_any_size_reports_its_versions_newest_first() {
              got {described:?}"
         );
 
-        // Naming every version OLDEST first: the request's order is not the reported one.
+        // Naming every version OLDEST first: a named request is answered item for item, so
+        // the reported order is the request's own rather than the enumerated one.
         let named: Vec<String> = (1..=held).map(|number| number.to_string()).collect();
         let mut params = vec![p("LaunchTemplateId", &launch_template_id)];
         params.extend(indexed(
@@ -174,10 +177,11 @@ async fn a_template_of_any_size_reports_its_versions_newest_first() {
         ));
         let body = ok(&case, &router, "DescribeLaunchTemplateVersions", &params).await;
         let reported = reported_numbers(&case, &body);
+        let oldest_first: Vec<i64> = (1..=held).collect();
         assert_eq!(
-            reported, expected,
-            "case {case:?}: naming the versions oldest first must still answer them newest \
-             first, got {reported:?}"
+            reported, oldest_first,
+            "case {case:?}: naming the versions oldest first must answer them in that same \
+             order, got {reported:?}"
         );
     }
 }

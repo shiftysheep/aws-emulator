@@ -253,6 +253,16 @@ impl StoredStack {
     /// what the walk already produced, so a resource it did report — one really put back, and one
     /// it could not put back ([`fail_unappliable_reverts`]) — is left exactly as the walk left it.
     ///
+    /// TWO events are owed, in the order a rollback performs them. The resource reaching
+    /// `UPDATE_COMPLETE` again is the first. The second is the DISPOSAL of the replacement that
+    /// update was creating: a rollback takes the new physical resource of every replacement it
+    /// reverts back down, and reports that as the resource's own deletion reaching
+    /// `DELETE_COMPLETE` — so a client reading the stream sees the replacement gone as well as the
+    /// original back. Nothing was created for this one, so nothing is asked of the owning service
+    /// and the event names no instance of its own, exactly as the event that OPENS a create does
+    /// ([`provisioning::ResourceTransition::creating`]): the member is reported, and what it
+    /// reports is that there was no physical resource under it.
+    ///
     /// What this answers is reported as an EVENT only: the resource's own `ResourceStatusReason`
     /// goes on carrying the failure that stopped the update, because nothing of this resource was
     /// put back for a new status to report ([`settle_due_rollbacks`] keeps these out of the status
@@ -285,6 +295,16 @@ impl StoredStack {
                 hook: None,
                 // ...and a revert that had nothing to ask for, not a name conflict.
                 name_conflict: None,
+            })
+            .flat_map(|put_back| {
+                let disposed = provisioning::ResourceTransition {
+                    status: resource_status::DELETE_COMPLETE.to_string(),
+                    // The replacement this rollback disposes of, which nothing created: the
+                    // event names no instance of its own.
+                    physical_resource_id: Some(String::new()),
+                    ..put_back.clone()
+                };
+                [put_back, disposed]
             })
             .collect()
     }

@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ArchiveProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ArchiveProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Archives a project: the TERMINAL lifecycle state of this resource. This is the ONLY
+//! file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ArchiveProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this handler does
+//!
+//! The archive WRITES into the one stored project record every read of that project is
+//! projected from
+//! ([`crate::state::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::project_mut`]):
+//! `status` becomes [`crate::state::PROJECT_STATUS_ARCHIVED`] and `archivedAt` the instant
+//! of this call, while the identity, the display name, the data-retention mode and
+//! `createdAt` the create wrote stand as they were. A later `GetProject` or `ListProjects`
+//! therefore reports the project as archived, and `UpdateProject` refuses it: `archived` is
+//! terminal — "there is no delete".
+//!
+//! "Archiving an already-archived project succeeds without effect", so a repeat answers 200
+//! reporting the stored project with the archive instant the FIRST archive wrote: this
+//! operation is `@idempotent`.
+//!
+//! The account's DEFAULT project "cannot be archived" and is refused 400
+//! `ValidationException` before anything is written; an identifier naming no project of this
+//! account in the region the request addresses is refused with the modelled 404
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +180,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ArchiveProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ArchiveProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ArchiveProject"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ArchiveProjectErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("project state is not available on this engine".to_string()),
+                },
+            )
+            .into());
+        };
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+
+        // "The default project cannot be archived": the project every account holds without
+        // having created it, in either spelling a `ProjectIdentifier` admits, is a request
+        // this service will not serve rather than a project to resolve.
+        if crate::state::names_the_default_project(&input.project_identifier, &region) {
+            return Err(
+                ArchiveProjectErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::DEFAULT_PROJECT_NOT_ARCHIVABLE.to_string()),
+                })
+                .into(),
+            );
+        }
+
+        let mut store = state.lock();
+
+        let Some(project) = store.project_mut(&input.project_identifier, &region) else {
+            return Err(ArchiveProjectErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::project_not_found_message()),
+                },
+            )
+            .into());
+        };
+
+        // "Archiving an already-archived project succeeds without effect", so the status and
+        // the archive instant are written only on the archive that MOVES the project: a
+        // repeat reports the instant the first one wrote rather than this call's.
+        if project.status != crate::state::PROJECT_STATUS_ARCHIVED {
+            project.status = crate::state::PROJECT_STATUS_ARCHIVED;
+            project.archived_at = Some(now);
+        }
+
+        // Read the response back out of the record just written, so what the caller is told
+        // is exactly what a later GetProject finds.
+        let view = crate::state::project_view(project);
+        Ok(ArchiveProjectOutput {
+            id: view.id,
+            arn: view.arn,
+            name: view.name,
+            status: view.status,
+            created_at: view.created_at,
+            archived_at: view.archived_at,
+            data_retention: view.data_retention,
+        })
     }
 }

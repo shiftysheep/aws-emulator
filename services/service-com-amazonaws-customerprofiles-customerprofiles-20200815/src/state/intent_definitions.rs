@@ -248,6 +248,165 @@ pub const INTENT_DEFINITION_TAGS_ON_UPDATE: &str = "You can specify tags only wh
      the intent definition. To add or remove tags on an existing intent definition, use \
      TagResource or UntagResource";
 
+/// The `IntentErrorCode` for a requested intent type the profile has too little recent
+/// activity to generate an intent from — "the profile doesn't have enough recent activity"
+/// (`BatchGetIntentForProfile`).
+///
+/// The three constants below are the values the `IntentErrorCode` enum declares
+/// (`smithy_query(query="shape", shape="IntentErrorCode")`, also generated as
+/// [`crate::ops::types::INTENT_ERROR_CODE_VALUES`]), named so the one classification below
+/// spells each of them exactly once.
+pub const INTENT_ERROR_INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
+
+/// The `IntentErrorCode` for a requested intent type the intent definition does not enable.
+pub const INTENT_ERROR_INTENT_NOT_ENABLED: &str = "INTENT_NOT_ENABLED";
+
+/// The `IntentErrorCode` for a requested intent type the service could not generate an
+/// intent for.
+pub const INTENT_ERROR_INTERNAL_SERVER_ERROR: &str = "INTERNAL_SERVER_ERROR";
+
+/// The `IntentError$Message` for a requested intent type the intent definition does not
+/// enable: the rule `BatchGetIntentForProfileRequest$Intents` documents ("Intent types that
+/// aren't enabled in the intent definition are returned in Errors with the
+/// INTENT_NOT_ENABLED error code"), as one sentence about the type the entry already names.
+///
+/// Each of the three sentences interpolates nothing: `IntentError$IntentType` carries the
+/// request-derived half of an entry and `IntentError$Code` its classification, exactly as
+/// the per-item entries of `BatchGetCalculatedAttributeForProfile` are worded.
+pub const INTENT_TYPE_NOT_ENABLED: &str =
+    "The intent type isn't enabled in the intent definition.";
+
+/// The `IntentError$Message` for an enabled intent type the profile has no recent web
+/// clickstream activity for: "Intents that can't be generated, for example because ... the
+/// profile doesn't have enough recent activity, are returned in Errors"
+/// (`BatchGetIntentForProfile`).
+pub const INTENT_WITHOUT_RECENT_ACTIVITY: &str =
+    "The profile doesn't have enough recent activity to generate this intent.";
+
+/// The `IntentError$Message` for an enabled intent type the service could not generate an
+/// intent for: the sentence the model states for that failure class, which is the
+/// documentation of `InternalServerException` ("An internal service error occurred").
+pub const INTENT_NOT_GENERATED: &str = "An internal service error occurred.";
+
+/// Why one requested intent type is reported in `Errors` rather than as an `IntentResult`:
+/// its `IntentError$Code` and `IntentError$Message`, classified from the state the answer is
+/// read off — whether the intent definition ENABLES the type, and whether the domain holds
+/// recent web clickstream activity for the profile
+/// ([`super::Domain::has_recent_web_analytics_activity`]).
+///
+/// "Predictive Intent analyzes the recent web clickstream activity of the profile to
+/// generate the requested intents", so the three classifications are: a type no
+/// configuration enables has nothing to generate from the definition's side
+/// (`INTENT_NOT_ENABLED`); an enabled type over a profile whose domain holds no such
+/// activity has nothing to analyse (`INSUFFICIENT_DATA`); and an enabled type over a profile
+/// that HAS activity is an intent this process cannot produce — every member of an
+/// `IntentResult` is the output of the Predictive Intent model, and nothing here runs one —
+/// which is the service's internal-failure class rather than a statement about the profile's
+/// data (`INTERNAL_SERVER_ERROR`).
+pub fn ungenerated_intent(enabled: bool, recent_activity: bool) -> (&'static str, &'static str) {
+    match (enabled, recent_activity) {
+        (false, _) => (INTENT_ERROR_INTENT_NOT_ENABLED, INTENT_TYPE_NOT_ENABLED),
+        (true, false) => (
+            INTENT_ERROR_INSUFFICIENT_DATA,
+            INTENT_WITHOUT_RECENT_ACTIVITY,
+        ),
+        (true, true) => (INTENT_ERROR_INTERNAL_SERVER_ERROR, INTENT_NOT_GENERATED),
+    }
+}
+
+/// The `ResourceNotFoundException` message for a search key no profile of the domain
+/// matches: "If no profile matches the search key, the operation returns a
+/// ResourceNotFoundException" (`BatchGetIntentForProfile`).
+///
+/// The `KeyName` the request carried is its only variable part. `KeyValues` is `@sensitive`,
+/// so the values the key was searched by are withheld, exactly as a constraint clause about
+/// a sensitive member withholds its value.
+pub fn intent_search_key_matched_nothing(key_name: &str) -> String {
+    format!("No profile matches the search key '{key_name}'.")
+}
+
+/// The `BadRequestException` message for a search key more than one profile of the domain
+/// matches: "If more than one profile matches the search key, the operation returns a
+/// BadRequestException" (`BatchGetIntentForProfile`). Worded, and withholding the searched
+/// values, as [`intent_search_key_matched_nothing`] is.
+pub fn intent_search_key_matched_many(key_name: &str) -> String {
+    format!("The search key '{key_name}' matches more than one profile.")
+}
+
+/// The `StandardIdentifier` naming the web analytics object — the standard object the web
+/// clickstream of a domain is ingested as (`smithy_query(query="shape",
+/// shape="StandardIdentifier")`).
+const IDENTIFIER_WEB_ANALYTICS: &str = "WEB_ANALYTICS";
+
+impl super::Domain {
+    /// The profiles this domain resolves one Predictive Intent search key to — "a search
+    /// key, which consists of a KeyName and a KeyValues list", where "[y]ou provide one
+    /// value for each field of the search key" (`BatchGetIntentForProfileRequest$KeyValues`).
+    ///
+    /// The values are the FIELDS of one key rather than alternatives to it, so a profile
+    /// matches the key only when it is indexed under that key name for EVERY value the
+    /// request carried: the intersection of the index probes, each probed in the key's
+    /// canonical form by [`super::Domain::lookup`]. A single-field key is therefore one
+    /// probe, and a request carrying no value matches nothing.
+    pub fn profiles_matching_search_key(
+        &self,
+        key_name: &str,
+        key_values: &[String],
+    ) -> BTreeSet<String> {
+        let mut per_value = key_values
+            .iter()
+            .map(|value| self.lookup(key_name, ::std::slice::from_ref(value)));
+        let Some(first) = per_value.next() else {
+            return BTreeSet::new();
+        };
+        per_value.fold(first, |kept, ids| {
+            kept.intersection(&ids).cloned().collect()
+        })
+    }
+
+    /// Whether this domain holds recent web clickstream activity for one profile — the
+    /// activity "Predictive Intent analyzes ... to generate the requested intents".
+    ///
+    /// The activity is the objects ingested onto that profile under an object type that
+    /// feeds the domain's WEB ANALYTICS object ([`Self::ingests_web_analytics`]), counted
+    /// only while the retention their type sets has not run out, which is what makes the
+    /// activity RECENT: an object the domain keeps no longer is no longer activity.
+    pub fn has_recent_web_analytics_activity(&self, profile_id: &str, now: SystemTime) -> bool {
+        self.profile_objects
+            .iter()
+            .any(|((object_type_name, profile, _), stored)| {
+                profile == profile_id
+                    && self.ingests_web_analytics(object_type_name)
+                    && !stored.is_expired(self.object_expiration_days(object_type_name), now)
+            })
+    }
+
+    /// Whether objects ingested under one of this domain's object types are web analytics
+    /// activity: whether the type declares a key carrying the `WEB_ANALYTICS` standard
+    /// identifier, read off the mapping the type is ingested through
+    /// ([`super::StoredObjectType::mapping`]), so a type built from a template is read
+    /// through the template's keys and every other type through its own.
+    fn ingests_web_analytics(&self, object_type_name: &str) -> bool {
+        self.object_types
+            .get(object_type_name)
+            .is_some_and(|object_type| {
+                object_type
+                    .mapping()
+                    .keys
+                    .iter()
+                    .flatten()
+                    .flat_map(|(_, definitions)| definitions)
+                    .any(|definition| {
+                        definition
+                            .standard_identifiers
+                            .iter()
+                            .flatten()
+                            .any(|identifier| identifier == IDENTIFIER_WEB_ANALYTICS)
+                    })
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

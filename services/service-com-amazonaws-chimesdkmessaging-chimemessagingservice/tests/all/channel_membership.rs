@@ -335,7 +335,14 @@ impl Emulator {
         .await
     }
 
-    async fn add_moderator(&self, bearer: &str, channel: &str, moderator: &str) -> Reply {
+    /// `pub(crate)` for the reason the harness itself is: the sibling suites in this ONE
+    /// test binary grant a moderation through it rather than copying the URI.
+    pub(crate) async fn add_moderator(
+        &self,
+        bearer: &str,
+        channel: &str,
+        moderator: &str,
+    ) -> Reply {
         self.call(
             bearer,
             "POST",

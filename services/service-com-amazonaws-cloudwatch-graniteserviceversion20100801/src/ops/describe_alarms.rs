@@ -247,8 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::ResumedAt`]). This read refuses no token: a cursor it minted names the
         // alarm the page resumes at, and a value it can place no cursor of its own in — one
         // minted elsewhere, kept from another walk or from a previous run of this process, or
-        // rewritten in transit — names no position of the enumeration this process holds, so it
-        // names its END and the empty final page is answered.
+        // rewritten in transit — names no position of this enumeration at all, so it is IGNORED:
+        // the member is read exactly as an absent one and the first page of the selection the
+        // request's other members describe is served.
         let start_at = crate::state::ResumedAt::of(LISTING, input.next_token.as_deref());
 
         // One page size for every path below, so paging behaves the same whichever filter
@@ -442,8 +443,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The page the request asked for, cut out of the whole selection and resumed from the
         // position the inbound token names ([`crate::state::ResumedAt::page_of`]): a token is
-        // owed only while an alarm is left over beyond it, and a cursor at or past the end of
-        // the whole selection is served the three lists present and EMPTY with no token.
+        // owed only while an alarm is left over beyond it, and a cursor past the end of the whole
+        // selection is served the three lists present and EMPTY with no token.
         let crate::state::ListingPage { items, next_token } =
             start_at.page_of(LISTING, &matching, limit, |(name, _)| name.as_str());
 
@@ -502,8 +503,8 @@ const EXCLUDED_SELECTOR_COUNT: usize = 5;
 
 /// This operation, as the listing its continuation tokens are bound to names it
 /// ([`crate::state::encode_page_token`]): a cursor another operation's walk minted is no cursor
-/// of this enumeration, so this read places no position for it and answers the empty final page
-/// (`crate::state::ResumedAt`).
+/// of this enumeration, so this read places no position for it and ignores it, serving the first
+/// page of the selection (`crate::state::ResumedAt`).
 const LISTING: &str = "DescribeAlarms";
 
 /// How CloudWatch refuses a relationship request that carries a selector too: the relationship

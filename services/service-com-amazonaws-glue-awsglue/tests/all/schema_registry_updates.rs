@@ -13,11 +13,12 @@
 //!    none of is the modelled miss (`EntityNotFoundException`, HTTP 400).
 //! 2. An update of a schema set writes the members it carries — the new `Compatibility`, the
 //!    new `Description` — onto the stored schema set, so every later read reports them, and
-//!    CHECK-POINTS the set at the version NUMBER its `SchemaVersionNumber` carries; an update
-//!    that names neither a `Compatibility` nor a `SchemaVersionNumber` asks for nothing and is
-//!    refused, a version number naming a version the set does not hold is refused as well, and
-//!    a `Compatibility` change is refused unless it names the version to check-point it at and
-//!    asks for a mode the set does not already carry.
+//!    CHECK-POINTS the set at the version NUMBER its `SchemaVersionNumber` carries. Each of
+//!    those members stands on its own, so an update carrying only a `Description` is taken and
+//!    only an update carrying NONE of the three asks for nothing and is refused; a version
+//!    number naming a version the set does not hold is refused as well, and a `Compatibility`
+//!    change is refused unless it names the version to check-point it at and asks for a mode
+//!    the set does not already carry.
 //! 3. A version NUMBER is assigned once and never reused: `LatestSchemaVersion` is the number
 //!    the last registration took and `NextSchemaVersion` is one past it, so deleting versions
 //!    frees neither their numbers nor the numbers above them.
@@ -69,6 +70,11 @@ const AVRO_BASE: &str = concat!(
 /// The ARN of registry `name` as this endpoint mints it.
 fn registry_arn(name: &str) -> String {
     format!("arn:aws:glue:{REGION}:{ACCOUNT_ID}:registry/{name}")
+}
+
+/// The ARN of the schema set `name` of the default registry, as this endpoint mints it.
+fn schema_arn(name: &str) -> String {
+    format!("arn:aws:glue:{REGION}:{ACCOUNT_ID}:schema/{DEFAULT_REGISTRY_NAME}/{name}")
 }
 
 /// A description of exactly `length` characters.
@@ -318,6 +324,136 @@ async fn an_update_of_a_schema_set_is_what_a_later_read_reports() {
     }
 }
 
+/// An update carrying ONLY a `Description` is taken: the operation "updates the description,
+/// compatibility setting, or version checkpoint for a schema set" and each of those members
+/// is optional on its own, so a request that names a description and nothing else writes it —
+/// it does not have to name a compatibility mode or a checkpoint as well. Every later read
+/// path reports the new description, the members the request did not carry are left where they
+/// were, and `CreatedTime` does not move.
+///
+/// The rows differ along the form and length of the description (the empty one and the
+/// published maximum included) and along how the request addresses the schema set — by the
+/// registry-and-schema pair and by the schema's own ARN.
+#[tokio::test]
+async fn a_description_only_update_is_written_and_served_by_every_read_path() {
+    // (case, the description the update carries, whether it addresses the set by its ARN)
+    let rows: Vec<(&str, String, bool)> = vec![
+        (
+            "a plain description",
+            "invoices cleared by audit".to_string(),
+            false,
+        ),
+        ("the empty description", String::new(), false),
+        (
+            "the published maximum length",
+            description_of_length(MAX_DESCRIPTION_LENGTH),
+            false,
+        ),
+        (
+            "a description carrying the line breaks the pattern admits",
+            "first line\r\nsecond line\tindented".to_string(),
+            false,
+        ),
+        (
+            "an update addressed by the schema set's ARN",
+            "addressed by ARN".to_string(),
+            true,
+        ),
+    ];
+
+    for (index, (case, description, by_arn)) in rows.into_iter().enumerate() {
+        let router = emulator();
+        let schema = format!("described-schema-{index}");
+        given_schema(&router, &schema, "BACKWARD").await;
+        let before = schema_read(&router, &schema).await;
+
+        let schema_id = if by_arn {
+            json!({ "SchemaArn": schema_arn(&schema) })
+        } else {
+            json!({ "SchemaName": schema, "RegistryName": DEFAULT_REGISTRY_NAME })
+        };
+        let updated = ok(
+            &router,
+            "UpdateSchema",
+            &json!({ "SchemaId": schema_id, "Description": description }),
+        )
+        .await;
+        assert_eq!(
+            updated.get("SchemaName").and_then(Value::as_str),
+            Some(schema.as_str()),
+            "case {case}: the update reports the schema set it wrote to, got {updated}"
+        );
+        assert_eq!(
+            updated.get("RegistryName").and_then(Value::as_str),
+            Some(DEFAULT_REGISTRY_NAME),
+            "case {case}: the update reports the registry that holds it, got {updated}"
+        );
+        assert_eq!(
+            updated.get("SchemaArn").and_then(Value::as_str),
+            Some(schema_arn(&schema).as_str()),
+            "case {case}: the update reports that schema set's ARN, got {updated}"
+        );
+
+        let read = schema_read(&router, &schema).await;
+        assert_eq!(
+            read.get("Description").and_then(Value::as_str),
+            Some(description.as_str()),
+            "case {case}: the read must report the description the update wrote, got {read}"
+        );
+        // The members the request did not carry were left exactly as the create recorded
+        // them: "if description is not provided, this field will not be updated" is the rule
+        // every member of the wrapper follows, in both directions.
+        assert_eq!(
+            read.get("Compatibility").and_then(Value::as_str),
+            Some("BACKWARD"),
+            "case {case}: a description-only update must leave the mode as it was, got {read}"
+        );
+        assert_eq!(
+            read["SchemaCheckpoint"], before["SchemaCheckpoint"],
+            "case {case}: a description-only update must leave the checkpoint where it was, \
+             got {read}"
+        );
+        assert_eq!(
+            read["CreatedTime"], before["CreatedTime"],
+            "case {case}: a description-only update must not move CreatedTime, got {read}"
+        );
+        assert!(
+            read.get("UpdatedTime").and_then(Value::as_str).is_some(),
+            "case {case}: the read must report when the set was last written, got {read}"
+        );
+        // Two reads report the same thing, so the read serves what the write stored.
+        let again = schema_read(&router, &schema).await;
+        assert_eq!(
+            again.get("Description"),
+            read.get("Description"),
+            "case {case}: two reads of an updated schema set must agree, got {again}"
+        );
+
+        // The listing serves the same record the read does, member for member.
+        let listed = ok(
+            &router,
+            "ListSchemas",
+            &json!({ "RegistryId": { "RegistryName": DEFAULT_REGISTRY_NAME } }),
+        )
+        .await;
+        let item = listed
+            .get("Schemas")
+            .and_then(Value::as_array)
+            .expect("the listing reports the schema sets of the registry")
+            .iter()
+            .find(|item| item.get("SchemaName").and_then(Value::as_str) == Some(schema.as_str()))
+            .unwrap_or_else(|| panic!("case {case}: the listing holds {schema}, got {listed}"))
+            .clone();
+        for member in ["Description", "CreatedTime", "UpdatedTime", "SchemaArn"] {
+            assert_eq!(
+                item.get(member),
+                read.get(member),
+                "case {case}: the listing item must agree with the read on {member}, got {item}"
+            );
+        }
+    }
+}
+
 /// An update that asks for nothing, and one naming a version the schema set does not hold,
 /// are refused with the operation's own input error and change nothing.
 #[tokio::test]
@@ -325,8 +461,8 @@ async fn an_update_a_schema_set_cannot_act_on_is_refused() {
     // (case, the UpdateSchema body minus its SchemaId, the whole Message the refusal carries)
     let rows: Vec<(&str, Value, String)> = vec![
         (
-            "neither a compatibility mode nor a version number",
-            json!({ "Description": "an edit that says nothing" }),
+            "none of the three members the update can carry",
+            json!({}),
             SCHEMA_UPDATE_REQUIRES_ONE.to_string(),
         ),
         (

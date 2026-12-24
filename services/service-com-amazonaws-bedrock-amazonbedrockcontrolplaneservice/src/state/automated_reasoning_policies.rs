@@ -221,6 +221,30 @@ pub fn build_workflow_not_found_message() -> &'static str {
     "Build WorkflowExecution not found"
 }
 
+/// What `GetAutomatedReasoningPolicyBuildWorkflowResultAssets` answers as its
+/// `ResourceNotFoundException` message when the policy it addressed holds no build workflow
+/// under the id it carried.
+///
+/// RECORDED behaviour, and a surface of its own: the read of a build's RESULT ASSETS names
+/// both halves of what it looked under — the fixed text `Workflow execution not found for
+/// policy `, the `policyArn` the request addressed, ` and execution ID ` and the
+/// `buildWorkflowId` it carried — where an operation addressed BY the workflow itself (the
+/// workflow's read, its cancel, its delete) answers the fixed sentence with no variable part
+/// at all ([`build_workflow_not_found_message`]) and the TEST surface answers a third
+/// ([`REQUEST_BUILD_WORKFLOW_NOT_FOUND`]). Both variable parts come from the REQUEST, so a
+/// caller reading the sentence learns which policy and which execution the service looked
+/// under.
+#[must_use]
+pub fn build_workflow_execution_not_found_message(
+    policy_arn: &str,
+    build_workflow_id: &str,
+) -> String {
+    format!(
+        "Workflow execution not found for policy {policy_arn} and execution ID \
+         {build_workflow_id}"
+    )
+}
+
 /// What the TEST surface — `StartAutomatedReasoningPolicyTestWorkflow` and
 /// `GetAutomatedReasoningPolicyTestResult`, whose requests NAME the build workflow the tests
 /// are run against — answers as its `ResourceNotFoundException` message when the named
@@ -650,6 +674,12 @@ pub struct AutomatedReasoningPolicyRecord {
     /// by [`kms_key_arn`], or `None` when the create named none (Amazon Bedrock then uses
     /// an AWS managed key, which is no key of this account to report).
     pub kms_key_arn: Option<String>,
+    /// The KMS grants this policy holds on [`Self::kms_key_arn`]
+    /// ([`crate::state::kms_grant`]), as AWS KMS minted them — empty for a policy encrypted
+    /// under a key AWS manages, which is no key of this account to hold an authorization on.
+    /// Held on the record for the reason [`Guardrail::kms_grants`] is: deleting the policy
+    /// retires them, so nothing is left holding permission on a key for a policy that is gone.
+    pub kms_grants: Vec<KeyGrant>,
     /// `tags` — the tags the create request attached to the policy.
     ///
     /// The ONE copy of this DRAFT's tags: the list the create filled is the list

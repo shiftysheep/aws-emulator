@@ -37,7 +37,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::{
-    datetime, declared_files_at_source, is_arn, report_arn, report_group_arn,
+    datetime, declared_files, declared_files_at_source, is_arn, report_arn, report_group_arn,
     report_group_name_from_arn, ArtifactDeclaration,
     ComAmazonawsCodebuildCodebuild20161006State as CodeBuildState, StoredReportGroup,
     MAX_REPORT_GROUPS, REPORT_GROUP_ACTIVE_STATUS,
@@ -233,6 +233,11 @@ pub struct ReportRun {
     pub status: &'static str,
     /// Whether the declared files held more results than were read ([`MAX_TEST_CASES`]).
     pub truncated: bool,
+    /// The declared files THEMSELVES — each as the path the section stores it under and the
+    /// document it holds — which is the run's RAW DATA: what a group configured to export it
+    /// writes at its destination ([`super::report_export`]). Bounded by the same
+    /// [`MAX_REPORT_FILES`] the reading above is.
+    pub raw_files: Vec<(String, String)>,
     /// The test cases read, summarised — `None` for a run that is not of test cases, or one
     /// whose files held none.
     pub test_summary: Option<TestReportSummary>,
@@ -350,7 +355,15 @@ pub fn report_runs(
         // The files are read where they ARE in the build's working tree, rather than under
         // the path a destination would store them at: a run reports the file it read.
         let files = declared_files_at_source(&declaration.files, produced);
-        runs.push(read_run(group, format, &files, source_directory));
+        let mut run = read_run(group, format, &files, source_directory);
+        // The same files as the run's RAW DATA, each under the path the section stores it at:
+        // that is the selection a destination keeps, and a group configured to export its raw
+        // data exports exactly these files ([`super::report_export`]).
+        run.raw_files = declared_files(&declaration.files, produced)
+            .into_iter()
+            .take(MAX_REPORT_FILES)
+            .collect();
+        runs.push(run);
     }
     if declared.len() > MAX_REPORT_RUNS_PER_BUILD {
         ::tracing::debug!(
@@ -378,6 +391,8 @@ fn read_run(
         // complete.
         status: REPORT_STATUS_INCOMPLETE,
         truncated: false,
+        // Filled in by [`report_runs`], which selects the same files this reading reads.
+        raw_files: Vec::new(),
         test_summary: None,
         test_cases: Vec::new(),
         code_coverage_summary: None,
@@ -762,30 +777,40 @@ fn code_coverage_of_file(
 }
 
 /// The report group one run belongs to, as the parts a report states of it.
-struct ReportGroupOfRun {
+///
+/// `pub(super)`: the step that EXPORTS a run's raw data reads the same group the run's report
+/// is written against ([`super::report_export`]), so both go through one resolution.
+pub(super) struct ReportGroupOfRun {
     /// The group's own name, which the report states as its own.
-    name: String,
+    pub(super) name: String,
     /// The group's own ARN, as the group states it.
-    arn: String,
+    pub(super) arn: String,
     /// What the group states about where its raw data is exported.
-    export_config: Option<ReportExportConfig>,
+    pub(super) export_config: Option<ReportExportConfig>,
 }
 
-/// The group `run` belongs to, creating it when the run named a plain name the account holds
-/// no group under — and `None` when the run belongs to no group at all.
-fn group_of(
-    state: &mut CodeBuildState,
+/// The group `run` belongs to AS THE ACCOUNT ALREADY HOLDS IT — `None` when the account holds
+/// none the run belongs to.
+///
+/// The two forms a `reports` section takes name a group differently. "If you specify a report
+/// group ARN, CodeBuild uses the existing report group": the ARN names a group the account
+/// already holds. "If you specify a report group name, CodeBuild creates a report group using
+/// your project name and the name you specify, in the format project-name-report-group-name":
+/// a plain name is that group, which the account may or may not hold yet. Either way a group
+/// holds one `ReportType`, so a run of the other kind belongs to no group of that name
+/// ([`holding`]).
+///
+/// Reads the store and writes nothing: the same resolution serves the step that EXPORTS a
+/// run's raw data, which runs before anything of the run is recorded.
+pub(super) fn held_group_of(
+    state: &CodeBuildState,
     run: &ReportRun,
     project_name: &str,
-    region: &str,
-    created_millis: i64,
 ) -> Option<ReportGroupOfRun> {
     let declared = run.declared_group.trim();
     if declared.is_empty() {
         return None;
     }
-    // "If you specify a report group ARN, CodeBuild uses the existing report group": an ARN
-    // names a group the account already holds and nothing is created for it.
     if is_arn(declared) {
         let name = report_group_name_from_arn(declared)?.to_string();
         let held = state.report_group_by_arn(declared)?;
@@ -797,17 +822,39 @@ fn group_of(
             }
         });
     }
-    // "If you specify a report group name, CodeBuild creates a report group using your
-    // project name and the name you specify, in the format project-name-report-group-name."
     let name = format!("{project_name}-{declared}");
-    if let Some(held) = state.report_groups.get(&name) {
-        return holding(&held.report_group, run.report_type).map(|export_config| {
-            ReportGroupOfRun {
-                name: held.report_group.name.clone().unwrap_or(name),
-                arn: held.report_group.arn.clone().unwrap_or_default(),
-                export_config,
-            }
-        });
+    let held = state.report_groups.get(&name)?;
+    holding(&held.report_group, run.report_type).map(|export_config| ReportGroupOfRun {
+        name: held.report_group.name.clone().unwrap_or(name),
+        arn: held.report_group.arn.clone().unwrap_or_default(),
+        export_config,
+    })
+}
+
+/// The group `run` belongs to, creating it when the run named a plain name the account holds
+/// no group under — and `None` when the run belongs to no group at all.
+fn group_of(
+    state: &mut CodeBuildState,
+    run: &ReportRun,
+    project_name: &str,
+    region: &str,
+    created_millis: i64,
+) -> Option<ReportGroupOfRun> {
+    if let Some(held) = held_group_of(state, run, project_name) {
+        return Some(held);
+    }
+    let declared = run.declared_group.trim();
+    // An ARN names a group the account already holds, so nothing is created for one: a run
+    // whose ARN resolved to no group of its kind above belongs to no group at all.
+    if declared.is_empty() || is_arn(declared) {
+        return None;
+    }
+    let name = format!("{project_name}-{declared}");
+    // A group of that name the account DOES hold answered above, so reaching here with one
+    // held means it holds the other `ReportType`: the run belongs to no group, and the group
+    // that is there is left exactly as it is.
+    if state.report_groups.contains_key(&name) {
+        return None;
     }
     if state.report_groups.len() >= MAX_REPORT_GROUPS {
         return None;

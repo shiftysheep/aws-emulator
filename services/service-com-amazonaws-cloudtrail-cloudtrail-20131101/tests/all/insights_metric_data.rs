@@ -283,6 +283,44 @@ async fn only_a_served_period_is_accepted() {
     }
 }
 
+/// RULE: a `Period` inside the modelled range that the service does not serve is refused
+/// with the fixed sentence CloudTrail words that class with — "The Period " and " is not
+/// valid." around the value the request asked for, and nothing else: not the set of
+/// granularities, not the member path, not the range.
+///
+/// The rows span where such a value sits relative to the three served granularities: just
+/// past each of them, between two of them, and at each published bound of the modelled range
+/// that is not itself served.
+#[tokio::test]
+async fn an_unserved_period_states_the_period_it_was_asked_for() {
+    let emulator = Emulator::new();
+
+    // Every value is inside `InsightsMetricPeriod`'s `@range 60..3600`, so what refuses it
+    // is the granularity rule and not the model's own bound.
+    for period in [61, 90, 120, 299, 301, 1800, 3599] {
+        let case = format!("a period of {period} seconds");
+        let reply = emulator
+            .call(
+                "ListInsightsMetricData",
+                &json!({
+                    "EventSource": "iam.amazonaws.com",
+                    "EventName": "AddUserToGroup",
+                    "InsightType": "ApiCallRateInsight",
+                    "Period": period,
+                }),
+            )
+            .await;
+        reply.expect_error(&case, 400, "InvalidParameterException");
+        let expected = format!("The Period {period} is not valid.");
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reply.message()
+        );
+    }
+}
+
 /// `FillWithZeros` reports every period boundary in `[StartTime, EndTime)`, and each
 /// value is the zero the emulator measured.
 #[tokio::test]

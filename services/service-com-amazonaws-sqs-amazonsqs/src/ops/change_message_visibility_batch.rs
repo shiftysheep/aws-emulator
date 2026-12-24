@@ -308,13 +308,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Ok(()) => successful.push(ChangeMessageVisibilityBatchResultEntry {
                     id: entry.id.clone(),
                 }),
-                // A handle of another queue, or of an incarnation that is gone, is
-                // refused as what it NAMES — the latter names a queue that no longer
-                // exists — and for that entry alone.
+                // A handle this queue issued, whose message it no longer holds, fails on
+                // the MESSAGE a visibility change had to act on; a value naming no message
+                // of this queue is refused as what it NAMES — another queue's handle, or an
+                // incarnation that no longer exists — and for that entry alone.
                 Err(sqs::VisibilityRefusal::MalformedHandle)
                 | Err(sqs::VisibilityRefusal::NoSuchMessage) => {
                     let (code, message) =
-                        sqs::unresolvable_receipt_handle_batch_failure(origin, ctx.parts());
+                        sqs::no_changeable_message_batch_failure(origin, ctx.parts());
                     failed.push(BatchResultErrorEntry {
                         id: entry.id.clone(),
                         // The caller supplied the handle, so the fault is the sender's.

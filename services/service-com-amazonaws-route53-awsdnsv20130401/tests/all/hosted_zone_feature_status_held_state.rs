@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end coverage of ONE rule about the feature statuses a hosted-zone projection
-//! reports: a projection reports the accelerated-recovery status of the SETTING the zone
-//! HOLDS — the status an accepted `UpdateHostedZoneFeatures` left — and NOTHING for a zone
-//! that holds none, whether because no features request has ever touched it or because it
-//! is a private zone, which the feature cannot be configured on at all. The zone's own read
+//! reports: a projection reports the accelerated-recovery status THIS ZONE is in — the
+//! status an accepted `UpdateHostedZoneFeatures` left, and the OFF status for a zone no
+//! features request has ever touched — and NOTHING for a private zone, which the feature
+//! cannot be configured on at all. The zone's own read
 //! and a ROW of the account-wide listing agree about that status; a row carries the slimmer
 //! container Route 53 answers a listing with around it.
 //!
@@ -12,10 +12,9 @@
 //! while an accepted update is still propagating, and the settled one afterwards. It is
 //! reported by the same rule wherever a zone is projected — the create, the
 //! single read, the comment update and both listings alike — so no two of those
-//! readers can disagree about the setting the zone holds. That a zone holding no setting
-//! nonetheless has the feature off is what makes a disable against such a zone a refusal
-//! rather than a no-op: the absent member says the zone has no accelerated-recovery state
-//! yet, not that the feature is unavailable.
+//! readers can disagree about the setting the zone holds. The WRITE path reads a zone
+//! nothing configured the same way the read reports it — the feature is off for it — which
+//! is what makes a disable against such a zone a refusal rather than a no-op.
 //!
 //! One zone read by one operation is ONE row of that class, so the tables below span it:
 //! the states a zone's accelerated-recovery setting can be in (none at all, both settings
@@ -77,16 +76,17 @@ impl ZoneRow {
     }
 
     /// The status a projection of this row's zone reports while nothing has configured the
-    /// feature on it: NOTHING, the zone holding no setting of the feature — for a public
-    /// zone no features request has touched no less than for a private one, which the
-    /// feature cannot be configured on.
+    /// feature on it: the OFF status on a PUBLIC zone, which has the feature and has not
+    /// turned it on, and NOTHING on a private zone, which the feature cannot be configured
+    /// on at all.
     fn fresh_status(&self) -> Option<&'static str> {
-        None
+        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
     }
 
     /// The status a single-zone projection must report for this row's zone in `state`: the
-    /// status of the SETTING an accepted update left, and nothing while the zone holds none
-    /// — which a private zone never does, its updates all being refused.
+    /// status of the SETTING an accepted update left, the off status while nothing has
+    /// configured the feature, and nothing at all for a private zone, whose updates are
+    /// refused.
     fn single_zone_status(&self, state: &HeldState) -> Option<&'static str> {
         if self.private {
             return None;
@@ -145,9 +145,9 @@ struct HeldState {
     case: &'static str,
     /// The settings to ask `UpdateHostedZoneFeatures` for, in order.
     updates: &'static [bool],
-    /// The status of the setting the zone HOLDS in this state, which is also the status to
-    /// wait for before the readers are asserted: `None` for a zone nothing configured the
-    /// feature on, which holds no setting and so has nothing to settle.
+    /// The status the zone is IN in this state, which is also the status to wait for before
+    /// the readers are asserted — the off status for a zone nothing configured the feature
+    /// on, which is where every public zone starts.
     held: Option<&'static str>,
 }
 
@@ -159,7 +159,7 @@ fn settled_states() -> [HeldState; 3] {
         HeldState {
             case: "nothing ever configured the feature",
             updates: &[],
-            held: None,
+            held: Some(ACCELERATED_RECOVERY_DISABLED),
         },
         HeldState {
             case: "an accepted enable that settled",
@@ -236,8 +236,9 @@ async fn seed_zone(
         row.case, created.status, created.body
     );
     let zone_id = bare_zone_id(&created);
-    // A zone is created holding no setting of the feature, whatever its config block says,
-    // so the create's own projection reports no status for it.
+    // A zone is created with the feature off, whatever its config block says, so the
+    // create's own projection reports the off status for a public zone and no status for a
+    // private one.
     assert_single_zone(row.case, "CreateHostedZone", &created, row.fresh_status());
 
     for enable in state.updates {
@@ -259,10 +260,10 @@ async fn seed_zone(
 
 #[tokio::test]
 async fn every_reader_reports_only_the_status_the_zone_holds() {
-    // The rule: a projection reports the status of the SETTING the zone holds — the status
-    // an accepted update settled on, and nothing while the zone holds none, which is where
-    // a private zone always stands — the same answer from every reader, because they all
-    // project the same zone. The rows cross
+    // The rule: a projection reports the status the zone IS IN for the feature — the status
+    // an accepted update settled on, and the off status while nothing has configured it,
+    // where a public zone starts — the same answer from every reader, because they all
+    // project the same zone, and no status at all for a private zone. The rows cross
     // the states the setting can be settled in (none, on, off) with every zone of the table.
     for state in settled_states() {
         for (index, row) in zone_rows().iter().enumerate() {
@@ -335,15 +336,15 @@ async fn every_reader_reports_only_the_status_the_zone_holds() {
 }
 
 // ---------------------------------------------------------------------------
-// One zone, before and after: no status until a toggle, the held setting after
+// One zone, stop by stop: the off status it is created in, then each settled setting
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_zone_reports_no_status_until_a_toggle_and_the_held_one_after() {
-    // The point of the rule, on ONE zone: neither its own read nor the account-wide
-    // listing's slimmer row reports any status while nothing has configured the feature —
-    // the zone holds no setting to report — and both report the off status once an accepted
-    // disable has settled on the zone. The rows span the zones the feature can be
+async fn a_zone_reports_the_off_status_until_a_toggle_and_the_settled_one_after() {
+    // The point of the rule, on ONE zone: its own read and the account-wide listing's
+    // slimmer row report the SAME status at every stop — the off status the zone is created
+    // in, the on status once an accepted enable has settled, and the off status again once
+    // an accepted disable has. The rows span the zones the feature can be
     // configured on.
     let router = router();
     for (index, row) in zone_rows().iter().filter(|row| !row.private).enumerate() {
@@ -371,12 +372,17 @@ async fn a_zone_reports_no_status_until_a_toggle_and_the_held_one_after() {
         let listed_before = call(&router, "GET", "/2013-04-01/hostedzone", "").await;
         let seen = listed_status(row.case, &listed_before, &canonical_name(row.name));
         assert_eq!(
-            seen, None,
-            "case {:?}: the listing reports the setting the zone holds, and this zone holds \
-             none yet, got {seen:?}; body {}",
-            row.case, listed_before.body
+            seen.as_deref(),
+            row.fresh_status(),
+            "case {:?}: the listing reports the status the zone is in, and nothing has \
+             configured the feature on it yet, so expected {:?}, got {seen:?}; body {}",
+            row.case,
+            row.fresh_status(),
+            listed_before.body
         );
 
+        // Each accepted setting in turn, waited out: at every stop the zone's own read and
+        // its listing row report the setting that update left.
         for (enable, settles_at) in [
             (true, ACCELERATED_RECOVERY_ENABLED),
             (false, ACCELERATED_RECOVERY_DISABLED),
@@ -395,26 +401,25 @@ async fn a_zone_reports_no_status_until_a_toggle_and_the_held_one_after() {
                 "case {:?}: the zone must reach {settles_at}, got {status:?}; body {body}",
                 row.case
             );
-        }
 
-        // The same reader, the same zone: both now report the OFF status, because the zone
-        // HOLDS that setting — where before the toggle neither reported any.
-        let after = get_zone(&router, &zone_id).await;
-        assert_single_zone(
-            row.case,
-            "GetHostedZone after a settled disable",
-            &after,
-            Some(ACCELERATED_RECOVERY_DISABLED),
-        );
-        let listed_after = call(&router, "GET", "/2013-04-01/hostedzone", "").await;
-        let seen = listed_status(row.case, &listed_after, &canonical_name(row.name));
-        assert_eq!(
-            seen.as_deref(),
-            Some(ACCELERATED_RECOVERY_DISABLED),
-            "case {:?}: the listing must report the setting the accepted disable left, got \
-             {seen:?}; body {}",
-            row.case, listed_after.body
-        );
+            let after = get_zone(&router, &zone_id).await;
+            assert_single_zone(
+                row.case,
+                "GetHostedZone after a settled update",
+                &after,
+                Some(settles_at),
+            );
+            let listed_after = call(&router, "GET", "/2013-04-01/hostedzone", "").await;
+            let seen = listed_status(row.case, &listed_after, &canonical_name(row.name));
+            assert_eq!(
+                seen.as_deref(),
+                Some(settles_at),
+                "case {:?}: the listing must report the setting the accepted update left, got \
+                 {seen:?}; body {}",
+                row.case,
+                listed_after.body
+            );
+        }
     }
 }
 

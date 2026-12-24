@@ -32,7 +32,8 @@
 //! grant" from "this target is never delivered to".
 //!
 //! The rows differ along what the rule generalises over and nothing else: the FORM the
-//! withholding takes (a document with no statement at all, an explicit `Deny` of the send, a\n//! grant scoped by
+//! withholding takes (a document admitting the send nowhere, an explicit `Deny` of the send,
+//! a grant scoped by
 //! `aws:SourceArn` to another rule of the bus, a grant of the send to another service
 //! principal) and the FORM the grant that restores delivery takes (unconditioned, scoped by
 //! `aws:SourceArn` to the publishing rule, spelled in the console's casing of the action,
@@ -119,9 +120,18 @@ fn grant(action: &str, resource: &str, condition: Option<Value>) -> Value {
     statement
 }
 
-/// A document carrying NO statement at all: there IS a document, and it grants nothing.
-fn no_statements(_queue_arn: &str) -> String {
-    document(json!([]))
+/// A grant of the send on ANOTHER queue: there IS a document, and it admits this send
+/// nowhere.
+///
+/// A document states at least one statement to be a policy at all, so "admits the send
+/// nowhere" is written as a statement about another queue rather than as an empty statement
+/// list, which Amazon SQS does not accept as a `Policy` value.
+fn granting_another_queue(queue_arn: &str) -> String {
+    document(json!([grant(
+        SEND_MESSAGE,
+        &format!("{queue_arn}-elsewhere"),
+        None
+    )]))
 }
 
 /// A document stating an explicit `Deny` of the send beside a grant of it: the deny refuses the
@@ -295,8 +305,8 @@ fn assert_delivered_envelope(case: &str, message: &Value) {
 async fn a_queue_grant_written_after_a_withheld_delivery_admits_the_next_event() {
     let rows = [
         Row {
-            case: "a document with no statement at all, then an unconditioned grant",
-            withholding: Some(no_statements),
+            case: "a document admitting the send nowhere, then an unconditioned grant",
+            withholding: Some(granting_another_queue),
             class: NO_RESOURCE,
             restoring: granting_events,
         },

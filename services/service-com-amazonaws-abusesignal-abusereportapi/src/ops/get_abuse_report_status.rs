@@ -126,10 +126,14 @@ impl From<GetAbuseReportStatusErrorModeled> for GetAbuseReportStatusError {
     }
 }
 
-/// How this operation words an id no submission minted. The wording is the model's own
-/// for `ResourceNotFoundException`, and `resourceId` carries the id that was looked up.
-const REPORT_NOT_FOUND: &str =
-    "The specified resource was not found. Verify that the reportId is correct.";
+/// How this operation words an id no submission minted: the fixed text `Report with ID `
+/// and ` not found` around the id the request asked about, which `resourceId` carries as
+/// well. The shape's own documentation sentence ("The specified resource was not found.
+/// Verify that the reportId is correct.") is documentation, not the wire message, and it
+/// names no id — so a client logging this error would lose which report was missing.
+fn report_not_found(report_id: &str) -> String {
+    format!("Report with ID {report_id} not found")
+}
 
 /// The `GetAbuseReportStatus` operation.
 ///
@@ -180,7 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(report) = store.reports.get_mut(&input.report_id) else {
             return Err(GetAbuseReportStatusErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: REPORT_NOT_FOUND.to_string(),
+                    message: report_not_found(&input.report_id),
                     resource_id: input.report_id.clone(),
                 },
             )

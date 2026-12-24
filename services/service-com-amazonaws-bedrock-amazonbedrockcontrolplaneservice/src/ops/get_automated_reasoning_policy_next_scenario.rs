@@ -17,7 +17,8 @@
 //!
 //! The scenario is addressed by the PAIR: an ARN naming no policy of this account, and an id no
 //! start minted under that policy, are refused with `ResourceNotFoundException` in the sentence
-//! this service answers each miss with, and so is a workflow that generated no scenarios at all
+//! this service answers each miss with, and so is a workflow that published no scenario assets
+//! at all, which is refused with the sentence that states how scenarios are produced
 //! ([`crate::state::AUTOMATED_REASONING_POLICY_NO_SCENARIOS`]). A set the caller has answered
 //! every scenario of is not a miss: `scenario` is an OPTIONAL output member, so an exhausted
 //! set is reported as the 200 carrying no scenario.
@@ -205,8 +206,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The modelled 404 this operation answers for a policy, a build workflow or a scenario set
 /// this account holds none of — a scenario is addressed by the policy AND the workflow, so
-/// either half missing is "the resource was not found", as is a workflow that generated no
-/// scenarios. The wording is the service's own for each of them
+/// either half missing is "the resource was not found", as is a workflow that published no
+/// scenario assets. The wording belongs to the resource that is missing
 /// ([`crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND`],
 /// [`crate::state::build_workflow_not_found_message`],
 /// [`crate::state::AUTOMATED_REASONING_POLICY_NO_SCENARIOS`]), so a request addressing one is

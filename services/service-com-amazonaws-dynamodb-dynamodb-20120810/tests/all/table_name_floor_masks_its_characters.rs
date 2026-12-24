@@ -2,14 +2,17 @@
 
 //! WHICH rules of the table-NAME form a refusal states for a name that is too SHORT.
 //!
-//! RULE: a name below the form's length floor is reported by that FLOOR alone — the refusal
-//! says how long a name has to be and says nothing of the characters the submitted name is
-//! spelled with, the one thing wrong with a name that short being its length. The name of NO
-//! characters is the exception the form's expression itself makes: it admits one or more
-//! characters, so no empty value satisfies it, and that one value earns the floor and the
-//! expression both. A name the floor ADMITS that is spelled with a character the expression
-//! excludes keeps the expression's clause, and the envelope counts exactly as many violations
-//! as the message states sentences.
+//! RULE: a refusal raised AHEAD of the handler holds the submitted name to EVERY rule of the
+//! form rather than refusing it by the first — so a name below the form's length floor states
+//! that floor, and states the form's expression beside it when the characters it is spelled
+//! with are outside that expression too, the floor's clause first. A short name spelled only
+//! with admitted characters satisfies the expression, so it states the floor alone; a name the
+//! floor ADMITS that is spelled with an excluded character states the expression alone; and
+//! the envelope counts exactly as many violations as the message states sentences.
+//!
+//! The handler's OWN resolution of the name is the other half, and it is not this rule: there
+//! the name is reported by the FIRST rule of the form it breaks
+//! ([`the_keyed_read_states_the_first_rule_of_the_form_and_nothing_else`]).
 //!
 //! The form is the one a table name takes — at least 3 and at most 255 characters, all of them
 //! admitted by `[a-zA-Z0-9_.-]` (`smithy_query(query="shape",
@@ -108,15 +111,20 @@ fn operations() -> Vec<Resolver> {
     ]
 }
 
-/// Names BELOW the floor that carry characters: the case and the name.
-fn names_below_the_floor() -> Vec<(&'static str, &'static str)> {
+/// Names BELOW the floor that carry characters: the case, the name, and whether the
+/// characters it is spelled with are outside the form's expression too.
+fn names_below_the_floor() -> Vec<(&'static str, &'static str, bool)> {
     vec![
-        ("two characters, the excluded one last", "a;"),
-        ("two characters, the excluded one first", "!x"),
-        ("two characters, the excluded one a trailing space", "a "),
-        ("one character, excluded", "!"),
-        ("one character the expression admits", "."),
-        ("two characters the expression admits", "ab"),
+        ("two characters, the excluded one last", "a;", true),
+        ("two characters, the excluded one first", "!x", true),
+        (
+            "two characters, the excluded one a trailing space",
+            "a ",
+            true,
+        ),
+        ("one character, excluded", "!", true),
+        ("one character the expression admits", ".", false),
+        ("two characters the expression admits", "ab", false),
     ]
 }
 
@@ -155,10 +163,10 @@ fn sentences(stated: &str) -> usize {
 }
 
 #[tokio::test]
-async fn a_short_name_is_reported_by_the_floor_alone_ahead_of_the_handler() {
+async fn a_short_name_states_the_floor_and_its_characters_ahead_of_the_handler() {
     let router = seeded().await;
 
-    for (case, name) in names_below_the_floor() {
+    for (case, name, outside_the_expression) in names_below_the_floor() {
         for (operation, request) in operations() {
             let case = format!("{case} on {operation}");
             let (status, body) = call(&router, operation, request(name)).await;
@@ -174,10 +182,11 @@ async fn a_short_name_is_reported_by_the_floor_alone_ahead_of_the_handler() {
                 "case {case:?}: expected the floor's requirement {BELOW_THE_FLOOR:?}, got \
                  {stated:?}"
             );
-            assert!(
-                !stated.contains(OUTSIDE_THE_PATTERN),
-                "case {case:?}: a name below the floor states nothing of its characters, got \
-                 {stated:?}"
+            assert_eq!(
+                stated.contains(OUTSIDE_THE_PATTERN),
+                outside_the_expression,
+                "case {case:?}: expected the expression's clause to be stated: \
+                 {outside_the_expression}, got {stated:?}"
             );
             assert_eq!(
                 counted(&stated),
@@ -239,8 +248,8 @@ async fn a_name_the_floor_admits_keeps_the_clause_its_characters_earn() {
 async fn the_name_of_no_characters_earns_the_floor_and_the_expression_both() {
     let router = seeded().await;
 
-    // The EXCEPTION: the expression admits one or more characters, so the empty name is
-    // outside it as well as below the floor, and the refusal states BOTH rules. The request
+    // The empty name: the expression admits one or more characters, so it is outside the
+    // expression as well as below the floor, and the refusal states BOTH rules. The request
     // states no value for the member the input requires beside the name, which is the refusal
     // that reports the form over a value the member's own minimum turns down
     // (`tests/all/empty_table_name_names_no_table.rs` pins that whole message); what is read

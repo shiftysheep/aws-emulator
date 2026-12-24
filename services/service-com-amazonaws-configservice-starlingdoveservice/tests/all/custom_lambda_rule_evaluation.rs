@@ -520,6 +520,33 @@ async fn await_reported(
     }
 }
 
+/// Read the rule's compliance details until the verdict `wanted` is among what they
+/// report, and answer everything they reported then.
+///
+/// A change-triggered rule is invoked once per recorded configuration item in its scope, so
+/// a rule whose scope covers several recorded resources reports one verdict per resource and
+/// they arrive one invocation at a time: the read is taken again until the verdict this row
+/// is about is there, rather than asserting on whichever ones had arrived by the first read.
+async fn await_reported_verdict(
+    case: &str,
+    emulator: &Emulator,
+    name: &str,
+    wanted: &(String, String, String, String),
+) -> Vec<(String, String, String, String)> {
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let results = reported(emulator, name).await;
+        if results.contains(wanted) {
+            return results;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the rule's evaluator to deliver {wanted:?}, got {results:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 #[tokio::test]
 async fn a_custom_lambda_rules_own_evaluator_delivers_the_verdict_config_reports() {
     // The rows differ along the verdict the function's own handler decides on and along
@@ -670,17 +697,26 @@ async fn a_change_triggered_rules_evaluator_is_handed_the_recorded_configuration
         emulator.ok("PutConfigRule", &body).await;
 
         if invoked {
-            let results = await_reported(case, &emulator, rule).await;
-            assert_eq!(
-                results,
-                vec![(
-                    "NON_COMPLIANT".to_string(),
-                    "ConfigurationItemChangeNotification".to_string(),
-                    BUCKET_RESOURCE_TYPE.to_string(),
-                    bucket.to_string(),
-                )],
-                "case {case:?}: expected the evaluator's verdict on the recorded bucket, got \
-                 {results:?}"
+            // The verdict this row is about: the one the evaluator delivered on the
+            // recorded BUCKET, from the configuration item Config handed it. A rule that
+            // narrows to nothing covers every recorded resource — the evaluator function
+            // among them, because Config records functions too — so what is asserted is
+            // that the bucket's own verdict is there and that every verdict reported is
+            // one this evaluator delivered from a configuration item, rather than that the
+            // account holds exactly one recorded resource.
+            let wanted = (
+                "NON_COMPLIANT".to_string(),
+                "ConfigurationItemChangeNotification".to_string(),
+                BUCKET_RESOURCE_TYPE.to_string(),
+                bucket.to_string(),
+            );
+            let results = await_reported_verdict(case, &emulator, rule, &wanted).await;
+            assert!(
+                results.iter().all(|(verdict, annotation, _, _)| {
+                    verdict == "NON_COMPLIANT" && annotation == "ConfigurationItemChangeNotification"
+                }),
+                "case {case:?}: expected every verdict to be the evaluator's own on a recorded \
+                 item, got {results:?}"
             );
         } else {
             // A rule whose scope covers nothing the account holds has no item to be
@@ -1067,5 +1103,146 @@ async fn an_invocation_config_could_not_make_is_reported_as_a_failed_invocation(
             "case {case:?}: expected the failed invocation to be reported, got {status}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The `ComplianceType`s ONE compliance read reports, read out of the shape that read
+/// answers in.
+type ReportedVerdicts = fn(&Value) -> Vec<String>;
+
+/// The verdicts a read answering `EvaluationResults` reports.
+fn verdicts_of_evaluation_results(answered: &Value) -> Vec<String> {
+    answered["EvaluationResults"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|result| {
+            result["ComplianceType"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The verdicts a read answering `ComplianceByConfigRules` reports.
+fn verdicts_of_rule_roll_up(answered: &Value) -> Vec<String> {
+    answered["ComplianceByConfigRules"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|rule| {
+            rule["Compliance"]["ComplianceType"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The verdicts a read answering `ComplianceByResources` reports.
+fn verdicts_of_resource_roll_up(answered: &Value) -> Vec<String> {
+    answered["ComplianceByResources"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|resource| {
+            resource["Compliance"]["ComplianceType"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The verdicts a read answering a `ComplianceSummary` reports: the summary COUNTS what it
+/// placed, so one `COMPLIANT` per compliant entry it counted.
+fn verdicts_of_summary(answered: &Value) -> Vec<String> {
+    let counted = answered["ComplianceSummary"]["CompliantResourceCount"]["CappedCount"]
+        .as_i64()
+        .unwrap_or_default()
+        .max(0);
+    (0..counted).map(|_| "COMPLIANT".to_string()).collect()
+}
+
+#[tokio::test]
+async fn the_first_compliance_read_reports_the_verdict_the_evaluator_delivers() {
+    // A read that REPORTS what a Custom Lambda rule placed its subjects at makes the
+    // evaluator invocation Config already OWES before it answers — the way a read that
+    // reports the resources of a recorded type observes that type before it answers — so the
+    // FIRST such read after the rule is written already reports the verdict the function
+    // delivered, with no second call and no poll.
+    //
+    // The rows differ along WHICH compliance read is the first one taken: the per-rule
+    // detail and roll-up, the per-resource detail and roll-up, and the account-wide summary
+    // over the rules.
+    let account = engine::emulator_account_id().to_string();
+    let rule = "first-read-rule";
+    let cases: [(&str, &str, Value, ReportedVerdicts); 5] = [
+        (
+            "the per-rule detail read",
+            "GetComplianceDetailsByConfigRule",
+            json!({ "ConfigRuleName": rule }),
+            verdicts_of_evaluation_results,
+        ),
+        (
+            "the per-rule roll-up",
+            "DescribeComplianceByConfigRule",
+            json!({ "ConfigRuleNames": [rule] }),
+            verdicts_of_rule_roll_up,
+        ),
+        (
+            "the per-resource detail read",
+            "GetComplianceDetailsByResource",
+            json!({ "ResourceType": ACCOUNT_RESOURCE_TYPE, "ResourceId": account }),
+            verdicts_of_evaluation_results,
+        ),
+        (
+            "the per-resource roll-up",
+            "DescribeComplianceByResource",
+            json!({ "ResourceType": ACCOUNT_RESOURCE_TYPE, "ResourceId": account }),
+            verdicts_of_resource_roll_up,
+        ),
+        (
+            "the summary over the account's rules",
+            "GetComplianceSummaryByConfigRule",
+            json!({}),
+            verdicts_of_summary,
+        ),
+    ];
+
+    for (case, operation, body, verdicts) in cases {
+        let emulator = Emulator::new();
+        emulator.given_recorder().await;
+        let function = given_function(
+            case,
+            &emulator,
+            "first-read-evaluator",
+            &handler_source("COMPLIANT"),
+        )
+        .await;
+        put_rule(
+            &emulator,
+            rule,
+            &function,
+            json!([{
+                "EventSource": "aws.config",
+                "MessageType": "ScheduledNotification",
+                "MaximumExecutionFrequency": "TwentyFour_Hours",
+            }]),
+        )
+        .await;
+
+        // THE first read: the only compliance call this emulator is asked for.
+        let answered = emulator.ok(operation, &body).await;
+        let reported = verdicts(&answered);
+        assert!(
+            reported.contains(&"COMPLIANT".to_string()),
+            "case {case:?}: expected the first {operation} to report the verdict the \
+             evaluator delivered, got {reported:?} from {answered}"
+        );
     }
 }

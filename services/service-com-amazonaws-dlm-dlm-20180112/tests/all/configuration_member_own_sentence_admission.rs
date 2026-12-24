@@ -197,22 +197,6 @@ fn create_request(description: &str, extra: Value) -> Value {
     request
 }
 
-/// A custom EBS snapshot policy's `PolicyDetails` — the configuration a policy
-/// of the MultiAvailabilityZone class is created from, which "create[s] EBS
-/// snapshots only".
-fn snapshot_details() -> Value {
-    json!({
-        "PolicyType": "EBS_SNAPSHOT_MANAGEMENT",
-        "ResourceTypes": ["VOLUME"],
-        "TargetTags": [{"Key": "backup", "Value": "daily"}],
-        "Schedules": [{
-            "Name": "daily",
-            "CreateRule": {"Interval": 24, "IntervalUnit": "HOURS"},
-            "RetainRule": {"Count": 7},
-        }],
-    })
-}
-
 /// The two places a request may state a `[Default policies only]` member in:
 /// "either in the request body, or in the PolicyDetails request structure, but
 /// not both".
@@ -485,7 +469,11 @@ async fn a_policy_of_the_class_states_the_members_whose_sentence_names_the_class
                     replacement
                 }
                 Place::Details => {
-                    let mut details = snapshot_details();
+                    // A policy of the class is built from no member a CUSTOM
+                    // policy alone is configured from and may state none of
+                    // them, so its replacement structure carries this member
+                    // and nothing else.
+                    let mut details = json!({});
                     details[member] = patched_value.clone();
                     json!({"PolicyDetails": details})
                 }

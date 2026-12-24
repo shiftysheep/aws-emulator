@@ -481,6 +481,12 @@ pub use session_metrics::*;
 mod web_search;
 pub use web_search::*;
 
+/// Whether the customer managed key a job is started under may be USED for that job, and the
+/// data key its data is sealed under: [`data_key_for`], the one judgement every start that
+/// names a key takes, and [`decrypt_denial`], the one a read of an encrypted job takes.
+mod job_encryption;
+pub use job_encryption::*;
+
 use crate::ops::types::{
     Branch, Certificate, CodeInterpreterSessionSummary, Event, ExtractionConfig, IngestPayloadType,
     MemoryContent, MemoryRecord, MemoryRecordMetadataValue, MemoryRecordOutput, MetadataValue,

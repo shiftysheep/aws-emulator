@@ -37,7 +37,7 @@ use aws_smithy_types::DateTime;
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Answer, Emulator};
 
 /// One day, as the event-retention cases measure a period in.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -123,17 +123,17 @@ async fn an_unoffered_cluster_version_is_refused_and_an_offered_one_selects() {
         catalog.body
     );
 
-    // Rows differ along HOW the version misses the catalog: a higher major, a
-    // truncated spelling, a longer one, a lower version and one that is not a
-    // version at all.
+    // Rows differ along HOW the version misses the catalog, which is what decides
+    // the sentence: a value SPELLED as an engine version was looked up and not
+    // found, while a value that is no version at all never named one.
     let outside = [
-        "2.0",
-        "1",
-        "1.0.1",
-        "0.9",
-        "latest",
+        ("2.0", "Cannot find Cluster version 2.0"),
+        ("0.9", "Cannot find Cluster version 0.9"),
+        ("1", "Cannot find version 1"),
+        ("1.0.1", "Cannot find version 1.0.1"),
+        ("latest", "Cannot find version latest"),
     ];
-    for version in outside {
+    for (version, sentence) in outside {
         assert!(
             !offered.iter().any(|entry| entry == version),
             "case {version}: the suite's row must name a version the catalog does not offer, \
@@ -150,7 +150,7 @@ async fn an_unoffered_cluster_version_is_refused_and_an_offered_one_selects() {
             &answer,
             400,
             "InvalidParameterCombination",
-            &format!("Cannot find Cluster version {version}"),
+            sentence,
         );
     }
 
@@ -543,12 +543,12 @@ async fn the_max_records_window_refuses_only_below_its_minimum() {
     }
 }
 
-/// A `Marker` this service did not issue is not a refusal: it names a position
-/// past the end of the sequence, so the read is SERVED with the empty page that
-/// position holds — a pagination loop handed a cursor the service cannot place
-/// terminates instead of aborting on a call the service answers.
+/// A `Marker` this service did not issue names no position in the sequence at
+/// all, so the read is REFUSED with the service's own invalid-marker sentence —
+/// a pagination loop handed a corrupted or foreign cursor is told the cursor is
+/// bad instead of being told the collection is empty.
 #[tokio::test]
-async fn a_cursor_the_service_cannot_place_is_served_as_an_empty_last_page() {
+async fn a_cursor_the_service_cannot_place_is_refused() {
     let emulator = Emulator::new();
     let created = emulator.create_minimal("cursor-cluster").await;
     assert_served("seed cursor-cluster", &created);
@@ -560,34 +560,28 @@ async fn a_cursor_the_service_cannot_place_is_served_as_an_empty_last_page() {
     // One row per paginated read, so the rule is the shared cursor's rather than
     // one operation's: a collection with records in it, and catalogs without.
     let reads = [
-        ("DescribeClusters", "ClusterIdentifier"),
-        ("DescribeClusterSnapshots", "SnapshotIdentifier"),
-        ("DescribeClusterVersions", "ClusterVersion"),
-        ("DescribeEvents", "EventId"),
-        ("DescribeTags", "Key"),
+        "DescribeClusters",
+        "DescribeClusterSnapshots",
+        "DescribeClusterVersions",
+        "DescribeEvents",
+        "DescribeTags",
     ];
-    for (action, record_member) in reads {
+    for action in reads {
         for cursor in cursors {
             let case = format!("{action} resuming from {cursor:?}");
             let answer = emulator.call(action, &[("Marker", cursor)]).await;
-            assert_served(&case, &answer);
-            assert_eq!(
-                answer.text("Marker"),
-                None,
-                "case {case}: nothing follows the end of the sequence, so expected no cursor, \
-                 got {:?}",
-                answer.text("Marker")
-            );
-            assert!(
-                all_text(&answer.body, record_member).is_empty(),
-                "case {case}: expected the empty page that position holds, got {:?}",
-                all_text(&answer.body, record_member)
+            assert_refused(
+                &case,
+                &answer,
+                400,
+                "InvalidParameterValue",
+                &invalid_marker_message(cursor),
             );
         }
     }
 
-    // The same reads WITHOUT a cursor still carry their records, so the empty
-    // pages above are the cursor's position and not a broken read.
+    // The same reads WITHOUT a cursor still carry their records, so the refusals
+    // above are the cursor and not a broken read.
     let unpaged = emulator.call("DescribeClusters", &[]).await;
     assert_served("the whole collection", &unpaged);
     assert_eq!(

@@ -12,7 +12,15 @@
 //!
 //! What the stored filter carries is exactly what the request named: nothing is invented
 //! for it, so `GetDataCellsFilter` reads the request's own columns, row predicate and
-//! version back out.
+//! version back out — with the EMPTY `ColumnNames` list the service reports for a filter
+//! that names its columns by the wildcard instead
+//! ([`crate::state::stored_data_cells_filter`]).
+//!
+//! The columns a filter names have to be the TABLE's own, which GLUE records, so a request
+//! naming a column the Data Catalog does not hold for that table is refused with the
+//! modelled `InvalidInputException` — and refused BEFORE the identity below is weighed, so a
+//! repeat of such a request draws the same refusal rather than `AlreadyExistsException`
+//! ([`crate::state::unknown_filter_column`]).
 //!
 //! This is the ONLY site that grows the store, so it is where its ceiling is enforced:
 //! [`crate::state::MAX_DATA_CELLS_FILTERS`] filters, refused with the modelled
@@ -168,6 +176,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(message),
             })
         })?;
+
+        // The columns a filter names are the TABLE's own, and the table belongs to GLUE: a
+        // filter naming a column the Data Catalog does not record for it describes cells the
+        // table has not got. Read BEFORE this service's store is locked, since the resolution
+        // takes Glue's lock — and before the identity below is weighed, so a filter the table
+        // cannot carry is refused for THAT rather than reported as a name already taken.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) =
+            crate::state::unknown_filter_column(&*self.engine, &region, &input.table_data)
+        {
+            return Err(CreateDataCellsFilterErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         let filter = &input.table_data;
         let key = crate::state::data_cells_filter_key(

@@ -499,15 +499,14 @@ async fn a_name_is_unique_per_region() {
         assert_eq!(
             again.error.as_deref(),
             Some("ConflictException"),
-            "case {name:?}: a name another router holds collides with that router, got \
-             {:?}",
+            "case {name:?}: a create re-submitting the router another create of this region \
+             minted is the conflict with that router, got {:?}",
             again.error
         );
         // The refusal states the name the request asked for and the id of the router that
         // holds it, its two variable parts.
-        let expected = format!(
-            "A router named {name} already exists: {}.",
-            held_by.rsplit_once('/').map_or(held_by.as_str(), |(_, id)| id)
+        let expected = crate::prompt_router_name_collision_is_a_conflict::already_exists(
+            name, &held_by,
         );
         let stated = again
             .body

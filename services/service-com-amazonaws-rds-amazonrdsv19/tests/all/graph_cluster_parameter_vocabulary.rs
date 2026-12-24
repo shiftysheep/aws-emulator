@@ -71,10 +71,12 @@ const MUST_BE_PUBLISHED: [&str; 6] = [
     "neptune_slow_query_log_threshold",
     "neptune_streams_expiry_days",
     // Four it named nothing about, one per other facility the engine's cluster list
-    // configures: its experimental features, its query engine, its machine-learning
-    // integration and its read-replica autoscaling.
+    // configures: its experimental features, its lookup cache, its machine-learning
+    // integration and its read-replica autoscaling. Its QUERY ENGINE is not one of them: that
+    // setting configures one DB instance of a cluster and is published by the DB-parameter
+    // report (`crate::neptune_reference_catalogs`), not here.
     "neptune_lab_mode",
-    "neptune_dfe_query_engine",
+    "neptune_lookup_cache",
     "neptune_ml_iam_role",
     "neptune_autoscaling_config",
 ];

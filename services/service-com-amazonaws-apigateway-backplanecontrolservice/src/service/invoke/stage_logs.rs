@@ -129,6 +129,17 @@ pub(super) struct Recorded {
     /// ([`super::client_certificate`]); empty for a call that presented none, which is every
     /// call on an endpoint enforcing no mutual TLS.
     pub(super) presented_client_certificate: BTreeMap<String, String>,
+    /// The `GatewayResponseType` this request was answered THROUGH, for a request the api
+    /// REFUSED: the gateway response is the unit a developer customizes, and it is what
+    /// `$context.error.responseType` names ([`refusal_context`]). `None` for a request no
+    /// gateway response of this api answered — one an integration answered, and one answered
+    /// out of an envelope API Gateway did not author at all, such as the response a web ACL in
+    /// front of the stage serves itself.
+    ///
+    /// Recorded where the refusal is RENDERED because nothing a reader of the answer holds
+    /// names it: one status is shared by several response types and one exception class by
+    /// more, so the type cannot be recovered from the status, the body or the error header.
+    pub(super) refused_through: Option<&'static str>,
     /// The configuration error the method's integration ran into, for a request the stage
     /// could not serve through it and for one whose backend answered something API Gateway
     /// could not use; `None` for every request whose integration answered usably, was
@@ -582,6 +593,7 @@ fn planned<Eng: Send + Sync + 'static>(
             .map(|(member, value)| (member.clone(), value.clone())),
     );
     answered_context(&mut context, response, latency);
+    refusal_context(&mut context, recorded.refused_through);
     integration_context(&mut context, recorded.observed.integration_latency());
 
     let api_region = api.arn_region().to_string();
@@ -706,6 +718,24 @@ fn answered_context(
             ::serde_json::Value::String(message.clone()).to_string(),
         );
         context.insert("error.message".to_string(), message);
+    }
+}
+
+/// The `$context` value naming WHICH GATEWAY RESPONSE a refused request was answered through.
+///
+/// `$context.error.responseType` is "the gateway response type" — the `GatewayResponseType` a
+/// refusal is served through, which is the unit `PutGatewayResponse` customizes and the only
+/// name that tells apart two refusals answered with one status. It is taken from what the
+/// serving RECORDED as it rendered the refusal ([`Recorded::refused_through`]) rather than from
+/// the answer, which carries no such name.
+///
+/// A request no gateway response of this api answered has none, so a format naming the variable
+/// renders the one-character placeholder a field with no value is written as
+/// ([`::service_common::api_gateway_access_logs::UNRESOLVED_VALUE`]) — which is what keeps the
+/// line of a request the api itself refused distinguishable from one its integration answered.
+fn refusal_context(context: &mut BTreeMap<String, String>, refused_through: Option<&'static str>) {
+    if let Some(response_type) = refused_through {
+        context.insert("error.responseType".to_string(), response_type.to_string());
     }
 }
 

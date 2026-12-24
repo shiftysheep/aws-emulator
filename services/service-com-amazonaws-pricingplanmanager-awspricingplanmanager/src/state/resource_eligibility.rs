@@ -61,12 +61,18 @@
 //! (for which this service documents no prerequisite), a plan family with no documented
 //! prerequisite, and an emulator assembled without a CloudFront to ask at all.
 
+// Whether a request's `planFamily` names this family is ONE question this crate asks in one
+// place ([`super::plan_catalog::is_cloudfront_plan_family`]), so the gates below place a
+// family the same way the catalogue resolves one.
+use super::plan_catalog::is_cloudfront_plan_family;
+
 /// The plan family whose resources carry a documented prerequisite: "The pricing plan
 /// family to subscribe to, such as `CloudFront`"
 /// (`smithy_query(query="doc",shape="CreateSubscriptionInput",member="planFamily")`).
 ///
 /// `planFamily` is a plain string in the model, so the family is identified by its name
-/// ignoring ASCII case rather than by an enum the boundary validator would have checked.
+/// rather than by an enum the boundary validator would have checked; whether a request's
+/// value names it is [`super::plan_catalog::is_cloudfront_plan_family`]'s question.
 pub const CLOUDFRONT_PLAN_FAMILY: &str = "CloudFront";
 
 /// The ARN vendor of a CloudFront resource, and the resource type of a distribution and
@@ -223,7 +229,7 @@ pub async fn ineligible_resources(
         IneligibleResources::outside_tier_only(plan_family, plan_tier, resource_arns);
     // Only the CloudFront family's resources are documented, so only within it is a
     // resource placed at all: every other family establishes nothing and refuses nothing.
-    if !plan_family.eq_ignore_ascii_case(CLOUDFRONT_PLAN_FAMILY) {
+    if !is_cloudfront_plan_family(plan_family) {
         return ineligible;
     }
     // The web ACLs the SAME request names: the association a distribution must carry to
@@ -267,7 +273,7 @@ pub fn resources_outside_plan_tier(
 ) -> Vec<String> {
     // Only the CloudFront family's resources are documented, so only within it is a
     // resource placed by the tier at all.
-    if !plan_family.eq_ignore_ascii_case(CLOUDFRONT_PLAN_FAMILY) {
+    if !is_cloudfront_plan_family(plan_family) {
         return Vec::new();
     }
     resource_arns

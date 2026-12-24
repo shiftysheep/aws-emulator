@@ -154,13 +154,16 @@ const WRAPPING_ALGORITHM_PUBLISHED_LISTING: &[&str] = &[
 /// The message types as the front door publishes them for a signing or verifying call's
 /// `messageType`: the order the model declares `MessageType` in
 /// (`smithy_query(query="shape", shape="MessageType")`), which is not the order the
-/// generated set presents them in.
+/// generated set presents them in, WITHOUT `PRE_HASH` — the value the published set lags the
+/// shape by, so a client that retries with a type the clause offered is not refused a second
+/// time for one this endpoint never advertised for the member.
 ///
 /// Published outright for the same reason as the listings above: this member's set is
 /// listed as the model WROTE it rather than through the table the other types are walked
-/// from. The MEMBERSHIP is the model's own, so a value the type gains is listed where the
-/// model declares it, after the ones declared before it.
-const MESSAGE_TYPE_PUBLISHED_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU", "PRE_HASH"];
+/// from. Only the LISTING lags; the check stays the model's own, so a request naming
+/// `PRE_HASH` is still admitted and judged by the signing rules for it
+/// ([`crate::state::signatures`]).
+const MESSAGE_TYPE_PUBLISHED_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU"];
 
 /// The wrapping key specs as the front door publishes them for an import's
 /// `WrappingKeySpec`: the order the model declares `WrappingKeySpec` in
@@ -387,11 +390,11 @@ mod tests {
                 modelled_membership: false,
             },
             Recorded {
-                case: "a message type, listed as the model declares it",
+                case: "a message type, whose published set lags the shape",
                 member: "messageType",
                 declared: shared_types::MESSAGE_TYPE_VALUES.to_vec(),
                 listing: MESSAGE_TYPE_PUBLISHED_LISTING.to_vec(),
-                modelled_membership: true,
+                modelled_membership: false,
             },
             Recorded {
                 case: "a wrapping key spec, whose published set lags the shape",
@@ -533,6 +536,20 @@ mod tests {
             "the wrapping key spec listing must hold exactly the modelled specs it offers, \
              got {WRAPPING_KEY_SPEC_PUBLISHED_LISTING:?}"
         );
+        // The message type listing is `MessageType` without the one value it lags by, which
+        // the recorded refusal of an out-of-set value does not offer — while the CHECK still
+        // admits it, so a prehashed message is signed as before.
+        let unoffered = ["PRE_HASH"];
+        let advertised_types: Vec<String> = as_a_set(shared_types::MESSAGE_TYPE_VALUES)
+            .into_iter()
+            .filter(|value| !unoffered.contains(&value.as_str()))
+            .collect();
+        assert_eq!(
+            as_a_set(MESSAGE_TYPE_PUBLISHED_LISTING),
+            advertised_types,
+            "the message type listing must hold exactly the modelled types it offers, got \
+             {MESSAGE_TYPE_PUBLISHED_LISTING:?}"
+        );
     }
 
     /// A type whose published set is the model's own is listed from the modelled membership
@@ -630,6 +647,7 @@ mod tests {
         match name {
             "DataKeySpec" => DATA_KEY_SPEC_PUBLISHED_LISTING,
             "AlgorithmSpec" => WRAPPING_ALGORITHM_PUBLISHED_LISTING,
+            "MessageType" => MESSAGE_TYPE_PUBLISHED_LISTING,
             "WrappingKeySpec" => WRAPPING_KEY_SPEC_PUBLISHED_LISTING,
             _ => declared,
         }

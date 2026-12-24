@@ -17,8 +17,9 @@ use super::*;
 /// adjustable at ([`QuotaRow::adjustable_at`]), and reports the
 /// RESOURCE scope on every record of it, because the plane it is counted on is the
 /// resource whichever record is read ([`QuotaRow::counted_per_resource`]). The level is the
-/// one the service publishes for the quota: `ALL` for a plane an increase may be asked for
-/// per web ACL as well as account-wide, `ACCOUNT` for one that is raised only account-wide.
+/// one the service publishes for the quota: `PER_RESOURCE` for a plane an increase is asked
+/// for only for an individual web ACL, `ALL` for one it may be asked for account-wide as
+/// well, `ACCOUNT` for one that is raised only account-wide.
 ///
 /// The recorded listing states the quota published under `L-B32E8672` (the API Gateway
 /// REST API associations of one regional web ACL, 100, scoped to the web ACL), under
@@ -27,7 +28,8 @@ use super::*;
 /// `L-5B2F9B11` (the AWS AppSync GraphQL API associations of one regional web ACL, 100,
 /// scoped to the web ACL the same way), under `L-71C2E81B` (the custom response bodies of
 /// one regional web ACL or rule group, published as ADJUSTABLE and as a quota of the web
-/// ACL, adjustable at the `ALL` level, under the name it states for it), under `L-D95DED7E`
+/// ACL, adjustable for an individual web ACL, under the name it states for it), under
+/// `L-D95DED7E`
 /// (the inspectable request-body size, in kilobytes, of the protections it names, 64, NOT
 /// adjustable), under `L-BF0029B0` (the account's regional REGEX PATTERN SETS, published
 /// as adjustable and metered by the `AWS/Usage` `ResourceCount` of that plane's own series
@@ -37,7 +39,8 @@ use super::*;
 /// ADJUSTABLE and scoped to the web ACL, under the name it states for it), under
 /// `L-0224FEE0` (the CHARACTERS one regex pattern of the account may hold, 200) and under
 /// `L-2D9CB303` (the CUSTOM REQUEST HEADERS of one regional web ACL or rule group,
-/// ADJUSTABLE and scoped to the web ACL at the `ALL` level), under `L-2B217866` (the Amazon
+/// ADJUSTABLE and scoped to the web ACL for an individual web ACL), under `L-2B217866` (the
+/// Amazon
 /// Bedrock AgentCore Gateway associations of one regional web ACL), under `L-9FD4FE94` (the
 /// Amazon Cognito user pool associations of one regional web ACL, 100), under `L-3D6A3ADF`
 /// (the AWS App Runner service associations of one regional web ACL, under the name it
@@ -77,8 +80,16 @@ use super::*;
 /// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
 /// plane, so every row below carries the adjustability recorded for ITS code — and, for a
 /// row scoped to the web ACL, the level that follows from it: a plane the service raises
-/// per resource as well as account-wide is published at the `ALL` level, one it raises only
-/// account-wide at the `ACCOUNT` level.
+/// only for an individual resource is published at the `PER_RESOURCE` level, one it raises
+/// per resource as well as account-wide at the `ALL` level, and one it raises only
+/// account-wide at the `ACCOUNT` level. The recorded listing publishes the planes of one
+/// regional WEB ACL — the protections associated with it, the custom request and response
+/// headers, the custom response bodies and its token domains (`L-B32E8672`, `L-5B2F9B11`,
+/// `L-71C2E81B`, `L-C5E4D334`, `L-2D9CB303`, `L-2B217866`, `L-9FD4FE94`, `L-11D00F38`,
+/// `L-3D6A3ADF`, `L-08788A4E` and `L-E4E414A8`) — at the `PER_RESOURCE` level: an increase
+/// for one of them is asked for FOR ONE WEB ACL, never account-wide. It also states the
+/// quota published under `L-0E0676C4` (the ELB Proxy associations of one regional web ACL,
+/// 100, a row of that same per-web-ACL class).
 ///
 /// THE SENTENCE CLASS. AWS WAF words a regional quota as the plane the quota's own name
 /// states followed by `for regional` — the recorded capacity-unit row reads `The maximum
@@ -146,7 +157,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         ),
         // The AWS Verified Access INSTANCE associations of ONE regional web ACL, which the
         // recorded listing publishes under this code at 100: a row of the association class, so
-        // it is counted on the web ACL and raised per web ACL as well as account-wide, under
+        // it is counted on the web ACL and raised for an individual web ACL, under
         // the name and the sentence it states for the plane. The per-web-ACL IP set references
         // this code had carried are left with no code of their own and are therefore published
         // under no row (see the header).
@@ -156,7 +167,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             100.0,
         )
         .code("L-08788A4E")
-        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
             "The maximum number of AWS Verified Access instance associations per web ACL for \
@@ -168,13 +179,27 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
             .counted_per_resource()
             .describe("The maximum number of IP address ranges in one IP set."),
+        // The ELB Proxy associations of ONE regional web ACL, which the recorded listing
+        // publishes under this code at 100: a row of the association class, so it is counted
+        // on the web ACL and raised for an individual web ACL, under the name it states for
+        // the plane. Its published sentence is not among the data available here, so the row
+        // carries the sentence of the regional class with its own plane in it (see the
+        // header), marked here rather than cited.
+        quota(
+            "Maximum number of ELB Proxy associations per web ACL in WAF for regional",
+            100.0,
+        )
+        .code("L-0E0676C4")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe("The maximum number of ELB Proxy associations per web ACL for regional."),
         // The TOKEN DOMAINS of one regional web ACL, which the recorded listing publishes
         // under this code under the name it states for the plane. The regex pattern sets of
         // a Region this code had carried are left with no code of their own and are
         // therefore published under no row (see the header).
         quota("Number of token domains per web ACL for regional", 10.0)
             .code("L-11D00F38")
-            .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+            .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
             .counted_per_resource()
             .describe("The number of token domains per web ACL for regional."),
         // The PATTERNS one regex pattern set of the account may hold, which the recorded
@@ -195,7 +220,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         ),
         // The Amazon Bedrock AgentCore Gateway associations of ONE regional web ACL, which
         // the recorded listing publishes under this code: a row of the association class,
-        // so it is counted on the web ACL and raised per web ACL as well as account-wide.
+        // so it is counted on the web ACL and raised for an individual web ACL.
         // The rule groups of a Region this code had carried are left with no code of their
         // own and are therefore published under no row (see the header).
         quota(
@@ -204,7 +229,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             100.0,
         )
         .code("L-2B217866")
-        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
             "The maximum number of Amazon Bedrock AgentCore Gateway associations per web ACL \
@@ -212,7 +237,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         ),
         // The CUSTOM REQUEST HEADERS of one regional web ACL or rule group, which the
         // recorded listing publishes under this code as ADJUSTABLE and as a quota OF the
-        // web ACL, adjustable at the `ALL` level, under the sentence of the regional class
+        // web ACL, raised for an individual web ACL, under the sentence of the regional class
         // and the name of the per-web-ACL-or-rule-group class (`L-71C2E81B`).
         quota(
             "Maximum number of custom request headers per web ACL or rule group for \
@@ -220,7 +245,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             100.0,
         )
         .code("L-2D9CB303")
-        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
             "The maximum number of custom request headers per web ACL or rule group for \
@@ -257,7 +282,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             100.0,
         )
         .code("L-3D6A3ADF")
-        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
             "The maximum number of AWS App Runner service associations per web ACL for \
@@ -276,7 +301,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             100.0,
         )
         .code("L-5B2F9B11")
-        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
             "The maximum number of AWS AppSync GraphQL API associations per web ACL for \
@@ -317,7 +342,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             50.0,
         )
         .code("L-71C2E81B")
-        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
             "The maximum number of custom response bodies per web ACL or rule group for \
@@ -385,7 +410,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         ),
         // The Amazon Cognito USER POOL associations of ONE regional web ACL, which the
         // recorded listing publishes under this code at 100: a row of the association
-        // class, counted on the web ACL and raised per web ACL as well as account-wide. The
+        // class, counted on the web ACL and raised for an individual web ACL. The
         // resources associated with one web ACL this code had carried are left with no code
         // of their own and are therefore published under no row (see the header).
         quota(
@@ -394,7 +419,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             100.0,
         )
         .code("L-9FD4FE94")
-        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
             "The maximum number of Amazon Cognito user pool associations per web ACL for \
@@ -448,7 +473,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             100.0,
         )
         .code("L-B32E8672")
-        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
             "The maximum number of Amazon API Gateway REST API associations per web ACL for \
@@ -504,7 +529,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             100.0,
         )
         .code("L-C5E4D334")
-        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe("The maximum number of ALB associations per web ACL for regional."),
         quota("Excluded rules per managed rule group", 50.0)
@@ -577,8 +602,8 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         ),
         // The CUSTOM RESPONSE HEADERS of one regional web ACL or rule group, which the recorded
         // listing publishes under this code at 100: a row of the per-web-ACL-or-rule-group
-        // class, so it is counted on the web ACL and raised per web ACL as well as
-        // account-wide, under the name and the sentence it states for the plane — the sentence
+        // class, so it is counted on the web ACL and raised for an individual web ACL,
+        // under the name and the sentence it states for the plane — the sentence
         // of the regional class, like its custom-REQUEST-header sibling (`L-2D9CB303`). The web
         // ACLs of one CloudFront distribution this code had carried are left with no code of
         // their own and are therefore published under no row (see the header).
@@ -588,7 +613,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             100.0,
         )
         .code("L-E4E414A8")
-        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .adjustable_at(LEVEL_PER_RESOURCE, "AWS::WAFv2::WebACL")
         .counted_per_resource()
         .describe(
             "The maximum number of custom response headers per web ACL or rule group for \

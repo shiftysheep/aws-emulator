@@ -277,6 +277,7 @@ const UPGRADE_PATHS: [UpgradePath; 15] = [
             "OpenSearch_3.3",
             "OpenSearch_3.5",
             "OpenSearch_3.7",
+            "OpenSearch_3.9",
         ],
     },
     // A release the inventory does not carry, inside a line it does: placed in
@@ -289,6 +290,7 @@ const UPGRADE_PATHS: [UpgradePath; 15] = [
             "OpenSearch_3.3",
             "OpenSearch_3.5",
             "OpenSearch_3.7",
+            "OpenSearch_3.9",
         ],
     },
     // The release before the newest one: the upgrade path out of it ends on the
@@ -296,11 +298,11 @@ const UPGRADE_PATHS: [UpgradePath; 15] = [
     UpgradePath {
         version: "OpenSearch_3.5",
         in_inventory: true,
-        targets: &["OpenSearch_3.7"],
+        targets: &["OpenSearch_3.7", "OpenSearch_3.9"],
     },
     // The newest release of all: nothing to upgrade to.
     UpgradePath {
-        version: "OpenSearch_3.7",
+        version: "OpenSearch_3.9",
         in_inventory: true,
         targets: &[],
     },

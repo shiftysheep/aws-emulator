@@ -34,7 +34,15 @@
 //! is bounded beside those by what is LEFT of the step's own `timeoutSeconds` window
 //! ([`within`]): a step is not run past the window the runbook gave it. A step one pass TOOK is
 //! not taken by another until that pass has recorded it or its claim has lapsed
-//! ([`super::ACTION_CLAIM_LEASE`]), so one step's action runs once.
+//! ([`super::ACTION_CLAIM_LEASE`]), so one step's action runs once. A step a pass RAN and left
+//! parked — a wait whose property is not at a desired value yet, a script that waited for an
+//! interpreter and got none — is owed another run rather than one more inside the same pass, so
+//! the pass passes over it and goes on to the runs the Region's OTHER executions are owed:
+//! being owed another read is not what decides any other execution's work. Across PASSES the
+//! same reading is what spreads the runs: the step run longest ago is taken first, and one
+//! nothing has run at all ahead of every step that has been
+//! ([`super::HostAction::ran_at`]), so a Region holding more parked steps than one pass may run
+//! comes round to each of them.
 //!
 //! A step's own call is dispatched back into this same emulator, so it may reach an operation
 //! that performs owed runs itself. That nesting is bounded by the framework's own callback
@@ -369,6 +377,13 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
         return;
     };
     let began = Instant::now();
+    // The steps this pass has already found PARKED, as (execution, step index): a step
+    // nothing could be established about stays owed its run, so the pass goes on to the next
+    // execution's step instead of taking the same one again. Without this, one execution
+    // parked on a wait its resource never satisfies would be the only step every pass ever
+    // claims, and every OTHER execution of the Region would stand still until its own
+    // timeoutSeconds ended it.
+    let mut parked_here: Vec<(String, usize)> = Vec::new();
     for _ in 0..MAX_ACTIONS_PER_CALL {
         if began.elapsed() >= ACTIONS_CALL_CEILING {
             return;
@@ -390,15 +405,19 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
             {
                 return;
             }
-            store.claim_automation_action(region, about, now)
+            store.claim_automation_action(region, about, now, &parked_here)
         };
         let Some(claimed) = claimed else {
             return;
         };
         let outcome = run_action(engine, ctx, region, &claimed).await;
-        // A step nothing could be run for stays parked, so this call stops rather than
-        // taking it again: the next call to reach the execution runs it.
+        // A step nothing could be run for stays parked, so this pass does not take it again:
+        // the next call to reach the execution runs it, and this one goes on to whatever
+        // other step is owed one.
         let parked = matches!(outcome, ActionOutcome::NotRun(_));
+        if parked {
+            parked_here.push((claimed.execution_id.clone(), claimed.step_index));
+        }
         // What this call did to the execution, as the one record of a step's action having
         // been performed: the ids and the action, all of them this store's own or the
         // runbook's, and nothing of the answer or the script.
@@ -427,8 +446,9 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
             still_held
         };
         // A pass whose claim has moved stops here rather than beginning another run beside the
-        // clock that took it.
-        if parked || !still_held {
+        // clock that took it. A step that stays PARKED does not stop the pass: it is skipped
+        // from here on ([`parked_here`]) and the next step owed a run is taken.
+        if !still_held {
             return;
         }
     }

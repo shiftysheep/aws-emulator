@@ -5,10 +5,12 @@
 //!
 //! RULE under test: **a route addressed by a resource identifier reports the identifier it cannot
 //! READ for a value written in a FORM the addressed kind is issued none of — a kind OTHER than the
-//! addressed one's namespace letter over a body of the issued width, and the UUID this service's
-//! key groups, policy kinds and key value stores are keyed by — because no record of the addressed
+//! addressed one's namespace letter over a body of the issued width — because no record of the
+//! addressed
 //! kind could ever have answered to such a value; every other value it cannot resolve is the
-//! resource reported ABSENT.** The public key
+//! resource reported ABSENT, the UUID this service's key groups, policy kinds and key value stores
+//! are keyed by among them, since it claims no namespace of the addressed kind's mint at all.** The
+//! public key
 //! routes model `AccessDenied` (403) and `NoSuchPublicKey` (404) and no argument error at all over
 //! an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and no `@length`
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
@@ -29,9 +31,10 @@
 //! belongs to (the whole catalogue, so no row is the only evidence and the entries the sibling
 //! suites cite are not the only ones covered), and — as the boundary either side — a value of the
 //! public key's OWN issued form that was never minted and a value that only LOOKS like a published
-//! policy's identifier, both of which are the store's to answer for, and a value written
+//! policy's identifier, both of which are the store's to answer for like the published ones, and a
+//! value written
 //! exactly as another kind of the ENTITY mint has its identifier issued, which these routes report
-//! they cannot read for the same reason the published identifiers are.
+//! they cannot read.
 //!
 //! Both sentences are fixed text, so no row may see its value echoed back, and the key this
 //! account really holds is read back afterwards under the version its create handed out: these are
@@ -113,13 +116,13 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
 }
 
 /// RULE: see the module docs — every identifier AWS publishes for a managed cache policy is drawn
-/// as a UUID, the form the kinds keyed outside this service's entity mint have their identifiers
-/// issued in and a public key is issued none of, so each of the four routes addressed by a public
-/// key `Id` reports the identifier it cannot READ for it; a value of no form this service issues
-/// an identifier in is the key store's to answer for, and the key the account holds none under is
-/// the key reported ABSENT.
+/// as a UUID, which claims no namespace of this service's entity mint, so each of the four routes
+/// addressed by a public
+/// key `Id` resolves it against the KEY store and reports the key that is ABSENT; a value written
+/// exactly as another kind of that mint has its identifier issued is the identifier those routes
+/// report they cannot READ.
 #[tokio::test]
-async fn an_identifier_aws_publishes_for_another_kind_is_unreadable_on_a_public_key_route() {
+async fn an_identifier_aws_publishes_for_another_kind_is_a_key_store_miss() {
     let router = emulator();
 
     // The one key the account holds: the positive control, and the record every refusal below must
@@ -175,7 +178,7 @@ async fn an_identifier_aws_publishes_for_another_kind_is_unreadable_on_a_public_
         rows.push((
             format!("the id AWS publishes for {}", policy.name),
             policy.id.to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ));
     }
     rows.push((
@@ -186,7 +189,7 @@ async fn an_identifier_aws_publishes_for_another_kind_is_unreadable_on_a_public_
         ),
         NO_SUCH_PUBLIC_KEY,
     ));
-    // The one form these routes report they cannot read beside the UUID one: another kind of the
+    // The one form these routes report they cannot read: another kind of the
     // ENTITY mint's own namespace letter over a body of the issued width, composed from the mint's
     // constants.
     rows.push((

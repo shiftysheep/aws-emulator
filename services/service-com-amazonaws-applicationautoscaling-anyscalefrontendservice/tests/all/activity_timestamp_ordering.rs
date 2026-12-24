@@ -38,8 +38,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use crate::emulator::{
-    alarm_triggered_cause, describes_the_trigger, is_not_scaled_record, resource_id_for, Emulator,
-    PolicyAlarm, NOT_SCALED_DESCRIPTION,
+    alarm_triggered_cause, describes_the_trigger, is_not_scaled_record, reported_instants,
+    resource_id_for, Emulator, PolicyAlarm, NOT_SCALED_DESCRIPTION,
 };
 
 /// The status a movement carries until the capacity it set is in effect.
@@ -187,7 +187,7 @@ async fn a_movement_ends_strictly_after_it_began(row: &Row) {
         Value::Null,
         "case {case:?}: expected a delivered movement to carry no NotScaledReasons, got {ended:?}"
     );
-    let (started_at, ended_at) = instants(&ended, case);
+    let (started_at, ended_at) = reported_instants(&ended, case);
     assert!(
         ended_at > started_at,
         "case {case:?}: expected EndTime {ended_at} strictly after StartTime {started_at}, \
@@ -212,7 +212,7 @@ async fn a_movement_ends_strictly_after_it_began(row: &Row) {
         "case {case:?}: expected the same activity to be the one the log holds, got {reread:?}"
     );
     assert_eq!(
-        instants(&reread, case),
+        reported_instants(&reread, case),
         (started_at, ended_at),
         "case {case:?}: expected the movement's instants to stay {started_at} and {ended_at}, \
          got {reread:?}"
@@ -274,7 +274,7 @@ async fn the_newest_record_carrying_an_end_time_is_the_movement_that_named_a_cap
         json!(expected_description),
         "case {case:?}: expected Description {expected_description:?}, got {movement:?}"
     );
-    let (started_at, ended_at) = instants(&movement, case);
+    let (started_at, ended_at) = reported_instants(&movement, case);
     assert!(
         ended_at > started_at,
         "case {case:?}: expected EndTime {ended_at} strictly after StartTime {started_at}, \
@@ -541,17 +541,6 @@ async fn activities(
         .as_array()
         .cloned()
         .unwrap_or_default()
-}
-
-/// The two instants `activity` reports, as the epoch seconds the protocol rendered them as.
-fn instants(activity: &Value, case: &str) -> (f64, f64) {
-    let started = activity["StartTime"].as_f64().unwrap_or_else(|| {
-        panic!("case {case:?}: expected an activity to carry a StartTime, got {activity:?}")
-    });
-    let ended = activity["EndTime"].as_f64().unwrap_or_else(|| {
-        panic!("case {case:?}: expected an ended activity to carry an EndTime, got {activity:?}")
-    });
-    (started, ended)
 }
 
 /// Poll until the service that OWNS the scaled resource holds the capacity the row's movement set,

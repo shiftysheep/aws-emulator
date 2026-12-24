@@ -82,6 +82,12 @@ pub(super) const LOGS: Called = Called {
     sdk: "CloudWatchLogs",
 };
 
+/// AWS Batch: `awsService.sdkId` `Batch`, `arnNamespace` `batch`.
+pub(super) const BATCH: Called = Called {
+    namespace: super::BATCH_NAMESPACE,
+    sdk: "Batch",
+};
+
 impl Called {
     /// The service as a SENTENCE names it: its namespace's own word, capitalized
     /// (`states` -> `States`).
@@ -233,7 +239,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Called, Refusal, EVENTS, KINESIS, LAMBDA, LOGS, SNS, SQS, STATES};
+    use super::{Called, Refusal, BATCH, EVENTS, KINESIS, LAMBDA, LOGS, SNS, SQS, STATES};
 
     /// A refusal of `status` answered by `called`.
     fn refusal(called: Called, status: u16) -> Refusal {
@@ -255,7 +261,7 @@ mod tests {
     #[test]
     fn a_refusal_is_attributed_to_the_service_that_answered_it() {
         // (case, the called service, its namespace, its name in a sentence, the SDK's name)
-        let rows: [(&str, Called, &str, &str, &str); 7] = [
+        let rows: [(&str, Called, &str, &str, &str); 8] = [
             ("step functions", STATES, "states", "States", "Sfn"),
             ("lambda", LAMBDA, "lambda", "Lambda", "Lambda"),
             ("amazon sqs", SQS, "sqs", "Sqs", "Sqs"),
@@ -263,6 +269,7 @@ mod tests {
             ("eventbridge", EVENTS, "events", "Events", "EventBridge"),
             ("kinesis", KINESIS, "kinesis", "Kinesis", "Kinesis"),
             ("cloudwatch logs", LOGS, "logs", "Logs", "CloudWatchLogs"),
+            ("aws batch", BATCH, "batch", "Batch", "Batch"),
         ];
         for (case, called, namespace, named, sdk) in rows {
             let refused = refusal(called, 400);

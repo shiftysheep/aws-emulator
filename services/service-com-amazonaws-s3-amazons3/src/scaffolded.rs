@@ -2275,18 +2275,24 @@ impl<E> Scaffolded<E> {
     /// the read's output binds to `x-amz-version-id` on this answer as on a served one.
     ///
     /// Such an answer is also what REFRESHES a cached copy, so it reports the metadata of that
-    /// version the matching 200 would have reported ([`crate::state::not_modified_object_headers`]
-    /// carries that rule and its values).
+    /// version the matching 200 to the SAME request would have reported — the request's own
+    /// `response-*` overrides and the part it asked about included
+    /// ([`crate::state::not_modified_object_headers`] carries that rule and its values, and
+    /// `read` is what the request said about them).
     ///
     /// Not an error class: there is no `<Code>` and no `<Message>`, because S3 sends neither
     /// with a 304. It travels on the refusal channel because that is how a handler whose one
     /// success status is 200 answers any other status.
-    pub fn not_modified(object: &crate::state::Object, version_id: Option<&str>) -> Self {
+    pub fn not_modified(
+        object: &crate::state::Object,
+        version_id: Option<&str>,
+        read: &crate::state::NotModifiedRead<'_>,
+    ) -> Self {
         crate::service::wire::note_not_modified(
             &object.etag,
             object.last_modified,
             version_id,
-            crate::state::not_modified_object_headers(object),
+            crate::state::not_modified_object_headers(object, read),
         );
         Self::unmodeled(
             crate::service::object_write::ERRORLESS_REFUSAL_CODE,
@@ -2746,13 +2752,20 @@ impl<E> Scaffolded<E> {
             Rejection::UnrepresentableRetainUntilDate
             | Rejection::EventHoldDurationWithoutStatus => None,
             // Half a retention is a bad ARGUMENT instead: a retention runs in a mode TO a
-            // date, so the refusal names BOTH fields the caller has to supply and states
+            // date, so the sentence names BOTH fields the caller has to supply and states
             // that neither describes a period alone
-            // ([`crate::state::retention_pair_required_message`]). No value of either
-            // travels with it — what the caller has to change is which fields it sends.
-            Rejection::IncompleteRetention => Some(Self::unmodeled(
-                crate::state::INVALID_ARGUMENT_CODE,
-                crate::state::INVALID_ARGUMENT_STATUS,
+            // ([`crate::state::retention_pair_required_message`]), while the
+            // `<ArgumentName>` names the one that is ABSENT — the field the caller has to
+            // add. No `<ArgumentValue>` travels with it: a field the request did not send
+            // carried no value to echo.
+            Rejection::RetainUntilDateMissing => Some(Self::invalid_argument(
+                date_argument,
+                None,
+                crate::state::retention_pair_required_message(date_argument, mode_argument),
+            )),
+            Rejection::ModeMissing => Some(Self::invalid_argument(
+                mode_argument,
+                None,
                 crate::state::retention_pair_required_message(date_argument, mode_argument),
             )),
             // A date that does not end in the future is a bad VALUE in a named field, so it
@@ -2830,17 +2843,44 @@ impl<E> Scaffolded<E> {
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
+    /// Per error type this is a SHIM and nothing more: each arm hands the refusal on as a
+    /// `&dyn Display`, so the formatting machinery is ONE body for every operation of this
+    /// service ([`write_refusal_text`] and [`write_named_refusal_text`]) rather than one copy
+    /// per error type — an operation count is not what this crate's share of a binary should
+    /// be.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotImplemented(e) => write!(f, "{e}"),
-            Self::Modeled(e) => write!(f, "{e}"),
-            Self::ValidationException(e) => write!(f, "{e}"),
-            Self::Unmodeled(e) => write!(f, "{e}"),
+            Self::NotImplemented(e) => write_refusal_text(f, e),
+            Self::Modeled(e) => write_refusal_text(f, e),
+            Self::ValidationException(e) => write_refusal_text(f, e),
+            Self::Unmodeled(e) => write_refusal_text(f, e),
             // The refusal as it reads on its own, plus what it is about, so an
             // operator reading a log sees which one it was refused for.
-            Self::Naming(refusal, detail) => write!(f, "{refusal} ({})", detail.described()),
+            Self::Naming(refusal, detail) => write_named_refusal_text(f, &**refusal, detail),
         }
     }
+}
+
+/// How a refusal reads on its own: the text its own channel carries.
+///
+/// It names no error TYPE — the refusal arrives as a `&dyn Display` — so one copy of this body
+/// serves every operation of this service instead of one copy per error type.
+fn write_refusal_text(
+    f: &mut std::fmt::Formatter<'_>,
+    refusal: &dyn std::fmt::Display,
+) -> std::fmt::Result {
+    write!(f, "{refusal}")
+}
+
+/// How a refusal that NAMES a resource reads: the refusal's own text and what it is about.
+///
+/// One body for every error type, for the reason [`write_refusal_text`] gives.
+fn write_named_refusal_text(
+    f: &mut std::fmt::Formatter<'_>,
+    refusal: &dyn std::fmt::Display,
+    detail: &ErrorDetail,
+) -> std::fmt::Result {
+    write!(f, "{refusal} ({})", detail.described())
 }
 
 /// `source()` forwards to the modeled error rather than taking the default `None`, so a
@@ -2976,27 +3016,81 @@ impl<E: OperationError> Scaffolded<E> {
     /// [`SerializableStruct::serialize_members`] above: a refusal wrapped in a document that
     /// names a resource ([`Scaffolded::naming`]) is serialized through here afterwards, and
     /// would otherwise find the note gone and word itself for the wrong surface.
+    /// Per error type this is a SHIM and nothing more: each arm takes off the refusal's own
+    /// types the two things only they can answer — the members it writes, and (for a MODELED
+    /// error) the shape and schema its documented sentence is chosen by — and hands them on as
+    /// plain data. What is then written is [`write_refusal_members`], which names no error
+    /// type, so that body is ONE copy for every operation of this service rather than one per
+    /// error type.
     fn serialize_refusal(
         &self,
         s: &mut dyn ShapeSerializer,
         addressed: Option<&str>,
     ) -> Result<(), SerdeError> {
         match self {
-            Self::NotImplemented(e) => e.serialize_members(s),
-            Self::ValidationException(e) => e.serialize_members(s),
-            Self::Unmodeled(e) => e.serialize_members(s),
-            Self::Modeled(e) => {
-                if !models_its_own_message(e.variant_schema()) {
-                    if let Some(message) = addressed_error_message(e.shape_name(), addressed) {
-                        s.write_string(&DOCUMENTED_MESSAGE, message)?;
-                    }
-                }
-                e.as_serializable().serialize_members(s)
+            Self::NotImplemented(e) => write_refusal_members(s, RefusedMembers::Own(e), addressed),
+            Self::ValidationException(e) => {
+                write_refusal_members(s, RefusedMembers::Own(e), addressed)
             }
+            Self::Unmodeled(e) => write_refusal_members(s, RefusedMembers::Own(e), addressed),
+            Self::Modeled(e) => write_refusal_members(
+                s,
+                RefusedMembers::Modeled {
+                    shape_name: e.shape_name(),
+                    schema: e.variant_schema(),
+                    members: e.as_serializable(),
+                },
+                addressed,
+            ),
             Self::Naming(refusal, detail) => {
                 refusal.serialize_refusal(s, addressed)?;
                 detail.serialize_into(s)
             }
+        }
+    }
+}
+
+/// A refusal as the one writer below takes it: the members it carries, and — for a MODELED
+/// error, whose document gets the sentence its wire code publishes written in front of them —
+/// the shape name and schema that choose the sentence.
+enum RefusedMembers<'a> {
+    /// A refusal that serializes its own message member unchanged: the three synthetic
+    /// channels.
+    Own(&'a dyn SerializableStruct),
+    /// A modeled error the operation declares.
+    Modeled {
+        shape_name: &'static str,
+        schema: &'static Schema,
+        members: &'a dyn SerializableStruct,
+    },
+}
+
+/// Write the members of the refusal `refused` into `s`, with the bucket the request addressed
+/// handed in.
+///
+/// It names no error TYPE — the refusal arrives as the trait objects and the plain data above —
+/// so one copy of this body serves every operation of this service instead of one copy per
+/// error type. `addressed` is what chooses the sentence for a code the two SURFACES word
+/// differently ([`addressed_error_message`]); see [`Scaffolded::serialize_refusal`] for why it
+/// is passed in rather than read here.
+fn write_refusal_members(
+    s: &mut dyn ShapeSerializer,
+    refused: RefusedMembers<'_>,
+    addressed: Option<&str>,
+) -> Result<(), SerdeError> {
+    match refused {
+        RefusedMembers::Own(members) => members.serialize_members(s),
+        RefusedMembers::Modeled {
+            shape_name,
+            schema,
+            members,
+        } => {
+            if !models_its_own_message(schema) {
+                if let Some(message) = addressed_error_message(shape_name, addressed) {
+                    s.write_string(&DOCUMENTED_MESSAGE, message)?;
+                }
+            }
+            members.serialize_members(s)
         }
     }
 }

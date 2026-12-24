@@ -171,10 +171,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let name = input.configuration_set_name;
-        if !crate::state::configuration_set_name_is_valid(&name) {
+        if let Some(refusal) = crate::state::configuration_set_name_refusal(&name) {
             return Err(GetConfigurationSetErrorModeled::BadRequestException(
                 BadRequestException {
-                    message: Some(crate::state::configuration_set_name_invalid(&name)),
+                    message: Some(refusal),
                 },
             )
             .into());
@@ -196,10 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // custom redirect domain carries no `TrackingOptions` member at all.
             tracking_options: record.tracking_options.clone(),
             // The delivery configuration email sent through this set is delivered under.
-            // EVERY set has one, so the structure is always reported — a set that
-            // configured nothing reports an empty one rather than no member at all — and
-            // what is inside it is exactly what a write configured. The stored member IS
-            // that configuration — every write of it goes through one shared projection
+            // Every existing set is read back with the structure — a set is always delivered
+            // under some delivery configuration, so the structure is there from the moment
+            // the set exists (recorded response) — carrying the members a write configured
+            // and nothing else. The stored member IS that configuration — every write of it
+            // goes through one shared projection
             // (`state::configuration_set_delivery_options`) — so the read reports it as it
             // stands.
             delivery_options: Some(record.reported_delivery_options()),

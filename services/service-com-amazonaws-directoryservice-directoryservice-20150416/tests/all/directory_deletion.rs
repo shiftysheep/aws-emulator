@@ -20,11 +20,10 @@
 //! naming the directory at all.
 //!
 //! That is what a delete-and-wait client reads its own deletion off: the stages tell it the
-//! teardown is still running, and the empty page the id then FILTERS the listing to tells it
-//! the teardown is over — while an id this account was NEVER issued is refused with the other
-//! sentence, which is what lets a client tell its own deletion from an id that was never
-//! there. A delete of a directory whose teardown is already running finds nothing left to
-//! take away and is refused the same way.
+//! teardown is still running, and the refusal the id then draws — the one an id the account
+//! was never issued draws, because the two absences are the same absence — tells it the
+//! teardown is over. A delete of a directory whose teardown is already running finds nothing
+//! left to take away and is refused the same way.
 //!
 //! The rows differ along what the three creates persist — create operation, directory type,
 //! size, edition and network type — and every pass keeps a control directory in the same
@@ -112,17 +111,41 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The descriptions `DescribeDirectories` reports for the one id `directory_id`, which is
-/// an empty page for an id the account no longer holds.
-async fn page_for(router: &MultiServiceRouter, directory_id: &str, case: &str) -> Vec<Value> {
-    let answer = ok(
+/// What `DescribeDirectories` answers for the one id `directory_id`: the description it
+/// reports, or `None` once the account holds no directory under that id at all — which this
+/// read states by REFUSING the id, the way it refuses one the account was never issued, since
+/// an id names a directory only for as long as the account holds one under it.
+async fn described_if_held(
+    router: &MultiServiceRouter,
+    directory_id: &str,
+    case: &str,
+) -> Option<Value> {
+    let (status, parsed) = call(
         router,
         "DescribeDirectories",
         json!({ "DirectoryIds": [directory_id] }),
-        case,
     )
     .await;
-    descriptions(&answer, case)
+    if status == 400 {
+        assert_eq!(
+            parsed["__type"],
+            json!("EntityDoesNotExistException"),
+            "case {case:?}: expected the modelled not-found refusal for an id the account holds \
+             no directory under, got {parsed}"
+        );
+        return None;
+    }
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DescribeDirectories to answer 200 for {directory_id}, got \
+         {status} with {parsed}"
+    );
+    let page = descriptions(&parsed, case);
+    assert!(
+        page.len() <= 1,
+        "case {case:?}: expected at most one description for {directory_id}, got {page:?}"
+    );
+    page.first().cloned()
 }
 
 /// The `Stage` `DescribeDirectories` reports for `directory_id`, or `None` once the account
@@ -132,12 +155,9 @@ async fn reported_stage(
     directory_id: &str,
     case: &str,
 ) -> Option<String> {
-    let page = page_for(router, directory_id, case).await;
-    assert!(
-        page.len() <= 1,
-        "case {case:?}: expected at most one description for {directory_id}, got {page:?}"
-    );
-    page.first().map(|described| string(described, "Stage", case))
+    described_if_held(router, directory_id, case)
+        .await
+        .map(|described| string(&described, "Stage", case))
 }
 
 /// `DeleteDirectory`, asserting it answers 200 with the id it was asked about.
@@ -428,13 +448,18 @@ async fn a_delete_reports_the_stages_of_its_teardown_and_then_the_account_names_
             refused_as_absent(&router, operation, body, case).await;
         }
 
-        // The id FILTERS the reporting call to an empty page, which is what tells a client
-        // the account HAD this directory rather than never having held it.
-        assert_eq!(
-            page_for(&router, id, case).await,
-            Vec::<Value>::new(),
-            "case {case:?}: expected the deleted id to narrow the page to nothing"
-        );
+        // The id now names no directory of this account, so the reporting call filtered by
+        // it is REFUSED with the sentence that family words an unresolved filter value with —
+        // the answer a delete-and-wait client's poll settles on, and the same one an id the
+        // account was never issued gets.
+        refused_with(
+            &router,
+            "DescribeDirectories",
+            json!({ "DirectoryIds": [id] }),
+            &invalid_directory_ids(&[id]),
+            case,
+        )
+        .await;
         // ...and the unfiltered inventory does not name it either.
         let inventory: Vec<String> = describe_all(&router, case)
             .await
@@ -530,7 +555,7 @@ async fn the_account_names_the_directory_through_its_teardown_and_stops_when_it_
 }
 
 #[tokio::test]
-async fn a_deleted_id_is_told_apart_from_one_the_account_was_never_issued() {
+async fn a_deleted_id_reads_exactly_like_one_the_account_was_never_issued() {
     let router = service();
     let case = "the two absences";
     let deleted = create_directory(&router, minimal_create("told-apart.example.com"), case).await;
@@ -542,41 +567,40 @@ async fn a_deleted_id_is_told_apart_from_one_the_account_was_never_issued() {
     // one it is still taking away.
     await_teardown(&router, &deleted, case).await;
 
-    // An id this account HAD: the reporting call filtered by it is SERVED, with an empty
-    // page for it, and the live id beside it is still reported.
-    let mixed = ok(
-        &router,
-        "DescribeDirectories",
-        json!({ "DirectoryIds": [&deleted, &kept] }),
-        case,
-    )
-    .await;
-    let reported: Vec<String> = descriptions(&mixed, case)
-        .iter()
-        .map(|described| string(described, "DirectoryId", case))
-        .collect();
-    assert_eq!(
-        reported,
-        vec![kept.clone()],
-        "case {case:?}: expected the deleted id to narrow away and the live one to remain"
-    );
-
-    // An id the account was never issued is a value the listing cannot be narrowed by, so it
-    // is refused instead — naming exactly the ids that were never held, in filter order.
-    for never in NEVER_ISSUED {
+    // An id whose directory is gone names no directory of this account any more, so a
+    // reporting call filtered by it is refused exactly as one filtered by an id the account
+    // was never issued is — naming the unresolved ids in filter order, each once, and naming
+    // only those: the live id beside them is not one of them.
+    for (subject, unresolved) in [
+        ("the id whose directory is gone", vec![deleted.as_str()]),
+        ("an id the account was never issued", vec![NEVER_ISSUED[0]]),
+    ] {
         refused_with(
             &router,
             "DescribeDirectories",
-            json!({ "DirectoryIds": [never] }),
-            &invalid_directory_ids(&[never]),
-            case,
+            json!({ "DirectoryIds": unresolved }),
+            &invalid_directory_ids(&unresolved),
+            subject,
         )
         .await;
         refused_with(
             &router,
             "DescribeDirectories",
+            json!({ "DirectoryIds": [unresolved[0], kept.as_str()] }),
+            &invalid_directory_ids(&unresolved),
+            subject,
+        )
+        .await;
+    }
+
+    // Several unresolved ids of both kinds in one filter are named together, in the order the
+    // filter sent them.
+    for never in NEVER_ISSUED {
+        refused_with(
+            &router,
+            "DescribeDirectories",
             json!({ "DirectoryIds": [&deleted, never, &kept] }),
-            &invalid_directory_ids(&[never]),
+            &invalid_directory_ids(&[deleted.as_str(), never]),
             case,
         )
         .await;
@@ -585,13 +609,13 @@ async fn a_deleted_id_is_told_apart_from_one_the_account_was_never_issued() {
         &router,
         "DescribeDirectories",
         json!({ "DirectoryIds": [NEVER_ISSUED[2], &deleted, NEVER_ISSUED[0]] }),
-        &invalid_directory_ids(&[NEVER_ISSUED[2], NEVER_ISSUED[0]]),
+        &invalid_directory_ids(&[NEVER_ISSUED[2], deleted.as_str(), NEVER_ISSUED[0]]),
         case,
     )
     .await;
 
     // ...and for the calls that must resolve the id to a live directory, the two absences are
-    // one and the same answer: there is no directory to act on either way.
+    // one and the same answer too: there is no directory to act on either way.
     for subject in [deleted.as_str(), NEVER_ISSUED[1]] {
         for (operation, body) in calls_needing_a_live_directory(subject) {
             refused_with(&router, operation, body, &does_not_exist(subject), case).await;
@@ -601,6 +625,7 @@ async fn a_deleted_id_is_told_apart_from_one_the_account_was_never_issued() {
         }
     }
 
+    // The live directory beside them is untouched, and is still reported on its own.
     assert_eq!(
         reported_stage(&router, &kept, case).await.as_deref(),
         Some(STAGE_ACTIVE),

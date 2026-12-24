@@ -860,12 +860,10 @@ async fn an_unknown_command_id_is_refused_by_name_whatever_resolves_it() {
     // this Region carries. `GetCommandInvocation` is not one of them: what it resolves is the
     // PAIR of command and node, so an id no command carries matches no invocation rather than
     // no command, and that refusal is `InvocationDoesNotExist` naming the pair
-    // ([`crate::run_command_validation_order`]). Neither is `ListCommandInvocations`, whose
-    // command id NARROWS the report instead of naming a resource it reads (asserted below).
-    let operations: Vec<(&str, CommandIdRequest)> = vec![
-        ("CancelCommand", |id| json!({"CommandId": id})),
-        ("ListCommands", |id| json!({"CommandId": id})),
-    ];
+    // ([`crate::run_command_validation_order`]). Neither are the two LISTINGS, whose command
+    // id NARROWS the report instead of naming a resource it reads (asserted below).
+    let operations: Vec<(&str, CommandIdRequest)> =
+        vec![("CancelCommand", |id| json!({"CommandId": id}))];
 
     for (operation, body) in operations {
         for unknown in [UNKNOWN_COMMAND, elsewhere.as_str()] {
@@ -890,26 +888,28 @@ async fn an_unknown_command_id_is_refused_by_name_whatever_resolves_it() {
         }
     }
 
-    // The same two ids narrow the INVOCATION report to nothing, which is a served page rather
-    // than a refusal: every member of that request is a criterion.
-    for unknown in [UNKNOWN_COMMAND, elsewhere.as_str()] {
-        let case = format!("ListCommandInvocations asked about {unknown}");
-        let case = case.as_str();
-        let (status, parsed) = call(
-            &router,
-            "ListCommandInvocations",
-            &json!({"CommandId": unknown}),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200, got {status} with {parsed:?}"
-        );
-        assert_eq!(
-            parsed["CommandInvocations"].as_array().map(Vec::len),
-            Some(0),
-            "case {case:?}: expected an empty list, got {parsed:?}"
-        );
+    // The same two ids narrow each LISTING to nothing, which is a served page rather than a
+    // refusal: every member of those requests is a criterion. "(Optional) If provided, lists
+    // only the specified command" (`ListCommandsRequest$CommandId`) makes the history's id one
+    // too, so the two listings answer an empty page where the cancel above refuses.
+    for (operation, items) in [
+        ("ListCommands", "Commands"),
+        ("ListCommandInvocations", "CommandInvocations"),
+    ] {
+        for unknown in [UNKNOWN_COMMAND, elsewhere.as_str()] {
+            let case = format!("{operation} asked about {unknown}");
+            let case = case.as_str();
+            let (status, parsed) = call(&router, operation, &json!({"CommandId": unknown})).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status} with {parsed:?}"
+            );
+            assert_eq!(
+                parsed[items].as_array().map(Vec::len),
+                Some(0),
+                "case {case:?}: expected an empty list, got {parsed:?}"
+            );
+        }
     }
 }
 

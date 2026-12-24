@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateInferenceRouter
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateInferenceRouter`'s real behaviour. Implement it here — this is
+//! IMPLEMENTED: REPLACES the routing targets of the inference router `crate::state` holds in
+//! the Region signed for, parks it in `Updating` until the clock owes its return to
+//! `InService`, and re-registers the whole routing configuration with the data plane. This is
 //! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateInferenceRouter::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The SCAFFOLDED marker line this file used to carry is gone, because the stub census
+//! (the grep over those lines) must not count this operation as unwritten any more.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +151,136 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateInferenceRouter` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateInferenceRouterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateInferenceRouter"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let key = (region.clone(), input.inference_router_name.clone());
+        let now = ::std::time::SystemTime::now();
+
+        // What the REQUEST says about itself, judged before the store is reached and stated once
+        // for every operation that configures a router's targets
+        // (`crate::state::routing_targets_refusal`): one name per routing target, one appearance
+        // per destination within a target, and a routing preference only an asynchronous target
+        // may ask for. Refused before anything is written, because "the update is applied in full
+        // or not at all".
+        if let Some(refusal) = crate::state::routing_targets_refusal(&input.routing_targets) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
+        // The removals the clock already completed, materialised before this router is resolved,
+        // so an update of a router whose removal is over is refused as not found rather than
+        // applied to a record nothing holds any more. Each was due at its stored instant whether
+        // or not anybody called, and the audit record each leaves is written with NO store guard
+        // held, the way every other record this handler writes is.
+        let released = {
+            let mut store = state.lock();
+            store.release_due_inference_routers(now)
+        };
+        for released_arn in &released {
+            crate::state::record_state_change(Self::NAME, released_arn, ctx);
+        }
+
+        let mut store = state.lock();
+        // Whether this call materialised the transition the clock already owed the router, and
+        // the ARN to record it against: the write happens before the update is weighed, so it is
+        // journalled on every path out of this handler — the refusals included — the way
+        // `crate::ops::describe_inference_router` journals the same transition.
+        let settled_router: Option<String> = {
+            let Some(router) = store.inference_routers.get_mut(&key) else {
+                drop(store);
+                // Never a 200 for a name this account holds no router under in the Region signed
+                // for: a caller cannot tell that from an update that was applied.
+                // `ResourceNotFound` is the not-found failure this operation models.
+                return Err(UpdateInferenceRouterErrorModeled::ResourceNotFound(
+                    ResourceNotFound {
+                        message: Some(crate::state::inference_router_not_found(
+                            &input.inference_router_name,
+                        )),
+                    },
+                )
+                .into());
+            };
+            // The transition the clock already owed, materialised before the update is weighed:
+            // a router whose due instant has passed is updatable here even though no read has
+            // reported it `InService` yet. It was due whether or not anybody called.
+            let settled = router.settle_status(now).then(|| router.arn.clone());
+            // "If the router is being created, updated, or deleted, or another request changes it
+            // at the same time, you get a ConflictException. Describe the router, and then send
+            // your update again" — a router whose latest change is still in flight is not changed
+            // mid-change, and the status that stands in the way is what the refusal names. Each
+            // span is never zero, so this refusal is reachable.
+            if router.is_changing() || router.is_deleting() {
+                let refusal =
+                    crate::state::inference_router_not_updatable(&router.name, &router.status);
+                drop(store);
+                if let Some(settled_arn) = settled.as_deref() {
+                    crate::state::record_state_change(Self::NAME, settled_arn, ctx);
+                }
+                return Err(
+                    UpdateInferenceRouterErrorModeled::ConflictException(ConflictException {
+                        message: Some(refusal),
+                    })
+                    .into(),
+                );
+            }
+            settled
+        };
+
+        // Every destination SageMaker AI can check is checked for its inference MODE, and the
+        // deployments the clock already owed the endpoints behind those destinations are
+        // materialised while they are read — the same reading the create takes
+        // (`crate::state::destination_modes`), so the two cannot disagree about one destination,
+        // and the same reading answers the readiness the data-plane registration below needs.
+        let (wrong_mode, settled_endpoints, ready) =
+            crate::state::destination_modes(&mut store, now, &region, &input.routing_targets);
+        if let Some(message) = wrong_mode {
+            drop(store);
+            for endpoint_arn in settled_endpoints.iter().chain(settled_router.iter()) {
+                crate::state::record_state_change(Self::NAME, endpoint_arn, ctx);
+            }
+            // Nothing of the update is applied: the router keeps the targets it had.
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
+        let Some(router) = store.inference_routers.get_mut(&key) else {
+            drop(store);
+            return Err(UpdateInferenceRouterErrorModeled::ResourceNotFound(
+                ResourceNotFound {
+                    message: Some(crate::state::inference_router_not_found(
+                        &input.inference_router_name,
+                    )),
+                },
+            )
+            .into());
+        };
+        // "The routing targets that you specify replace all of the router's existing routing
+        // targets", and the router reports `Updating` until the change has been applied: one
+        // write, with the targets as sent minus the per-destination `RoutingStatus` the service
+        // assigns rather than the caller (`crate::state::stored_routing_targets`).
+        router.begin_update(
+            crate::state::stored_routing_targets(&input.routing_targets),
+            now,
+        );
+        let arn = router.arn.clone();
+        // What the DATA PLANE routes by, read back out of the store rather than from the request,
+        // so the registry is given exactly what was stored.
+        let registered = store.inference_routers.get(&key).cloned();
+        drop(store);
+
+        // LOCK ORDER (`crate::state::register_with_data_plane`): this service's own store first,
+        // the data plane's registry second. The registration is the router's WHOLE routing
+        // configuration, so a target this update dropped stops being routed to.
+        if let Some(router) = registered.as_ref() {
+            crate::state::register_with_data_plane(&*self.engine, &region, router, &ready);
+        }
+
+        for endpoint_arn in &settled_endpoints {
+            crate::state::record_state_change(Self::NAME, endpoint_arn, ctx);
+        }
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateInferenceRouterOutput {
+            inference_router_arn: arn,
+        })
     }
 }

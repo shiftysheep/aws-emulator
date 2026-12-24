@@ -2861,6 +2861,11 @@ pub use observed_lightsail::*;
 pub mod observed_apigatewayv2;
 pub use observed_apigatewayv2::*;
 
+// What a pass OBSERVES in AWS Lambda — this Region's functions — lives in
+// `state/observed_lambda.rs`, re-exported here for the same reason.
+pub mod observed_lambda;
+pub use observed_lambda::*;
+
 // What a pass OBSERVES in AWS CloudTrail — this account's trails, and whether each is
 // logging — lives in `state/observed_cloudtrail.rs`, re-exported here for the same reason.
 pub mod observed_cloudtrail;

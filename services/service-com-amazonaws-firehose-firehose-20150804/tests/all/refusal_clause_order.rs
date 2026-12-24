@@ -5,12 +5,12 @@
 //! through the real `MultiServiceRouter`.
 //!
 //! The RULE asserted here: when ONE request breaks several modelled constraints, the refusal
-//! states every clause about a value longer than its member admits (a `@length` ceiling)
-//! BEFORE every clause about a value outside the expression its member admits (a
-//! `@pattern`), and every other requirement behind both — whichever members carried them,
-//! however deep in the request they sit and whichever order the model declares them in. The
-//! clauses of one class keep the order the validating walk collected them in, which is the
-//! order the input shape declares its members.
+//! states every clause about a value outside a `@length` bound its member declares (the
+//! ceiling first, then the floor) BEFORE every clause about a value outside the expression its
+//! member admits (a `@pattern`), and every other requirement behind both — whichever members
+//! carried them, however deep in the request they sit and whichever order the model declares
+//! them in. The clauses of one class keep the order the validating walk collected them in,
+//! which is the order the input shape declares its members.
 //!
 //! Nothing but the order is this suite's subject: the status (400), the error code
 //! (`ValidationException`), the envelope (`1 validation error detected: ` for one clause,
@@ -42,6 +42,7 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// (`smithy_query(query="shape", shape="DeliveryStreamName")`: `@length 1..64`,
 /// `@pattern ^[a-zA-Z0-9_.-]+$`).
 const DELIVERY_STREAM_NAME_MAX_LENGTH: usize = 64;
+const DELIVERY_STREAM_NAME_MIN_LENGTH: usize = 1;
 const DELIVERY_STREAM_NAME_PATTERN: &str = r"[a-zA-Z0-9_.-]+";
 
 /// `RoleARN`'s modelled `@length` ceiling, which every member taking an IAM role targets
@@ -110,6 +111,11 @@ fn snowflake_configuration(account_url: &str, secret_role_arn: Option<&str>) -> 
 /// The requirement sentence a `@length` ceiling states.
 fn length_ceiling(max: usize) -> String {
     format!("Member must have length less than or equal to {max}")
+}
+
+/// The requirement sentence a `@length` floor states.
+fn length_floor(min: usize) -> String {
+    format!("Member must have length greater than or equal to {min}")
 }
 
 /// The requirement sentence a `@pattern` states, over the expression as a clause REPORTS it:
@@ -240,6 +246,24 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
+            // The FLOOR of a member, beside the expression the same value also misses: the
+            // bound opens that member's clauses here too, so both `@length` bounds are stated
+            // ahead of the expression they are a measure of.
+            case: "one member under its floor and outside its expression",
+            operation: "DeleteDeliveryStream",
+            request: json!({ "DeliveryStreamName": "" }),
+            clauses: vec![
+                (
+                    "deliveryStreamName".to_string(),
+                    length_floor(DELIVERY_STREAM_NAME_MIN_LENGTH),
+                ),
+                (
+                    "deliveryStreamName".to_string(),
+                    must_match(DELIVERY_STREAM_NAME_PATTERN),
+                ),
+            ],
+        },
+        Row {
             // A CONTROL: every clause is of one class, so the refusal keeps the order the
             // walk collected them in — the order the input shape declares the members.
             case: "two expressions, which the order must leave alone",
@@ -283,7 +307,7 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn a_multi_clause_refusal_states_a_length_ceiling_before_an_expression() {
+async fn a_multi_clause_refusal_states_a_length_bound_before_an_expression() {
     let emulator = Emulator::new();
 
     for row in rows() {

@@ -16,10 +16,13 @@
 //!   declares for the thing that part names — so there is nothing here to address a resource
 //!   with: a parameter violation that QUOTES the value back
 //!   ([`invalid_durable_execution_arn_message`]), stated before anything is looked up;
-//! * the value reads as that identifier and names a partition or a Region this endpoint does
-//!   not serve, so the execution it addresses is one of another endpoint and nothing here could
-//!   ever resolve it: a parameter violation worded as the fixed sentence that carries nothing
-//!   of the request ([`INVALID_DURABLE_EXECUTION_ARN_MESSAGE`]);
+//! * the value reads as that identifier and names a REGION other than the one serving the
+//!   request, so the execution it addresses is one of another endpoint: a parameter violation
+//!   quoting the value back, like every other thing read off the handle's own text
+//!   ([`invalid_durable_execution_arn_message`]);
+//! * the value reads as that identifier and names a PARTITION this endpoint does not serve:
+//!   a parameter violation worded as the fixed sentence that carries nothing of the request
+//!   ([`INVALID_DURABLE_EXECUTION_ARN_MESSAGE`]);
 //! * the FUNCTION the identifier names is not one this account holds at the version it names —
 //!   or is not a DURABLE function at that version, which holds no durable execution either:
 //!   the missing resource is the function, named with the whole sentence this API date gives
@@ -28,10 +31,11 @@
 //! * the function is held and holds no such execution: the missing resource is the execution
 //!   ([`DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`]).
 //!
-//! Only the FIRST of them carries anything of the request: the value a caller sent is the one
-//! thing that tells which of several handles was the one refused, so the refusal of a value
-//! that does not read as the identifier quotes it. The other three are fixed text naming the
-//! parameter or the resource that is missing and nothing else.
+//! Only the first TWO of them carry anything of the request: the value a caller sent is the one
+//! thing that tells which of several handles was the one refused, so a refusal AWS words from
+//! the handle's own text — its parts, their widths, and the Region it names — quotes it. The
+//! other three are fixed text naming the parameter or the resource that is missing and nothing
+//! else.
 //!
 //! Which modelled error each operation answers them with is the operation's own: the reads
 //! and the lifecycle moves carry `ResourceNotFoundException` for the two absent resources,
@@ -63,8 +67,10 @@
 //!
 //! Then, whether what it reads as is addressable HERE: the PARTITION and the Region the function
 //! ARN names are the ones this endpoint serves — an ARN of any other partition or Region
-//! addresses an execution of another endpoint, which this one could never resolve, and draws the
-//! fixed sentence that quotes nothing.
+//! addresses an execution of another endpoint, which this one could never resolve. The partition
+//! draws the fixed sentence that quotes nothing; the Region is compared with the one serving the
+//! request and draws the quoted-value refusal every other reading of the handle's own text
+//! draws.
 //!
 //! Nothing beyond that is a parameter violation. The widths the parts happen to have in the
 //! values this service MINTS are not part of the identifier's grammar, so an ARN whose parts
@@ -107,9 +113,12 @@ impl DurableExecutionFailure {
 }
 
 /// The WHOLE refusal a handle that READS as a durable-execution ARN but addresses another
-/// endpoint's partition or Region gets: the sentence names the parameter that is wrong and
-/// carries nothing of the request — not the value the caller sent, which this refusal
-/// deliberately does not echo.
+/// PARTITION gets: the sentence names the parameter that is wrong and carries nothing of the
+/// request — not the value the caller sent, which this refusal deliberately does not echo.
+///
+/// It is the partition's refusal alone. A handle of another REGION draws the quoted-value
+/// refusal below instead, which is what the recording of one requires
+/// ([`invalid_durable_execution_arn_message`]).
 ///
 /// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
 /// `lambda.get-durable-execution-arn-in-a-foreign-partition-rejected`, where a read of an
@@ -135,7 +144,10 @@ pub const UNREADABLE_DURABLE_EXECUTION_ARN_PREFIX: &str = "Invalid durable execu
 /// `lambda.checkpoint-durable-execution-arn-over-1024-chars-rejected`, where a handle padded in
 /// its trailing segments out to the member's own 1024-character maximum — inside the member's
 /// `@pattern` and its `@length`, so the framework hands it to the handler — is answered `400
-/// InvalidParameterValueException` with `message` exactly this.
+/// InvalidParameterValueException` with `message` exactly this; and corpus
+/// `simparity-wire-aws-v1`, fixture `lambda-get-durable-execution-well-formed-arn-refusals`,
+/// step `task#3`, where a handle whose function ARN names a Region other than the one serving
+/// the request is answered this same sentence over that handle.
 #[must_use]
 pub fn invalid_durable_execution_arn_message(execution_arn: &str) -> String {
     format!("{UNREADABLE_DURABLE_EXECUTION_ARN_PREFIX}'{execution_arn}'")
@@ -245,8 +257,8 @@ pub fn resolve_durable_execution<'a>(
     // caller sent is the only thing that tells WHICH of several handles was the one refused.
     let unreadable =
         || DurableExecutionFailure::InvalidArn(invalid_durable_execution_arn_message(execution_arn));
-    // …while a value that reads as one and addresses another endpoint's partition or Region is
-    // refused with the fixed sentence that carries nothing of the request.
+    // …while a value that reads as one and addresses another PARTITION is refused with the
+    // fixed sentence that carries nothing of the request.
     let foreign = || {
         DurableExecutionFailure::InvalidArn(INVALID_DURABLE_EXECUTION_ARN_MESSAGE.to_string())
     };
@@ -303,15 +315,20 @@ pub fn resolve_durable_execution<'a>(
     if !reads_as_the_identifier {
         return Err(unreadable());
     }
-    // …and a durable execution is a resource of the PARTITION and the Region the function ARN
-    // names: an ARN of any other partition or Region addresses an execution of another
-    // endpoint, which this one could never resolve, so it is refused ahead of every lookup —
-    // with the sentence AWS reserves for a handle that is not addressable here, which quotes
-    // nothing of the request.
-    if reference.region.as_deref() != Some(region)
-        || !names_the_served_partition(function_reference)
-    {
+    // …and a durable execution is a resource of the PARTITION the function ARN names: every ARN
+    // this emulator mints carries the one partition it serves, so a handle naming another
+    // addresses an execution of another partition and is refused ahead of every lookup — with
+    // the sentence AWS reserves for a handle that is not addressable here, which quotes nothing
+    // of the request.
+    if !names_the_served_partition(function_reference) {
         return Err(foreign());
+    }
+    // …and of the REGION it names, which is compared with the Region serving the request: a
+    // handle of any other Region addresses an execution this endpoint could never resolve, and
+    // AWS refuses it the way it refuses everything else it reads off the handle's own text — by
+    // quoting the handle back, so the answer says WHICH of several handles was the one refused.
+    if reference.region.as_deref() != Some(region) {
+        return Err(unreadable());
     }
     let (record, version) = resolve_function(store, function_reference, None, region, now)
         // A function this emulator does not hold — at the version the identifier names —

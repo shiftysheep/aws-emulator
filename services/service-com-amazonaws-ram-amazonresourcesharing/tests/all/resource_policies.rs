@@ -21,8 +21,9 @@
 //!   disassociated, re-associated, shared by a second share, every share deleted;
 //! * the paging and the `principal` filter over a set of documents larger than one;
 //! * the values this read refuses outright: an empty list, a value that is not an
-//!   ARN, an empty principal, a `nextToken` it never issued, and a `maxResults`
-//!   outside the modelled range.
+//!   ARN, an empty principal and a `nextToken` it never issued — beside the bounds this
+//!   read does NOT apply, a `maxResults` outside the modelled range, which it serves with
+//!   a page of the size the service builds.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ram_amazonresourcesharing::state::{
@@ -608,9 +609,12 @@ async fn a_request_this_read_cannot_serve_is_refused() {
             "",
         ),
         (
+            // The declared range documents the page this read builds rather than values the
+            // request may not carry: asking below it is served with a page of the smallest
+            // size the service builds.
             "maxResults one below the published minimum",
             json!({"resourceArns": [LOCAL_RESOURCE], "maxResults": 0}),
-            400,
+            200,
             "",
         ),
         (
@@ -626,10 +630,30 @@ async fn a_request_this_read_cannot_serve_is_refused() {
             "",
         ),
         (
+            // The declared maximum documents the largest page this read builds rather
+            // than a value the request may not carry: asking past it is served with a
+            // page of that size.
             "maxResults one above the published maximum",
             json!({"resourceArns": [LOCAL_RESOURCE], "maxResults": MAX_PAGE_SIZE + 1}),
-            400,
+            200,
             "",
+        ),
+        (
+            "maxResults far above the published maximum",
+            json!({"resourceArns": [LOCAL_RESOURCE], "maxResults": MAX_PAGE_SIZE * 20}),
+            200,
+            "",
+        ),
+        (
+            // And the ARN the request names is judged first: a page size past the
+            // declared maximum does not pre-empt it.
+            "an unshareable resource type beside a maxResults above the published maximum",
+            json!({
+                "resourceArns": [format!("arn:aws:ram:{REGION}:{ACCOUNT}:resource-share/rs-1111")],
+                "maxResults": MAX_PAGE_SIZE + 1,
+            }),
+            400,
+            "MalformedArnException",
         ),
         (
             "resourceArns one past the cap on the resources one call names",

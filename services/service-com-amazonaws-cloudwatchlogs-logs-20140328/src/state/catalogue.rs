@@ -59,6 +59,18 @@ pub const SCANNED_EVENT_OVERHEAD_BYTES: i64 = 31;
 /// number.
 pub const MAX_LOG_EVENT_BYTES: i64 = 1_048_576;
 
+/// The largest BATCH of log events CloudWatch Logs takes in at once, from `PutLogEvents`: "The
+/// maximum batch size is 1,048,576 bytes. This size is calculated as the sum of all event
+/// messages in UTF-8, plus 26 bytes for each log event."
+///
+/// A bound on a batch of log events wherever one is assembled, not only on an ingested one: a
+/// delivery another service makes into a log group is a batch of log events too, and is held to
+/// the number this service's own ingest holds a batch to. It lives here, beside the rest of this
+/// service's quotas, so every assembler of a batch is held to the one number; it is stated apart
+/// from [`MAX_LOG_EVENT_BYTES`] because the two answer different questions — how large one event
+/// may be, and how large one batch of them may be.
+pub const MAX_LOG_EVENT_BATCH_BYTES: i64 = 1_048_576;
+
 /// The refusal for a log event message larger than one CloudWatch Logs holds: the
 /// service's own documented sentence for the condition, which states the ceiling and
 /// interpolates nothing from the request. Kept beside

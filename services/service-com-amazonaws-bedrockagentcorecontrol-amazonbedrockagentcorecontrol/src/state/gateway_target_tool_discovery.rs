@@ -219,6 +219,46 @@ impl FetchCredential {
             }
         })
     }
+
+    /// Whether the target is configured to authenticate to its endpoint AS THE GATEWAY'S OWN
+    /// ROLE: `GATEWAY_IAM_ROLE` is the `CredentialProviderType` that says so
+    /// (`smithy_query shape=CredentialProviderType`), and it says so on its own \u2014 the
+    /// `credentialProvider` beside it is optional, and the `iamCredentialProvider` that may
+    /// stand there states the SigV4 scope rather than the credential.
+    pub fn presents_the_gateway_role(&self) -> bool {
+        self.configurations.iter().any(|configuration| {
+            configuration.credential_provider_type == CREDENTIAL_PROVIDER_GATEWAY_IAM_ROLE
+        })
+    }
+
+    /// The SigV4 scope one call a gateway makes AT `url` on this target's behalf is signed
+    /// under: what the target's IAM credential provider names, else — for a target that
+    /// authenticates as the gateway's role without naming a scope
+    /// ([`FetchCredential::presents_the_gateway_role`]) — the service answering at that
+    /// address, paired with the gateway's own Region.
+    ///
+    /// Which service answers at an address of this emulator cannot be read off the address: it
+    /// is a `host:port`, not an endpoint hostname, so it is read from the engine-wide record
+    /// of which service answers where (`service_common::published_data_planes`), which is the
+    /// one place this tree answers that question. An address no service has published nothing
+    /// is known about, so no scope is resolved for it and the call carries what a target with
+    /// no credential of its own carries.
+    pub fn sigv4_scope_at<Eng: Send + Sync + 'static>(
+        &self,
+        engine: &Eng,
+        url: &str,
+    ) -> Option<(String, String)> {
+        if let Some(scope) = self.sigv4_scope() {
+            return Some(scope);
+        }
+        if !self.presents_the_gateway_role() {
+            return None;
+        }
+        let authority = ::service_common::data_plane_addressing::url_authority(url);
+        let answering = ::service_common::published_data_planes::PublishedPlanes::of(engine)?
+            .answering_service(authority)?;
+        Some((answering, self.gateway_region.clone()))
+    }
 }
 
 /// Fetch the tool definitions `configuration` calls for, and report the status the
@@ -334,7 +374,7 @@ async fn dial_mcp_server<Eng: Send + Sync + 'static>(
     // by, which is what this fetch is: no socket is opened and no name is resolved, so no
     // address a request body names is ever reached over the network and this emulator's
     // network position is not available to a caller.
-    let answer = match credential.sigv4_scope() {
+    let answer = match credential.sigv4_scope_at(engine, &address) {
         Some((signing_name, region)) => {
             role_signed_call::send(
                 engine,

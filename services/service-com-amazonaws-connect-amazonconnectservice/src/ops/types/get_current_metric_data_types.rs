@@ -11,18 +11,34 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-// `skip_validation` names the grouping list, because this operation judges it itself: the limit
-// on how many dimensions one metric request may aggregate by is one this service states in its
-// own published sentence (`crate::state::too_many_groupings`), while the boundary's generic walk
-// would report the member path, the modelled bound and the length of the list the caller sent,
-// under a shape this model declares for no operation. The member's value set is judged in the
-// handler for the same reason — dropping the member's constraints drops the set with the bound.
+// `skip_validation` names the grouping list and the sort criteria, because this operation judges
+// both itself.
+//
+// The grouping list: the limit on how many dimensions one metric request may aggregate by is one
+// this service states in its own published sentence (`crate::state::too_many_groupings`), while
+// the boundary's generic walk would report the member path, the modelled bound and the length of
+// the list the caller sent, under a shape this model declares for no operation. The member's value
+// set is judged in the handler for the same reason — dropping the member's constraints drops the
+// set with the bound.
+//
+// The sort criteria: the refusal of a list past the bound its member publishes IS the boundary's
+// own envelope, but its clause quotes the criteria the request carried as the layer in front of
+// this handler prints them (`crate::state::sort_criteria_bound_refusal`), and that printing needs
+// the request's own values — which the refusal seam, handed the violations alone, does not hold.
+// Dropping this member's constraints drops its own `@length` and nothing else: the two members of
+// each entry are judged against the enum sets their own shape's schema carries
+// (`CurrentMetricSortCriteria` below), which the boundary still walks.
+//
+// The page size: each end of its modelled `@range` is stated in the sentence this metric family's
+// recorded refusals carry for that end — its own published sentence past the ceiling, the
+// validation envelope below the floor — and both under one of this endpoint's own modelled errors
+// (`crate::state::metric_page_size_refusal`), none of which the boundary's generic walk states.
 //
 // Every other member is left to the boundary, whose refusal this service words as the body it
 // could not read (`crate::service::EmulatedService::override_refusal`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.connect#GetCurrentMetricDataRequest",
-    skip_validation = ["Groupings"]
+    skip_validation = ["Groupings", "SortCriteria", "MaxResults"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct GetCurrentMetricDataInput {

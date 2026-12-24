@@ -672,11 +672,39 @@ pub fn published_cluster_versions() -> Vec<ClusterVersion> {
 /// shape="DescribeOrderableClusterOptionsMessage", member="ClusterVersion")` —
 /// "Must be one of the version returned from DescribeClusterVersions" — so a
 /// value outside that catalog cannot select anything and is refused instead of
-/// selecting nothing. Amazon Redshift's own wording for the refusal: the fixed
-/// prefix "Cannot find Cluster version " and the requested version as its one
-/// variable part, with no trailing period.
+/// selecting nothing.
+///
+/// Amazon Redshift words the refusal by HOW the value misses the catalog, and
+/// the recorded refusals of this member carry both sentences. A value spelled as
+/// an engine version ([`is_cluster_version_form`]) was looked up and not found,
+/// so the sentence is about the CLUSTER VERSION it named; a value that is no
+/// engine version at all never named one, so the sentence is about the bare
+/// value. Either way the requested value is the sentence's one variable part and
+/// there is no trailing period.
 pub fn cluster_version_not_found_message(cluster_version: &str) -> String {
-    format!("Cannot find Cluster version {cluster_version}")
+    if is_cluster_version_form(cluster_version) {
+        format!("Cannot find Cluster version {cluster_version}")
+    } else {
+        format!("Cannot find version {cluster_version}")
+    }
+}
+
+/// Whether `value` is spelled the way an engine version is: a decimal major and a
+/// decimal minor, separated by one dot.
+///
+/// Source: `smithy_query(query="doc", shape="CreateClusterMessage",
+/// member="ClusterVersion")` — "Only version 1.0 is currently available. Example:
+/// 1.0" — so a version is two decimal components. The FORM is what decides which
+/// refusal an unknown version earns, not the catalog's current contents: a value
+/// of this form could have been a version of this engine and simply is not one,
+/// while anything else could never have been.
+fn is_cluster_version_form(value: &str) -> bool {
+    let Some((major, minor)) = value.split_once('.') else {
+        return false;
+    };
+    let decimal =
+        |part: &str| !part.is_empty() && part.chars().all(|digit| digit.is_ascii_digit());
+    decimal(major) && decimal(minor)
 }
 
 /// The DEFAULT cluster parameter group of every published engine version: the
@@ -3865,9 +3893,9 @@ pub const IDENTITY_CENTER_ENHANCED_CREDENTIALS_REQUIRED: &str =
 ///
 /// The offset is paired with a tag derived from it, so the representation is this
 /// module's business alone and a caller can only echo back one it was given: a
-/// cursor this service did not produce names no position in the sequence, which
-/// [`page_bounds_within`] resumes as the sequence's empty end rather than
-/// refusing.
+/// cursor this service did not produce names no position in the sequence at all,
+/// which [`page_bounds_within`] REFUSES ([`invalid_marker_message`]) rather than
+/// resuming anywhere.
 fn marker_for(offset: usize) -> String {
     format!(
         "{offset}.{}",
@@ -3878,27 +3906,22 @@ fn marker_for(offset: usize) -> String {
 /// How many characters the TAG half of a cursor holds ([`marker_for`]).
 const MARKER_TAG_LENGTH: usize = 8;
 
-/// The most characters a cursor this service issues can hold: the decimal digits
-/// of the largest offset a sequence could reach, the separator, and the tag
-/// ([`marker_for`]).
+/// Why a `Marker` that is not a cursor this service issued is refused.
 ///
-/// Derived from the cursor FORM rather than chosen, so it cannot drift from what
-/// [`marker_for`] writes: it is the length of the longest cursor this service
-/// could ever hand out.
-const MAX_MARKER_LENGTH: usize = (u64::MAX.ilog10() as usize + 1) + 1 + MARKER_TAG_LENGTH;
-
-/// Why a `Marker` that cannot be a cursor this service issued at all is refused.
-///
-/// Amazon Redshift's own wording for this error class: the fixed phrase and the
-/// value the request carried, which is its only variable part — the caller reads
-/// back the cursor it sent, so it can tell which of the ones it holds is unusable.
+/// Amazon Redshift's own wording for this error class: the cursor the request
+/// carried is the sentence's ONE variable part — the caller reads back the value
+/// it sent, so it can tell which of the ones it holds is unusable — followed by
+/// the fixed sentence telling it where a usable one comes from.
 pub fn invalid_marker_message(marker: &str) -> String {
-    format!("Invalid marker: {marker}")
+    format!(
+        "Invalid marker: {marker}. Please use the marker returned from the prior request or omit \
+         the marker parameter."
+    )
 }
 
 /// The offset a `Marker` names, or `None` when the cursor is not one
-/// [`marker_for`] produced — which is a position past the end of the sequence,
-/// not a refusal. See [`page_bounds_within`].
+/// [`marker_for`] produced — which names no position in the sequence at all and
+/// is a refusal. See [`page_bounds_within`].
 fn marker_offset(cursor: &str) -> Option<usize> {
     let (offset, tag) = cursor.rsplit_once('.')?;
     let offset: usize = offset.parse().ok()?;
@@ -4049,18 +4072,17 @@ pub fn max_records_out_of_window_message(window: MaxRecordsWindow) -> String {
 /// whole collection, which is what each caller's page is copied and serialised
 /// from.
 ///
-/// A `Marker` is a POSITION in the sequence rather than a token the service has
-/// to have issued, so one it cannot place — a cursor nothing handed out, or one
-/// whose position the sequence no longer holds — is not a refusal either: it
-/// names a position PAST the end of the sequence, so the page it resumes carries
-/// no records and no cursor follows it. A read is not turned away for it, which
-/// is what keeps a pagination loop from aborting on a call the service serves.
+/// A `Marker` is the OPAQUE cursor a previous page handed out, so one this
+/// service cannot place — a corrupted, truncated or foreign cursor, anything
+/// [`marker_for`] did not write — names no position in the sequence and is
+/// REFUSED with the service's own invalid marker sentence
+/// ([`invalid_marker_message`]). Serving it as the sequence's empty end would
+/// turn a refusal into a success and let a pagination loop report an empty
+/// collection instead of the bad cursor it holds.
 ///
-/// A value LONGER than the longest cursor this service issues ([`MAX_MARKER_LENGTH`])
-/// is the one exception: it names no position because it could not have come from
-/// this service's own pager at all, so it is refused with the service's own invalid
-/// marker sentence ([`invalid_marker_message`]) rather than read as the sequence's
-/// end.
+/// A cursor this service DID issue whose position the sequence no longer holds —
+/// records released since the page was cut — still names a position, so it
+/// resumes at the end of the shortened sequence and carries no records.
 ///
 /// Returns the half-open range of the page and the `Marker` to hand back, which
 /// is `Some` only when records remain after it.
@@ -4082,16 +4104,27 @@ pub fn page_bounds_within(
     };
     let start = match marker {
         None => 0usize,
-        Some(cursor) if cursor.chars().count() > MAX_MARKER_LENGTH => {
-            return Err(invalid_marker_message(cursor))
-        }
-        Some(cursor) => marker_offset(cursor)
-            .filter(|offset| *offset <= total)
-            .unwrap_or(total),
+        Some(cursor) => match marker_offset(cursor) {
+            Some(offset) => offset.min(total),
+            None => return Err(invalid_marker_message(cursor)),
+        },
     };
     let end = (start + page_size as usize).min(total);
     let next = (end < total).then(|| marker_for(end));
     Ok((start, end, next))
+}
+
+/// Why a request that names two members the operation accepts only one of is
+/// refused, naming both of them.
+///
+/// Amazon Redshift's own wording for this error class: the two MEMBER NAMES are
+/// the sentence's only variable parts, in the order the operation's own
+/// constraint names them, and nothing of the request's values appears in it. One
+/// formatter for every operation whose documented constraint is "you can specify
+/// either … or …, but not both", so the same combination earns the same sentence
+/// whichever operation refuses it.
+pub fn members_cannot_both_be_provided_message(first: &str, second: &str) -> String {
+    format!("{first} and {second} cannot both be provided.")
 }
 
 /// Resolve one page of `total` records under the window every paginated Redshift

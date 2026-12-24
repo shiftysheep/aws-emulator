@@ -21,8 +21,8 @@
 use serde_json::{json, Value};
 
 use super::consent_flow::{
-    consent_provider, restricted_provider, short_key_provider, workload_provider,
-    AUTHORIZATION_CODE, CLIENT_CREDENTIALS, TOKEN_EXCHANGE,
+    consent_provider, oauth_client_id, provider_ids, restricted_provider, short_key_provider,
+    workload_provider, AUTHORIZATION_CODE, CLIENT_CREDENTIALS, TOKEN_EXCHANGE,
 };
 use super::consent_flow::{epoch_seconds, Broker};
 use std::time::SystemTime;
@@ -31,7 +31,7 @@ use std::time::SystemTime;
 /// `forceAuthentication` replaces it with a fresh one — for every shape of scope list.
 #[tokio::test]
 async fn a_cached_token_is_returned_until_force_authentication_replaces_it() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let cases: &[(&str, Option<Vec<&str>>)] = &[
         ("no scopes", None),
         ("one scope", Some(vec!["read"])),
@@ -121,7 +121,7 @@ async fn a_cached_token_is_returned_until_force_authentication_replaces_it() {
 /// for — the same window the response reports.
 #[tokio::test]
 async fn a_vended_token_carries_claims_computed_from_the_request_and_state() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
 
     // The consent grant's token, obtained by binding a session.
     let started = broker
@@ -225,6 +225,14 @@ async fn a_vended_token_carries_claims_computed_from_the_request_and_state() {
             case.grant,
             "case {name:?}: the token must name the grant it was obtained with, got {claims}"
         );
+        // "client_id: REQUIRED" of a JWT access token (RFC 9068 §2.2): the OAuth client the
+        // token was issued to, which is the one the provider authenticates as.
+        let (_, provider_id) = provider_ids(&case.provider);
+        assert_eq!(
+            claims["client_id"].as_str().unwrap_or_default(),
+            oauth_client_id(&provider_id),
+            "case {name:?}: the token must name the provider's own client, got {claims}"
+        );
         let mut claimed_scopes: Vec<String> = claims["scope"]
             .as_str()
             .unwrap_or_default()
@@ -256,7 +264,7 @@ async fn a_vended_token_carries_claims_computed_from_the_request_and_state() {
 /// different order are the same request and therefore the same token.
 #[tokio::test]
 async fn tokens_are_held_per_provider_grant_and_scope_set() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let base = json!({
         "credentialProviderArn": workload_provider(),
         "grantType": CLIENT_CREDENTIALS,
@@ -365,7 +373,7 @@ async fn tokens_are_held_per_provider_grant_and_scope_set() {
 /// one its own binding obtained, and `forceAuthentication` refreshes only the session named.
 #[tokio::test]
 async fn a_consent_token_belongs_to_the_session_whose_consent_granted_it() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let provider = consent_provider();
     let start = json!({
         "credentialProviderArn": provider,
@@ -479,7 +487,7 @@ async fn a_consent_token_belongs_to_the_session_whose_consent_granted_it() {
 /// none; a request for scopes nothing is held for still starts one.
 #[tokio::test]
 async fn start_returns_a_held_token_instead_of_starting_a_session() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let provider = consent_provider();
     let start_request = json!({
         "credentialProviderArn": provider,
@@ -573,7 +581,7 @@ async fn start_returns_a_held_token_instead_of_starting_a_session() {
 /// the modelled `ValidationException` and nothing is held for it.
 #[tokio::test]
 async fn a_grant_type_outside_the_modelled_value_set_is_refused() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let cases: &[(&str, &str)] = &[
         ("a value no enum member carries", "NOT_A_GRANT"),
         ("a modelled value in the wrong case", "client_credentials"),
@@ -613,7 +621,7 @@ async fn a_grant_type_outside_the_modelled_value_set_is_refused() {
 /// does not allow with `SESSION_BINDING_URL_NOT_ALLOWED`. Nothing is recorded for either.
 #[tokio::test]
 async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let sessions_before = broker.state().lock().session_count();
     let tokens_before = broker.state().lock().cached_token_count();
 
@@ -712,6 +720,20 @@ async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
             !refused.text("message").is_empty(),
             "case {name:?}: the refusal must say what was wrong, got {refused:?}"
         );
+        if case.reason == "GRANT_TYPE_NOT_ALLOWED" {
+            // The refusal names the grant the request asked for — for `StartOAuthSession`,
+            // the consent grant it is a request for.
+            let grant = case
+                .request
+                .get("grantType")
+                .and_then(Value::as_str)
+                .unwrap_or(AUTHORIZATION_CODE);
+            assert_eq!(
+                refused.text("message"),
+                format!("Grant type not allowed: {grant}"),
+                "case {name:?}: the refusal must name the grant it refused, got {refused:?}"
+            );
+        }
     }
 
     assert_eq!(

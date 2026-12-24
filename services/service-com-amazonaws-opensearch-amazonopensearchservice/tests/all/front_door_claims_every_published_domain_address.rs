@@ -21,11 +21,12 @@
 //!
 //! The rows span what the rule generalises over: WHICH published address is dialled (the value
 //! `Endpoint` carries, dialled exactly as published; the public host AWS names that endpoint
-//! by; the dual-stack host `EndpointV2` reports; the two hosts `Endpoints` reports for a
-//! VPC-access domain; and the prefixed path-style address, naming the domain by its own name
-//! and by a host it publishes), WHICH principal signs (the master user, a role no mapping
-//! binds, that same role once a mapping binds it) and WHAT it asks for (the cluster health and
-//! a search). The last test's rows span the addresses that name no domain of this store.
+//! by; the value `EndpointV2` carries for the version 2 endpoint; the two values `Endpoints`
+//! carries for a VPC-access domain; and the prefixed path-style address, naming the domain by
+//! its own name and by a host it answers at), WHICH principal signs (the master user, a role no
+//! mapping binds, that same role once a mapping binds it) and WHAT it asks for (the cluster
+//! health and a search). The last test's rows span the addresses that name no domain of this
+//! store.
 //!
 //! The harness is this crate's own ([`super::domain_lifecycle`]); the seeded session, its IAM
 //! grant and the signed data-plane request come from [`super::domain_rest_data_plane`] rather
@@ -248,7 +249,10 @@ async fn every_address_a_public_domain_publishes_serves_whoever_its_cluster_serv
             &endpoint,
         ),
         Addressing::host("the public host AWS names that endpoint by", &aws_host),
-        Addressing::host("the dual-stack host EndpointV2 reports", &dual_stack),
+        Addressing::published(
+            "the value DomainStatus$EndpointV2 publishes, dialled as published",
+            &dual_stack,
+        ),
         Addressing::prefixed("the prefixed path naming the domain", name),
         Addressing::prefixed(
             "the prefixed path naming a host the domain publishes",
@@ -358,9 +362,9 @@ async fn every_address_a_public_domain_publishes_serves_whoever_its_cluster_serv
     }
 }
 
-/// RULE, for the access mode that publishes its hosts in a map instead of a public endpoint:
-/// each host `DomainStatus$Endpoints` reports reaches the domain's data plane too, where the
-/// same cluster decides.
+/// RULE, for the access mode that publishes its addresses in a map instead of a public
+/// endpoint: each address `DomainStatus$Endpoints` reports reaches the domain's data plane too,
+/// where the same cluster decides.
 #[tokio::test]
 async fn every_address_a_vpc_access_domain_publishes_reaches_its_data_plane() {
     let emulator = Emulator::new();
@@ -378,14 +382,14 @@ async fn every_address_a_vpc_access_domain_publishes_reaches_its_data_plane() {
         "Endpoints",
     )
     .await;
-    let host_of = |key: &str| {
+    let address_of = |key: &str| {
         status["Endpoints"][key]
             .as_str()
-            .unwrap_or_else(|| panic!("expected a published {key} host, got {status:?}"))
+            .unwrap_or_else(|| panic!("expected a published {key} address, got {status:?}"))
             .to_string()
     };
-    let ipv4 = host_of(state::ENDPOINTS_KEY_VPC);
-    let dual_stack = host_of(state::ENDPOINTS_KEY_VPC_DUALSTACK);
+    let ipv4 = address_of(state::ENDPOINTS_KEY_VPC);
+    let dual_stack = address_of(state::ENDPOINTS_KEY_VPC_DUALSTACK);
     // A VPC-access domain publishes no public endpoint at all, so the map is the whole of
     // what a client can be configured with.
     assert!(
@@ -395,15 +399,15 @@ async fn every_address_a_vpc_access_domain_publishes_reaches_its_data_plane() {
     );
 
     let addressings = vec![
-        Addressing::host(
-            "the IPv4 host Endpoints reports for the VPC endpoint",
+        Addressing::published(
+            "the value Endpoints publishes for the VPC endpoint over IPv4",
             &ipv4,
         ),
-        Addressing::host(
-            "the dual-stack host Endpoints reports for the VPC endpoint",
+        Addressing::published(
+            "the value Endpoints publishes for the dual-stack VPC endpoint",
             &dual_stack,
         ),
-        Addressing::prefixed("the prefixed path naming the VPC-access host", &ipv4),
+        Addressing::prefixed("the prefixed path naming the VPC-access domain", name),
     ];
 
     given_session(&emulator);

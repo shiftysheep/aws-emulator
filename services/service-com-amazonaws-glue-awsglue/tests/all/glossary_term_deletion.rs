@@ -115,10 +115,9 @@ async fn assert_read_misses(router: &MultiServiceRouter, case: &str, identifier:
         error_code(&body).contains("EntityNotFoundException"),
         "case {case}: expected EntityNotFoundException for {identifier:?}, got {body}"
     );
-    // The refusal's `Message` member, pinned exactly: this surface's refusal text is a JSON
-    // document carrying the sentence under a `Message` key, with the identifier from the
-    // request as its one variable part.
-    let expected = format!(r#"{{"Message":"Business glossary term {identifier} not found."}}"#);
+    // The refusal's `Message` member, pinned exactly: this surface carries the sentence itself
+    // in that member, with the identifier from the request as its one variable part.
+    let expected = format!("Business glossary term {identifier} not found.");
     assert_eq!(
         error_message(&body),
         expected,

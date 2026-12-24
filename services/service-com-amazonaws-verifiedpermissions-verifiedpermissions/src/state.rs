@@ -88,13 +88,22 @@ pub const MAX_POLICY_BYTES_PER_STORE: usize = 1024 * 1024;
 /// models.
 pub const MAX_POLICY_TEMPLATES_PER_STORE: usize = 10_000;
 
-/// This emulator's MEMORY bound on identity sources per policy store:
-/// `identity_sources` is a structure a caller grows by an entry per
-/// `CreateIdentitySource` call, so without a cap a loop of calls grows host
-/// memory without limit. It is this emulator's bound, not a published AWS
-/// quota; a store that reaches it refuses further identity sources with the
-/// `ServiceQuotaExceededException` `CreateIdentitySource` models.
-pub const MAX_IDENTITY_SOURCES_PER_STORE: usize = 100;
+/// How many identity sources one policy store holds, from the published Verified
+/// Permissions quota *Identity sources per policy store*
+/// (<https://docs.aws.amazon.com/verifiedpermissions/latest/userguide/quotas.html>):
+/// one. A store that already holds its source refuses a further one with the
+/// `ServiceQuotaExceededException` `CreateIdentitySource` models, worded
+/// [`IDENTITY_SOURCE_LIMIT_MESSAGE`]; the same provider still attaches to a
+/// DIFFERENT store, because the quota counts one store's own sources.
+pub const MAX_IDENTITY_SOURCES_PER_STORE: usize = 1;
+
+/// The message the identity-source quota refusal above carries.
+///
+/// A CONSTANT, and entirely fixed text: the exception models its own
+/// `resourceId`/`resourceType` members, so which store is at the quota is
+/// reported there rather than spliced into prose, and the limit itself is a
+/// published quota a client already knows rather than news one refusal carries.
+pub const IDENTITY_SOURCE_LIMIT_MESSAGE: &str = "Identity Source Limit Exceeded.";
 
 /// The Cedar entity type a Cognito identity source's principals carry when no
 /// write of the source ever named a `principalEntityType`.
@@ -185,7 +194,10 @@ pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found";
 /// `resource_type` is one of the modelled `ResourceType` values and is rendered
 /// as the words it names ([`resource_kind_words`]); `resource_id` is the id of
 /// the resource the request referenced, which is the caller's own value echoed
-/// back.
+/// back. Only the POLICY STORE a call addresses is reported this way: a
+/// reference naming an ALIAS is resolved by the control plane's own alias
+/// lookup, so it keeps that plane's fixed summary
+/// ([`ReferencedResource::not_found_naming_the_resource`]).
 pub fn resource_not_found_naming(resource_type: &str, resource_id: &str) -> String {
     format!(
         "{} with id '{resource_id}' not found",
@@ -273,22 +285,43 @@ fn resource_kind_words(resource_type: &str) -> String {
     }
 }
 
-/// The message EVERY `ConflictException` this service raises carries.
+/// The message a CONCURRENT-MODIFICATION `ConflictException` of this service
+/// carries — the class the exception's own documentation describes ("The request
+/// failed because another request to modify a resource occurred at the same
+/// time"): a name already taken, an alias already claimed, a resource awaiting
+/// deletion.
 ///
 /// A CONSTANT, for the same reason as [`RESOURCE_NOT_FOUND_MESSAGE`]: the model
 /// gives the exception a required `resources` member — "the list of resources
 /// referenced with this failed request", each a `ResourceConflict{resourceId,
 /// resourceType}` — so the identity of what was collided with is reported
-/// there, machine-readably, rather than spliced into prose, and the message
-/// stays the exception's own documented summary ("The request failed because
-/// another request to modify a resource occurred at the same time"). The corpus
+/// there, machine-readably, rather than spliced into prose. The corpus
 /// records this same text for two STRUCTURALLY DIFFERENT conflict causes on
 /// `CreatePolicyStoreAlias` — racing claims of one alias name by different
 /// stores, and re-creating a name that is in [`ALIAS_STATE_PENDING_DELETION`] —
 /// which is what establishes it as one fixed sentence rather than per-cause
-/// prose. Every conflicting path of this service fills it through the single
-/// builder [`crate::ops::conflict`].
+/// prose. Every such path fills it through the single builder
+/// [`crate::ops::conflict`].
 pub const CONFLICT_MESSAGE: &str = "Conflict occurred during the processing of this request";
+
+/// The message the `ConflictException` of an IDEMPOTENCY-TOKEN REPLAY carries:
+/// the token was already used to create a resource, and this request is not the
+/// same request.
+///
+/// A class of its own, and not the concurrent-modification sentence above: every
+/// `@idempotencyToken` member of this API documents it ("If you retry the
+/// operation with the same ClientToken, but with different parameters, the retry
+/// fails with an ConflictException error"), and it is the ONE conflict a client
+/// must answer by regenerating the token rather than by retrying — which it can
+/// only tell from the sentence, since the `resources` list of both classes names
+/// the resource that was collided with in exactly the same shape.
+///
+/// A CONSTANT, and entirely fixed text: neither the token (which this service
+/// never echoes back) nor the differing member enters it. Filled through
+/// [`crate::ops::token_conflict`], reached only from the one place the replay is
+/// decided ([`crate::ops::token_replay`]).
+pub const IDEMPOTENCY_TOKEN_CONFLICT_MESSAGE: &str =
+    "Resource was already created using this clientToken but with a different request payload";
 
 /// The message EVERY `TooManyTagsException` this service raises carries.
 ///
@@ -498,7 +531,8 @@ pub struct PolicyStore {
     /// Strictly increasing, so every id minted inside this store — a `policyId`,
     /// a `policyTemplateId` or an `identitySourceId` — is distinct. ONE counter
     /// serves them all, so the minters can never be advanced out of step with
-    /// each other.
+    /// each other; the store's own id enters the suffix beside it, so two stores
+    /// at the same count mint different ids ([`PolicyStore::minted_suffix`]).
     pub next_id_seq: u64,
     /// The Cedar schema `PutSchema` stored, when one has been stored. A store
     /// holds at most ONE schema — `PutSchema` "creates or updates" it — so this
@@ -647,8 +681,8 @@ pub enum IdentitySourceConfiguration {
 
 /// An Amazon Cognito user pool identity source. `region` and `user_pool_id` are
 /// the segments [`resolve_user_pool_arn`] read out of `user_pool_arn`, so the
-/// derived issuer and discovery URL below are computed from the ARN rather than
-/// taken from the request.
+/// derived issuer below is computed from the ARN rather than taken from the
+/// request.
 #[derive(Debug, Clone)]
 pub struct CognitoUserPoolSource {
     pub user_pool_arn: String,
@@ -681,13 +715,6 @@ impl CognitoUserPoolSource {
         )
     }
 
-    /// The discovery URL under [`Self::issuer`], in the form the model documents for
-    /// `IdentitySourceDetails$discoveryUrl` — built by the same locator every read builds
-    /// under the issuer it reports
-    /// ([`crate::state::user_pool_issuer::discovery_url_under`]).
-    pub fn discovery_url(&self) -> String {
-        crate::state::user_pool_issuer::discovery_url_under(&self.issuer())
-    }
 }
 
 /// An OpenID Connect identity source.
@@ -1512,16 +1539,14 @@ impl PolicyStore {
     /// Mint the next `policyId` for this store. `SP` + 22 base62 characters, the
     /// shape AWS publishes (`SPEXAMPLEabcdefg111111`).
     pub fn mint_policy_id(&mut self) -> String {
-        self.next_id_seq += 1;
-        format!("SP{}", base62(scramble(self.next_id_seq)))
+        format!("SP{}", self.minted_suffix())
     }
 
     /// Mint the next `policyTemplateId` for this store. `PT` + 22 base62
     /// characters, the shape AWS publishes (`PTEXAMPLEabcdefg111111`), and well
     /// inside `PolicyTemplateId`'s `^[a-zA-Z0-9-/_]*$`, length 1..200.
     pub fn mint_policy_template_id(&mut self) -> String {
-        self.next_id_seq += 1;
-        format!("PT{}", base62(scramble(self.next_id_seq)))
+        format!("PT{}", self.minted_suffix())
     }
 
     /// Resolve a `policyTemplateId` request member: either a template id, or
@@ -1548,12 +1573,28 @@ impl PolicyStore {
 
     /// Mint the next `identitySourceId` for this store. `IS` + 22 base62
     /// characters, the shape AWS publishes (`ISEXAMPLEabcdefg111111`) and well
-    /// inside `IdentitySourceId`'s `^[a-zA-Z0-9-]*$`, length 1..200. It draws on
-    /// the same strictly increasing counter as [`Self::mint_policy_id`], so no
-    /// two ids minted in one store ever share a suffix.
+    /// inside `IdentitySourceId`'s `^[a-zA-Z0-9-]*$`, length 1..200.
     pub fn mint_identity_source_id(&mut self) -> String {
+        format!("IS{}", self.minted_suffix())
+    }
+
+    /// The 22-base62 suffix of the next id minted INSIDE this store — a
+    /// `policyId`, a `policyTemplateId` or an `identitySourceId`.
+    ///
+    /// [`Self::next_id_seq`] is the store's own strictly increasing counter, and
+    /// [`scramble`] is a bijection, so no two ids minted in one store ever share
+    /// a suffix. An id of this API is unique across the ACCOUNT as well, though —
+    /// a client that reads two stores' resources reads ONE set of ids, and tells
+    /// them apart by the id alone — so the sequence is combined with the store's
+    /// own id before it is scrambled: two stores at the same sequence number mint
+    /// different suffixes. Combining is `^` with the store's own id as a seed
+    /// ([`store_seed`]), which keeps the within-store injectivity the counter
+    /// gives.
+    fn minted_suffix(&mut self) -> String {
         self.next_id_seq += 1;
-        format!("IS{}", base62(scramble(self.next_id_seq)))
+        base62(scramble(
+            self.next_id_seq ^ store_seed(&self.policy_store_id),
+        ))
     }
 
     /// Resolve a `policyId` request member: either a policy id, or
@@ -1626,6 +1667,20 @@ fn scramble(seq: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+/// A policy store's own id as the seed the ids minted INSIDE it are derived from
+/// ([`PolicyStore::minted_suffix`]): the standard library's hash of the id's
+/// bytes, so two stores — whose ids are distinct by construction — seed their
+/// sequences differently and cannot mint the same id. Nothing persists the seed
+/// between runs, so the hasher's own cross-release stability does not matter;
+/// what matters is that two ids of ONE running emulator differ.
+fn store_seed(policy_store_id: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    policy_store_id.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Render `value` as exactly 22 base62 characters (zero-padded), the width a
@@ -1756,11 +1811,23 @@ impl ReferencedResource {
         crate::ops::resource_not_found_stating_the_kind(&self.resource_id, &self.resource_type)
     }
 
-    /// The same modelled `ResourceNotFoundException`, worded as an AUTHORIZATION
-    /// call words it: the message NAMES this reference's resource kind and id
-    /// ([`resource_not_found_naming`]), and `resourceId`/`resourceType` are the
-    /// same members the control-plane form reports.
+    /// The modelled `ResourceNotFoundException` an AUTHORIZATION call answers
+    /// this reference not resolving with.
+    ///
+    /// Which sentence that is, is decided by the KIND of resource the reference
+    /// named. A reference to the POLICY STORE itself is the authorization front
+    /// end's own refusal, and it names the resource kind and id
+    /// ([`resource_not_found_naming`]). A reference to a policy store ALIAS is
+    /// not: an alias is a resource of the CONTROL PLANE, resolved by the same
+    /// lookup `GetPolicyStoreAlias` performs, so an alias that resolves to
+    /// nothing is reported the way every path that resolves one reports it —
+    /// with [`RESOURCE_NOT_FOUND_MESSAGE`], the fixed summary — and the two
+    /// planes answer the same alias alike. `resourceId`/`resourceType` are the
+    /// same members either form reports.
     pub fn not_found_naming_the_resource(self) -> crate::ops::types::ResourceNotFoundException {
+        if self.resource_type == RESOURCE_TYPE_POLICY_STORE_ALIAS {
+            return self.not_found();
+        }
         crate::ops::resource_not_found_naming_the_resource(&self.resource_id, &self.resource_type)
     }
 }

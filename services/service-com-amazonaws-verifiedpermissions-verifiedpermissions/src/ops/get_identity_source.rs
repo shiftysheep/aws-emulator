@@ -7,13 +7,14 @@
 //! [`crate::ops::create_identity_source`] persisted. `@readonly`: this handler
 //! writes nothing.
 //!
-//! The reported `issuer` and the deprecated `details.discoveryUrl` are the
-//! issuer the user pool the source points at PUBLISHES, read from that pool,
-//! and the discovery document under it ([`crate::state::user_pool_issuer`]) —
-//! "the OIDC `issuer` ID of the Amazon Cognito user pool" and "the well-known
-//! URL that points to this user pool's OIDC discovery endpoint" are statements
-//! about the pool, so they are read from the pool rather than derived a second
-//! time here and left to disagree with the `iss` of the tokens it mints.
+//! The reported `issuer` and the deprecated `details.discoveryUrl` are ONE
+//! value: the issuer the user pool the source points at PUBLISHES, read from
+//! that pool ([`crate::state::user_pool_issuer`]). "The OIDC `issuer` ID of the
+//! Amazon Cognito user pool" is a statement about the pool, so it is read from
+//! the pool rather than derived a second time here and left to disagree with the
+//! `iss` of the tokens it mints; the deprecated member "has been replaced by
+//! configuration.cognitoUserPoolConfiguration.issuer", and the service answers
+//! it with that same issuer identifier, no discovery path appended.
 //!
 //! Every other member is read out of state as it was stored, including
 //! `configuration.cognitoUserPoolConfiguration.groupConfiguration`: a user pool
@@ -175,6 +176,9 @@ pub(crate) fn details_for<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
             Some(IdentitySourceDetails {
                 client_ids: Some(cognito.client_ids.clone()),
                 user_pool_arn: Some(cognito.user_pool_arn.clone()),
+                // Replaced BY `configuration.cognitoUserPoolConfiguration.issuer`,
+                // and carrying that same issuer identifier
+                // ([`crate::state::user_pool_issuer::reported_discovery_url`]).
                 discovery_url: Some(crate::state::user_pool_issuer::reported_discovery_url(
                     engine, cognito,
                 )),

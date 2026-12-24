@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListFlywheelIterationHistory
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListFlywheelIterationHistory`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListFlywheelIterationHistory::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Reports the iteration history of the flywheel the request's ARN
+//! names: the iterations `StartFlywheelIteration` persisted for it, in start order,
+//! narrowed by the creation-time filter and served one bounded page at a time. This
+//! is the ONLY file to touch for this operation.
+//!
+//! A REPORTING operation: it materialises the clock-owed status changes (which were
+//! due at this instant whether or not anybody called) and writes nothing else, so
+//! listing a flywheel's history never changes what a later caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -84,6 +84,66 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+use crate::state::{
+    datetime_parts, decode_page_cursor, encode_page_cursor, epoch_parts, FlywheelIteration,
+};
+
+/// The page size used when the request sets no `MaxResults`.
+///
+/// The modelled `MaxResults` of this request states no default of its own ("Maximum
+/// number of iteration history results to return"); every other paginated list
+/// request of this service documents 100, so a request that names no page size
+/// receives that same page.
+const DEFAULT_MAX_RESULTS: usize = 100;
+
+/// The ceiling a page is clamped to: the modelled `MaxResults` maximum (`@range`
+/// 1..500), so one request can never render an unbounded number of records into one
+/// response even if a value reaches here outside that range.
+const MAX_RESULTS_CEILING: usize = 500;
+
+/// Does `iteration` satisfy `filter`?
+///
+/// `FlywheelIterationFilter` narrows the history on creation time alone, and its two
+/// members are the two ends of one range: "iterations created after the specified
+/// time" and "iterations created before the specified time", read strictly, so an
+/// iteration created at a bound itself is outside it — which the model leaves
+/// unstated. This mirrors `ops::list_endpoints::matches`, the sibling list
+/// operation's reading of the same filter form.
+fn matches(iteration: &FlywheelIteration, filter: &FlywheelIterationFilter) -> bool {
+    let created = epoch_parts(iteration.creation_time);
+    if let Some(before) = filter.creation_time_before.as_ref() {
+        if created >= datetime_parts(before) {
+            return false;
+        }
+    }
+    if let Some(after) = filter.creation_time_after.as_ref() {
+        if created <= datetime_parts(after) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Render the page cursor that resumes after the iteration with start sequence `seq`,
+/// through the ONE cursor codec this service's paging operations share
+/// ([`crate::state::encode_page_cursor`]). What the number MEANS is this operation's
+/// own — a `NextToken` is opaque to everything but the operation that issued it, and
+/// the sequence is checked against the iterations this service has started below —
+/// but the rendering is stated once, in `crate::state`.
+fn encode_token(seq: u64) -> String {
+    encode_page_cursor(seq)
+}
+
+/// Read back a cursor produced by [`encode_token`]; `None` when the string is not of
+/// that form. The caller also checks that the sequence number it carries is one this
+/// service has minted, so a well-formed string naming no page it ever issued is
+/// refused too.
+fn decode_token(token: &str) -> Option<u64> {
+    decode_page_cursor(token)
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -156,18 +216,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListFlywheelIterationHistory` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListFlywheelIterationHistoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListFlywheelIterationHistory"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListFlywheelIterationHistoryErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "The service store is unavailable. Retry your request.".to_string(),
+                    ),
+                },
+            )
+        })?;
+
+        // The ARN is checked against the region serving this request BEFORE the
+        // lookup, for the reason `describe_flywheel` states: an ARN naming another
+        // region is a well-formed ARN this region cannot resolve, which is not the
+        // same answer as a store that holds no such flywheel.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(message) = crate::state::invalid_arn_region_message(&input.flywheel_arn, &region)
+        {
+            return Err(
+                ListFlywheelIterationHistoryErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let filter = input.filter.unwrap_or_default();
+
+        // The modelled `@range` of 1..500 is enforced at the boundary, so a value that
+        // reaches here is already inside it; the clamp keeps the page bounded
+        // regardless.
+        let page_size = input
+            .max_results
+            .and_then(|max| usize::try_from(max).ok())
+            .unwrap_or(DEFAULT_MAX_RESULTS)
+            .clamp(1, MAX_RESULTS_CEILING);
+
+        let now = SystemTime::now();
+        let mut store = state.lock();
+        // Materialise the status changes the clock already owed FIRST, so the status
+        // this page reports is the one each iteration already had at `now`. Reporting,
+        // not mutating: every transition applied here was due whether or not anybody
+        // called.
+        store.settle_flywheels(now);
+        store.settle_flywheel_iterations(now);
+
+        // The history is the history OF a flywheel, so a request naming one this
+        // service does not hold is refused rather than answered with an empty page:
+        // "no such flywheel" and "a flywheel that has run no iteration" are different
+        // answers. The sentence is the one
+        // [`crate::state::RESOURCE_NOT_FOUND_MESSAGE`] states for every operation that
+        // resolves a resource by ARN, so the ARN the caller sent is not echoed back
+        // into it.
+        if !store.flywheels.contains_key(&input.flywheel_arn) {
+            return Err(
+                ListFlywheelIterationHistoryErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A cursor is a start sequence number this service has actually minted, so a
+        // well-formed string that names no page it ever issued — zero, or a sequence
+        // past the newest iteration — is refused rather than silently read as "from
+        // the beginning".
+        let cursor = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => decode_token(token)
+                .filter(|seq| (1..=store.flywheel_iteration_seq).contains(seq))
+                .ok_or_else(|| {
+                    ListFlywheelIterationHistoryErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(
+                                "NextToken is not a token this service issued.".to_string(),
+                            ),
+                            reason: None,
+                            detail: None,
+                        },
+                    )
+                })?,
+        };
+
+        // Start order, which is what the record's sequence number is: the model states
+        // no order for either `FlywheelIterationFilter` member, so one order serves
+        // every page and a cursor means the same thing on each of them.
+        let selected: Vec<&FlywheelIteration> = store
+            .flywheel_iteration_history(&input.flywheel_arn)
+            .into_iter()
+            .filter(|iteration| iteration.seq > cursor && matches(iteration, &filter))
+            .collect();
+
+        let page: Vec<&FlywheelIteration> = selected.iter().copied().take(page_size).collect();
+        let next_token = match page.last() {
+            Some(last) if selected.len() > page.len() => Some(encode_token(last.seq)),
+            _ => None,
+        };
+
+        Ok(ListFlywheelIterationHistoryOutput {
+            flywheel_iteration_properties_list: Some(
+                page.iter()
+                    .map(|iteration| iteration.flywheel_iteration_properties())
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

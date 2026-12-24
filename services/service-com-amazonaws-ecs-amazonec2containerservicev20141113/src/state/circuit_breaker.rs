@@ -372,12 +372,45 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         deployment_id: &str,
         resets_on_healthy_task: bool,
     ) -> LaunchFailures {
-        Self::launch_failures_of(
-            &self.service_tasks(service),
+        Self::with_unplaceable_launches(
+            service,
             deployment_id,
-            resets_on_healthy_task,
-            &|task| self.task_reached_healthy_state_at(task),
+            Self::launch_failures_of(
+                &self.service_tasks(service),
+                deployment_id,
+                resets_on_healthy_task,
+                &|task| self.task_reached_healthy_state_at(task),
+            ),
         )
+    }
+
+    /// The launches of the rollout `deployment_id` that failed, as `Deployment$failedTasks`
+    /// counts them and the breaker acts on them: the tasks that rollout placed and LOST
+    /// (`failures`, read off its task records) plus the attempts the scheduler could not place
+    /// at all ([`UnplaceableLaunches`]).
+    ///
+    /// Both are failures of the same sentence — "a task is considered a failure if the service
+    /// scheduler can't launch the task, the task doesn't transition to a `RUNNING` state" — and
+    /// the first clause is the one no task record can answer for: a placement with nowhere to
+    /// go is not made, so there is nothing to read it off. The attempts belong to the rollout
+    /// the scheduler is making them FOR, so only the service's current deployment is credited
+    /// with them; a deployment this one is replacing is counted off the tasks it holds.
+    pub(super) fn with_unplaceable_launches(
+        service: &ServiceRecord,
+        deployment_id: &str,
+        failures: LaunchFailures,
+    ) -> LaunchFailures {
+        if deployment_id != service.deployment_id {
+            return failures;
+        }
+        let attempts = service.unplaceable_launches;
+        LaunchFailures {
+            count: failures.count.saturating_add(attempts.count),
+            latest: [failures.latest, attempts.latest]
+                .into_iter()
+                .flatten()
+                .max(),
+        }
     }
 
     /// The same, over a service's tasks that have ALREADY been collected — the form every

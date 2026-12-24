@@ -205,19 +205,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(internal_error());
         }
 
-        // A terms document belongs to ONE app client of the pool — `CreateTerms`
-        // models `ClientId` as required and names a stored app client, and a
-        // document's name is unique to that client — so the documents of the
-        // deleted client go with it rather than outliving the client they name.
-        pool.terms
-            .retain(|_, terms| terms.client_id != input.client_id);
+        // A set of terms documents and a managed login branding style are each
+        // assigned to the app clients that display them, so the deleted client
+        // stops displaying every one of them: "you can assign one set of terms
+        // documents to multiple app clients" and one style "to multiple app
+        // clients" (`AssociateTerms`, `AssociateManagedLoginBranding`), and an
+        // assignment names an app client the pool holds.
+        let assigned_terms: Vec<String> = pool
+            .terms
+            .iter()
+            .filter(|(_, terms)| terms.is_assigned_to(&input.client_id))
+            .map(|(terms_id, _)| terms_id.clone())
+            .collect();
+        let assigned_branding: Vec<String> = pool
+            .managed_login_branding
+            .iter()
+            .filter(|(_, branding)| branding.is_assigned_to(&input.client_id))
+            .map(|(branding_id, _)| branding_id.clone())
+            .collect();
+        pool.unassign_app_client(&input.client_id);
 
-        // A managed login branding style is assigned to ONE app client of the
-        // pool — "Each style is linked to an app client until you delete it"
-        // (`CreateManagedLoginBranding.ClientId`) — so the deleted client's
-        // style goes with it rather than outliving the client it is linked to.
-        pool.managed_login_branding
-            .retain(|_, branding| branding.client_id != input.client_id);
+        // A set of terms documents and a style the deleted client was the only
+        // app client of go with it rather than outliving the client they were
+        // created for; one that another app client still displays stays, because
+        // that client goes on displaying it.
+        for terms_id in assigned_terms {
+            if pool
+                .terms
+                .get(&terms_id)
+                .is_some_and(|terms| terms.clients.is_empty())
+            {
+                pool.terms.remove(&terms_id);
+            }
+        }
+        for branding_id in assigned_branding {
+            if pool
+                .managed_login_branding
+                .get(&branding_id)
+                .is_some_and(|branding| branding.clients.is_empty())
+            {
+                pool.managed_login_branding.remove(&branding_id);
+            }
+        }
 
         // "After you delete an app client, users can no longer sign in to the
         // associated application" (this operation's documentation): a challenge

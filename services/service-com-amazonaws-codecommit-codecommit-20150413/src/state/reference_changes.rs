@@ -171,6 +171,7 @@ impl Repository {
                         event_name: trigger_notifications::TRIGGER_EVENT_NAME,
                         reference: &reference,
                         commit_id,
+                        reference_event: Some(event),
                         caller_arn: actor,
                     },
                     at,
@@ -202,11 +203,13 @@ impl Repository {
     /// closed at, and one whose DESTINATION this branch is keeps standing, exactly as a
     /// move of the reference leaves it.
     ///
-    /// The record names the reference at the git object name a deleted reference's
-    /// update carries ([`git_object::NULL_OBJECT_ID`]), which is what says the reference
-    /// points at nothing now; the commit it held before the removal is what the
-    /// operation's own answer reports, and what the published event names as the commit
-    /// the reference pointed at before.
+    /// The records the removal's triggers owe name the reference at the commit it HELD
+    /// when it was removed, marked as the reference that went out of existence: what a
+    /// consumer of a `deleteReference` record is told is which reference was removed and
+    /// which commit it was at, since the commit itself stays readable by that id. The
+    /// git object name a deleted reference's update carries
+    /// ([`git_object::NULL_OBJECT_ID`]) is what the PUBLISHED EVENT's `commitId` names —
+    /// the reference points at nothing now — beside the commit it pointed at before.
     #[must_use = "removing a reference runs the repository's triggers and publishes the \
                   event and the pull-request changes it recorded"]
     pub fn remove_branch_tip(
@@ -222,7 +225,7 @@ impl Repository {
         let pull_request_changes = self.close_pull_requests_reading_from(branch, at, actor);
         let trigger_notifications = self.reference_change_notifications(
             branch,
-            git_object::NULL_OBJECT_ID,
+            &removed.commit_id,
             ReferenceEvent::Deleted,
             actor,
             at,

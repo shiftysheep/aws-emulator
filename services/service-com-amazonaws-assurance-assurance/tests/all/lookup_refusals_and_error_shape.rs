@@ -191,7 +191,7 @@ async fn a_lookup_that_does_not_state_exactly_one_arm_is_the_modelled_validation
         &served,
         404,
         "ResourceNotFoundException",
-        &state::environment_not_found_message("payments-governance"),
+        &state::environment_not_found_by_domain_message(),
     );
 }
 
@@ -271,14 +271,14 @@ async fn a_lookup_value_outside_its_arms_declared_form_is_refused_before_the_sto
             EnvironmentLookup::Domain("no-such-domain".to_string()),
             404,
             "ResourceNotFoundException",
-            state::environment_not_found_message("no-such-domain"),
+            state::environment_not_found_by_domain_message(),
         ),
         (
             "a well-formed UUID no environment carries",
             EnvironmentLookup::Domain("e5ef8367-609c-4404-8cbd-35279ea20fd0".to_string()),
             404,
             "ResourceNotFoundException",
-            state::environment_not_found_message("e5ef8367-609c-4404-8cbd-35279ea20fd0"),
+            state::environment_not_found_by_domain_message(),
         ),
         (
             "a reference inside the form that no create minted",

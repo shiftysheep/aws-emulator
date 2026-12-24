@@ -27,7 +27,10 @@
 
 use std::collections::BTreeMap;
 
-use super::{ARN_SERVICE, ComAmazonawsApigatewayv2Apigatewayv2State};
+use super::{
+    ARN_SERVICE, ComAmazonawsApigatewayv2Apigatewayv2State, domain_name_arn, portal_arn,
+    portal_product_arn,
+};
 
 /// The sentence this API answers a tag operation's `ResourceArn` that resolves to no
 /// resource the account holds with.
@@ -107,6 +110,96 @@ pub fn parse_tagged_resource(resource_arn: &str) -> Option<TaggedResource> {
         }),
         _ => None,
     }
+}
+
+/// The ARN, in `region`, of the resource a [`TaggedResource`] names.
+///
+/// The inverse of [`parse_tagged_resource`]: an ARN built here reads back as the very
+/// resource it was built from, which is what lets a cross-service reader of this account's
+/// tagged resources ([`tagged_resources`]) report a record under an ARN this service's own
+/// tag operations resolve. The resource portion is the one [`parse_tagged_resource`]
+/// matches, and the two kinds this service already mints an ARN for keep THEIR minter
+/// ([`super::portal_arn`], [`super::portal_product_arn`], which carry the owning account,
+/// and [`super::domain_name_arn`]), so there is no second ARN form for one resource.
+#[must_use]
+pub fn tagged_resource_arn(region: &str, resource: &TaggedResource) -> String {
+    /// An api's, a stage's and a VPC link's ARN carry an EMPTY account field, the form API
+    /// Gateway reports those resources under.
+    fn account_less(region: &str, resource_path: &str) -> String {
+        format!("arn:aws:{ARN_SERVICE}:{region}::{resource_path}")
+    }
+    match resource {
+        TaggedResource::Api { api_id } => account_less(region, &format!("/apis/{api_id}")),
+        TaggedResource::Stage { api_id, stage_name } => {
+            account_less(region, &format!("/apis/{api_id}/stages/{stage_name}"))
+        }
+        TaggedResource::VpcLink { vpc_link_id } => {
+            account_less(region, &format!("/vpclinks/{vpc_link_id}"))
+        }
+        TaggedResource::DomainName { domain_name } => domain_name_arn(domain_name, region),
+        TaggedResource::Portal { portal_id } => portal_arn(region, portal_id),
+        TaggedResource::PortalProduct { portal_product_id } => {
+            portal_product_arn(region, portal_product_id)
+        }
+    }
+}
+
+/// Every stored resource of this service that CARRIES a tag, as `(ARN, tags)` in `region`.
+///
+/// What a CROSS-SERVICE reader of this account's tagged resources needs from this service.
+/// Each row's tags come from [`ComAmazonawsApigatewayv2Apigatewayv2State::tags_of`], the
+/// very lookup this service's own `GetTags` reads, and each row's ARN from
+/// [`tagged_resource_arn`], so a tag operation of this service resolves it back to that
+/// same record: a resource created with `Tags` is in the next read of this projection, and
+/// a resource a delete — or a deprovisioning the clock has finished — has taken away is
+/// gone from it with nothing to retract.
+///
+/// A record holding NO tag is left out rather than reported with an empty map: "GetResources
+/// does not return untagged resources", and a reader of tagged resources discards it anyway.
+#[must_use]
+pub fn tagged_resources(
+    state: &ComAmazonawsApigatewayv2Apigatewayv2State,
+    region: &str,
+) -> Vec<(String, BTreeMap<String, String>)> {
+    let mut named: Vec<TaggedResource> = Vec::new();
+    for (api_id, api) in &state.apis {
+        named.push(TaggedResource::Api {
+            api_id: api_id.clone(),
+        });
+        for stage_name in api.stages.keys() {
+            named.push(TaggedResource::Stage {
+                api_id: api_id.clone(),
+                stage_name: stage_name.clone(),
+            });
+        }
+    }
+    for vpc_link_id in state.vpc_links.keys() {
+        named.push(TaggedResource::VpcLink {
+            vpc_link_id: vpc_link_id.clone(),
+        });
+    }
+    for domain_name in state.domain_names.keys() {
+        named.push(TaggedResource::DomainName {
+            domain_name: domain_name.clone(),
+        });
+    }
+    for portal_id in state.portals.keys() {
+        named.push(TaggedResource::Portal {
+            portal_id: portal_id.clone(),
+        });
+    }
+    for portal_product_id in state.portal_products.keys() {
+        named.push(TaggedResource::PortalProduct {
+            portal_product_id: portal_product_id.clone(),
+        });
+    }
+    named
+        .into_iter()
+        .filter_map(|resource| {
+            let tags = state.tags_of(&resource)?;
+            (!tags.is_empty()).then(|| (tagged_resource_arn(region, &resource), tags.clone()))
+        })
+        .collect()
 }
 
 impl ComAmazonawsApigatewayv2Apigatewayv2State {

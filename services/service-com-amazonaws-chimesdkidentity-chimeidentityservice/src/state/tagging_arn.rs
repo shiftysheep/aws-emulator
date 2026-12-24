@@ -259,6 +259,13 @@ fn published_withdrawal(refusal: TaggingArnRefusal) -> Withdrawal {
         TaggingArnRefusal::Forbidden { code, message } => {
             Withdrawal::new(WithdrawnClass::Forbidden, code, message)
         }
+        // This service's own refusals never take this arm: an ARN its store holds nothing under
+        // is the `BadRequest` above. It exists because the refusal a SIBLING published may be
+        // read back through this one mapping, and a class it then dropped would publish a
+        // verdict the owner never serves.
+        TaggingArnRefusal::NotFound { code, message } => {
+            Withdrawal::new(WithdrawnClass::NotFound, code, message)
+        }
     }
 }
 
@@ -336,6 +343,24 @@ pub enum TaggingArnRefusal {
         /// The refusal's `Code` member.
         code: String,
         /// The refusal's `Message` member.
+        message: String,
+    },
+    /// The `NotFoundException` (HTTP 404) this SERVICE models for a resource that is not
+    /// there, which the three tagging operations do not list and which they therefore widen in
+    /// (`smithy_query(query="shape",shape="NotFoundException")` — `Code` and `Message`,
+    /// `@httpError 404`).
+    ///
+    /// Never this service's verdict about one of its OWN resources: an ARN its store holds
+    /// nothing under is the `BadRequest` above, which is what this service's own operations
+    /// answer ([`super::unresolved_arn::classify_unresolved_arn`]). It is the refusal published
+    /// by the family member that OWNS the kind an ARN names, for a kind whose owner answers an
+    /// absent resource in the not-found status: this service serves the family's shared tagging
+    /// routes for every member's resource and cannot read a sibling's store, so what it answers
+    /// there is the owner's refusal — its status included, since a client branches on that too.
+    NotFound {
+        /// The refusal's `Code` member, as the OWNER serves it.
+        code: String,
+        /// The refusal's `Message` member, as the OWNER words it.
         message: String,
     },
 }
@@ -476,6 +501,7 @@ pub fn tagging_arn_refusal(
          }| match class {
             WithdrawnClass::InvalidRequest => TaggingArnRefusal::BadRequest { code, message },
             WithdrawnClass::Forbidden => TaggingArnRefusal::Forbidden { code, message },
+            WithdrawnClass::NotFound => TaggingArnRefusal::NotFound { code, message },
         },
     )
 }

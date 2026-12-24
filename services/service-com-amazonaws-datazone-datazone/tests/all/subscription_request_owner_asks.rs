@@ -40,8 +40,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::{Role, User};
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state::{
     name_key, role_arn, user_arn, AccessKeyRecord,
-    ComAmazonawsIamAwsidentitymanagementv20100508State as IamState, ACCESS_KEY_ACTIVE_STATUS,
-    DEFAULT_PATH,
+    ComAmazonawsIamAwsidentitymanagementv20100508State as IamState, InlinePolicy,
+    ACCESS_KEY_ACTIVE_STATUS, DEFAULT_PATH,
 };
 // The messages and enum members as the service states them, so a drift between these and
 // what goes on the wire fails here.
@@ -158,13 +158,18 @@ fn member(body: &Value, name: &str) -> String {
         .to_string()
 }
 
-/// Seed `user_name` and the long-term access key `access_key_id` it holds into the account's
-/// IAM records — what `iam:CreateUser` and `iam:CreateAccessKey` write — and answer the ARN
-/// IAM holds the user under.
+/// Seed `user_name`, the long-term access key `access_key_id` it holds and an inline policy
+/// letting it call this service into the account's IAM records — what `iam:CreateUser`,
+/// `iam:CreateAccessKey` and `iam:PutUserPolicy` write — and answer the ARN IAM holds the user
+/// under.
 ///
 /// The second fixture seam this suite documents at the top: a request signed with this key
 /// id speaks for THIS user, which is how a case calls as an identity other than the
-/// account's own.
+/// account's own. The policy is part of that seam rather than part of any case: DataZone
+/// authorizes every call against the identity-based policies in force on the caller
+/// (`crate::identity_policy_authorization`), so an IAM user holding none could make no call at
+/// all — what this suite's cases are about is what the DOMAIN records for an identity, which is
+/// a different question from what IAM lets it do.
 fn seed_iam_user(
     engine: &Arc<engine::InMemoryEngine>,
     user_name: &str,
@@ -196,6 +201,26 @@ fn seed_iam_user(
             status: ACCESS_KEY_ACTIVE_STATUS.to_string(),
             create_date: created_at,
         },
+    );
+    store.user_inline_policies.insert(
+        name_key(user_name),
+        [(
+            name_key("datazone-access"),
+            InlinePolicy {
+                policy_name: "datazone-access".to_string(),
+                policy_document: json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Action": "datazone:*",
+                        "Resource": "*",
+                    }],
+                })
+                .to_string(),
+            },
+        )]
+        .into_iter()
+        .collect(),
     );
     arn
 }

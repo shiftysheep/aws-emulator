@@ -4,6 +4,22 @@
 
 use super::*;
 
+/// The most managed login branding styles one user pool holds. A style exists in
+/// the pool independently of its app clients — "you can assign one style to
+/// multiple app clients" and a create may name none at all
+/// (`AssociateManagedLoginBranding`, `CreateManagedLoginBranding.ClientId`) — so
+/// nothing about an app client bounds the store. This emulator keeps a pool's
+/// styles in memory, so the store a caller can grow is bounded here; the ceiling
+/// is far above anything a fixture builds, and a create past it is refused rather
+/// than silently dropped.
+pub const MAX_MANAGED_LOGIN_BRANDINGS_PER_POOL: usize = 1_000;
+
+/// The most sets of terms documents one user pool holds, bounded for the reason
+/// and at the ceiling [`MAX_MANAGED_LOGIN_BRANDINGS_PER_POOL`] is: a set exists in
+/// the pool independently of its app clients, so a create that names none is
+/// bounded by nothing else.
+pub const MAX_TERMS_PER_POOL: usize = 1_000;
+
 /// The message a provider write is refused with when an `IdpIdentifiers` entry
 /// it would bind is already bound to another provider of the same pool
 /// ([`idp_identifier_owned_elsewhere`]).
@@ -386,7 +402,17 @@ pub fn lacks_default_link(links: &HashMap<String, String>) -> bool {
 pub struct Terms {
     pub terms_id: String,
     pub user_pool_id: String,
-    pub client_id: String,
+    /// The app clients these documents are assigned to, each with the instant it
+    /// was assigned: "the date and time when the app client was assigned the
+    /// terms documents. When you move an app client from one set of terms
+    /// documents to another with the same `TermsName`, this is the date and time
+    /// of the move" (`TermsAssociationType.CreationDate`).
+    ///
+    /// "You can assign one set of terms documents to multiple app clients and
+    /// reuse a single set across your user pool" (`AssociateTerms`), so a set
+    /// holds a SET of app clients, keyed by `ClientId` so a listing of them is
+    /// stable, and a set assigned to none holds an empty map.
+    pub clients: BTreeMap<String, SystemTime>,
     pub terms_name: String,
     pub terms_source: String,
     pub enforcement: String,
@@ -403,7 +429,7 @@ impl Terms {
         TermsType {
             terms_id: self.terms_id.clone(),
             user_pool_id: self.user_pool_id.clone(),
-            client_id: self.client_id.clone(),
+            client_id: Some(self.reported_client_id()),
             terms_name: self.terms_name.clone(),
             terms_source: self.terms_source.clone(),
             enforcement: self.enforcement.clone(),
@@ -415,6 +441,44 @@ impl Terms {
             creation_date: to_date_time(self.creation_date),
             last_modified_date: to_date_time(self.last_modified_date),
         }
+    }
+
+    /// The app client a read of these documents reports: "the ID of the app
+    /// client that displays the terms documents. When the terms documents have
+    /// no app client, Amazon Cognito returns an empty string"
+    /// (`TermsType.ClientId`).
+    ///
+    /// A set may be assigned to several app clients and the member names one, so
+    /// it names the FIRST app client the set was assigned to — the one a create
+    /// that named an app client assigned, for as long as that assignment stands.
+    #[must_use]
+    pub fn reported_client_id(&self) -> String {
+        first_assigned_client(&self.clients)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// Whether app client `client_id` displays these documents.
+    #[must_use]
+    pub fn is_assigned_to(&self, client_id: &str) -> bool {
+        self.clients.contains_key(client_id)
+    }
+
+    /// The modelled view of the assignment between these documents and app client
+    /// `client_id`, or `None` when that app client does not display them.
+    #[must_use]
+    pub fn to_terms_association_type(
+        &self,
+        client_id: &str,
+    ) -> Option<crate::ops::types::TermsAssociationType> {
+        self.clients
+            .get_key_value(client_id)
+            .map(|(client_id, assigned)| crate::ops::types::TermsAssociationType {
+                user_pool_id: self.user_pool_id.clone(),
+                terms_id: self.terms_id.clone(),
+                client_id: client_id.clone(),
+                creation_date: to_date_time(*assigned),
+            })
     }
 
     /// The summary view a listing renders of these terms documents: the subset
@@ -432,24 +496,49 @@ impl Terms {
     }
 }
 
+/// The app client an assignment map names FIRST: the one assigned earliest, and
+/// of several assigned in the same instant the first by `ClientId`.
+///
+/// A resource that app clients are assigned to reports one of them in a member
+/// that names a single app client (`TermsType.ClientId`), so the choice is made
+/// once, here, and is stable across reads: it changes only when the assignments
+/// themselves change.
+#[must_use]
+pub fn first_assigned_client(clients: &BTreeMap<String, SystemTime>) -> Option<&str> {
+    clients
+        .iter()
+        .min_by(|left, right| left.1.cmp(right.1).then_with(|| left.0.cmp(right.0)))
+        .map(|(client_id, _)| client_id.as_str())
+}
+
 /// One stored managed login branding style of a user pool: what
 /// `CreateManagedLoginBranding` persisted and every later read of that style
 /// renders.
 ///
-/// A style belongs to exactly one app client of the pool — "Creates a new set of
-/// branding settings for a user pool style and associates it with an app
-/// client" — and keeps the customizations the request supplied: "Amazon Cognito
-/// doesn't require that you pass all parameters in one request and preserves
-/// existing style settings that you don't specify"
+/// A style exists in the pool independently of its app clients — "you can assign
+/// one style to multiple app clients and reuse a single style across your user
+/// pool" and a style "remains in your user pool, even when the requested app
+/// client was its last one" (`AssociateManagedLoginBranding`,
+/// `DisassociateManagedLoginBranding`) — and keeps the customizations the
+/// request supplied: "Amazon Cognito doesn't require that you pass all parameters
+/// in one request and preserves existing style settings that you don't specify"
 /// (`CreateManagedLoginBranding` in this service's model).
 #[derive(Debug, Clone)]
 pub struct ManagedLoginBranding {
     pub branding_id: String,
     pub user_pool_id: String,
-    /// The app client the style is assigned to. `ManagedLoginBrandingType`
-    /// models no `ClientId`, so this is not rendered; it is what makes the
-    /// style reachable by app client and what the uniqueness rule keys on.
-    pub client_id: String,
+    /// The app clients that display this style, each with the instant it was
+    /// assigned: "the date and time when the app client was assigned the branding
+    /// style. When you move an app client from one style to another, this is the
+    /// date and time of the move"
+    /// (`ManagedLoginBrandingAssociationType.CreationDate`). Keyed by `ClientId`
+    /// so a listing of them is stable; a style no app client displays holds an
+    /// empty map.
+    pub clients: BTreeMap<String, SystemTime>,
+    /// "A friendly name that identifies the new branding style in responses and
+    /// in the branding editor" (`CreateManagedLoginBranding`), or `None` for a
+    /// style created without one.
+    pub name: Option<String>,
     /// Whether the style takes "the default branding style options" Amazon
     /// Cognito manages (`CreateManagedLoginBranding.UseCognitoProvidedValues`).
     pub use_cognito_provided_values: bool,
@@ -473,6 +562,7 @@ impl ManagedLoginBranding {
     pub fn to_managed_login_branding_type(&self) -> crate::ops::types::ManagedLoginBrandingType {
         crate::ops::types::ManagedLoginBrandingType {
             managed_login_branding_id: Some(self.branding_id.clone()),
+            managed_login_branding_name: self.name.clone(),
             user_pool_id: Some(self.user_pool_id.clone()),
             use_cognito_provided_values: self.use_cognito_provided_values,
             settings: self.settings.clone(),
@@ -480,6 +570,47 @@ impl ManagedLoginBranding {
             creation_date: Some(to_date_time(self.creation_date)),
             last_modified_date: Some(to_date_time(self.last_modified_date)),
         }
+    }
+
+    /// The summary view a listing renders of this style: "a summary of a managed
+    /// login branding style. Doesn't include the style's settings and assets"
+    /// (`ManagedLoginBrandingsDescriptionType`), so a list and a describe of one
+    /// style agree member for member on every member both carry.
+    #[must_use]
+    pub fn to_managed_login_brandings_description_type(
+        &self,
+    ) -> crate::ops::types::ManagedLoginBrandingsDescriptionType {
+        crate::ops::types::ManagedLoginBrandingsDescriptionType {
+            managed_login_branding_id: Some(self.branding_id.clone()),
+            managed_login_branding_name: self.name.clone(),
+            user_pool_id: Some(self.user_pool_id.clone()),
+            use_cognito_provided_values: self.use_cognito_provided_values,
+            creation_date: Some(to_date_time(self.creation_date)),
+            last_modified_date: Some(to_date_time(self.last_modified_date)),
+        }
+    }
+
+    /// Whether app client `client_id` displays this style.
+    #[must_use]
+    pub fn is_assigned_to(&self, client_id: &str) -> bool {
+        self.clients.contains_key(client_id)
+    }
+
+    /// The modelled view of the assignment between this style and app client
+    /// `client_id`, or `None` when that app client does not display it.
+    #[must_use]
+    pub fn to_managed_login_branding_association_type(
+        &self,
+        client_id: &str,
+    ) -> Option<crate::ops::types::ManagedLoginBrandingAssociationType> {
+        self.clients.get_key_value(client_id).map(|(client_id, assigned)| {
+            crate::ops::types::ManagedLoginBrandingAssociationType {
+                user_pool_id: self.user_pool_id.clone(),
+                managed_login_branding_id: self.branding_id.clone(),
+                client_id: client_id.clone(),
+                creation_date: to_date_time(*assigned),
+            }
+        })
     }
 
     /// The MERGED view of this style: the customized view with every branding

@@ -28,7 +28,7 @@
 
 use serde_json::{json, Value};
 
-use super::xray_wire::{Answer, Xray};
+use super::xray_wire::{recorded_sampling_rule, Answer, Xray};
 
 /// The smallest cooldown window X-Ray accepts on a stored rule.
 ///
@@ -83,29 +83,6 @@ fn reported_boost(rule: &Value) -> Option<(f64, i64)> {
             .and_then(Value::as_i64)
             .unwrap_or(-1),
     ))
-}
-
-/// The rule a `SamplingRuleRecord`-bearing answer carries, or `Value::Null`.
-fn recorded_rule(answer: &Answer) -> Value {
-    answer
-        .get("SamplingRuleRecord")
-        .get("SamplingRule")
-        .cloned()
-        .unwrap_or(Value::Null)
-}
-
-/// The rule `name` as `GetSamplingRules` lists it, or `Value::Null`.
-async fn listed_rule(xray: &Xray, name: &str) -> Value {
-    let listed = xray.call("/GetSamplingRules", &json!({})).await;
-    listed
-        .get("SamplingRuleRecords")
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|record| record.get("SamplingRule"))
-        .find(|rule| rule.get("RuleName").and_then(Value::as_str) == Some(name))
-        .cloned()
-        .unwrap_or(Value::Null)
 }
 
 /// What a submitted boost is answered with.
@@ -202,12 +179,12 @@ async fn a_boost_is_accepted_only_at_or_above_the_cooldown_floor() {
                     "case {case:?}: expected the create to be served, got {answer:?}"
                 );
                 assert_eq!(
-                    reported_boost(&recorded_rule(&answer)),
+                    reported_boost(&recorded_sampling_rule(&answer)),
                     Some((*max_rate, *cooldown)),
                     "case {case:?}: expected the boost echoed back, got {answer:?}"
                 );
                 assert_eq!(
-                    reported_boost(&listed_rule(&xray, &name).await),
+                    reported_boost(&xray.listed_sampling_rule(&name).await),
                     Some((*max_rate, *cooldown)),
                     "case {case:?}: expected the listed rule to carry the boost"
                 );
@@ -225,7 +202,7 @@ async fn a_boost_is_accepted_only_at_or_above_the_cooldown_floor() {
                     said(&answer)
                 );
                 assert_eq!(
-                    listed_rule(&xray, &name).await,
+                    xray.listed_sampling_rule(&name).await,
                     Value::Null,
                     "case {case:?}: a refused create must store no rule"
                 );
@@ -237,7 +214,7 @@ async fn a_boost_is_accepted_only_at_or_above_the_cooldown_floor() {
                     "case {case:?}: expected 400 ValidationException, got {answer:?}"
                 );
                 assert_eq!(
-                    listed_rule(&xray, &name).await,
+                    xray.listed_sampling_rule(&name).await,
                     Value::Null,
                     "case {case:?}: a refused create must store no rule"
                 );
@@ -307,7 +284,7 @@ async fn an_update_states_the_whole_boost_configuration() {
             "case {case:?}: the fixture rule must be created, got {created:?}"
         );
         assert_eq!(
-            reported_boost(&recorded_rule(&created)),
+            reported_boost(&recorded_sampling_rule(&created)),
             created_with.as_ref().map(|boost| (
                 boost.get("MaxRate").and_then(Value::as_f64).unwrap_or(-1.0),
                 boost
@@ -332,7 +309,7 @@ async fn an_update_states_the_whole_boost_configuration() {
             "case {case:?}: expected the update to be served, got {updated:?}"
         );
         assert_eq!(
-            reported_boost(&recorded_rule(&updated)),
+            reported_boost(&recorded_sampling_rule(&updated)),
             *expected,
             "case {case:?}: expected the updated rule to carry {expected:?}, got {updated:?}"
         );
@@ -340,7 +317,7 @@ async fn an_update_states_the_whole_boost_configuration() {
         // the update left is the boost the STORE holds rather than one this
         // response computed.
         assert_eq!(
-            reported_boost(&listed_rule(&xray, &name).await),
+            reported_boost(&xray.listed_sampling_rule(&name).await),
             *expected,
             "case {case:?}: expected the listed rule to carry {expected:?}"
         );

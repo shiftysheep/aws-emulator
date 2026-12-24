@@ -88,6 +88,15 @@ service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 # over the framework's callback (`state::owning_api::apis`). No network client feature: the
 # transport is the emulator's own.
 aws-sdk-apigatewayv2 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# And `AWS::AppConfig::Deployment`, whose create STARTS a rollout in AWS AppConfig — that call
+# runs the configuration profile's validators, invokes the extensions bound at the start of a
+# deployment and sets the clock that paces the rollout, and allocates the deployment number every
+# later call on it is addressed by — so the rollout is started and stopped by that service's own
+# calls, dispatched in process over the framework's callback
+# (`state::owning_api::deployments`). Reading one is reading the store those calls wrote, so no
+# further call of that service is made. No network client feature and no default features: the
+# transport is the emulator's own and the behaviour version is set on the client itself.
+aws-sdk-appconfig = { version = "1", default-features = false }
 # And `AWS::Lambda::Function`, whose create deploys a package and whose own lifecycle AWS
 # Lambda reports (`Pending` while it provisions the function): the function is created, read,
 # patched and removed by that service's own calls, dispatched in process over the framework's

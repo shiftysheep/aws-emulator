@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListThreats
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListThreats`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListThreats::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the threats ONE threat model job of ONE agent space holds, paged: every summary
+//! is projected from the stored record `CreateThreat` wrote, so this listing and the batch
+//! read of the same threat id report the one record.
 //!
 //! ## Shape of an operation
 //!
@@ -77,12 +71,27 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `ListThreatsError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#ListThreats")]
+// here — hence the `ListThreatsError` alias below.
+//
+// The operation lists no errors of its own, so the three service-wide shapes this handler
+// needs are widened in with `extra_errors`: `ValidationException` (HTTP 400, carrying the
+// `fieldList` a real client reads) for a page request the service cannot act on,
+// `ResourceNotFoundException` (HTTP 404) for an `agentSpaceId` or a `threatJobId` that
+// resolves to nothing — the same shape every operation of an agent space and of a threat
+// model job answers for one — and `InternalServerException` (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#ListThreats",
+    extra_errors = [
+        "InternalServerException",
+        "ResourceNotFoundException",
+        "ValidationException"
+    ]
+)]
 #[derive(Debug)]
 pub enum ListThreatsErrorModeled {
+    InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -136,18 +145,138 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListThreats` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListThreatsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListThreats"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListThreatsErrorModeled::InternalServerException(InternalServerException {
+                message: "the threat store is unavailable".to_string(),
+            })
+        })?;
+
+        // Both ids are `@required` but carry no `@length` in the model, so an empty one
+        // reaches the handler. It names no resource and never could, so it is a bad request
+        // rather than a missing resource — the same split every operation of this service
+        // that looks an id up applies.
+        if input.agent_space_id.is_empty() {
+            return Err(refused("agentSpaceId", "member must not be empty"));
+        }
+        if input.threat_job_id.is_empty() {
+            return Err(refused("threatJobId", "member must not be empty"));
+        }
+
+        // Where this page starts. An absent token starts at the first threat of the job; a
+        // token this listing minted FOR THIS JOB OF THIS SPACE names the `threatId` to
+        // resume at. Any other token — one it did not mint, or one it minted for another job
+        // or another agent space, whose threats are not in this walk — is refused rather
+        // than read as a resume point.
+        let resume_from = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_threat_page_token(
+                token,
+                &input.agent_space_id,
+                &input.threat_job_id,
+            ) {
+                Some(threat_id) => Some(threat_id),
+                None => {
+                    return Err(refused(
+                        "nextToken",
+                        "must be a nextToken returned by a previous ListThreats call for \
+                         the same agentSpaceId and threatJobId",
+                    ))
+                }
+            },
+        };
+
+        // `MaxResults` carries no `@default` and no `@range` in the model, so an absent page
+        // size takes this service's own default, exactly as every other paginated listing of
+        // this service takes it. A non-positive one is refused rather than clamped: a
+        // zero-item page that still carried a cursor would be a client loop that never
+        // terminates. A page size above the service's ceiling is clamped rather than
+        // refused, so the caller still reaches every threat — one page at a time — while the
+        // work and the response one call can demand stay bounded.
+        let requested = input.max_results.unwrap_or(crate::state::DEFAULT_MAX_RESULTS);
+        let page_size = match usize::try_from(requested) {
+            Ok(size) if size >= 1 => size.min(crate::state::MAX_PAGE_SIZE as usize),
+            _ => {
+                return Err(refused(
+                    "maxResults",
+                    "must have value greater than or equal to 1",
+                ))
+            }
+        };
+
+        // A read, and nothing about a threat is owed by the clock, so this handler never
+        // writes: the page it reports is exactly what the store already held, and a later
+        // caller sees what it would have seen had this listing never run.
+        let state = state.lock();
+
+        // Threats are listed FOR a threat model job OF an agent space, so both have to
+        // resolve: the service's `ResourceNotFoundException` (HTTP 404) with the sentence
+        // each class states, rather than an empty page, which would tell a client that a
+        // space or a job nobody created exists and holds no threat.
+        if !state.agent_spaces.contains_key(&input.agent_space_id) {
+            return Err(ListThreatsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::AGENT_SPACE_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        }
+        if state
+            .threat_model_job_in(&input.agent_space_id, &input.threat_job_id)
+            .is_none()
+        {
+            return Err(ListThreatsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::THREAT_MODEL_JOB_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // Only the threats of THIS job of THIS agent space, from the record this page
+        // resumes at onwards, each projected through the SAME record the batch read is
+        // answered from.
+        let mut selected = state.threats_from(
+            &input.agent_space_id,
+            &input.threat_job_id,
+            resume_from.as_deref(),
+        );
+        let mut threats = Vec::new();
+        for threat in selected.by_ref().take(page_size) {
+            threats.push(threat.summary());
+        }
+        // The cursor is the first threat of this job AFTER this page, so `nextToken` is
+        // present exactly when one remains.
+        let next_token = selected.next().map(|threat| {
+            crate::state::encode_threat_page_token(
+                &input.agent_space_id,
+                &input.threat_job_id,
+                &threat.threat_id,
+            )
+        });
+
+        // The list always, even when the job holds no threat: a caller iterates it
+        // unconditionally instead of distinguishing an absent member from an empty one.
+        Ok(ListThreatsOutput {
+            threats,
+            next_token,
+        })
     }
+}
+
+/// The operation's `ValidationException` (HTTP 400) for a request member this service
+/// refuses, naming the member and the constraint it failed — the form every client-input
+/// refusal of this service's threat path takes.
+fn refused(path: &str, violation: &str) -> ListThreatsError {
+    ListThreatsErrorModeled::ValidationException(ValidationException {
+        message: format!(
+            "1 validation error detected: value for '{path}' failed to satisfy \
+             constraint: {violation}"
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: path.to_string(),
+            message: violation.to_string(),
+        }]),
+    })
+    .into()
 }

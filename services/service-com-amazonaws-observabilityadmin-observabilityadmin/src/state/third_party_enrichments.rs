@@ -183,13 +183,10 @@ impl StoredThirdPartyEnrichment {
     }
 
     /// The tags this enrichment carries, as the modelled `TagMapOutput` a read
-    /// reports: always a map, EMPTY when nothing tagged it, for the reason
-    /// [`StoredTelemetryPipeline::tag_map`] states.
+    /// reports: [`reported_tag_map`], the one rendering of a record's tags this
+    /// service has.
     pub fn tag_map(&self) -> ::std::collections::HashMap<String, String> {
-        self.tags
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect()
+        reported_tag_map(&self.tags)
     }
 
     /// This record as the summary a listing reports, as it stands at `now_ms`, read

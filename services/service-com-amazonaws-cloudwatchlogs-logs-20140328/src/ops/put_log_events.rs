@@ -206,8 +206,10 @@ impl From<PutLogEventsErrorModeled> for PutLogEventsError {
 
 /// The largest batch `PutLogEvents` accepts: "The maximum batch size is 1,048,576
 /// bytes. This size is calculated as the sum of all event messages in UTF-8, plus 26
-/// bytes for each log event."
-const MAX_BATCH_BYTES: i64 = 1_048_576;
+/// bytes for each log event." The one number every assembler of a batch is held to, so it
+/// lives beside the rest of this service's quotas
+/// ([`crate::state::MAX_LOG_EVENT_BATCH_BYTES`]).
+const MAX_BATCH_BYTES: i64 = crate::state::MAX_LOG_EVENT_BATCH_BYTES;
 
 /// The largest single event: "Each log event can be no larger than 1 MB." The one number
 /// every member carrying a log event message is held to, so it lives beside the rest of

@@ -9,11 +9,9 @@
 //! executed by that engine — no code here inspects SQL text, and no result is
 //! synthesised.
 //!
-//! ## The PostgreSQL the API advertises
+//! ## The PostgreSQL the API describes its results as
 //!
-//! The engine behind the Data API is Aurora PostgreSQL, so a statement is parsed
-//! as PostgreSQL and its results are described as PostgreSQL's catalog describes
-//! them. [`postgres`] is that front end: it parses the statement, renders it in
+//! [`postgres`] is this front end: it parses the statement, renders it in
 //! the form this engine's own grammar accepts, and names the PostgreSQL type of
 //! every column — which is what `columnMetadata` reports and what decides the
 //! `Field` member each value comes back in. A result whose type the `Field` union
@@ -21,10 +19,14 @@
 //!
 //! ## The engine a cluster RUNS
 //!
-//! The Data API serves Aurora MySQL DB clusters as well as Aurora PostgreSQL ones, and an
-//! error the DATABASE raises reaches the caller in the words of the engine the ADDRESSED
-//! cluster runs — its own sentence, its own vendor error code and its own SQLSTATE, which
-//! is what a client branches, retries and logs on. Which engine that is comes from the
+//! The Data API serves Aurora MySQL DB clusters as well as Aurora PostgreSQL ones, and it
+//! is an HTTP front end over the engine the ADDRESSED cluster runs, so that engine decides
+//! two things about a statement. The GRAMMAR it is read in is that engine's
+//! (`postgres::read`), so a form only the other family spells is a statement this cluster
+//! cannot parse and is refused as that, with nothing of it run; and an error the DATABASE
+//! raises reaches the caller in that engine's words — its own sentence, its own vendor
+//! error code and its own SQLSTATE, which is what a client branches, retries and logs on.
+//! Which engine that is comes from the
 //! control plane that owns the cluster, resolved by [`preconditions`] before the statement
 //! runs and carried on the [`Cluster`] ([`EngineFamily`]); the wording itself is
 //! `postgres::postgresql_diagnostic` and `mysql::mysql_diagnostic`, over the one
@@ -1411,7 +1413,7 @@ impl Cluster {
     /// Whether `sql` is a statement the engine this cluster runs commits the transaction it
     /// is issued in for: a data-definition statement, on an engine that commits for one.
     fn commits_the_transaction(&self, sql: &str) -> bool {
-        self.commits_definitions_implicitly() && postgres::defines_data(sql)
+        self.commits_definitions_implicitly() && postgres::defines_data(sql, self.engine)
     }
 
     /// Install the transaction's own copy of the database as the committed database of its

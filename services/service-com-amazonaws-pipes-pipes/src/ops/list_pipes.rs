@@ -2,7 +2,10 @@
 
 //! @op ListPipes
 //! IMPLEMENTED: enumerates the persisted pipes in name order, honouring every modelled
-//! filter plus `Limit` and an opaque `NextToken`. A token names a position in ONE walk —
+//! filter plus `Limit` and an opaque `NextToken`. A filter argument is MATCHED against the
+//! stored pipes rather than graded, so one no pipe can match — a prefix past `PipeName`'s
+//! bound, a state outside the modelled set — answers an empty page. A token names a position
+//! in ONE walk —
 //! the listing's filter arguments together with that order
 //! ([`crate::state::listing_page`]) — so a token replayed on a listing narrowed by other
 //! arguments is refused with `ValidationException` (400) rather than answered from the wrong
@@ -179,32 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The enum-valued filters. The boundary validator already refuses a value outside
-        // the member's enum; these re-state the same rule naming the member.
-        for (member, value, allowed) in [
-            (
-                "DesiredState",
-                input.desired_state.as_deref(),
-                REQUESTED_PIPE_STATE_VALUES,
-            ),
-            (
-                "CurrentState",
-                input.current_state.as_deref(),
-                PIPE_STATE_VALUES,
-            ),
-        ] {
-            if let Some(value) = value {
-                if !allowed.contains(&value) {
-                    return Err(ListPipesErrorModeled::ValidationException(
-                        crate::state::validation_error(vec![crate::state::validation_field(
-                            member,
-                            format!("must be one of {}", allowed.join(", ")),
-                        )]),
-                    )
-                    .into());
-                }
-            }
-        }
+        // The enum-valued filters are NOT graded: `DesiredState` and `CurrentState` narrow
+        // the listing by being COMPARED with what each stored pipe holds, so a value outside
+        // the member's enum matches no pipe and answers an empty page rather than a refusal.
+        // The comparison is the one in the filter chain below. See "A name this service
+        // resolves rather than grades" in `crate::service`.
 
         // `Limit` targets `LimitMax100`, `@range(min: 1, max: 100)`; an absent `Limit`
         // returns a full page, which is that maximum.

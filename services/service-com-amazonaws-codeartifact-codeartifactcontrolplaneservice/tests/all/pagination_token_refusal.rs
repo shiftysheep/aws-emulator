@@ -16,7 +16,10 @@
 //! The rows span the class rather than one operation: they differ along the operation, its
 //! method, the scope the token would have to name (an account-wide listing, a domain's, a
 //! repository's, a package's, a package group's) and the FORM of the token — one this service
-//! never minted, and one it really did mint for a DIFFERENT listing.
+//! never minted, and one it really did mint for a DIFFERENT listing. A listing that issues
+//! no cursor at all (`ListPackageVersionDependencies` reports a version's declared
+//! dependencies in one page) is in the class too: it has minted no token, so EVERY token
+//! presented to it is one it cannot resolve, and it says so in the same sentence.
 
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
@@ -136,6 +139,14 @@ async fn an_unresolvable_pagination_token_is_refused_in_one_fixed_sentence() {
             ),
         ),
         (
+            "ListPackageVersionDependencies",
+            "POST",
+            format!(
+                "/v1/package/version/dependencies?{coordinate}&version={VERSION}\
+                 &next-token={UNMINTED}"
+            ),
+        ),
+        (
             "ListPackageGroups",
             "POST",
             format!("/v1/package-groups?domain={domain}&next-token={UNMINTED}"),
@@ -215,6 +226,15 @@ async fn a_token_minted_by_another_listing_is_refused_the_same_way() {
             "POST",
             format!("/v1/package-groups?domain={domain}&next-token={minted}"),
         ),
+        (
+            "ListPackageVersionDependencies",
+            "POST",
+            format!(
+                "/v1/package/version/dependencies?domain={domain}&repository={REPOSITORY}\
+                 &format=generic&namespace={NAMESPACE}&package={PACKAGE}&version={VERSION}\
+                 &next-token={minted}"
+            ),
+        ),
     ] {
         let answer = call(&router, method, &uri, Some(json!({}))).await;
         assert_refused(label, &answer);
@@ -232,5 +252,42 @@ async fn a_token_minted_by_another_listing_is_refused_the_same_way() {
     assert_eq!(
         resumed.status, 200,
         "the minting listing resumes from its own token, got {resumed:?}"
+    );
+}
+
+/// A listing that issues no cursor still SERVES its page: the refusal above is about the
+/// token it could not resolve, not a listing that answers nothing. Asserted on
+/// `ListPackageVersionDependencies`, whose whole answer is one page — what that page holds
+/// for a version carrying a metadata document is `npm_registry_endpoint`'s subject.
+#[tokio::test]
+async fn a_cursorless_listing_serves_its_one_page_and_mints_no_token() {
+    let router = given_a_populated_domain().await;
+
+    let answer = call(
+        &router,
+        "POST",
+        &format!(
+            "/v1/package/version/dependencies?domain={DOMAIN}&repository={REPOSITORY}\
+             &format=generic&namespace={NAMESPACE}&package={PACKAGE}&version={VERSION}"
+        ),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "the listing must serve its page, got {answer:?}"
+    );
+    assert!(
+        answer.body["dependencies"].is_array(),
+        "the page must carry a dependencies list, got {answer:?}"
+    );
+    // Nothing is left, so no token is minted — which is why every token presented to this
+    // listing is one it cannot resolve.
+    assert!(
+        answer
+            .body
+            .get("nextToken")
+            .is_none_or(serde_json::Value::is_null),
+        "a one-page listing must mint no nextToken, got {answer:?}"
     );
 }

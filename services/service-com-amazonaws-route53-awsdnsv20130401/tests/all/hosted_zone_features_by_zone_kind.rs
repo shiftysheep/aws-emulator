@@ -43,8 +43,8 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
     CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED, HOSTED_ZONE_TIER_ADVANCED,
-    PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
+    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
+    HOSTED_ZONE_TIER_ADVANCED, PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set, the set a new zone of each kind starts in, the request
@@ -112,12 +112,12 @@ impl Row {
         })
     }
 
-    /// The accelerated-recovery status every projection of this zone must report: NOTHING,
-    /// no row of this table configuring the feature — a projection reports the status of the
-    /// SETTING a zone holds, and a zone no features request has touched holds none (a
-    /// private zone never holds one at all, the update refusing to configure it there).
+    /// The accelerated-recovery status every projection of this zone must report: the off
+    /// status on a PUBLIC zone, the feature being one every public zone has and no row of
+    /// this table turns on, and NOTHING on a private zone, which the update refuses to
+    /// configure it on at all.
     fn expected_accelerated(&self) -> Option<&'static str> {
-        None
+        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
     }
 
     /// The Change History status every single-zone projection of this zone must report:

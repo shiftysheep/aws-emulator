@@ -79,6 +79,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // Which resource KINDS this service mints is a fact about the service, not about what a
+        // caller has done with it, so it is stated in the family's shared tag directory as the
+        // service is mounted rather than by the first create. The family's generic tagging
+        // routes are served by one declared member for a request that names no family endpoint,
+        // and that member cannot read this store: without this record it takes every ARN of one
+        // of this service's kinds at its word and reports a resource nothing was ever created at
+        // as a live, untagged one. See `crate::state::tag_directory`.
+        if let Some(directory) = crate::state::chime_tags(&*engine) {
+            crate::state::tag_directory::publish_owned_resource_kinds(&directory);
+        }
         Self {
             gated: gated_table::<Eng>(&engine),
             entry: crate::ServiceDefinition::new(engine),

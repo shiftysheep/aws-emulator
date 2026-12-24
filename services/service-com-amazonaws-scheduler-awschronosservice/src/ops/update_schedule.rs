@@ -432,8 +432,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // schedule it addresses, exactly as the create does, so an update moving a schedule
         // onto a key whose authorities confine it to another schedule is refused before the
         // stored schedule is touched, with the same sentence the create answers
-        // (`crate::state::kms_key_authorization`).
-        if let Some(message) = crate::state::kms_key_use_violation(
+        // (`crate::state::kms_key_authorization`). The wrapped data key it answers replaces
+        // the one the schedule carried, because an update states the schedule's data afresh.
+        let sealed_data_key = match crate::state::seal_schedule_data(
             &*self.engine,
             ctx,
             &region,
@@ -442,11 +443,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         {
-            return Err(
-                UpdateScheduleErrorModeled::ValidationException(ValidationException { message })
+            Ok(sealed) => sealed,
+            Err(message) => {
+                return Err(
+                    UpdateScheduleErrorModeled::ValidationException(ValidationException {
+                        message,
+                    })
                     .into(),
-            );
-        }
+                )
+            }
+        };
 
         let mut store = state.lock();
         store.settle(now);
@@ -491,6 +497,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .state
             .unwrap_or_else(|| crate::state::DEFAULT_SCHEDULE_STATE.to_string());
         record.kms_key_arn = input.kms_key_arn;
+        record.sealed_data_key = sealed_data_key;
         record.action_after_completion = input.action_after_completion;
         record.target = input.target;
         record.flexible_time_window = input.flexible_time_window;

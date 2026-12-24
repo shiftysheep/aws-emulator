@@ -171,8 +171,16 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("billingconductor", "AWS Billing Conductor"),
     PublishedService::new("braket", "Amazon Braket"),
     PublishedService::new("budgets", "AWS Budget Service"),
-    PublishedService::new("cases", "Amazon Connect Cases"),
-    PublishedService::new("cassandra", "Amazon Keyspaces"),
+    // The prefix Amazon Connect's cases capability is published under, which last-accessed
+    // data reports no entry for — Amazon Connect itself is reported under its own prefix
+    // (`connect`) — so a policy can name an action of it and a report enumerates nothing for
+    // it. It sorts immediately before `cassandra`, which is where an entry enumerated for a
+    // prefix the data does not cover pushes every later entry of a report along.
+    PublishedService::unreported("cases", "Amazon Connect Cases"),
+    // Keyspaces is reported under the Apache Cassandra compatibility its prefix is named
+    // for, which is the name last-accessed data publishes for this namespace rather than the
+    // product's short name.
+    PublishedService::new("cassandra", "Amazon Keyspaces (for Apache Cassandra)"),
     PublishedService::new("ce", "AWS Cost Explorer Service"),
     PublishedService::new("chatbot", "AWS Chatbot"),
     PublishedService::new("chime", "Amazon Chime"),
@@ -228,7 +236,11 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("discovery", "AWS Application Discovery Service"),
     PublishedService::new("dlm", "Amazon Data Lifecycle Manager"),
     PublishedService::new("dms", "AWS Database Migration Service"),
-    PublishedService::new("docdb-elastic", "Amazon DocumentDB Elastic Clusters"),
+    // The elastic-cluster prefix the Service Authorization Reference publishes for
+    // DocumentDB beside the database prefix that carries its cluster actions (`rds`, which IS
+    // covered), for calls last-accessed data reports no entry for: a policy can name an
+    // action of it and a report enumerates nothing for it.
+    PublishedService::unreported("docdb-elastic", "Amazon DocumentDB Elastic Clusters"),
     PublishedService::new("drs", "AWS Elastic Disaster Recovery"),
     PublishedService::new("ds", "AWS Directory Service"),
     // The directory-data prefix the Service Authorization Reference publishes beside the
@@ -267,6 +279,24 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     // where the prefix spells it out, as the recorded report binds it.
     PublishedService::new("elasticmapreduce", "Amazon Elastic MapReduce"),
     PublishedService::new("elastictranscoder", "Amazon Elastic Transcoder"),
+    // The Elemental family, which the Service Authorization Reference publishes one prefix per
+    // capability of. Last-accessed data reports an entry for the appliances-and-software
+    // service and for the inference service; the activation prefix that licenses an appliance
+    // and the two support prefixes are ones a policy can name an action of and a report
+    // enumerates nothing for. They sort between `elastictranscoder` and the EMR prefixes,
+    // which is where a namespace missing from the catalog — or one carried that the data does
+    // not cover — pushes every later entry of a report along.
+    PublishedService::unreported(
+        "elemental-activations",
+        "AWS Elemental Appliances and Software Activation Service",
+    ),
+    PublishedService::new(
+        "elemental-appliances-software",
+        "AWS Elemental Appliances and Software",
+    ),
+    PublishedService::new("elemental-inference", "AWS Elemental Inference"),
+    PublishedService::unreported("elemental-support-cases", "AWS Elemental Support Cases"),
+    PublishedService::unreported("elemental-support-content", "AWS Elemental Support Content"),
     PublishedService::new("emr-containers", "Amazon EMR on EKS"),
     PublishedService::new("emr-serverless", "Amazon EMR Serverless"),
     PublishedService::new("entityresolution", "AWS Entity Resolution"),

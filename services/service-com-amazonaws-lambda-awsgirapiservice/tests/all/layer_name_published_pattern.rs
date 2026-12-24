@@ -22,6 +22,12 @@
 //! (a name carrying a character the grammar admits in no position, a name carrying a dot, an
 //! ARN of another service, and a name past the 140-character bound), so the clause is read for
 //! every entry point rather than for the one a report cited.
+//!
+//! And because a quoted expression is the only machine-readable statement of the accepted
+//! grammar a refusal carries, the last suite reads each operation's expression back OFF THE
+//! WIRE and holds it to what that operation enforces: compiled over the whole value, together
+//! with the length bound its reading publishes beside it, it has to predict exactly which names
+//! that operation refuses for the member and which it accepts.
 
 use std::sync::Arc;
 
@@ -254,6 +260,152 @@ async fn every_layer_operation_states_the_requirement_its_reading_bounds_a_long_
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the clause {expected:?}, got {stated:?}"
+            );
+        }
+    }
+}
+
+/// The text every grammar clause of this service writes before the expression it quotes
+/// (`service_common::validation_message`, the one renderer both refusal paths go through).
+const GRAMMAR_MARKER: &str = "Member must satisfy regular expression pattern: ";
+
+/// The envelope a refusal over ONE broken requirement opens with, so the clause the expression
+/// is read out of is the whole of what follows rather than the first of several.
+const ONE_VIOLATION_ENVELOPE: &str = "1 validation error detected: ";
+
+/// The expression `entry`'s own answer quotes, read back off the wire: this asks the operation
+/// for a refusal of a name the grammar admits in no position and takes the clause's suffix,
+/// rather than restating any expression the service holds.
+async fn quoted_off_the_wire(router: &MultiServiceRouter, entry: &Entry) -> String {
+    let case = format!("{} asked for the expression it quotes", entry.operation);
+    let uri = entry.uri.replace("{name}", "bad%20layer%21");
+    let answered = json_call(router, entry.method, &uri, &(entry.body)()).await;
+    let stated = message(&case, &answered);
+    // The suffix is the expression only while the refusal states ONE requirement; a second
+    // clause after the grammar clause would fold into it, so that is asserted rather than
+    // assumed.
+    assert!(
+        stated.starts_with(ONE_VIOLATION_ENVELOPE),
+        "case {case:?}: expected a refusal over one broken requirement, got {stated:?}"
+    );
+    let (_, quoted) = stated.split_once(GRAMMAR_MARKER).unwrap_or_else(|| {
+        panic!("case {case:?}: expected a grammar clause, got {stated:?}");
+    });
+    quoted.to_string()
+}
+
+/// Whether `answered` refused the request FOR THE LAYER NAME: a validation refusal stating a
+/// requirement at that member, as against any other answer the request earns once the name is
+/// accepted (the addressed layer not existing, or a requirement of another member).
+fn refused_for_the_layer_name(answered: &Answer) -> bool {
+    if answered.status != 400 {
+        return false;
+    }
+    serde_json::from_slice::<Value>(&answered.body)
+        .ok()
+        .as_ref()
+        .and_then(|body| body.get("message").and_then(Value::as_str).map(str::to_string))
+        .is_some_and(|stated| stated.contains("at 'layerName'"))
+}
+
+/// One candidate layer name: what a failing assertion calls it, the name as the request carries
+/// it in the path, and the name as the service reads it.
+struct Candidate {
+    case: &'static str,
+    in_path: String,
+    submitted: String,
+}
+
+/// The names asked of every operation, spanning what the grammar generalises over: each
+/// character class the bare-name branch admits (`smithy_query(query="shape",shape="LayerName")`:
+/// `[a-zA-Z0-9-_]`), a character outside it inside the value, a character outside it that is not
+/// ASCII, and both sides of the 140-character bound.
+fn candidates() -> Vec<Candidate> {
+    let mut named = vec![
+        ("a bare layer name", "shared-helpers".to_string()),
+        ("a name of one character", "a".to_string()),
+        (
+            "a name of every character class the branch admits",
+            "Layer_9-x".to_string(),
+        ),
+        ("a name at the published bound", "c".repeat(LAYER_NAME_LENGTH)),
+        (
+            "a name one character past the published bound",
+            "c".repeat(LAYER_NAME_LENGTH + 1),
+        ),
+        ("a name carrying a dot", "shared.helpers".to_string()),
+    ]
+    .into_iter()
+    .map(|(case, submitted)| Candidate {
+        case,
+        in_path: submitted.clone(),
+        submitted,
+    })
+    .collect::<Vec<_>>();
+    // The two whose characters the path has to carry percent-encoded.
+    named.push(Candidate {
+        case: "a name carrying a space and a bang",
+        in_path: "bad%20layer%21".to_string(),
+        submitted: "bad layer!".to_string(),
+    });
+    named.push(Candidate {
+        case: "a name carrying a character outside ASCII",
+        in_path: "caf%C3%A9".to_string(),
+        submitted: "café".to_string(),
+    });
+    named
+}
+
+/// RULE: the expression a layer-name clause quotes is the grammar the answering operation
+/// actually ENFORCES — a client that compiles the quoted expression (together with the length
+/// bound that reading publishes beside it) predicts exactly which names that operation refuses
+/// for the member and which it accepts — so the quoted text can never describe a language the
+/// service does not hold the member to.
+#[tokio::test]
+async fn the_expression_a_layer_name_clause_quotes_is_the_grammar_the_operation_enforces() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router: MultiServiceRouter = router_on(&engine);
+
+    for entry in entries() {
+        let quoted = quoted_off_the_wire(&router, &entry).await;
+        let compiled = ::regex::Regex::new(&format!("^(?:{quoted})$")).unwrap_or_else(|error| {
+            panic!(
+                "case {:?}: expected the quoted expression {quoted:?} to compile, got {error}",
+                entry.operation
+            )
+        });
+        // Where a reading publishes the length bound as a requirement of its own, the
+        // expression it quotes carries no bound inside it and so admits a name past that bound;
+        // where the reading folds the bound into the expression, the quoted runs stop at it.
+        let past_the_bound = "c".repeat(LAYER_NAME_LENGTH + 1);
+        assert_eq!(
+            compiled.is_match(&past_the_bound),
+            reads_the_bounded_layer_name(entry.operation),
+            "case {:?}: expected the quoted expression {quoted:?} to admit a name past the \
+             bound = {}, got {}",
+            entry.operation,
+            reads_the_bounded_layer_name(entry.operation),
+            compiled.is_match(&past_the_bound)
+        );
+        for candidate in candidates() {
+            let case = format!("{} with {}", entry.operation, candidate.case);
+            // What a client reading only the refusal would predict: the quoted expression over
+            // the whole value, and the length bound where the operation's reading publishes one
+            // separately (the reading whose expression writes its runs unbounded).
+            let predicted_accepted = compiled.is_match(&candidate.submitted)
+                && (!reads_the_bounded_layer_name(entry.operation)
+                    || candidate.submitted.chars().count() <= LAYER_NAME_LENGTH);
+            let uri = entry.uri.replace("{name}", &candidate.in_path);
+            let answered = json_call(&router, entry.method, &uri, &(entry.body)()).await;
+            let refused = refused_for_the_layer_name(&answered);
+            assert_eq!(
+                refused,
+                !predicted_accepted,
+                "case {case:?}: expected the quoted expression to predict refused_for_name = {}, \
+                 got {} {}",
+                !predicted_accepted,
+                answered.status,
+                String::from_utf8_lossy(&answered.body)
             );
         }
     }

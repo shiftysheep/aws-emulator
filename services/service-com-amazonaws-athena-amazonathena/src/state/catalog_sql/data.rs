@@ -326,8 +326,50 @@ struct Scan {
     /// The partition values every row found there carries, or `None` when the partition a
     /// row belongs to is the one its own object's path names.
     values: Option<Vec<String>>,
+    /// How far [`Scan::location`] reaches over the keys in the bucket.
+    reach: Reach,
 }
 
+/// WHICH objects one [`Scan`] lists: what its location names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// A DIRECTORY, so the objects of it and of every prefix nested under it — which is what
+    /// a table's own `LOCATION` and a registered partition's location each name.
+    Directory,
+    /// The literal text every key it lists begins with. A projected partition's objects are
+    /// addressed by a PATH TEMPLATE whose first placeholder may stand inside a path component
+    /// (`…/<key>=${<key>}/`), so the text in front of it is a prefix of a component rather
+    /// than a directory of its own — and the object store lists by exactly such a prefix.
+    KeyPrefix,
+}
+
+impl Scan {
+    /// The bucket this scan lists in, and the key text it lists under.
+    ///
+    /// A DIRECTORY is named without the separator that closes it, since the objects under it
+    /// are the ones whose key continues past that separator; a literal prefix is matched
+    /// exactly as the template wrote it, separator included.
+    fn under(&self) -> Option<(String, String)> {
+        let (bucket, directory) = parse_s3_uri(&self.location)?;
+        match self.reach {
+            Reach::Directory => Some((bucket, directory)),
+            Reach::KeyPrefix => {
+                let rest = self.location.strip_prefix(S3_SCHEME)?;
+                let keyed = rest.split_once('/').map_or("", |(_, keyed)| keyed);
+                Some((bucket, keyed.to_string()))
+            }
+        }
+    }
+
+    /// Whether the object at `key` is one this scan lists, `prefix` being the key text
+    /// [`Self::under`] answered with.
+    fn lists(&self, key: &str, prefix: &str) -> bool {
+        match self.reach {
+            Reach::Directory => under_prefix(key, prefix),
+            Reach::KeyPrefix => key.starts_with(prefix),
+        }
+    }
+}
 
 /// What one query may read, which every read of a table charges against.
 ///
@@ -842,10 +884,18 @@ impl DataSource {
         // and for the archive classes on whether a restored copy is available NOW, so the
         // instant this read is taken at is read once here ([`is_retrievable`]).
         let now = ::std::time::SystemTime::now();
-        // A table whose catalog entry names no location has nothing under it to read.
-        let Some(location) = self.location.as_deref().filter(|at| !at.is_empty()) else {
+        // A table whose catalog entry names no location has nothing under it to read, unless
+        // its own properties state WHERE its projected partitions live: a path template names
+        // a location of its own, under which those partitions are written
+        // ([`Self::projected_root`]).
+        let location = self.location.as_deref().unwrap_or_default().trim();
+        let templated = self
+            .projection_template
+            .as_ref()
+            .is_some_and(|template| !template.head().is_empty());
+        if location.is_empty() && !templated {
             return Ok((rows, scanned));
-        };
+        }
         // A PARTITIONED table's data lives under its partitions, one data directory each; a
         // table that declares no partition keys has exactly one, its own location.
         for scan in self.scans(location) {
@@ -853,7 +903,7 @@ impl DataSource {
             // the catalog holds, so the time this statement may spend is charged before each
             // of them as well as per object below.
             budget.charge_deadline()?;
-            let Some((bucket_name, prefix)) = parse_s3_uri(&scan.location) else {
+            let Some((bucket_name, prefix)) = scan.under() else {
                 return Err(Failure::user(format!(
                     "Unable to read the location {} of {}.{}: it is not an Amazon S3 \
                      location",
@@ -868,7 +918,7 @@ impl DataSource {
             };
             for (key, object) in bucket.objects() {
                 budget.charge_deadline()?;
-                if !under_prefix(key, &prefix) || is_hidden(key) {
+                if !scan.lists(key, &prefix) || is_hidden(key) {
                     continue;
                 }
                 // An object whose bytes the object store cannot serve is SKIPPED rather than
@@ -1073,19 +1123,13 @@ impl DataSource {
     ///   its objects in place.
     fn scans(&self, location: &str) -> Vec<Scan> {
         if self.partition_keys == 0 {
-            return vec![Scan {
-                location: self.projected_root(location),
-                values: None,
-            }];
+            return vec![self.projected_root(location)];
         }
         if self.partitions.is_empty() {
             if self.projection.is_none() {
                 return Vec::new();
             }
-            return vec![Scan {
-                location: self.projected_root(location),
-                values: None,
-            }];
+            return vec![self.projected_root(location)];
         }
         self.partitions
             .iter()
@@ -1095,6 +1139,7 @@ impl DataSource {
             .map(|partition| Scan {
                 location: partition.location.clone(),
                 values: Some(partition.values.clone()),
+                reach: Reach::Directory,
             })
             .collect()
     }
@@ -1102,12 +1147,42 @@ impl DataSource {
     /// Where a read of a table whose partitions are PROJECTED lists: the table's own
     /// location, and the literal prefix of the path template where its properties state one
     /// (`storage.location.template`) — the partitions it projects are written under that
-    /// template, which may name a prefix of its own rather than the table's directories.
-    fn projected_root(&self, location: &str) -> String {
+    /// template, which may name a prefix of its own rather than the table's directories, and
+    /// which may end inside a path component rather than at one ([`Reach::KeyPrefix`]).
+    fn projected_root(&self, location: &str) -> Scan {
         match &self.projection_template {
-            Some(template) if !template.head().is_empty() => template.head().to_string(),
-            _ => location.to_string(),
+            Some(template) if !template.head().is_empty() => Scan {
+                location: template.head().to_string(),
+                values: None,
+                reach: Reach::KeyPrefix,
+            },
+            _ => Scan {
+                location: location.to_string(),
+                values: None,
+                reach: Reach::Directory,
+            },
         }
+    }
+
+    /// The partition keys of this table whose values the STATEMENT supplies: the ones the
+    /// declared projection gives the INJECTED type, in key order and as the table declares
+    /// their names.
+    ///
+    /// Such a key declares no value of its own, so nothing enumerates its partitions: which
+    /// partition a read addresses follows from the statement's own predicate alone
+    /// ([`partition_projection::KeyProjection::is_injected`]).
+    #[must_use]
+    pub fn injected_keys(&self) -> Vec<String> {
+        let Some(projection) = self.projection.as_deref() else {
+            return Vec::new();
+        };
+        self.columns
+            .iter()
+            .skip(self.data_columns())
+            .zip(projection)
+            .filter(|(_, key)| key.is_injected())
+            .map(|(column, _)| column.name.clone())
+            .collect()
     }
 
     /// Whether the partition addressed by `values` is one of the partitions this table

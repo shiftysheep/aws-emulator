@@ -23,7 +23,8 @@
 //!    which is reported as the parse failure it is rather than as a value of the wrong JSON
 //!    type — the two are different outcomes and a client classifies them apart;
 //! 5. the context object (`$$`) a cause quotes carries its members in the order the service
-//!    serializes them, and the state's own members are the attempt being run — its name, the
+//!    serializes them — with the redrive count only a STANDARD run has at all — and the
+//!    state's own members are the attempt being run — its name, the
 //!    instant it was entered and the attempt it is on — because the cause is ONE string a
 //!    client compares whole;
 //! 6. a continuation that does not re-enter the state it resumes names the entry the
@@ -842,14 +843,51 @@ async fn a_timestamp_that_denotes_no_instant_is_reported_as_a_parse_failure() {
 
 /// The members of the context object's `Execution`, in the order the service serializes
 /// them: the cause is ONE string, so the order is part of what a client compares.
-const EXECUTION_MEMBERS: [&str; 6] = [
-    "Id",
-    "Input",
-    "StartTime",
-    "Name",
-    "RoleArn",
-    "RedriveCount",
-];
+///
+/// RECORDED order, and the whole of what an EXPRESS run's `Execution` carries. The instant
+/// the run started is written directly after its input, which is the order the recorded
+/// cause of `stepfunctions.map-itemselector-invalid-context-path-rejected` quotes the object
+/// in.
+const EXECUTION_MEMBERS: [&str; 5] = ["Id", "Input", "StartTime", "Name", "RoleArn"];
+
+/// The member a STANDARD run carries AFTER those five, and an Express run carries not at
+/// all: how many times the run has been redriven, which is a count only the workflow type
+/// that can be redriven has ("this API action is not supported by EXPRESS state machines",
+/// `smithy_query(query="operation",operation="RedriveExecution")`).
+const REDRIVE_COUNT_MEMBER: &str = "RedriveCount";
+
+/// The members a run of `machine_type`'s `Execution` carries, in order.
+fn execution_members(express: bool) -> Vec<&'static str> {
+    let mut members = EXECUTION_MEMBERS.to_vec();
+    if !express {
+        members.push(REDRIVE_COUNT_MEMBER);
+    }
+    members
+}
+
+/// Assert that `cause` quotes the context object with `Execution`'s members in order.
+///
+/// Each member of `Execution` is named once before the object that follows it names one of
+/// the same names, so the FIRST occurrence of each is that member's.
+fn assert_execution_member_order(case: &str, cause: &str, expected: &[&str]) {
+    assert!(
+        cause.contains("\"Execution\":{"),
+        "case {case:?}: expected the cause to quote the context object, got {cause:?}"
+    );
+    let mut previous = 0usize;
+    for member in expected {
+        let quoted = format!("\"{member}\":");
+        let at = cause.find(&quoted).unwrap_or_else(|| {
+            panic!("case {case:?}: expected the cause to carry {quoted:?}, got {cause:?}")
+        });
+        assert!(
+            at > previous,
+            "case {case:?}: expected Execution's members in the order {expected:?}, but \
+             {member:?} is written at {at} after {previous} in {cause:?}"
+        );
+        previous = at;
+    }
+}
 
 /// One row: the state whose member reads a context path that resolves to nothing, and the
 /// input the execution runs over.
@@ -930,26 +968,7 @@ async fn the_context_object_a_cause_quotes_keeps_its_member_order() {
             "case {case:?}: expected FAILED with {RUNTIME_ERROR}, got {described:?}"
         );
         let cause = string(&described, "cause");
-        assert!(
-            cause.contains("\"Execution\":{"),
-            "case {case:?}: expected the cause to quote the context object, got {cause:?}"
-        );
-        // Each member of `Execution` is named once before the object that follows it names
-        // one of the same names, so the FIRST occurrence of each is that member's.
-        let mut previous = 0usize;
-        for member in EXECUTION_MEMBERS {
-            let quoted = format!("\"{member}\":");
-            let at = cause.find(&quoted).unwrap_or_else(|| {
-                panic!("case {case:?}: expected the cause to carry {quoted:?}, got {cause:?}")
-            });
-            assert!(
-                at > previous,
-                "case {case:?}: expected Execution's members in the order \
-                 {EXECUTION_MEMBERS:?}, but {member:?} is written at {at} after {previous} in \
-                 {cause:?}"
-            );
-            previous = at;
-        }
+        assert_execution_member_order(case, &cause, &execution_members(false));
         // And the state's own members, which are the attempt being run: its name, the
         // instant it was entered, and — for a state of a kind the language gives a
         // `Retry` — the attempt it is on, zero for one no retrier has re-run. A kind
@@ -979,6 +998,56 @@ async fn the_context_object_a_cause_quotes_keeps_its_member_order() {
         assert!(
             !retriable || state.contains("\"RetryCount\":0"),
             "case {case:?}: expected the attempt no retrier re-ran to be zero, got {state:?}"
+        );
+    }
+}
+
+/// The same context object quoted by an EXPRESS run carries `Execution`'s five members and
+/// NO `RedriveCount`: a redrive is served for the STANDARD workflow type alone, so an
+/// Express run has no such count for the object to carry.
+///
+/// The rows are the same three places a cause quotes the whole object, run as the OTHER
+/// workflow type — which is the dimension this half of the rule generalises over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_express_runs_quoted_context_object_carries_no_redrive_count() {
+    let emulator = Emulator::new();
+    for (index, row) in context_rows().iter().enumerate() {
+        let case = row.case;
+        let mut states = serde_json::Map::new();
+        states.insert(FAILING_STATE.to_string(), row.state.clone());
+        let definition = json!({ "StartAt": FAILING_STATE, "States": states }).to_string();
+        let machine = crate::sync_execution::create_express(
+            &emulator,
+            &format!("express-context-{index}"),
+            &definition,
+        )
+        .await;
+        // An Express run answers its own outcome in the call that starts it, so the cause
+        // is read off that answer rather than polled for.
+        let answered = emulator
+            .ok(
+                "StartSyncExecution",
+                &json!({
+                    "stateMachineArn": machine,
+                    "name": "only",
+                    "input": row.input,
+                }),
+            )
+            .await;
+        assert_eq!(
+            (
+                answered.get("status").and_then(Value::as_str),
+                answered.get("error").and_then(Value::as_str),
+            ),
+            (Some("FAILED"), Some(RUNTIME_ERROR)),
+            "case {case:?}: expected FAILED with {RUNTIME_ERROR}, got {answered:?}"
+        );
+        let cause = string(&answered, "cause");
+        assert_execution_member_order(case, &cause, &execution_members(true));
+        assert!(
+            !cause.contains(&format!("\"{REDRIVE_COUNT_MEMBER}\":")),
+            "case {case:?}: an Express run has no redrive count, so the context object it \
+             quotes carries no {REDRIVE_COUNT_MEMBER:?} member, got {cause:?}"
         );
     }
 }

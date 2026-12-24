@@ -172,6 +172,23 @@ impl ChannelMessageRecord {
         }
     }
 
+    /// Whether this message has been SENT to the channel's recipients as of `now`.
+    ///
+    /// `SENT` is the one status the model words as "Message processed successfully"
+    /// (`smithy_query(query="doc", shape="GetChannelMessageStatus")`), i.e. the message the
+    /// flow is done with and has delivered. A message still `PENDING` is one the flow is
+    /// working on ("Ongoing processing"), so no recipient has it yet, and one settled
+    /// `FAILED` is the message an `ABORT` fallback "does not send … to any recipients"
+    /// (`smithy_query(query="doc", shape="Processor", member="FallbackAction")`) — neither is
+    /// delivered.
+    ///
+    /// A message no channel flow is processing is stored `SENT` from the send that accepted
+    /// it, so a channel with no channel flow delivers every message it keeps.
+    #[must_use]
+    pub fn delivered_at(&self, now: i64) -> bool {
+        self.status_at(now) == SENT_MESSAGE_STATUS
+    }
+
     /// [`Self::status_at`] as the modelled structure.
     ///
     /// `Detail` is left unset: the service words it for a status a processor explains, and

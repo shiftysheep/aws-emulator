@@ -50,9 +50,9 @@ const FAMILY_PREFIX: &str = "product-";
 /// licence-server port its licence client dials. Stated here BY VALUE rather than read out
 /// of the crate's own catalog, so this suite disagrees with a wrong row instead of
 /// repeating it, and spans what the catalog generalises over: six vendors, a release
-/// written plainly and one written with a dot, families offered for one release and for
-/// several, six ports, and a publication order that is not the alphabetical order of the
-/// product ids.
+/// numbered by its vendor as a plain number, as a `<major>.<minor>` number and as a year,
+/// families offered for one release and for several, six ports, and a publication order
+/// that is not the alphabetical order of the product ids.
 const PUBLISHED: &[(&str, &str, &str, i64)] = &[
     ("nuke-13", "product-nuke", "foundry", 6101),
     ("nuke-14", "product-nuke", "foundry", 6101),
@@ -63,13 +63,20 @@ const PUBLISHED: &[(&str, &str, &str, i64)] = &[
     ("maya-2024", "product-maya", "autodesk", 2702),
     ("maya-2025", "product-maya", "autodesk", 2702),
     ("maya-2026", "product-maya", "autodesk", 2702),
+    ("maya-2027", "product-maya", "autodesk", 2702),
+    ("arnold-7.1", "product-arnold", "autodesk", 2701),
+    ("arnold-7.2", "product-arnold", "autodesk", 2701),
+    ("arnold-7.3", "product-arnold", "autodesk", 2701),
+    ("arnold-7.4", "product-arnold", "autodesk", 2701),
+    ("houdini-19.5", "product-houdini", "sidefx", 1715),
+    ("houdini-20.0", "product-houdini", "sidefx", 1715),
+    ("houdini-20.5", "product-houdini", "sidefx", 1715),
+    ("houdini-21.0", "product-houdini", "sidefx", 1715),
+    ("houdini-22.0", "product-houdini", "sidefx", 1715),
     ("3dsmax-2024", "product-3dsmax", "autodesk", 2702),
     ("3dsmax-2025", "product-3dsmax", "autodesk", 2702),
-    ("arnold-7", "product-arnold", "autodesk", 5056),
     ("cinema4d-2024", "product-cinema4d", "maxon", 5057),
     ("cinema4d-2025", "product-cinema4d", "maxon", 5057),
-    ("houdini-19.5", "product-houdini", "sidefx", 1715),
-    ("houdini-20", "product-houdini", "sidefx", 1715),
     ("katana-7", "product-katana", "foundry", 6101),
     ("redshift-3.5", "product-redshift", "maxon", 5054),
     ("vray-6", "product-vray", "chaos", 30304),
@@ -214,6 +221,69 @@ async fn the_listing_reports_every_published_product_with_its_published_members(
         body.get("nextToken").is_none(),
         "expected no nextToken once the catalog is exhausted, got {body}"
     );
+}
+
+#[tokio::test]
+async fn every_release_of_an_application_is_listed_under_its_family_and_its_one_port() {
+    let emulator = Emulator::new();
+
+    let (status, body) = emulator.get(PRODUCTS_PATH).await;
+    assert_eq!(
+        status, 200,
+        "expected ListAvailableMeteredProducts to answer 200, got {status} with {body}"
+    );
+    let items = products_of("the published catalog", &body);
+
+    // The rule: a row is one RELEASE of one application, and the family it groups by and the
+    // port it configures are the application's — so every release of one application is
+    // listed under one family name, one vendor and one port, whichever release it is.
+    let mut families: Vec<(String, String, i64)> = Vec::new();
+    for item in &items {
+        let case = string_at(item, "productId");
+        let family = string_at(item, "family");
+        let vendor = string_at(item, "vendor");
+        let port = item.get("port").and_then(Value::as_i64).unwrap_or_default();
+        match families.iter().find(|(known, _, _)| *known == family) {
+            Some((_, known_vendor, known_port)) => assert_eq!(
+                (vendor.as_str(), port),
+                (known_vendor.as_str(), *known_port),
+                "case {case:?}: expected every release of {family:?} to report one vendor and \
+                 one licence port, got {:?}",
+                (vendor.as_str(), port)
+            ),
+            None => families.push((family, vendor, port)),
+        }
+    }
+    assert!(
+        families.len() > 1,
+        "expected the catalog to publish more than one family, got {families:?}"
+    );
+
+    // The rule: a release is published as its vendor numbers it, so an application numbered
+    // `<major>.<minor>` is listed per minor release and its major line alone is no product.
+    // The rows are a dotted release line, a yearly one, and the major line of each.
+    let listed: Vec<String> = items
+        .iter()
+        .map(|item| string_at(item, "productId"))
+        .collect();
+    let expected: &[(&str, bool)] = &[
+        ("arnold-7.1", true),
+        ("arnold-7.4", true),
+        ("arnold-7", false),
+        ("houdini-20.0", true),
+        ("houdini-22.0", true),
+        ("houdini-20", false),
+        ("maya-2027", true),
+        ("maya-20", false),
+    ];
+    for (product_id, want) in expected {
+        let found = listed.iter().any(|listed| listed == product_id);
+        assert_eq!(
+            found, *want,
+            "case {product_id:?}: expected the listing to {} this release, got {listed:?}",
+            if *want { "carry" } else { "omit" }
+        );
+    }
 }
 
 #[tokio::test]

@@ -8,12 +8,13 @@
 //! Two rules under test, over the one `EventSourceMappingConfiguration` every mapping
 //! operation answers:
 //!
-//! 1. A create only ACCEPTS the mapping — it answers 202 — so what it stored is still being
-//!    stood up when the answer is written, whatever polling it asked for: it reports the
-//!    transitional
-//!    `Creating` and the clock then settles it into the state its setting asks for, the
+//! 1. A create only ACCEPTS the mapping — it answers 202 — so it reports the transitional
+//!    `Creating` while it left something to be stood up (the poller its `Enabled` setting asks
+//!    for, or the place in the stream a positioned source is read from) and the clock then
+//!    settles it into the state its setting asks for, the
 //!    `Enabled` of a mapping that polls or the `Disabled` of one that rests ("when false,
-//!    Lambda pauses polling and invocation") —
+//!    Lambda pauses polling and invocation"); a paused mapping on a source that holds no such
+//!    position is created in that terminal state at once —
 //!    which is what
 //!    every later read
 //!    reports.
@@ -58,8 +59,8 @@ struct Row {
     event_source: &'static str,
     /// What the create states beside the function and the event source.
     extras: Value,
-    /// The `State` the create must answer: the transitional one, whatever polling the
-    /// request asked for.
+    /// The `State` the create must answer: the transitional one while it left something to
+    /// stand up, and the terminal one for a paused mapping on a source with nothing else.
     created_state: &'static str,
     /// The `State` the mapping must be in once the create's settle is due.
     settles_into: &'static str,
@@ -75,7 +76,7 @@ fn rows() -> Vec<Row> {
             function: "esm-paused-queue",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false, "ScalingConfig": { "MaximumConcurrency": 2 } }),
-            created_state: STATE_CREATING,
+            created_state: STATE_DISABLED,
             settles_into: STATE_DISABLED,
             response_types: json!([]),
         },

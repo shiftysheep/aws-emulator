@@ -105,6 +105,13 @@ impl Amp {
         self.engine.state()
     }
 
+    /// The shared engine itself, for a suite that reads a store this service writes but
+    /// does NOT own — the account's management-event log, which every service records the
+    /// calls it served into and CloudTrail reports.
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
+    }
+
     /// Dispatch one request, signed (unverified — authentication is off here) for
     /// `region`, which is also the region the handlers read out of the credential
     /// scope when they build an ARN or a Prometheus endpoint.

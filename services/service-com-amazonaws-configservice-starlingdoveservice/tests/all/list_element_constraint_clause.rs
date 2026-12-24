@@ -126,8 +126,8 @@ async fn one_clause_per_offending_list_in_one_request() {
     // set stated is the element shape's WHOLE set — the submitted name breaks only its
     // `@pattern`, and both length bounds are stated with it (`smithy_query(query="shape",
     // shape="ConfigRuleName")` gives `@length` 1..128, and the expression a clause
-    // advertises for a rule name is the whole-value spelling AWS publishes for that
-    // pattern).
+    // advertises for a rule name on an operation outside the remediation surface is the
+    // character set Config writes rule names with).
     let emulator = Emulator::new();
     let body = json!({
         "ConfigRuleNames": [" ", "well-formed"],
@@ -137,7 +137,7 @@ async fn one_clause_per_offending_list_in_one_request() {
     let rule_name_set = "Member must satisfy constraint: [Member must have length less than \
                          or equal to 128, Member must have length greater than or equal to \
                          1, Member must satisfy regular expression pattern: \
-                         .*\\S.*]";
+                         [A-Za-z0-9_-]+]";
     assert!(
         message.contains(&format!(
             "Value '[ , well-formed]' at 'configRuleNames' failed to satisfy constraint: \

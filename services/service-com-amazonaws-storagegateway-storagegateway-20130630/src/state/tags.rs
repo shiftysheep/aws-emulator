@@ -387,6 +387,159 @@ mod tests {
         }
     }
 
+    /// RULE: a WRITE of a resource's tags — the removal `RemoveTagsFromResource` performs
+    /// and the addition `AddTagsToResource` performs alike — resolves its `ResourceARN` the
+    /// same single way a reading does, so an ARN naming no stored resource is refused with
+    /// the refusal that ARN's kind states: a gateway or a file share this service holds no
+    /// record of is that kind's own `<Resource>NotFound` with its fixed sentence, while a
+    /// tapepool ARN naming no stored pool — like a value naming no taggable resource of this
+    /// service at all — is the generic malformed-parameter code with the supplied value
+    /// quoted back. A refused write leaves every stored record exactly as it was.
+    #[test]
+    fn a_tag_write_is_refused_by_the_kind_the_named_arn_spells() {
+        let mut store =
+            crate::state::ComAmazonawsStoragegatewayStoragegateway20130630State::default();
+        // A pool that stays stored, so a row below is refused for naming no resource rather
+        // than because the store is empty, and so a refused write has a record to leave
+        // alone.
+        let kept = vec![tag("team", "backup"), tag("env", "prod")];
+        let stored = stored_pool(&mut store, "pool-00004444", kept.clone());
+        // A pool that existed and was deleted a moment ago: a removal of a pool's tags after
+        // the pool itself is gone is refused like one that never existed.
+        let deleted = stored_pool(&mut store, "pool-00005555", kept.clone());
+        store.remove_tape_pool(&deleted);
+        // A pool of ANOTHER account: a pool is keyed by its own ARN, which carries the
+        // account, so this names no pool of the store either.
+        let other_account =
+            format!("arn:aws:storagegateway:{REGION}:111122223333:{TAPE_POOL_RESOURCE}/pool-0000FFFF");
+
+        // (case, the ARN supplied, the error code owed, the whole message owed). The rows
+        // differ in the KIND the ARN spells, in the FORM of the resource id, and in whether
+        // the resource never existed or was deleted.
+        let rows: Vec<(&str, String, &str, String)> = vec![
+            (
+                "a gateway ARN nothing activated",
+                crate::state::gateway_arn(REGION, "sgw-DEADBEEF"),
+                crate::state::ERROR_CODE_GATEWAY_NOT_FOUND,
+                "The specified gateway was not found.".to_string(),
+            ),
+            (
+                "a file share ARN nothing created",
+                crate::state::file_share_arn(REGION, "share-DEADBEEF"),
+                crate::state::ERROR_CODE_FILE_SHARE_NOT_FOUND,
+                "The specified file share was not found.".to_string(),
+            ),
+            (
+                "a tapepool ARN nothing created",
+                tape_pool_arn(REGION, "pool-DEADBEEF"),
+                ERROR_CODE_INVALID_PARAMETERS,
+                format!(
+                    "{} is not a valid tape pool",
+                    tape_pool_arn(REGION, "pool-DEADBEEF")
+                ),
+            ),
+            (
+                "a tapepool ARN of another form nothing created",
+                tape_pool_arn(REGION, "pool-FFFFFFFFFFFFFFFFF"),
+                ERROR_CODE_INVALID_PARAMETERS,
+                format!(
+                    "{} is not a valid tape pool",
+                    tape_pool_arn(REGION, "pool-FFFFFFFFFFFFFFFFF")
+                ),
+            ),
+            (
+                "a tapepool deleted a moment ago",
+                deleted.clone(),
+                ERROR_CODE_INVALID_PARAMETERS,
+                format!("{deleted} is not a valid tape pool"),
+            ),
+            (
+                "a tapepool ARN of another account",
+                other_account.clone(),
+                ERROR_CODE_INVALID_PARAMETERS,
+                format!("{other_account} is not a valid tape pool"),
+            ),
+            (
+                "a value naming no taggable resource of this service at all",
+                "arn:aws:iam::000000000000:role/storage-gateway-share".to_string(),
+                ERROR_CODE_INVALID_PARAMETERS,
+                "Invalid resource arn:aws:iam::000000000000:role/storage-gateway-share"
+                    .to_string(),
+            ),
+        ];
+
+        for (case, resource_arn, code, message) in &rows {
+            // Both writes, each named by the operation that performs it, so the removal path
+            // this service's untag handler takes is checked beside the addition path.
+            let refusals = [
+                (
+                    "RemoveTagsFromResource",
+                    store.remove_tags(resource_arn, &["team".to_string()]),
+                ),
+                (
+                    "AddTagsToResource",
+                    store.add_tags(resource_arn, &[tag("owner", "storage")]),
+                ),
+            ];
+            for (operation, outcome) in refusals {
+                let refusal = outcome.expect_err("an ARN naming no stored resource is refused");
+                let reported = refusal
+                    .error
+                    .as_ref()
+                    .and_then(|error| error.error_code.clone());
+                assert_eq!(
+                    reported.as_deref(),
+                    Some(*code),
+                    "case {case} through {operation}: expected error.errorCode {code:?}, got \
+                     {refusal:?}"
+                );
+                assert_eq!(
+                    refusal.message.as_deref(),
+                    Some(message.as_str()),
+                    "case {case} through {operation}: expected the message {message:?}, got \
+                     {:?}",
+                    refusal.message
+                );
+            }
+
+            // A refused write reaches no record at all: the stored pool still carries what
+            // it was created with.
+            let held: Vec<(String, String)> = store
+                .tags_of(&stored)
+                .unwrap_or_default()
+                .iter()
+                .map(|held| (held.key.clone(), held.value.clone()))
+                .collect();
+            let wanted: Vec<(String, String)> = kept
+                .iter()
+                .map(|held| (held.key.clone(), held.value.clone()))
+                .collect();
+            assert_eq!(
+                held, wanted,
+                "case {case}: a refused write leaves every stored record as it was, got \
+                 {held:?}"
+            );
+        }
+
+        // The same removal on the pool that IS stored is performed, so the refusals above
+        // are about the ARN naming no resource and not about the write path itself.
+        store
+            .remove_tags(&stored, &["team".to_string()])
+            .expect("a removal on a stored pool is performed");
+        let left: Vec<String> = store
+            .tags_of(&stored)
+            .unwrap_or_default()
+            .iter()
+            .map(|held| held.key.clone())
+            .collect();
+        assert_eq!(
+            left,
+            vec!["env".to_string()],
+            "case a stored pool: expected the key named to be dropped and the rest kept, got \
+             {left:?}"
+        );
+    }
+
     /// RULE: adding tags puts every pair the request carried on the record the ARN names —
     /// a key it already carries takes the new value, a key it does not is added, and every
     /// other tag it carries stays — so a reading of that record then reports exactly those.

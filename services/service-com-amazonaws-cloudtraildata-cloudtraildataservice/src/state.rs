@@ -425,15 +425,6 @@ impl Channel {
     pub fn retained_bytes(&self) -> usize {
         self.retained_bytes
     }
-
-    /// The event id this channel assigned to the first retained event carrying
-    /// `source_id`, if any.
-    pub fn event_id_for(&self, source_id: &str) -> Option<&str> {
-        self.ingested
-            .iter()
-            .find(|e| e.source_id == source_id)
-            .map(|e| e.event_id.as_str())
-    }
 }
 
 /// Per-service state for com-amazonaws-cloudtraildata-cloudtraildataservice. A handler reaches it through [`service_state`].
@@ -519,7 +510,7 @@ impl ComAmazonawsCloudtraildataCloudtraildataserviceState {
 /// What the channel's `externalId` requirement is does NOT come from here: it is stated
 /// by the channel's RESOURCE POLICY, which no create carries (`cloudtrail:CreateChannel`
 /// has no policy member), so the call that attaches, replaces or detaches that policy is
-/// what carries it, through [`set_channel_external_id_requirement`]. A channel this
+/// what carries it, through [`set_channel_resource_policy`]. A channel this
 /// function has just registered therefore requires none, which is what a channel with no
 /// policy attached requires.
 ///
@@ -685,3 +676,7 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsCloudtraildataCloudtraildataserviceState>)
 }
+
+/// The control-plane seams above, exercised through the served operation.
+#[cfg(test)]
+mod control_plane_seam;

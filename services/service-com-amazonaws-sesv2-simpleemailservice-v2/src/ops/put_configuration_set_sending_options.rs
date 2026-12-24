@@ -148,11 +148,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let name = input.configuration_set_name;
-        if !crate::state::configuration_set_name_is_valid(&name) {
+        if let Some(refusal) = crate::state::configuration_set_name_refusal(&name) {
             return Err(
                 PutConfigurationSetSendingOptionsErrorModeled::BadRequestException(
                     BadRequestException {
-                        message: Some(crate::state::configuration_set_name_invalid(&name)),
+                        message: Some(refusal),
                     },
                 )
                 .into(),
@@ -176,8 +176,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "If true, email sending is enabled for the configuration set. If false, email
         // sending is disabled for the configuration set." The member is the whole state
         // this operation owns, so the stored set takes the requested value as sent — a
-        // repeated call with the same value leaves the set exactly as it was.
-        record.sending_enabled = input.sending_enabled;
+        // repeated call with the same value leaves the set exactly as it was. Re-enabling a
+        // set whose sending was disabled is also what gives its reputation metrics a fresh
+        // start, which the record's own write of the switch is where it is stamped.
+        record.set_sending_enabled(input.sending_enabled, ::std::time::SystemTime::now());
 
         // Whether sending through the set is enabled is a fact about the ACCOUNT's set, so
         // the change is published to the account's configuration-set registry: a send made

@@ -12,9 +12,12 @@
 //! * a `@pattern` requirement is quoted as the expression a value has to satisfy, without
 //!   the whole-value anchors the model writes around it — the shared rendering every entry
 //!   point of that module applies;
-//! * whether the clause carries a `Value '<the submitted value>'` half at all, which is a
-//!   property of the MEMBER the clause is about rather than of the constraint it broke
-//!   ([`states_the_submitted_value`]).
+//! * whether the clause carries a `Value '<the submitted value>'` half at all. For a value
+//!   this service holds as TEXT — a string, or a collection of strings — that is a property
+//!   of the MEMBER the clause is about rather than of the constraint it broke
+//!   ([`states_the_submitted_value`]); a NUMBER is stated whichever member carried it
+//!   ([`states_a_submitted_number`]), because a numeric member's clause is about a bound
+//!   and the number that missed it, and this service discloses no member's number.
 //!
 //! Where the clause does carry that half it carries the value WHOLE — the request's own
 //! bytes, and a list as its bracketed elements in request order. The framework's constraint
@@ -24,28 +27,109 @@
 //! the request, which this seam is not handed, so it happens around the operation
 //! (`service_common::quoted_refusals::QuotedRefusals`, wired in [`super`]) and this module
 //! only decides which clauses keep the restored half.
+//!
+//! One refusal of this service is not that envelope at all. A list member the model declares
+//! `@uniqueItems` is checked for a REPEATED value by the service itself, once the constraints
+//! the model declares on the request already hold, and its refusal is a sentence of its own
+//! naming the member and the value that repeated ([`repetition`]) — so the framework's
+//! `Member must have unique values` requirement reaches no caller of this service, neither
+//! on its own nor as one clause beside another member's ([`stated`]).
 
 use ::service_common::validation_message::aws_validation_refusal_withholding_violations;
+use aws_smithy_schema_server::constraints::ViolationKind;
 use smithy_server_runtime::{Refusal, Refused, Violation};
+
+/// The error code this service answers a refused request with, the one the framework's own
+/// default names too — supplied beside a chosen message so the two always travel together.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// State `refusal` the way this service states it, or `None` to keep the framework's own
 /// wording (an authentication refusal, which is not an input-constraint failure).
 ///
 /// The whole `Service::override_refusal` body: HTTP 400 `ValidationException` carrying the
 /// shared envelope `N validation error(s) detected: <clause>, …`, with each clause's value
-/// half decided by [`withholds_value`].
+/// half decided by [`withholds_value`] — except for a list member that carried one value
+/// TWICE, which this service states as [`repetition`] rather than as a clause of that
+/// envelope.
+///
+/// The repetition check is the service's OWN, made once the constraints the model declares on
+/// the request already hold, so the two never appear together: a request that also broke a
+/// declared constraint is stated over those clauses alone, and one whose only fault is the
+/// repetition is stated as that sentence.
 pub fn stated(refusal: &Refusal) -> Option<Refused> {
-    aws_validation_refusal_withholding_violations(refusal, withholds_value)
+    let Refusal::Invalid(violations) = refusal else {
+        return aws_validation_refusal_withholding_violations(refusal, withholds_value);
+    };
+    let (repetitions, declared): (Vec<Violation>, Vec<Violation>) = violations
+        .iter()
+        .cloned()
+        .partition(|violation| matches!(violation.kind, ViolationKind::UniqueItems));
+    match (repeated_value(&repetitions), declared.is_empty()) {
+        // Nothing but the repetition was wrong with the request: the service's own sentence.
+        (Some(stated), true) => Some(stated),
+        // A declared constraint was broken too, so the request never reached the repetition
+        // check: the envelope states those clauses, and the repetition is not among them.
+        (Some(_), false) => aws_validation_refusal_withholding_violations(
+            &Refusal::Invalid(declared),
+            withholds_value,
+        ),
+        // No repetition to state — or none this service can name, the walk having withheld
+        // the value — so the refusal is stated exactly as it was before.
+        (None, _) => aws_validation_refusal_withholding_violations(refusal, withholds_value),
+    }
+}
+
+/// The refusal this service states for the FIRST of `repetitions` it can name: the member
+/// that carried one value twice, and the value itself.
+///
+/// `None` when there is none to state, and for one whose value the validating walk withheld
+/// (a `@sensitive` member's): the sentence is about that value, so a refusal that cannot name
+/// it is left to the envelope rather than stated with nothing where the value goes.
+fn repeated_value(repetitions: &[Violation]) -> Option<Refused> {
+    let (member, repeated) = repetitions
+        .iter()
+        .filter(|violation| !violation.sensitive)
+        .find_map(|violation| Some((violation.path.as_str(), violation.value.as_deref()?)))?;
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_string(),
+        message: repetition(member, repeated),
+    })
+}
+
+/// How this service states that `member` carried `repeated` more than once.
+///
+/// The fixed text is the whole sentence but its two variable parts: the member, as the walk
+/// spells the request position it sits at, and the value the request repeated there. It
+/// states no requirement, because the requirement is the sentence.
+fn repetition(member: &str, repeated: &str) -> String {
+    format!("{member} must not contain duplicates: {repeated}")
 }
 
 /// Whether the clause `violation` earns states the member and the requirement ALONE.
 ///
-/// Two things keep the value half: a member whose refusals quote the submitted value
-/// ([`states_the_submitted_value`]), and a member that was not there at all — an absent
-/// `@required` member is stated `Value null at '<member>' …`, the one value half that is
-/// about the request's shape rather than about a value it carried, so it is never dropped.
+/// Three things keep the value half: a `@range` bound, whose clause states the number the
+/// request carried ([`states_a_submitted_number`]); a member whose refusals quote the
+/// submitted value ([`states_the_submitted_value`]); and a member that was not there at
+/// all — an absent `@required` member is stated `Value null at '<member>' …`, the one value
+/// half that is about the request's shape rather than about a value it carried, so it is
+/// never dropped.
 fn withholds_value(violation: &Violation) -> bool {
-    violation.value.is_some() && !states_the_submitted_value(&violation.path)
+    violation.value.is_some()
+        && !states_a_submitted_number(&violation.kind)
+        && !states_the_submitted_value(&violation.path)
+}
+
+/// Whether a clause about `kind` quotes the NUMBER the request submitted.
+///
+/// A `@range` bound is a constraint only a numeric member carries, and a clause about one
+/// states both halves of the comparison that failed: the bound the model declares and the
+/// number the request sent. That holds for every numeric member of this service — the
+/// expiry windows and the extraction settings a space is configured with, and the page size
+/// a listing asks for — and for both ends of each range, so the member is not consulted.
+/// Nothing about a number is withheld: it is a setting the caller chose, carries no text of
+/// its own, and the model marks no numeric member `@sensitive`.
+fn states_a_submitted_number(kind: &ViolationKind) -> bool {
+    matches!(kind, ViolationKind::MinValue(_) | ViolationKind::MaxValue(_))
 }
 
 /// Whether a clause about `path` quotes the value the request submitted at it.
@@ -56,9 +140,11 @@ fn withholds_value(violation: &Violation) -> bool {
 /// clause about any of them quotes the caller's own value, in full and however long it was,
 /// and quotes a list of them as its bracketed elements.
 ///
-/// Every OTHER member of this service — the space, memory, event, actor, session and
-/// strategy identifiers, the event payload and its message list, the metadata map and the
-/// modelled enums — is refused with no value half at all. That also holds every member the
+/// Every OTHER member of this service whose value is TEXT — the space, memory, event, actor,
+/// session and strategy identifiers, the event payload and its message list, the metadata map
+/// and the modelled enums — is refused with no value half at all. A clause about a `@range`
+/// bound states its number whichever member carried it ([`states_a_submitted_number`]), so
+/// this decision is only ever reached for a value held as text. That also holds every member the
 /// model marks `@sensitive`, whose value the framework's own walk withholds as it records
 /// the violation: none of them is on the list above, so no clause of this service can state
 /// a value that walk dropped.
@@ -77,7 +163,6 @@ pub fn states_the_submitted_value(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_smithy_schema_server::constraints::ViolationKind;
 
     /// One violation of `path`, carrying `value` as the framework's walk stores it.
     fn violation(path: &str, kind: ViolationKind, value: Option<&str>) -> Violation {
@@ -89,9 +174,9 @@ mod tests {
         }
     }
 
-    /// The value half is decided by the member, not by the constraint: every member of the
-    /// tagging and pagination surface quotes it, and every other member states none —
-    /// whichever constraint the value broke.
+    /// For a value held as TEXT the value half is decided by the member, not by the
+    /// constraint: every member of the tagging and pagination surface quotes it, and every
+    /// other member states none — whichever constraint the value broke.
     #[test]
     fn the_member_decides_the_value_half() {
         let rows: [(&str, &str, bool); 10] = [
@@ -116,6 +201,71 @@ mod tests {
                 actual, quoted,
                 "case {case:?}: expected states_the_submitted_value({path:?}) == {quoted}, \
                  got {actual}"
+            );
+        }
+    }
+
+    /// A `@range` bound keeps the number the request carried whichever member broke it, and
+    /// no other constraint class gains a value half from this rule.
+    ///
+    /// The members below are every numeric member of this service's input surface
+    /// (`smithy_query` on `CreateSpace`, `UpdateSpace`, `ListSpaces`, `ListEvents`,
+    /// `SearchEvents`, `ListMemories`, `SearchMemories` and `MemoryStrategyConfiguration`):
+    /// the two expiry windows, the five extraction settings, and the page size.
+    #[test]
+    fn a_range_bound_keeps_the_number_whichever_member_broke_it() {
+        let numeric: [(&str, &str, ViolationKind); 6] = [
+            (
+                "a space's event expiry window under its floor",
+                "eventExpiryDays",
+                ViolationKind::MinValue("1".to_string()),
+            ),
+            (
+                "a space's memory expiry window past its ceiling",
+                "memoryExpiryDays",
+                ViolationKind::MaxValue("3650".to_string()),
+            ),
+            (
+                "a strategy's extraction trigger past its ceiling",
+                "memoryStrategies.1.member.configuration.extractEveryNMessages",
+                ViolationKind::MaxValue("1000".to_string()),
+            ),
+            (
+                "a strategy's idle timeout under its floor",
+                "memoryStrategies.2.member.configuration.idleTimeoutSeconds",
+                ViolationKind::MinValue("1".to_string()),
+            ),
+            (
+                "a strategy's seed count past its ceiling",
+                "memoryStrategies.1.member.configuration.extractionSeedTopK",
+                ViolationKind::MaxValue("20".to_string()),
+            ),
+            (
+                "a listing's page size past its ceiling",
+                "maxResults",
+                ViolationKind::MaxValue("100".to_string()),
+            ),
+        ];
+        for (case, path, kind) in numeric {
+            let broken = violation(path, kind, Some("4096"));
+            assert!(
+                !withholds_value(&broken),
+                "case {case:?}: expected the clause about {path:?} to keep its number, got it \
+                 withheld"
+            );
+        }
+
+        // The same members, broken by a constraint that is not a `@range` bound: nothing
+        // about a number is being stated, so the member decides as before.
+        let other: [(&str, ViolationKind); 2] = [
+            ("spaceId", ViolationKind::Pattern("sp-[a-f0-9]{12}".to_string())),
+            ("memoryId", ViolationKind::MaxLength(128)),
+        ];
+        for (path, kind) in other {
+            let broken = violation(path, kind, Some("anything"));
+            assert!(
+                withholds_value(&broken),
+                "case {path:?}: expected the clause withheld, got it quoting its value"
             );
         }
     }
@@ -175,6 +325,109 @@ mod tests {
                 refused.message
             );
         }
+    }
+
+    /// A list member that carried one value TWICE is refused with this service's own
+    /// sentence: the member, the fixed text, and the value that repeated — never a clause of
+    /// the shared envelope and never the framework's unique-values requirement.
+    ///
+    /// The rows vary what the rule generalises over: which member repeated a value, how that
+    /// value is spelled, and how deep in the request it sits.
+    #[test]
+    fn a_repeated_value_is_stated_as_this_services_own_sentence() {
+        // The longest an event id may be (`smithy_query` on `EventId`: length 1..128).
+        let longest = "e".repeat(128);
+        let rows: [(&str, &str, &str); 4] = [
+            ("a batch repeating one event id", "eventIds", "ev-000000000002"),
+            ("a batch repeating the longest id", "eventIds", &longest),
+            ("a repeated actor id", "actorIds", "actor-7"),
+            (
+                "a repetition inside a nested member",
+                "requests.2.member.eventIds",
+                "ev-1",
+            ),
+        ];
+        for (case, member, repeated) in rows {
+            let refusal =
+                Refusal::Invalid(vec![violation(member, ViolationKind::UniqueItems, Some(repeated))]);
+            let refused = stated(&refusal).expect("a stated refusal");
+            assert_eq!(
+                refused.code, VALIDATION_EXCEPTION,
+                "case {case:?}: expected {VALIDATION_EXCEPTION}, got {:?}",
+                refused.code
+            );
+            let expected = format!("{member} must not contain duplicates: {repeated}");
+            assert_eq!(
+                refused.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                refused.message
+            );
+        }
+    }
+
+    /// A request that ALSO broke a constraint the model declares never reached the
+    /// repetition check: it is stated over the declared constraint's clauses alone, counted
+    /// without the repetition, and the unique-values requirement is stated nowhere.
+    #[test]
+    fn a_declared_constraint_is_stated_without_the_repetition() {
+        let repetition = violation("eventIds", ViolationKind::UniqueItems, Some("ev-1"));
+        let rows: [(&str, Vec<Violation>, &str); 2] = [
+            (
+                "a repetition beside a list past its maximum",
+                vec![
+                    violation("eventIds", ViolationKind::MaxLength(10), Some("11 items")),
+                    repetition.clone(),
+                ],
+                "1 validation error detected: Value at 'eventIds' failed to satisfy \
+                 constraint: Member must have length less than or equal to 10",
+            ),
+            (
+                "a repetition beside an id outside its expression",
+                vec![
+                    repetition.clone(),
+                    violation(
+                        "spaceId",
+                        ViolationKind::Pattern("^sp-[a-f0-9]{12}$".to_string()),
+                        Some("sp-not-a-space"),
+                    ),
+                ],
+                "1 validation error detected: Value at 'spaceId' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: \
+                 sp-[a-f0-9]{12}",
+            ),
+        ];
+        for (case, violations, expected) in rows {
+            let refused = stated(&Refusal::Invalid(violations)).expect("a stated refusal");
+            assert_eq!(
+                refused.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                refused.message
+            );
+            assert!(
+                !refused.message.contains("unique values"),
+                "case {case:?}: expected no unique-values requirement, got {:?}",
+                refused.message
+            );
+        }
+    }
+
+    /// A repetition the validating walk could not name — a `@sensitive` member's value, which
+    /// that walk drops as it records the violation — keeps the clause the envelope states for
+    /// it, rather than a sentence with nothing where the value goes.
+    #[test]
+    fn a_withheld_repetition_keeps_the_envelope() {
+        let withheld = Violation {
+            path: "payload.conversational.unified.source.object.messages".to_string(),
+            kind: ViolationKind::UniqueItems,
+            value: None,
+            sensitive: true,
+        };
+        let refused = stated(&Refusal::Invalid(vec![withheld])).expect("a stated refusal");
+        assert!(
+            !refused.message.contains("must not contain duplicates"),
+            "case a withheld repetition: expected the envelope's clause, got {:?}",
+            refused.message
+        );
     }
 
     /// An authentication refusal is not an input-constraint failure: it keeps the

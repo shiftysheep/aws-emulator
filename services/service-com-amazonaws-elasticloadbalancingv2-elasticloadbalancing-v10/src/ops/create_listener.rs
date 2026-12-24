@@ -307,6 +307,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // And so does the ALPN POLICY: a TLS listener names ONE policy out of the catalogue
+        // the member publishes, so a list carrying more than one names no policy to negotiate
+        // under and a name outside that catalogue names no policy at all — neither is a
+        // listener this service could answer a handshake for, so no listener is created for
+        // either ([`crate::state::alpn_policy_names`]). Read from the request alone, so it is
+        // judged before anything is looked up.
+        crate::state::check_alpn_policy(input.alpn_policy.as_deref().unwrap_or_default())
+            .map_err(refuse_alpn_policy)?;
+
         // The certificate the request names is RESOLVED: a value that is no certificate
         // ARN names no certificate of the account, so no listener is created for it — and
         // neither is one for a well-formed ARN the service that HOLDS the certificate
@@ -758,6 +767,26 @@ fn check_default_certificate(
         )));
     }
     Ok(())
+}
+
+/// The refusal an `AlpnPolicy` rule in `crate::state` answered, under the code Elastic Load
+/// Balancing answers that CLASS of rule with: a list naming more policies than one listener
+/// holds is this service's own `ValidationError`, while a name the service publishes no
+/// policy under is the modelled `ALPNPolicyNotFound`.
+fn refuse_alpn_policy(refusal: crate::state::AlpnPolicyRefusal) -> CreateListenerError {
+    match refusal {
+        crate::state::AlpnPolicyRefusal::TooMany(message) => {
+            crate::scaffolded::Scaffolded::validation_error(message)
+        }
+        crate::state::AlpnPolicyRefusal::NotFound(message) => {
+            CreateListenerErrorModeled::ALPNPolicyNotSupportedException(
+                ALPNPolicyNotSupportedException {
+                    message: Some(message),
+                },
+            )
+            .into()
+        }
+    }
 }
 
 /// The refusal a `Tags` rule in `crate::state` answered, under the code Elastic Load

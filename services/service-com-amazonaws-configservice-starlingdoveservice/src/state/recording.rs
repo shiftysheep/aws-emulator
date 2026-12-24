@@ -61,7 +61,7 @@ pub const SQS_QUEUE_RESOURCE_TYPE: &str = "AWS::SQS::Queue";
 /// group names, so a recording group of `allSupported` records exactly these — less the
 /// GLOBAL types, which such a group covers only when it asks for them
 /// ([`super::observed_iam::is_global_resource_type`]).
-pub const OBSERVABLE_RESOURCE_TYPES: [&str; 12] = [
+pub const OBSERVABLE_RESOURCE_TYPES: [&str; 13] = [
     S3_BUCKET_RESOURCE_TYPE,
     SQS_QUEUE_RESOURCE_TYPE,
     super::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE,
@@ -70,6 +70,7 @@ pub const OBSERVABLE_RESOURCE_TYPES: [&str; 12] = [
     super::observed_ec2::EC2_INSTANCE_RESOURCE_TYPE,
     super::observed_iam::IAM_ROLE_RESOURCE_TYPE,
     super::observed_iam::IAM_POLICY_RESOURCE_TYPE,
+    super::observed_lambda::LAMBDA_FUNCTION_RESOURCE_TYPE,
     super::observed_lightsail::LIGHTSAIL_STATIC_IP_RESOURCE_TYPE,
     super::observed_lightsail::LIGHTSAIL_BUCKET_RESOURCE_TYPE,
     super::observed_lightsail::LIGHTSAIL_DISK_RESOURCE_TYPE,
@@ -221,7 +222,11 @@ const PASS_ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// still running and let a second one start beside it. Many observations' worth of time,
 /// so one that is merely slow — a host running every test of this workspace at once —
 /// still finishes.
-const INLINE_PASS_ANSWERS_WITHIN: Duration = Duration::from_secs(12);
+///
+/// It bounds the evaluator invocations a request performs for the same reason
+/// (`super::custom_lambda_rule::materialise_delivered_evaluations`): one owed piece of
+/// Config's own work, performed for the request whose answer is read from it.
+pub(super) const INLINE_PASS_ANSWERS_WITHIN: Duration = Duration::from_secs(12);
 
 /// The most verdict CHANGES one pass records and publishes.
 ///
@@ -1314,6 +1319,14 @@ async fn observed_resources(
                 observed.push((resource_type, policies));
             }
         }
+        if resource_type == super::observed_lambda::LAMBDA_FUNCTION_RESOURCE_TYPE {
+            if let Some(functions) =
+                super::observed_lambda::observed_lambda_functions(callback, region, now, only)
+                    .await
+            {
+                observed.push((resource_type, ObservedResources::read_in_full(functions)));
+            }
+        }
         if resource_type == super::observed_lightsail::LIGHTSAIL_STATIC_IP_RESOURCE_TYPE {
             if let Some(static_ips) =
                 super::observed_lightsail::observed_lightsail_static_ips(
@@ -1708,13 +1721,14 @@ async fn observed_s3_buckets(
     // "Limits the response to buckets that are located in the specified Amazon Web
     // Services Region" (`ListBucketsRequest$BucketRegion`): a configuration recorder
     // records the resources of ONE Region, the one its own account and Region stand for —
-    // which the LISTING names as that parameter, not as the endpoint it is read through.
-    // The endpoint is the one that reports a bucket's creation date
-    // ([`BUCKET_CREATION_DATE_ENDPOINT_REGION`]), because that date is the one member of the
-    // recorded configuration document the listing answers for: read through this recorder's
-    // own Region instead, the date would move every time a bucket configuration was written,
-    // and each move would be recorded as a further state of a bucket that was never created
-    // again.
+    // which this listing narrows itself to, from the Region each entry reports, rather than by
+    // that parameter. The ENDPOINT it is read through is the one that reports a bucket's
+    // creation date ([`BUCKET_CREATION_DATE_ENDPOINT_REGION`]), because that date is the one
+    // member of the recorded configuration document the listing answers for: read through this
+    // recorder's own Region instead, the date would move every time a bucket configuration was
+    // written, and each move would be recorded as a further state of a bucket that was never
+    // created again — and the `bucket-region` parameter cannot be stated to that endpoint,
+    // since it is served by the corresponding Region's own endpoint alone.
     //
     // The listing is PAGED (`ListBucketsOutput$ContinuationToken`: "a token that you can
     // use in a subsequent request to fetch the next page"), and a pass follows the token
@@ -1728,7 +1742,16 @@ async fn observed_s3_buckets(
     for _ in 0..MAX_BUCKET_PAGES {
         let page = match listing_client
             .list_buckets()
-            .bucket_region(region)
+            // The EMPTY prefix, which "matches every bucket name" and is what makes each entry
+            // report the Region it lives in: "BucketRegion indicates the Amazon Web Services
+            // region where the bucket is located. If the request contains at least one valid
+            // parameter, it is included in the response" (`Bucket$BucketRegion`). The listing is
+            // narrowed to this recorder's Region BELOW, from that member, rather than by the
+            // `bucket-region` parameter: that parameter is served by the corresponding Region's
+            // own endpoint alone ("requests with bucket-region specified must be made to the
+            // corresponding regional endpoint"), and this listing is deliberately read through
+            // the endpoint that reports a stable creation date instead.
+            .prefix("")
             .set_continuation_token(continuation_token.clone())
             .send()
             .await
@@ -1742,7 +1765,14 @@ async fn observed_s3_buckets(
                 return None;
             }
         };
-        buckets.extend(page.buckets().iter().cloned());
+        // "A configuration recorder records the resources of ONE Region": the buckets of any
+        // other are no part of what this recorder observes.
+        buckets.extend(
+            page.buckets()
+                .iter()
+                .filter(|bucket| bucket.bucket_region() == Some(region))
+                .cloned(),
+        );
         continuation_token = page.continuation_token;
         if continuation_token.is_none() {
             read_in_full = true;

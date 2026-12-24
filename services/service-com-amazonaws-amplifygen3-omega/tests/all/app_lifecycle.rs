@@ -891,6 +891,62 @@ async fn a_name_already_in_use_is_refused_and_changes_nothing() {
     }
 }
 
+/// The refusal of a `CreateApp` naming an app that already exists carries AWS's wording
+/// for that conflict class, with the requested name — whatever it is — in its quoted
+/// slot: `App with name '<AppName>' already exists`, with the single quotes and no
+/// trailing period.
+///
+/// The message is part of the contract, so the whole sentence is asserted, not a
+/// substring of it, over a span of names: one character and the 40 the model's
+/// `@length(max: 40)` allows, digits, hyphens, underscores and mixed case.
+#[tokio::test]
+async fn a_duplicate_app_name_is_refused_with_aws_wording() {
+    let router = emulator();
+
+    // Rows differ along the only variable part of the template — the requested name —
+    // spanning `AppName`'s own bounds (`smithy_query shape=AppName`: @length 1..40) and
+    // the charset an app's ARN segment carries.
+    let names = [
+        "a",
+        "A1",
+        "has-hyphens",
+        "has_underscores",
+        "MiXeD-Case_42",
+        // Exactly 40 characters: the longest name the model allows.
+        "a234567890123456789012345678901234567890",
+    ];
+    for name in names {
+        assert!(
+            (1..=40).contains(&name.chars().count()),
+            "case {name:?}: the case itself must be a name the model allows, got {} characters",
+            name.chars().count()
+        );
+        create_app(&router, &minimal_app(name))
+            .await
+            .ok(&format!("the first create of {name}"));
+
+        // The same name again, with settings the first create did not carry, so a
+        // create that overwrote would be visible.
+        let reply = create_app(
+            &router,
+            &json!({
+                "AppName": name,
+                "DefaultEnvironmentsConfiguration": default_environments(name),
+                "Tags": {"edition": "second"},
+            }),
+        )
+        .await;
+        reply.refused(name, 409, "ConflictException");
+        let expected = format!("App with name '{name}' already exists");
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {name:?}: expected the refusal message {expected:?}, got {:?}",
+            reply.message()
+        );
+    }
+}
+
 /// `ListApps` walks every stored app exactly once, in the order apps are addressed by
 /// name, and a `NextToken` resumes exactly after the app the previous page stopped at.
 #[tokio::test]

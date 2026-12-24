@@ -17,8 +17,9 @@
 //! the members one report happened to cite:
 //!
 //! 1. the envelope is AWS's `N validation error(s) detected: ` over one clause per
-//!    offending member, joined with `; `, in the order the walk found them
-//!    ([`envelope`]);
+//!    offending member, joined with `; `, in the order THIS SERVICE states them — by
+//!    constraint class rather than by where in the request the member sits, which
+//!    [`super::clause_order`] owns and [`envelope`] applies before it renders a clause;
 //! 2. a clause states its member's dotted path and the requirement it failed, and whether
 //!    it also QUOTES the value the member held is decided first by the OPERATION whose input
 //!    carried it ([`VALUE_FREE_OPERATIONS`]) — Amazon Bedrock's control plane answers one
@@ -577,6 +578,7 @@ fn value_quoting_shape(pattern: &str) -> bool {
 /// operation not listed here keeps the shape and binding rules below, which are the same
 /// metadata as far as a violation can name the shape it came from.
 const VALUE_FREE_OPERATIONS: &[&str] = &[
+    "CreateAutomatedReasoningPolicyVersion",
     "DeleteAutomatedReasoningPolicyTestCase",
     "DeletePromptRouter",
     "GetAutomatedReasoningPolicy",
@@ -1181,7 +1183,8 @@ impl Clause {
 
 /// The `ValidationException` message for a refused request: the AWS envelope
 /// (`N validation error(s) detected: `) over one clause per offending member, in the order
-/// the walk found them.
+/// this service states them ([`super::clause_order`], applied to `reported` before anything
+/// below reads it).
 ///
 /// `operation` is the operation whose input the request was read against, which is what
 /// decides whether a clause quotes the value the member held for the operations this service
@@ -1194,7 +1197,7 @@ impl Clause {
 /// at a collection quotes, which no violation holds. Empty for a refusal whose collections
 /// that walk could not offer, and for one reached with the violations alone.
 ///
-/// TWO passes over the violations, so the cost stays linear in their number: the first
+/// TWO passes over the ordered violations, so the cost stays linear in their number: the first
 /// resolves each collection member's element constraint set, and the second groups every
 /// violation into the clause it belongs to (its member path and the requirement it states),
 /// which is what collapses the elements of one collection onto one clause. The COUNT the
@@ -1205,10 +1208,15 @@ impl Clause {
 ///
 /// `None` only when there is nothing to state.
 pub(crate) fn envelope(
-    violations: &[Violation],
+    reported: &[Violation],
     lists: &HashMap<String, String>,
     operation: Option<&str>,
 ) -> Option<String> {
+    // The clauses in the order THIS SERVICE states them, which is not the order the walk
+    // collected them in ([`super::clause_order`]). Taken first, so every pass below — the
+    // clause order, the render cap, the clause each violation folds into — reads one order.
+    let violations = super::clause_order::as_this_service_states_them(reported);
+    let violations = violations.as_slice();
     // The element constraint set a collection member's clause states, resolved ONCE per
     // member from every requirement its elements broke (see [`element_constraint_set`]):
     // every element violation of that member then states the same requirement, which is

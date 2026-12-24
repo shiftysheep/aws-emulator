@@ -198,7 +198,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn
         };
         if let Some(arn) = removed_arn {
-            tag_directory.lock().forget(&arn);
+            // The pipeline's tags go with it, and its ARN leaves the live resources published
+            // for its kind: a tagging call naming it now earns this service's own refusal
+            // whichever family member serves it (see `crate::state::tag_directory`).
+            crate::state::tag_directory::withdraw_resource(&tag_directory, &arn);
         }
 
         // 204, empty body: the modelled output shape has no members.

@@ -16,7 +16,7 @@
 //! EventBridge bus ([`deployment_state_change_events`]), which the caller then
 //! publishes with this store unlocked ([`publish_due_announcements`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -163,6 +163,11 @@ pub mod revision_location;
 /// `externalId` is read as naming one, and the one place every record it names is
 /// removed.
 pub mod external_id;
+
+/// What leaves this store with an APPLICATION: the one place the cascade of an
+/// application delete over the deployment groups and the deployment records it
+/// owns is performed.
+pub mod application_deletion;
 
 /// The deployment members a read SUMMARISES or DEFAULTS rather than echoes back:
 /// the status summary of the targets a deployment holds, and the file-handling
@@ -434,6 +439,27 @@ pub fn application_not_found(application_name: &str) -> String {
 /// ([`application_not_found`]).
 pub fn batch_applications_not_found() -> String {
     format!("Applications not found for {}", ::engine::emulator_account_id())
+}
+
+/// The sentence the BATCH read of an application's deployment groups refuses
+/// `application_name` with, given whether this account has a record of HOLDING an
+/// application under that name
+/// ([`ComAmazonawsCodedeployCodedeploy20141006State::has_held_application_name`]).
+///
+/// The batch read answers out of two lookups, and each has its own subject. The
+/// account's own record for the name is read first: a name the account has held
+/// resolves to a record that no longer names a live application, so the refusal is
+/// about the APPLICATION the caller asked for and names it
+/// ([`application_not_found`]). A name the account has never held resolves to nothing
+/// at all, so what the read can report is the account whose applications it searched
+/// ([`batch_applications_not_found`]) — the plural sentence, which carries no name
+/// from the request. The singular readers addressed to one application take the first
+/// lookup only, so they always name the application.
+pub fn batch_application_refusal(held_before: bool, application_name: &str) -> String {
+    match held_before {
+        true => application_not_found(application_name),
+        false => batch_applications_not_found(),
+    }
 }
 
 /// `DeploymentGroupDoesNotExistException` (HTTP 400): the group name alone — the
@@ -2401,6 +2427,23 @@ pub struct ComAmazonawsCodedeployCodedeploy20141006State {
     /// Creation order of application names, so `ListApplications` is
     /// deterministic and pages stably.
     pub application_order: Vec<String>,
+    /// The `applicationName`s this account has HELD an application under recently, oldest
+    /// first, whether or not it still holds them.
+    ///
+    /// A delete removes the application record, the deployment groups it owned and the
+    /// deployment records that ran under it ([`application_deletion`]), but not the
+    /// account's record OF the name: the fact that the name named an application here is
+    /// kept. That is what lets the BATCH read of an application's
+    /// deployment groups tell the two not-found classes apart
+    /// ([`batch_application_refusal`]) — a name this account has held, and a name that
+    /// matches nothing it has ever held.
+    ///
+    /// BOUNDED by the account's own application quota ([`MAX_APPLICATIONS`]): the record is
+    /// of at most as many names as the account may hold applications under, and the oldest is
+    /// dropped to make room ([`Self::remember_application_name`]), so a client that creates
+    /// and deletes names in a loop cannot grow this store without limit. A name dropped that
+    /// way is a name the account has no record of, which is the account-scoped sentence.
+    pub held_application_names: VecDeque<String>,
     /// Deployments by `deploymentId`.
     pub deployments: HashMap<String, Deployment>,
     /// Creation order of deployment ids, so `ListDeployments` can answer
@@ -3262,6 +3305,32 @@ impl ComAmazonawsCodedeployCodedeploy20141006State {
         self.state_change_events.len()
     }
 
+    /// Record that this account HOLDS an application under `name`, so a later read of that
+    /// name can tell "the account has no record of this" from "the account held it"
+    /// ([`batch_application_refusal`]).
+    ///
+    /// The record is bounded by the account's own application quota
+    /// ([`MAX_APPLICATIONS`]): a name already in it stays where it is, and a name added to a
+    /// full record drops the oldest one to make room. So the store never holds more names
+    /// than the account may hold applications under, whatever a caller creates, renames and
+    /// deletes — and a name dropped that way is one the account has no record of again.
+    pub fn remember_application_name(&mut self, name: &str) {
+        if self.held_application_names.iter().any(|held| held == name) {
+            return;
+        }
+        self.held_application_names.push_back(name.to_string());
+        while self.held_application_names.len() > MAX_APPLICATIONS {
+            self.held_application_names.pop_front();
+        }
+    }
+
+    /// Whether this account has a record of holding an application under `name`
+    /// ([`Self::remember_application_name`]).
+    #[must_use]
+    pub fn has_held_application_name(&self, name: &str) -> bool {
+        self.held_application_names.iter().any(|held| held == name)
+    }
+
     /// Re-key the application stored under `current` as `new`, carrying every
     /// record that references it by name with it. Renaming a `current` that no
     /// application is stored under does nothing: whether the application exists
@@ -3284,6 +3353,7 @@ impl ComAmazonawsCodedeployCodedeploy20141006State {
         let Some(mut application) = self.applications.remove(current) else {
             return;
         };
+        self.remember_application_name(new);
         application.application_name = new.to_string();
         for group in application.deployment_groups.values_mut() {
             group.application_name = new.to_string();

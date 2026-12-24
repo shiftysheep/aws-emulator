@@ -47,9 +47,13 @@ const OTHER_ACTOR: &str = "agent-b";
 /// probing ids that a memory exists but is someone else's.
 const NOT_FOUND_READ: &str = "No memory with the requested id exists in the space.";
 
-/// The WHOLE sentence a memory-plane write (a delete) that resolves no record is refused
-/// with: fixed text, just as free of anything the request supplied.
-const NOT_FOUND_WRITE: &str = "No memory record with the requested id exists in the space.";
+/// The sentence a memory-plane write (a delete) that resolves no record is refused with:
+/// the fixed text `No memory record ` and ` in `, with the request's own `memoryId` and
+/// `spaceId` as its only variable parts — nothing else of the request goes in, so the
+/// wording still cannot tell a caller probing ids whose memory it asked about.
+fn not_found_write(memory_id: &str, space_id: &str) -> String {
+    format!("No memory record {memory_id} in {space_id}")
+}
 
 /// One emulator with the OpenSearch Memory service mounted on a shared engine.
 struct Emulator {
@@ -1109,7 +1113,7 @@ async fn delete_memory_is_scoped_to_its_actor_and_strategy_and_removes_the_recor
         answered.assert_error(row.case, wire_http_status(404), "ResourceNotFoundException");
         assert_eq!(
             answered.message(),
-            NOT_FOUND_WRITE,
+            not_found_write(&memory_id, &space_id),
             "case {:?}: a delete outside the memory's scope is refused as if the memory did \
              not exist, got {}",
             row.case,
@@ -1193,7 +1197,7 @@ async fn delete_memory_is_scoped_to_its_actor_and_strategy_and_removes_the_recor
     retried.assert_error("retried-delete", wire_http_status(404), "ResourceNotFoundException");
     assert_eq!(
         retried.message(),
-        NOT_FOUND_WRITE,
+        not_found_write(&memory_id, &space_id),
         "case \"retried-delete\": a retried delete is refused, got {}",
         retried.body
     );
@@ -1225,8 +1229,9 @@ enum Unreachable {
     AlreadyDeleted,
 }
 
-/// However a memory fails to resolve, the refusal's message is the fixed sentence of its
-/// operation's class and carries nothing the request supplied.
+/// However a memory fails to resolve, the refusal's message is the one sentence of its
+/// operation's class: the read's names nothing of the request at all, and the write's
+/// names the two ids the request itself supplied and nothing else.
 #[tokio::test]
 async fn memory_not_found_refusals_carry_nothing_from_the_request() {
     let rows = [
@@ -1303,34 +1308,40 @@ async fn memory_not_found_refusals_carry_nothing_from_the_request() {
             read.body
         );
 
+        // The id the request named, which is the one the write refusal quotes.
+        let requested_memory_id = request["memoryId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let deleted = emulator.delete_memory(request).await;
         deleted.assert_error(&case, wire_http_status(404), "ResourceNotFoundException");
         assert_eq!(
             deleted.message(),
-            NOT_FOUND_WRITE,
+            not_found_write(&requested_memory_id, &space_id),
             "case {case:?}: every delete of a memory the space does not serve answers one \
-             fixed sentence, got {}",
+             sentence, naming the record and the space the request asked about, got {}",
             deleted.body
         );
 
-        // Nothing the request supplied may appear in either message.
-        for message in [read.message(), deleted.message()] {
-            for supplied in [
-                space_id.as_str(),
-                memory_id.as_str(),
-                "mem-0000000000ff",
-                ACTOR,
-                OTHER_ACTOR,
-                "facts",
-                "weekly",
-                "trip-planning",
-            ] {
-                assert!(
-                    !message.contains(supplied),
-                    "case {case:?}: the refusal must not disclose {supplied:?}, got \
-                     {message:?}"
-                );
-            }
+        // Nothing of the request beyond the two ids it named itself may appear: the READ
+        // discloses neither, and the WRITE discloses only those two.
+        let scope = [ACTOR, OTHER_ACTOR, "facts", "weekly", "trip-planning"];
+        for supplied in scope
+            .into_iter()
+            .chain([space_id.as_str(), requested_memory_id.as_str()])
+        {
+            assert!(
+                !read.message().contains(supplied),
+                "case {case:?}: the read refusal must not disclose {supplied:?}, got {:?}",
+                read.message()
+            );
+        }
+        for supplied in scope {
+            assert!(
+                !deleted.message().contains(supplied),
+                "case {case:?}: the write refusal must not disclose {supplied:?}, got {:?}",
+                deleted.message()
+            );
         }
     }
 }

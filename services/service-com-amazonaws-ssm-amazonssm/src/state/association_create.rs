@@ -467,11 +467,23 @@ impl ComAmazonawsSsmAmazonssmState {
         // "You must specify values for all required parameters in the Amazon Web Services
         // Systems Manager document (SSM document). You can only supply values to parameters
         // defined in the SSM document" (`InvalidParameters`) — the one reading of a
-        // document's parameters this service has.
-        if let Some(why) = super::commands::association_parameter_rejection(
-            &document_version.parsed,
+        // document's parameters this service has, applied to every parameter this write
+        // SUPPLIES a value for. An automation association supplies some of them through its
+        // TARGETING rather than through `Parameters`: "the parameter name used as the target
+        // resource for the rate-controlled association"
+        // (`AutomationTargetParameterName`) is the parameter each target's value is bound to,
+        // and "a key-value mapping of document parameters to target resources" (`TargetMaps`)
+        // has runbook parameters for its keys — so both count as named, exactly as they do for
+        // an Automation start of the same runbook
+        // ([`super::automation::named_parameters`], the one statement of that reading).
+        let named = super::automation::named_parameters(
             &version.parameters,
-        ) {
+            super::non_empty(version.automation_target_parameter_name.as_deref()),
+            &version.target_maps,
+        );
+        if let Some(why) =
+            super::commands::association_parameter_rejection(&document_version.parsed, &named)
+        {
             return Err(AssociationCreateRejection::InvalidParameters { why });
         }
         // "The parameters for the runtime configuration of the document" (`Parameters`): what

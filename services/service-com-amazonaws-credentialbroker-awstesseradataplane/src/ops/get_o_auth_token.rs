@@ -212,22 +212,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every modelled constraint — `grantType`'s own enum value set included — is refused
         // before this handler runs, so a grant that reaches here is one the model declares.
         let now = ::std::time::SystemTime::now();
+        // The provider a request names belongs to the control plane, so it is resolved against
+        // the plane that owns it before this plane's own store is touched.
+        let Some(provider) = crate::state::provider_registry::resolved_provider(
+            &*self.engine,
+            &input.credential_provider_arn,
+            now,
+        ) else {
+            return Err(provider_not_found(&input.credential_provider_arn));
+        };
         let mut store = state.lock();
         // The one write owed to nobody's request: an unbound session past its own deadline
         // can no longer be bound, and a token past its expiry is no longer held.
         store.settle(now);
 
-        let Some(provider) = store.provider(&input.credential_provider_arn).cloned() else {
-            return Err(provider_not_found(&input.credential_provider_arn));
-        };
         // "The grant type you name must be one the provider allows… Requesting a grant the
         // provider does not allow is rejected."
         if !provider.allows_grant(&input.grant_type) {
             return Err(validation_exception(
-                crate::state::grant_type_not_allowed_message(
-                    &input.credential_provider_arn,
-                    &input.grant_type,
-                ),
+                crate::state::grant_type_not_allowed_message(&input.grant_type),
                 crate::state::GRANT_TYPE_NOT_ALLOWED,
             ));
         }

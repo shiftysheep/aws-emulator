@@ -20,9 +20,13 @@
 //!   for the attempted merge is specified as FAST_FORWARD_MERGE, an exception is thrown",
 //!   and `InvalidMergeOptionException` is the one whose documented sentence is "the
 //!   specified merge option is not valid for this operation".
-//! * `filePath` is read in the canonical path form every file read in this service uses,
-//!   and a path this merge has no conflict at — including one no side of the merge holds
-//!   at all — is `FileDoesNotExistException`: there is no conflict there to describe.
+//! * `filePath` is read in the canonical path form every file read in this service uses.
+//!   Where the evaluated merge conflicts somewhere, a path that is not one of the paths
+//!   it conflicts at — including one no side of the merge holds at all — is
+//!   `FileDoesNotExistException`: there is no conflict there to describe. Where the merge
+//!   conflicts NOWHERE there is no conflicting path at all, so the answer is the merge
+//!   itself — its two tips and their base, with no conflict metadata and no hunks —
+//!   rather than a refusal naming the file.
 //! * `maxMergeHunks` is this operation's page size (the model's `paginated` trait names it
 //!   so), so `nextToken` resumes after the last hunk reported.
 //!
@@ -475,10 +479,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .map_err(|problem| merge_problem(problem, source_specifier, destination_specifier))?;
 
-            // A path this merge has no conflict at has no conflict to describe,
-            // which is the failure `FileDoesNotExistException` words — and a path
-            // no side of the merge holds at all is the same answer.
-            if !evaluation.conflicts.contains(&file_path) {
+            // A merge with NOTHING to reconcile is reported as the merge it is,
+            // not refused: the evaluation found no conflict at any path, so there
+            // is no conflicting path for this report to be about and no file of
+            // the request is what is missing. The answer states the merge it
+            // evaluated — the two tips and their base — with no conflict metadata
+            // and no hunks, which is what a caller enumerating conflicts before
+            // merging reads as "nothing to resolve"
+            // (`crate::state::merge::MergeEvaluation::is_mergeable`).
+            let conflict_free = evaluation.is_mergeable();
+
+            // Where the merge DOES conflict, a path that is not one of the paths
+            // it conflicts at has no conflict to describe, which is the failure
+            // `FileDoesNotExistException` words — and a path no side of the merge
+            // holds at all is the same answer.
+            if !conflict_free && !evaluation.conflicts.contains(&file_path) {
                 return Err(DescribeMergeConflictsErrorModeled::FileDoesNotExistException(
                     FileDoesNotExistException {
                         message: Some(
@@ -493,7 +508,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The path is described from the three snapshots the evaluation
             // compared: the metadata about its three sides, and the hunks of the
-            // differences between its two versions.
+            // differences between its two versions. A conflict-free merge
+            // describes no path and reports no hunk, so neither is read for one.
             let base_files = repository
                 .commits
                 .get(&evaluation.base_commit_id)
@@ -503,15 +519,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let base = TreeSlot::at(base_files, &file_path);
             let in_source = TreeSlot::at(&source.files, &file_path);
             let in_destination = TreeSlot::at(&destination.files, &file_path);
-            let hunks = merge_hunks(
-                repository,
-                base,
-                in_source,
-                in_destination,
-                detail_level,
-                &mut budget,
-            )
-            .map_err(|problem| merge_problem(problem, source_specifier, destination_specifier))?;
+            let hunks = if conflict_free {
+                Vec::new()
+            } else {
+                merge_hunks(
+                    repository,
+                    base,
+                    in_source,
+                    in_destination,
+                    detail_level,
+                    &mut budget,
+                )
+                .map_err(|problem| {
+                    merge_problem(problem, source_specifier, destination_specifier)
+                })?
+            };
 
             // One page of those hunks, in the order the regions sit in the file.
             // The whole evaluation is a pure function of stored state, so the next
@@ -548,13 +570,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
             Ok(DescribeMergeConflictsOutput {
-                conflict_metadata: conflict_metadata(
-                    repository,
-                    &file_path,
-                    base,
-                    in_source,
-                    in_destination,
-                ),
+                // A merge with no conflict has no conflicting path to describe,
+                // so the report carries no metadata about one: no path, no side,
+                // and no facet in disagreement.
+                conflict_metadata: if conflict_free {
+                    ConflictMetadata::default()
+                } else {
+                    conflict_metadata(repository, &file_path, base, in_source, in_destination)
+                },
                 merge_hunks,
                 next_token,
                 destination_commit_id: evaluation.destination_commit_id.clone(),

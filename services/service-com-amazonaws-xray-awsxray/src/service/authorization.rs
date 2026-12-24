@@ -324,9 +324,27 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     operation: &str,
     addressed: &Addressed,
 ) -> Result<(), Denial> {
+    let action = format!("{}:{operation}", action_prefix(ctx));
+    authorize_action(engine, ctx, &action, addressed)
+}
+
+/// The same decision for the FULLY QUALIFIED action `action` — `<service>:<Action>` — on the
+/// resource `addressed`.
+///
+/// A request serves the action its own operation names ([`authorize`]), and a request whose
+/// handling performs a call of ANOTHER service besides also asks for that service's action on
+/// that service's resource: AWS decides every one of them against the SAME identity-based
+/// policies of the calling principal, which is why the two forms share this body and differ
+/// only in how the action is spelled.
+pub fn authorize_action<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    action: &str,
+    addressed: &Addressed,
+) -> Result<(), Denial> {
     let resource = addressed.resource.as_str();
     let stated = addressed.stated.as_deref();
-    let action = format!("{}:{operation}", action_prefix(ctx));
+    let action = action.to_string();
     let caller = caller(engine, ctx);
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no such

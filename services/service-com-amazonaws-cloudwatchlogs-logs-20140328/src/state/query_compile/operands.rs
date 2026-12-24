@@ -216,11 +216,11 @@ pub(super) fn too_many_name_prefixes(
 }
 
 /// The text such a refusal states after the prefix every compile failure of this service opens
-/// with: the rule it broke, with the bound it broke stated as the number the rule holds the
-/// selection to — the way this service states every other bound of the query language
-/// ([`super::placement`]).
+/// with: that the compilation failed, then the rule it broke — the bound stated as the number the
+/// rule holds the selection to, over the SELECTOR KEY the selection names its prefixes under
+/// (recorded: a sixth prefix is refused with this sentence).
 fn too_many_name_prefixes_message() -> String {
-    format!("Maximum {MAX_NAME_PREFIXES} prefixes are allowed")
+    format!("Compilation Failed: Only up to {MAX_NAME_PREFIXES} namePrefixes are allowed")
 }
 
 /// How many NAME PREFIXES a `SOURCE` command's selector names.

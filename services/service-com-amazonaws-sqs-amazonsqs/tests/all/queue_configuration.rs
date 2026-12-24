@@ -36,6 +36,11 @@ use super::support::{
 /// A minimal but well-formed queue policy, used wherever a row needs a JSON document.
 const QUEUE_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Sid":"allow-foreign","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::210987654321:root"},"Action":"sqs:SendMessage","Resource":"*"}]}"#;
 
+/// A second well-formed queue policy, stating something else, for the rows that replace one
+/// document with another: a `Policy` value is a document in the IAM JSON policy language, so
+/// a row that needs "some other policy" states one rather than any other JSON.
+const OTHER_QUEUE_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Sid":"deny-foreign","Effect":"Deny","Principal":{"AWS":"arn:aws:iam::210987654321:root"},"Action":"sqs:ReceiveMessage","Resource":"*"}]}"#;
+
 /// The documented default of every attribute that has one and that APPLIES to the kind of
 /// queue under test: an attribute that "applies only to FIFO (first-in-first-out) queues"
 /// has no default on a standard queue, which does not carry it at all.
@@ -387,7 +392,10 @@ async fn a_non_integer_attribute_accepts_exactly_the_values_its_documentation_li
         // with both halves of the pair, in `fifo_receive_idempotency`.
         ("FifoThroughputLimit", "messageGroup", true, false),
         ("Policy", QUEUE_POLICY, false, true),
-        ("Policy", "{}", false, true),
+        // A JSON object that is not a document in the IAM JSON policy language is no value of
+        // this attribute: what a `Policy` has to BE is
+        // [`super::queue_policy_document_form`]'s own table.
+        ("Policy", "{}", false, false),
         ("Policy", "not a policy", false, false),
         // A redrive policy is reported in its canonical rendering, so this row supplies the
         // canonical document: what that rendering IS — and that a policy written any other
@@ -472,9 +480,29 @@ async fn an_unbounded_attribute_value_is_refused_past_the_documented_ceiling() {
         let overhead = document("").len();
         document(&"p".repeat(len - overhead))
     };
+    // A `Policy` is a document in the IAM JSON policy language, so a row of an exact length
+    // pads its statement id: only the VALUE's length is at issue here, and what the document
+    // itself must carry is [`super::queue_policy_document_form`]'s table.
+    let policy_json_of = |len: usize| {
+        let document = |pad: &str| {
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": pad,
+                    "Effect": "Allow",
+                    "Principal": {"AWS": "arn:aws:iam::210987654321:root"},
+                    "Action": "sqs:SendMessage",
+                    "Resource": "*",
+                }],
+            })
+            .to_string()
+        };
+        let overhead = document("").len();
+        document(&"p".repeat(len - overhead))
+    };
     let rows: Vec<(&str, String, bool)> = vec![
-        ("Policy", json_of(CEILING), true),
-        ("Policy", json_of(CEILING + 1), false),
+        ("Policy", policy_json_of(CEILING), true),
+        ("Policy", policy_json_of(CEILING + 1), false),
         ("RedrivePolicy", redrive_json_of(CEILING), true),
         ("RedrivePolicy", redrive_json_of(CEILING + 1), false),
         ("RedriveAllowPolicy", json_of(CEILING), true),
@@ -642,7 +670,7 @@ async fn set_queue_attributes_changes_exactly_the_attributes_it_names() {
         ),
         (
             "a policy replaced by another",
-            json!({"Policy": "{}"}),
+            json!({"Policy": OTHER_QUEUE_POLICY}),
             json!({"Policy": QUEUE_POLICY}),
             false,
         ),

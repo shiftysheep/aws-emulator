@@ -382,6 +382,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.expected.as_ref(),
             input.conditional_operator.as_deref(),
             substitutions,
+            // This delete states a refusal of an `Expected` entry's expectation members as the
+            // bare sentence it is, the form its own recorded refusal words it in
+            // ([`crate::state::ExpectationClauseForm`]).
+            crate::state::ExpectationClauseForm::Bare,
         )
         .map_err(lift)?;
 
@@ -464,6 +468,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.conditional_operator.as_deref(),
             substitutions,
             stored.as_ref(),
+            crate::state::ExpectationClauseForm::Bare,
         )
         .map_err(lift)?;
         if !satisfied {

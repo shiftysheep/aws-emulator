@@ -55,9 +55,15 @@
 //!
 //! # What a child of this environment reads
 //!
-//! The FILES the environment holds, as the BYTES each one holds: the module hands the host the
-//! entries of the mounts and of the ephemeral storage, each as the base64 of its own bytes, up
-//! to the bounds below. A file holds bytes, and a child that works over an OBJECT a command
+//! The FILES the environment holds, as the BYTES each one holds. The two halves come from the
+//! two places that HOLD them: this module hands the host the entries of the WRITABLE ephemeral
+//! storage, each as the base64 of its own bytes and up to the bounds below, and the entries of
+//! the read-only MOUNTS are the host's own — it read the function's archives and holds every
+//! one of them — so it puts those in the tree itself
+//! ([`super::guest_child_process::EnvironmentFile`]). Reading them back out here, once per
+//! child, would make starting a program cost a walk of every entry the function's layers ship,
+//! which for a layer that is a bundled command-line tool is thousands of files for a program
+//! that reads none of them. A file holds bytes, and a child that works over an OBJECT a command
 //! before it fetched, an archive or a digest works over exactly those — carrying the text they
 //! decode to instead would hand such a program a corrupted file and keep a corrupted one — so
 //! the crossing is the same one the storage of a MACHINE's own guest is carried over
@@ -185,7 +191,13 @@ _TASK_ROOT = "/var/task"
 _LAYER_ROOT = "/opt"
 _TMP_ROOT = "/tmp"
 _READ_ONLY_ROOTS = (_LAYER_ROOT, _TASK_ROOT)
-_ROOTS = (_LAYER_ROOT, _TASK_ROOT, _TMP_ROOT)
+# The roots this module WALKS to hand a child the files it runs over: the writable storage
+# alone. The read-only mounts are the HOST's own — it read the archives and holds every entry
+# of them ([`super::python::MountedFiles`]) — so it puts them in the tree the child runs over
+# itself, and a child of a function whose layers ship thousands of entries costs this
+# environment nothing in proportion to them: reading each of those files back out of the mounts
+# here, once per child, is a cold walk of the whole mount for every program a handler starts.
+_ROOTS = (_TMP_ROOT,)
 
 # How much of that filesystem ONE child is handed: the entries are read out of this
 # environment's own memory and handed over per child, so how many of them, how large one of

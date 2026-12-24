@@ -487,6 +487,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .and_then(|tag| identified_language(tag, options))
             })
             .flatten();
+        // WHAT THIS CALL COULD RECOGNISE in the audio it was handed: the words of the
+        // language it transcribes, plus the terms of the custom vocabularies it applies for
+        // that language — each entry's own `Phrases`, and the terms of a READY vocabulary
+        // an entry NAMES (see [`crate::state::Recogniser`], the one rule every
+        // transcription of this service recognises by). The language is the one the
+        // request told the service, or the one this call identified for a request that
+        // asked it to.
+        let spoken_language = input.language.clone().or_else(|| identified.clone());
+        let recognised = {
+            let mut store = state.lock();
+            let mut terms: Vec<String> = Vec::new();
+            for entry in input.vocabulary_settings.as_deref().unwrap_or_default() {
+                if spoken_language
+                    .as_deref()
+                    .is_none_or(|language| !entry.language.eq_ignore_ascii_case(language))
+                {
+                    continue;
+                }
+                terms.extend(
+                    entry
+                        .phrases
+                        .iter()
+                        .flatten()
+                        .map(|phrase| phrase.text.clone()),
+                );
+                terms.extend(store.applied_vocabulary_terms(
+                    &region,
+                    now,
+                    spoken_language.as_deref(),
+                    entry.vocabulary_name.as_deref(),
+                ));
+            }
+            crate::state::Recogniser::new(spoken_language.as_deref(), &terms).heard(&audio.speech)
+        };
+
         let metadata = TranscribeAudioMetadata {
             language_code: identified.clone(),
             // "The language identified in your audio, and how long it's spoken": one
@@ -529,7 +564,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let both = redaction.is_some_and(|redaction| {
             redaction.redaction_output == crate::state::REDACTION_OUTPUT_REDACTED_AND_UNREDACTED
         });
-        let results = results_of(&audio.speech);
+        let results = results_of(&recognised);
         let transcript = TranscriptResponse {
             metadata: Some(metadata.clone()),
             results: (redaction.is_none() || both).then(|| results.clone()),

@@ -63,9 +63,6 @@ use super::object_versioning::{delete_object as versioned_delete, set_versioning
 /// the spelling the copy suite beside this one sends its own date members in.
 const BEFORE_EVERY_WRITE: &str = "2015-01-01T00:00:00Z";
 
-/// A time after every write this suite makes — the other side of the same pair.
-const AFTER_EVERY_WRITE: &str = "2035-01-01T00:00:00Z";
-
 /// An entity tag no object this suite writes carries, for a row whose condition must fail.
 const ANOTHER_TAG: &str = "\"00000000000000000000000000000000\"";
 
@@ -212,6 +209,21 @@ async fn a_precondition_that_does_not_hold_names_the_header_in_its_condition() {
     let source_tag = source
         .header("etag")
         .expect("a write must report an ETag header");
+    // The instant the source was written, as the store recorded it: the one instant a
+    // `-if-modified-since` does NOT hold at ("copies the object if it has been modified since
+    // the specified time" — it has not been modified since the instant it was written), while a
+    // date later than the server's own clock states no condition at all and is ignored
+    // ([`super::copy_source_conditions`] pins that reading over the whole member set).
+    let source_written_at = super::object_conditional_reads::head_object(
+        &router,
+        origin,
+        "source.bin",
+        "",
+        &[],
+    )
+    .await
+    .header("last-modified")
+    .expect("a metadata read must report when the version was written");
     let copy_source = format!("{origin}/source.bin");
 
     // A WRITE's own two conditional members, judged against what the key holds.
@@ -324,10 +336,10 @@ async fn a_precondition_that_does_not_hold_names_the_header_in_its_condition() {
             condition: "x-amz-copy-source-If-Unmodified-Since",
         },
         ConditionRow {
-            case: "a copy whose source if-modified-since is after the write",
+            case: "a copy whose source if-modified-since is the instant of the write",
             header: (
                 "x-amz-copy-source-if-modified-since",
-                AFTER_EVERY_WRITE.to_string(),
+                source_written_at.clone(),
             ),
             condition: "x-amz-copy-source-If-Modified-Since",
         },

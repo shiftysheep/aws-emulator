@@ -19,7 +19,7 @@
 //!   a configuration carrying no `kmsKeyId` rather than a refusal — this
 //!   emulator mounts MediaLive ALONE, so there is no KMS to ask for the Amazon
 //!   Web Services managed key such an account is left using (that rule is pinned
-//!   by `core/router/tests/all/medialive_account_configuration_managed_key.rs`).
+//!   by `crate::account_configuration_managed_key_with_kms`).
 //!
 //! Each rule is a TABLE over the class: the rows differ along what the account
 //! has configured (nothing, a key ARN, an alias ARN, a key that was cleared

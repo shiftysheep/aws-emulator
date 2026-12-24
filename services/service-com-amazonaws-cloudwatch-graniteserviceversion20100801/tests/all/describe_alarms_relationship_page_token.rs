@@ -7,9 +7,8 @@
 //! returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a value no position of this
-//! enumeration can be placed for is the continuation of a walk this process holds no enumeration
-//! for: this read, which refuses no token, answers it THE END of the selection the request names —
-//! every list it reports present and empty, and no token
+//! enumeration can be placed for names no position at all: this read, which refuses no token,
+//! IGNORES it and answers the FIRST page of the selection the request names
 //! (`crate::unresumable_page_token`). WHICH selection the request
 //! names is no part of that
 //! decision, so the rule holds for the relationship selections too — "the operation returns
@@ -175,7 +174,7 @@ fn request(member: &str, named: &str, page_size: Option<i64>) -> Value {
 }
 
 #[tokio::test]
-async fn a_next_token_a_relationship_read_cannot_place_ends_its_walk() {
+async fn a_next_token_a_relationship_read_cannot_place_is_ignored() {
     let router = build_router();
     given_alarm_tree(&router).await;
 
@@ -272,25 +271,25 @@ async fn a_next_token_a_relationship_read_cannot_place_ends_its_walk() {
                     &merged(asked.clone(), &json!({"NextToken": token})),
                 )
                 .await;
-                // The answer is a page, not a refusal: every list the read reports is present —
-                // and EMPTY, because a value this read can place no cursor for names the END of
-                // the relationship's enumeration, which owes no token.
+                // The answer is a page, not a refusal: every list the read reports is present,
+                // and the value names no position of the relationship's enumeration, so the
+                // member is read as absent and the FIRST page of that relationship is served.
                 for member in MEMBERS {
-                    assert_eq!(
-                        answered.get(member).and_then(Value::as_array).map(Vec::len),
-                        Some(0),
-                        "case {case:?}: expected {member} present and empty, got {answered}"
+                    assert!(
+                        answered.get(member).and_then(Value::as_array).is_some(),
+                        "case {case:?}: expected {member} present, got {answered}"
                     );
                 }
                 assert_eq!(
-                    next_token(&answered),
-                    None,
-                    "case {case:?}: the end of a walk owes no token, got {answered}"
+                    page(&answered),
+                    expected,
+                    "case {case:?}: expected the first page of the relationship {expected:?}, got \
+                     {answered}"
                 );
             }
 
             // The EMPTY member is no continuation at all and asks for the FIRST page, which is
-            // what a value carrying no cursor of this read's own is NOT answered.
+            // what a value carrying no cursor of this read's own is answered too.
             let empty = ok(
                 &router,
                 "DescribeAlarms",

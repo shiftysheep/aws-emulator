@@ -164,13 +164,13 @@ async fn a_command_start_settles_the_retry_whether_it_is_served_or_refused() {
             expect_announcements: 1,
         },
         Row {
-            case: "a start naming a device the thing registry does not hold",
+            case: "a start naming a device the thing registry does not hold, served all the same",
             command_arn: COMMAND_ARN,
             parameters: None,
             target_registered: false,
-            expect_status: 404,
-            expect_error: "ResourceNotFoundException",
-            expect_announcements: 1,
+            expect_status: 200,
+            expect_error: "",
+            expect_announcements: 2,
         },
     ];
 

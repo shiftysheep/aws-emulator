@@ -503,3 +503,88 @@ async fn a_pools_published_documents_are_answered_to_a_browser_origin() {
         }
     }
 }
+
+/// RULE: a preflight is claimed here only where nothing else answers at the address it was
+/// sent to. An address this emulator PUBLISHED for another service's resource data plane is
+/// that plane's — the plane answers the preflight of its own resource from that resource's own
+/// CORS configuration — so a preflight addressed there is left to it, while one addressed to
+/// this emulator's own endpoint, to this endpoint's published host, or to an address nothing
+/// published is this endpoint's as before.
+///
+/// Nobody can read a service off a `host:port`, which is why the register the publishing
+/// service recorded the address in is what decides. Driven through the router, so what is
+/// asserted is the answer a client reads.
+///
+/// The rows span what the reading generalises over: the service that published the address,
+/// the address forms a core listener is published at (an IPv4 literal, a bracketed IPv6 one, a
+/// loopback name), the case a client writes one in, another port of a published host, and the
+/// hosts this endpoint is reached at.
+#[tokio::test]
+async fn a_preflight_at_another_services_published_plane_is_left_to_that_plane() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.register_service(cognito_idp::EmulatedService::new(Arc::clone(&engine)));
+    router.set_request_authentication(false);
+    let planes = service_common::published_data_planes::PublishedPlanes::of(&*engine)
+        .expect("the engine vends the published-plane records");
+    // An HTTP api's own invoke endpoint, a database's own listener and a function URL: three
+    // planes of three other services, each published at the address its listener landed on.
+    planes.publish("127.0.0.1:39101", "apigateway");
+    planes.publish("[::1]:39102", "rds");
+    planes.publish("plane.localhost:39103", "lambda");
+    // And one of this endpoint's own, which is not another service's.
+    planes.publish("127.0.0.1:39104", "cognito-idp");
+
+    // (case, the authority the preflight is sent to, whether this endpoint answers it)
+    let rows: &[(&str, &str, bool)] = &[
+        ("an api's own published invoke endpoint", "127.0.0.1:39101", false),
+        ("a bracketed IPv6 plane of another service", "[::1]:39102", false),
+        ("a published plane named in another case", "PLANE.LOCALHOST:39103", false),
+        ("an address this endpoint published itself", "127.0.0.1:39104", true),
+        ("another port of a published host", "127.0.0.1:39105", true),
+        ("this emulator's own endpoint", LOOPBACK_HOST, true),
+        ("this endpoint's published host", PUBLISHED_HOST, true),
+    ];
+    for (case, authority, answered_here) in rows {
+        let answered = options(
+            &router,
+            authority,
+            "/",
+            &[
+                ("origin", "https://page.example.com"),
+                ("access-control-request-method", "POST"),
+            ],
+        )
+        .await;
+        let served_the_terms =
+            answered.status == 200 && answered.header(ALLOW_ORIGIN) == Some(EVERY_ORIGIN);
+        assert_eq!(
+            served_the_terms, *answered_here,
+            "case {case:?}: expected this endpoint to answer the preflight: {answered_here}, got \
+             {} with {:?}",
+            answered.status, answered.headers
+        );
+    }
+
+    // Withdrawn with its listener, the address is this endpoint's again: the register says
+    // nothing about an address whose plane has closed.
+    planes.withdraw("127.0.0.1:39101");
+    let answered = options(
+        &router,
+        "127.0.0.1:39101",
+        "/",
+        &[
+            ("origin", "https://page.example.com"),
+            ("access-control-request-method", "POST"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (answered.status, answered.header(ALLOW_ORIGIN)),
+        (200, Some(EVERY_ORIGIN)),
+        "case \"an address whose published plane closed\": expected this endpoint's own terms, \
+         got {} with {:?}",
+        answered.status,
+        answered.headers
+    );
+}

@@ -957,6 +957,11 @@ async fn an_update_of_an_optimizer_that_is_not_registered_is_not_found() {
 const MIN_RUN_RATE_IN_HOURS: i64 = 3;
 /// See [`MIN_RUN_RATE_IN_HOURS`]: the other published bound, the hours of a week.
 const MAX_RUN_RATE_IN_HOURS: i64 = 168;
+/// The table format whose configuration block an optimizer's interval is stated in, as the
+/// refusal of an out-of-range interval names it
+/// (`smithy_query(query="shape",shape="RetentionConfiguration")` binds the interval under
+/// `icebergConfiguration` only).
+const RUN_RATE_TABLE_FORMAT: &str = "ICEBERG";
 
 /// The configuration member each optimizer type states its job interval in, under that type's
 /// own Iceberg block.
@@ -992,8 +997,10 @@ fn configuration_with_run_rate(optimizer_type: &str, run_rate: Option<i64>) -> V
 /// edges rather than on one value.
 #[tokio::test]
 async fn an_optimizer_job_interval_outside_the_published_range_is_refused() {
-    let expected_refusal =
-        format!("Request Validation Failed: runRateInHours must be between {MIN_RUN_RATE_IN_HOURS} and {MAX_RUN_RATE_IN_HOURS} hours");
+    let expected_refusal = format!(
+        "Request Validation Failed with error: Run rate for {RUN_RATE_TABLE_FORMAT} tables must \
+         be between {MIN_RUN_RATE_IN_HOURS} and {MAX_RUN_RATE_IN_HOURS} hours"
+    );
 
     // (case, the type, the interval the configuration states, whether it is accepted)
     let mut rows: Vec<(String, &str, Option<i64>, bool)> = Vec::new();
@@ -1074,6 +1081,22 @@ async fn an_optimizer_job_interval_outside_the_published_range_is_refused() {
             message.starts_with(&expected_refusal),
             "case {case}: expected the refusal {expected_refusal:?}, got {message:?}"
         );
+        // The rule clause names the table format the interval was stated for, never the
+        // request member it was stated in.
+        assert!(
+            !message.contains("runRateInHours"),
+            "case {case}: the refusal must not name the request member, got {message:?}"
+        );
+        assert!(
+            message[expected_refusal.len()..]
+                .starts_with(" (Service: glue; Status Code: 400; Error Code: \
+                              InvalidInputException; Request ID: "),
+            "case {case}: expected the diagnostic clause after the refusal, got {message:?}"
+        );
+        assert!(
+            message.ends_with("; Proxy: null)"),
+            "case {case}: expected the diagnostic clause to close the refusal, got {message:?}"
+        );
         // Nothing was stored, so the read of that type is still a miss.
         let (status, read) = get_optimizer(&router, &database, &table, optimizer_type).await;
         assert_eq!(
@@ -1120,6 +1143,12 @@ async fn an_optimizer_job_interval_outside_the_published_range_is_refused() {
             error_code(&body).ends_with("InvalidInputException"),
             "case {case}: expected InvalidInputException from the update, got {} in {body}",
             error_code(&body)
+        );
+        let update_message = crate::wire::error_message(&body);
+        assert!(
+            update_message.starts_with(&expected_refusal),
+            "case {case}: expected the update to state the refusal {expected_refusal:?}, got \
+             {update_message:?}"
         );
         let (status, read) = get_optimizer(&router, &database, &table, optimizer_type).await;
         assert_eq!(

@@ -306,7 +306,16 @@ const MARIADB_AUDIT_PLUGIN_SETTINGS: &[OptionSettingFacts] = &[
     ),
 ];
 
-/// `MEMCACHED`'s settings, as the memcached option table publishes them.
+/// `MEMCACHED`'s settings, as the memcached option table publishes them: the six that
+/// configure the InnoDB memcached plugin itself, and the EIGHT memcached daemon options the
+/// table publishes as settings of their own.
+///
+/// A daemon option is published as a setting because a group configures it through this
+/// option rather than through a parameter group — the memcached daemon is started by the
+/// option, so the binding protocol it speaks, the sizes of its slab chunks, its connection
+/// ceiling and its verbosity are the option's to carry. Each row's allowed values are the
+/// published domain of that daemon option, so a caller validating an `OptionSettings`
+/// payload before `ModifyOptionGroup` reads the same domain the engine enforces.
 const MEMCACHED_SETTINGS: &[OptionSettingFacts] = &[
     setting(
         "DAEMON_MEMCACHED_R_BATCH_SIZE",
@@ -355,6 +364,73 @@ const MEMCACHED_SETTINGS: &[OptionSettingFacts] = &[
         INTEGER,
         "0",
         "0-3",
+    ),
+    setting(
+        "BACKLOG_QUEUE_LIMIT",
+        "The number of connection requests the memcached daemon queues before refusing \
+         them.",
+        STATIC,
+        INTEGER,
+        "1024",
+        "1-2048",
+    ),
+    setting(
+        "BINDING_PROTOCOL",
+        "The binding protocol the memcached daemon speaks.",
+        STATIC,
+        STRING,
+        "auto",
+        "auto,ascii,binary",
+    ),
+    setting(
+        "CAS_DISABLED",
+        "Whether check-and-set operations are turned off, which frees the 8 bytes a CAS \
+         identifier takes in each item.",
+        STATIC,
+        STRING,
+        "0",
+        "0,1",
+    ),
+    setting(
+        "CHUNK_SIZE",
+        "The smallest size, in bytes, of the key, value and flags of an item.",
+        STATIC,
+        INTEGER,
+        "48",
+        "1-48",
+    ),
+    setting(
+        "CHUNK_SIZE_GROWTH_FACTOR",
+        "The factor each slab class's chunk size grows by over the class before it.",
+        STATIC,
+        STRING,
+        "1.25",
+        "1-2",
+    ),
+    setting(
+        "ERROR_ON_MEMORY_EXHAUSTED",
+        "Whether the memcached daemon answers an error rather than evicting items when it \
+         runs out of memory.",
+        STATIC,
+        STRING,
+        "0",
+        "0,1",
+    ),
+    setting(
+        "MAX_SIMULTANEOUS_CONNECTIONS",
+        "The number of connections the memcached daemon serves at once.",
+        STATIC,
+        INTEGER,
+        "1024",
+        "10-1024",
+    ),
+    setting(
+        "VERBOSITY",
+        "The level of detail the memcached daemon writes to its log.",
+        STATIC,
+        STRING,
+        "v",
+        "v,vv,vvv",
     ),
 ];
 

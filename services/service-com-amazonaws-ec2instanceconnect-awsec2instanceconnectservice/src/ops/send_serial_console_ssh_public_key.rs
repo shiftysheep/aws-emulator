@@ -228,6 +228,14 @@ impl crate::state::push_refusal::PushRefusal for SendSerialConsoleSSHPublicKeyEr
     fn ec2_instance_state_invalid(error: EC2InstanceStateInvalidException) -> Self {
         Self::EC2InstanceStateInvalidException(error)
     }
+
+    fn throttling(error: ThrottlingException) -> Self {
+        Self::ThrottlingException(error)
+    }
+
+    fn service_exception(error: ServiceException) -> Self {
+        Self::ServiceException(error)
+    }
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
@@ -288,12 +296,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The instance and the account's serial-console status are both EC2's to report, so
         // EC2 is asked for them BEFORE this service's store is locked: nothing of this
         // service is held while another service answers, and both hops stay in the Region
-        // this request was signed for. This service's own registry is read only when no EC2
-        // could be asked at all — same rule, and the same helper, as `SendSSHPublicKey`
-        // (`crate::state::ec2::InstanceLookup::resolve`).
+        // this request was signed for. This service's own registry and its own toggle are
+        // read only when no EC2 could be asked at all — a hop EC2 REFUSED is an answer, and
+        // one neither of them stands in for — same rule, and the same helper, as
+        // `SendSSHPublicKey` (`crate::state::ec2::InstanceLookup::resolve`).
         let owner_access = crate::state::ec2::serial_console_access_enabled(ctx, &region).await;
         let owner_says = crate::state::ec2::instance(ctx, &region, &input.instance_id).await;
         let found = owner_says.resolve(&input.instance_id, &store);
+        // What the condition context can carry about the instance: the record EC2 answered
+        // with, where it answered with one at all. A hop EC2 refused is surfaced BELOW, after
+        // the policy decision, so a caller holding no grant learns nothing it would not
+        // otherwise learn.
+        let reported = found.as_ref().ok().and_then(Option::as_ref);
 
         // The second step of IAM's decision: the principal's identity-based policies, taken
         // in the request's condition context — which carries the TAGS of the instance the
@@ -306,7 +320,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rule, and the same gate, as `SendSSHPublicKey`.
         let conditions = crate::state::authorization::Conditions::new(
             None,
-            found.as_ref().and_then(crate::state::Instance::known_tags),
+            reported.and_then(crate::state::Instance::known_tags),
         );
         if let Some(refusal) = crate::state::authorization::withheld(
             &caller,
@@ -323,6 +337,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One instant for the whole call, so the record's `pushed_at`, its expiry and the
         // pruning cutoff cannot disagree with each other.
         let now = ::std::time::Instant::now();
+
+        // Either hop EC2 REFUSED decides nothing — neither about the account's grant nor
+        // about the instance — so the push is answered with that refusal rather than from the
+        // toggle and the registry this service keeps for an emulator that mounts no EC2.
+        // Which answer each refusal becomes is stated once for both pushes in
+        // `crate::state::push_refusal::hop_refused`. Taken in the handler's own decision
+        // order: the account before anything about the instance.
+        let owner_access = owner_access.map_err(crate::state::push_refusal::hop_refused)?;
+        let found = found.map_err(crate::state::push_refusal::hop_refused)?;
 
         // The account-level toggle EC2's `EnableSerialConsoleAccess` sets, decided before
         // anything about the INSTANCE is reported: an account without serial-console access

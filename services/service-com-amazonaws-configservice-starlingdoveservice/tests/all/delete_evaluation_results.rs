@@ -61,10 +61,14 @@ const S3_BUCKET: &str = "AWS::S3::Bucket";
 /// See [`EC2_VOLUME`].
 const ACCOUNT: &str = "AWS::::Account";
 
-/// The longest `ConfigRuleName` this operation accepts
-/// (`smithy_query(query="operation", operation="DeleteEvaluationResults")`:
-/// `ConfigRuleName` targets `StringWithCharLimit64`, `length 1..64`).
-const CONFIG_RULE_NAME_MAX: usize = 64;
+/// The longest `ConfigRuleName` this operation accepts.
+///
+/// The model carries the member against the narrower `StringWithCharLimit64`
+/// (`smithy_query(query="operation", operation="DeleteEvaluationResults")`), which the wire
+/// does not apply: what it applies is the published bound of a Config rule NAME,
+/// `ConfigRuleName`'s own `@length(1, 128)` (`smithy_query(query="shape",
+/// shape="ConfigRuleName")`).
+const CONFIG_RULE_NAME_MAX: usize = 128;
 
 /// Past the span an evaluation pass takes to complete, so the invocation history this
 /// delete must leave alone has settled before it is read.
@@ -373,6 +377,17 @@ async fn deleting_a_rules_results_discards_every_verdict_recorded_against_that_r
 
         delete_results(case, &emulator, UNDER_TEST).await;
 
+        // The rule and the record of Config invoking it are not what was deleted — read
+        // straight after the delete, because the invocation Config owes a rule whose
+        // evaluator delivers its own verdicts is work of Config's own that goes on being
+        // made whatever else is read in between.
+        let invocations_after = evaluation_status(case, &emulator, UNDER_TEST).await;
+        assert_eq!(
+            invocations_after, invocations_before,
+            "case {case:?}: expected the rule's invocation history to be untouched, got \
+             {invocations_after:?} after {invocations_before:?}"
+        );
+
         let after = reported(case, &emulator, UNDER_TEST).await;
         assert!(
             after.is_empty(),
@@ -386,17 +401,10 @@ async fn deleting_a_rules_results_discards_every_verdict_recorded_against_that_r
              result places it, got {rolls_up_to:?}"
         );
 
-        // The rule and the record of Config invoking it are not what was deleted.
         let held = rule_names(case, &emulator).await;
         assert!(
             held.contains(UNDER_TEST) && held.contains(OTHER),
             "case {case:?}: expected both rules to survive the delete, got {held:?}"
-        );
-        let invocations_after = evaluation_status(case, &emulator, UNDER_TEST).await;
-        assert_eq!(
-            invocations_after, invocations_before,
-            "case {case:?}: expected the rule's invocation history to be untouched, got \
-             {invocations_after:?} after {invocations_before:?}"
         );
 
         // Nothing but the named rule's results was discarded.
@@ -495,18 +503,29 @@ async fn refuses_a_name_this_account_holds_no_rule_under_and_deletes_nothing() {
     }
 
     // One character past the published maximum is refused at the request boundary,
-    // before the handler runs at all.
-    let (status, code) = emulator
-        .refused(
+    // before the handler runs at all — with the bound the wire applies in the clause.
+    let past_the_bound = "n".repeat(CONFIG_RULE_NAME_MAX + 1);
+    let (status, parsed) = emulator
+        .call(
             "DeleteEvaluationResults",
-            &json!({ "ConfigRuleName": "n".repeat(CONFIG_RULE_NAME_MAX + 1) }),
+            &json!({ "ConfigRuleName": &past_the_bound }),
         )
         .await;
+    let code = parsed["__type"]
+        .as_str()
+        .map(|wire| wire.rsplit('#').next().unwrap_or(wire))
+        .unwrap_or("<none>");
+    let expected = format!(
+        "1 validation error detected: Value '{past_the_bound}' at 'configRuleName' failed to \
+         satisfy constraint: Member must have length less than or equal to \
+         {CONFIG_RULE_NAME_MAX}"
+    );
+    let message = parsed["message"].as_str().unwrap_or("<none>");
     assert_eq!(
-        (status, code.as_str()),
-        (400, "ValidationException"),
-        "case \"one past the published maximum\": expected HTTP 400 ValidationException, \
-         got {status} {code}"
+        (status, code, message),
+        (400, "ValidationException", expected.as_str()),
+        "case \"one past the published maximum\": expected the clause to state the bound the \
+         wire applies, got {status} with {parsed}"
     );
 
     // The rule is named by the value the request carries, exactly as it carries it, so a

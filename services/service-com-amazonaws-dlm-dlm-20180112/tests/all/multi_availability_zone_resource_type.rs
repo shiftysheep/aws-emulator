@@ -495,20 +495,29 @@ async fn an_update_naming_another_resource_type_is_refused_and_writes_nothing() 
 /// The same rule read through the OTHER spelling of a target: a policy of the
 /// class holds `VOLUME`, so a replacement configuration moving it to the other
 /// resource type is refused whichever member states it — `ResourceType`, the
-/// member its class fixes, or `ResourceTypes`, the member the `resourceTypes`
-/// filter selects a custom policy by — and the policy stays listed under the type
-/// it holds.
+/// member its class fixes, which may not be CHANGED, or `ResourceTypes`, the
+/// member a CUSTOM policy alone names its target in, which a policy of the class
+/// may not state at all — and the policy stays listed under the type it holds.
 #[tokio::test]
 async fn a_policy_of_the_class_cannot_be_moved_to_the_other_resource_type() {
     let other = RESOURCE_TYPE_VALUES
         .into_iter()
         .find(|value| *value != CLASS_RESOURCE_TYPE)
         .expect("the catalog holds a resource type besides the one the class fixes");
-    let spellings: Vec<(&str, Value)> = vec![
-        ("ResourceType", json!(other)),
-        ("ResourceTypes", json!([other])),
+    let spellings: Vec<(&str, Value, String)> = vec![
+        (
+            "ResourceType",
+            json!(other),
+            "The following parameter(s) cannot be updated: ResourceType".to_string(),
+        ),
+        (
+            "ResourceTypes",
+            json!([other]),
+            "The parameter PolicyDetails.ResourceTypes is supported for custom policies only."
+                .to_string(),
+        ),
     ];
-    for (member, value) in spellings {
+    for (member, value, expected) in spellings {
         let case = format!("a MultiAvailabilityZone policy asked to target {other} as {member}");
         let case = case.as_str();
         let router = emulator();
@@ -536,7 +545,7 @@ async fn a_policy_of_the_class_cannot_be_moved_to_the_other_resource_type() {
             "case {case:?}: expected HTTP {INVALID_REQUEST_STATUS}, got {} with {:?}",
             answer.status, answer.body
         );
-        let expected = format!("The following parameter(s) cannot be updated: {member}");
+        let expected = expected.as_str();
         assert_eq!(
             answer.message(),
             expected,

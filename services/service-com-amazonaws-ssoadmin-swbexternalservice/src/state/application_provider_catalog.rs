@@ -8,6 +8,8 @@
 
 use super::*;
 
+use ::smithy_server_runtime::UrlSigner;
+
 /// One of the application providers IAM Identity Center publishes ITSELF.
 ///
 /// An application provider is not a caller-created resource: the model's
@@ -54,8 +56,8 @@ pub struct BuiltInApplicationProvider {
     /// Per-entry published data: the asset id belongs to the catalog entry, not to the
     /// provider's id or display name. Every entry of the catalog publishes an icon
     /// ([`Self::icon_asset_id`]), so an entry no recorded address names is published under the
-    /// asset id derived from its own id ([`derived_icon_asset_id`]), reported in the same
-    /// published address form every other entry's asset is reported in ([`provider_icon_url`]).
+    /// asset id derived from its own id ([`derived_icon_asset_id`]), addressed in the same form
+    /// every other entry's asset is addressed in ([`provider_icon_path`]).
     pub recorded_icon_asset_id: Option<&'static str>,
 }
 
@@ -165,20 +167,23 @@ impl BuiltInApplicationProvider {
         }
     }
 
-    /// This provider's `DisplayData$IconUrl`: the address the published catalog reports the icon
-    /// of the entry's own asset ([`Self::icon_asset_id`]) at ([`provider_icon_url`]) — the
-    /// catalog's own published asset address, which nothing of the request that read the entry
-    /// reaches.
-    pub fn icon_url(&self) -> String {
-        provider_icon_url(&self.icon_asset_id())
+    /// This provider's `DisplayData$IconUrl`: the signed address on THIS emulator's base URL at
+    /// which it serves the icon of the entry's own asset ([`Self::icon_asset_id`],
+    /// [`provider_icon_url`]) — the address a portal fetches next, so it leads back to the
+    /// endpoint that portal is already talking to.
+    ///
+    /// `None` when the address cannot be signed, which leaves the optional member absent rather
+    /// than reporting a URL that leads nowhere.
+    pub fn icon_url(&self, signer: &UrlSigner) -> Option<String> {
+        provider_icon_url(signer, &self.icon_asset_id())
     }
 
     /// This provider's `DisplayData`: the display name from the record, the description
-    /// composed from it, and the published address of the entry's own portal icon.
-    pub fn display_data(&self) -> DisplayData {
+    /// composed from it, and the address this emulator serves the entry's own portal icon at.
+    pub fn display_data(&self, signer: &UrlSigner) -> DisplayData {
         DisplayData {
             display_name: Some(self.display_name.to_string()),
-            icon_url: Some(self.icon_url()),
+            icon_url: self.icon_url(signer),
             description: Some(self.description()),
         }
     }
@@ -240,8 +245,8 @@ impl BuiltInApplicationProvider {
     /// projection `ListApplicationProviders` reports, holding exactly what
     /// `DescribeApplicationProvider` reports for the same entry, under this provider's ARN
     /// in the `aws` partition.
-    pub fn to_shape(&self) -> ApplicationProvider {
-        self.to_shape_under_arn(self.arn())
+    pub fn to_shape(&self, signer: &UrlSigner) -> ApplicationProvider {
+        self.to_shape_under_arn(signer, self.arn())
     }
 
     /// This provider as the modeled `ApplicationProvider` shape, reported under
@@ -251,11 +256,15 @@ impl BuiltInApplicationProvider {
     /// ([`built_in_application_provider`] matches on the id alone), so a read that was
     /// ASKED about one partition reports the entry under the ARN it was asked about; an
     /// enumeration, which is asked about no ARN at all, reports [`Self::arn`].
-    pub fn to_shape_under_arn(&self, application_provider_arn: String) -> ApplicationProvider {
+    pub fn to_shape_under_arn(
+        &self,
+        signer: &UrlSigner,
+        application_provider_arn: String,
+    ) -> ApplicationProvider {
         ApplicationProvider {
             application_provider_arn,
             federation_protocol: Some(self.federation_protocol.to_string()),
-            display_data: Some(self.display_data()),
+            display_data: Some(self.display_data(signer)),
             resource_server_config: self.resource_server_config(),
         }
     }
@@ -392,7 +401,8 @@ const fn published_consent_text(
 /// (`catalog/Statuspage`, `catalog/DuoNetworkGateway`, `catalog/DruvaInSync`, the Glue
 /// provider, `catalog/AdobeConnect`, `catalog/CMNTY`, `catalog/Dmarcian`,
 /// `catalog/Buildkite`, the Athena provider, `catalog/Jamf`, the `codewhisperer`
-/// provider a portal displays as `Kiro` and `catalog/Accredible`), so the first page a client
+/// provider a portal displays as `Kiro`, `catalog/Accredible`, `catalog/AdobeSign`,
+/// `catalog/Panorama9` and the `transfer-webapp` provider), so the first page a client
 /// sees is the
 /// published one; the entries after them are the ones this emulator publishes, in the order
 /// written here, which is not the published order of any larger catalog.
@@ -401,8 +411,9 @@ const fn published_consent_text(
 /// entry's id — and so is the asset its icon is published under.
 /// What IS a rule — every entry carries a `DisplayData` whose `Description` is its display
 /// name as an application ([`BuiltInApplicationProvider::description`]) and whose `IconUrl`
-/// is the icon of the entry's own asset, reported for EVERY entry at the address the published
-/// catalog serves that asset at ([`BuiltInApplicationProvider::icon_url`]); an id of one of the
+/// is the icon of the entry's own asset, addressed for EVERY entry on the base URL this
+/// emulator serves that asset's icon at ([`BuiltInApplicationProvider::icon_url`]); an id of one
+/// of the
 /// two forms above; and a `ResourceServerConfig` exactly when it publishes access scopes,
 /// each scope reported with the consent text the catalog records for it, or the trusted
 /// identity propagation sentence naming the service it propagates an identity into
@@ -537,6 +548,16 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
         catalog_application("catalog/Accredible", "Accredible"),
         "4ab34e9999a1985f",
     ),
+    // The three entries the recorded catalog publishes immediately after `catalog/Accredible`:
+    // two more pre-integrated applications of the catalog, the first of them published under the
+    // asset id written out here, and the Amazon Web Services managed provider of the Transfer
+    // Family web app, whose display name is the label the published catalog carries for it.
+    recorded_icon(
+        catalog_application("catalog/AdobeSign", "Adobe Sign"),
+        "f0f566e3d73bee15",
+    ),
+    catalog_application("catalog/Panorama9", "Panorama9"),
+    aws_managed_provider("transfer-webapp", "AWS Transfer Family Web App", &[]),
     // ---- AWS managed providers -------------------------------------------------------
     aws_managed_provider("emr", "Amazon EMR", &[]),
     aws_managed_provider("emr-serverless", "Amazon EMR Serverless", &[]),
@@ -694,4 +715,18 @@ pub fn built_in_application_provider(
     BUILT_IN_APPLICATION_PROVIDERS
         .iter()
         .find(|provider| provider.id == id)
+}
+
+/// The catalog entry whose portal icon is published under the asset `asset_id`
+/// ([`BuiltInApplicationProvider::icon_asset_id`]), or `None` when no entry is.
+///
+/// The inverse of the per-entry asset: the address a provider read hands out carries the asset
+/// ([`provider_icon_path`]), so the fetch of that address resolves back to the entry whose icon
+/// it is ([`provider_icon`]) through the one catalog both reads report.
+pub fn provider_published_under_icon_asset(
+    asset_id: &str,
+) -> Option<&'static BuiltInApplicationProvider> {
+    BUILT_IN_APPLICATION_PROVIDERS
+        .iter()
+        .find(|provider| provider.icon_asset_id() == asset_id)
 }

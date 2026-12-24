@@ -15,10 +15,10 @@
 //! [`crate::service::EmulatedService::override_operation`] hands back, which is handed the
 //! request itself — so both readings are applied here:
 //!
-//! * a listing of the capped surface has its page size read off the request line, and is
-//!   either refused, served with that member dropped (a value naming no page at all is no page
-//!   size, so the request the walk sees carries none) or handed on untouched;
-//! * a listing of the network-scope surface that broke its page size's declared range is
+//! * a listing whose page size is read off the request line against its own cap is either
+//!   refused, served with that member dropped (a value naming no page at all is no page size,
+//!   so the request the walk sees carries none) or handed on untouched;
+//! * a listing of the network-scope slice that broke its page size's declared range is
 //!   answered in the modelled shape, over the violations the tree's shared collector
 //!   ([`service_common::validation::refusing_violations`]) finds — the protocol's own
 //!   deserializer and `constraints::validate` over the built input, so this front cannot refuse
@@ -61,8 +61,8 @@ enum Served {
     AsItArrived,
 }
 
-/// How a listing of the CAPPED surface serves `req`: the page size is read off the request
-/// line, since that is where its surface reads it ([`crate::state::read_capped_page_size`]).
+/// How the CAPPED listing serves `req`: the page size is read off the request line, since that
+/// is where that listing reads it ([`crate::state::read_capped_page_size`]).
 ///
 /// A page size the member's modelled type cannot read is no page size in any form, and stays
 /// the walk's own refusal; so does a request this emulator cannot rebuild, which is traced
@@ -251,13 +251,13 @@ mod tests {
         }
     }
 
-    /// RULE: on the capped surface a page size above the cap is refused in that surface's own
+    /// RULE: on the capped listing a page size above the cap is refused in that listing's own
     /// sentence, one naming no page at all is served with the member dropped, and everything
     /// else — a page size the listing pages by, one the member's type cannot read, a request
     /// binding none — is served exactly as it arrived. The rows span each bound, the other
     /// query pairs a request carries, and the forms a value can take.
     #[test]
-    fn the_capped_surface_reads_the_page_size_off_the_request_line() {
+    fn the_capped_listing_reads_the_page_size_off_the_request_line() {
         // (case, the target, how it is served)
         let rows: Vec<(&str, String, String)> = vec![
             (

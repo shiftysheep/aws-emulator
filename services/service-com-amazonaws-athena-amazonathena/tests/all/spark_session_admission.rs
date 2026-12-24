@@ -84,6 +84,13 @@ fn router() -> MultiServiceRouter {
 /// test run takes.
 const WELL_PAST_ANY_RUN: Duration = Duration::from_secs(3_600);
 
+/// How long ago a calculation whose run has reported NOTHING is seeded as submitted: past the
+/// span a calculation is CREATED for ([`state::CALCULATION_CREATED`]) and far inside the span a
+/// run of it could still report ([`state::CALCULATION_RUN_REPORT_CEILING`]), so the record is
+/// work in flight for as long as any test run takes.
+const SUBMITTED_WHILE_IN_FLIGHT: Duration =
+    state::CALCULATION_CREATED.saturating_add(Duration::from_millis(500));
+
 /// Seed one calculation of `session_id` whose completion is nowhere near due, so the session
 /// it occupies is BUSY for as long as the rows below take — however loaded the host is — and
 /// hand back its `CalculationExecutionId`.
@@ -100,7 +107,7 @@ fn given_calculation_in_flight(engine: &engine::InMemoryEngine, session_id: &str
         now,
     );
     record.submitted_at = now
-        .checked_sub(WELL_PAST_ANY_RUN)
+        .checked_sub(SUBMITTED_WHILE_IN_FLIGHT)
         .expect("an instant this far back exists");
     record.completion_due_at = now
         .checked_add(WELL_PAST_ANY_RUN)

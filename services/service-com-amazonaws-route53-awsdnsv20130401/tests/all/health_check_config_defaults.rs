@@ -374,9 +374,10 @@ const GIVEN: &[GivenRow] = &[
         member: ("HealthCheckConfig/EnableSNI", "false"),
     },
     GivenRow {
-        case: "a non-TLS probe with SNI asked for",
-        config: "<Type>HTTP</Type><IPAddress>192.0.2.113</IPAddress><Port>80</Port>\
-                 <EnableSNI>true</EnableSNI>",
+        case: "a TLS probe with SNI asked for",
+        config: "<Type>HTTPS</Type>\
+                 <FullyQualifiedDomainName>sni.example.com</FullyQualifiedDomainName>\
+                 <Port>443</Port><EnableSNI>true</EnableSNI>",
         member: ("HealthCheckConfig/EnableSNI", "true"),
     },
     GivenRow {

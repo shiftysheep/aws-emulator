@@ -122,12 +122,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The modeled input has no members, and `ctx` carries only request metadata;
-        // this operation reads neither.
-        let _ = (&input, ctx);
+        // The modeled input has no members, so this operation reads none.
+        let _ = &input;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
+
+        // The verdicts this roll-up counts for a rule whose evaluator DELIVERS them are the
+        // verdicts an invocation Config OWES delivers, so that invocation is made before the
+        // summary is computed, the way a read that reports the resources of a recorded type
+        // observes that type first (`crate::state::materialise_delivered_evaluations`). It
+        // happens before the store's guard is taken, because the function it runs calls back
+        // into this same emulator.
+        let region = crate::state::request_region(ctx);
+        crate::state::materialise_delivered_evaluations(ctx.callback(), &*self.engine, &region)
+            .await;
+        crate::state::drive_recorder_clock(ctx, &self.engine, &region);
 
         // A reporting operation: the roll-up is computed over the rules in state and
         // nothing is written. `ComplianceSummaryTimestamp` is the instant this summary

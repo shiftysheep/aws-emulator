@@ -217,6 +217,13 @@ fn app_not_found_message(app: &str) -> String {
     format!("App with name '{app}' not found")
 }
 
+/// The sentence every operation answers for an environment name the app it addressed does
+/// not hold, from `state::environment_not_found_message`. Written out here rather than read
+/// from the crate so a change of the wording is caught rather than followed.
+fn environment_not_found_message(app: &str, environment: &str) -> String {
+    format!("Environment with name '{environment}' not found in app '{app}'")
+}
+
 /// The `AccessControls` member of a listing, asserting the response carries one at all: the
 /// member is `@required`, so it is present even when the app has no configuration.
 fn listed(case: &str, body: &Value) -> Vec<Value> {
@@ -819,5 +826,80 @@ async fn a_second_enable_conflicts_and_a_retried_one_does_not() {
         updated["UpdatedAt"].as_f64(),
         "a retried update must not move the instant the configuration was written, got \
          {after_retry:?}"
+    );
+}
+
+/// Rule 1, at the wording of the refusal: a route addressing an environment name the app it
+/// names does not hold reports the ENVIRONMENT class, the name the request carried, quoted,
+/// that it was not found, and the app it was looked for in — the two names its only variable
+/// parts, whichever route addressed it. That sentence is distinct from the one for an app
+/// nothing created and from the one for an environment that holds no configuration, which is
+/// what lets a caller reading only the message tell the three apart: all three are the same
+/// 404 `ResourceNotFoundException`.
+///
+/// The rows differ along what the rule generalises over: which of the four per-environment
+/// routes addressed the name (the read, the enable, the update and the `@idempotent`
+/// disable), and the name it carried (one character, digits and hyphens, an underscore, and
+/// `EnvironmentName`'s published maximum length of 40 —
+/// `smithy_query(query="shape", shape="EnvironmentName")`). The app under test HOLDS a
+/// configuration on one of its environments, so the not-enabled sentence is in play
+/// throughout.
+#[tokio::test]
+async fn an_absent_environment_is_refused_as_not_found_in_the_app() {
+    let emulator = Emulator::new();
+    const APP: &str = "ac-absent-environment";
+    const ABSENT_APP: &str = "ac-absent-app";
+    create_app(&emulator, APP).await;
+    enable(&emulator, APP, PRODUCTION_ENVIRONMENT, &json!({}))
+        .await
+        .ok("the one configuration the app does hold");
+
+    let longest = "e".repeat(40);
+    let names: [&str; 5] = ["absent", "e", "env-2024-staging", "Mixed_Case_Env", &longest];
+
+    for name in names {
+        let expected = environment_not_found_message(APP, name);
+        for (operation, reply) in [
+            ("GetAccessControl", get(&emulator, APP, name).await),
+            (
+                "EnableAccessControl",
+                enable(&emulator, APP, name, &json!({})).await,
+            ),
+            (
+                "UpdateAccessControl",
+                update(&emulator, APP, name, &json!({})).await,
+            ),
+            ("DisableAccessControl", disable(&emulator, APP, name).await),
+        ] {
+            let case = format!("{operation} on {APP}/{name}");
+            let message = reply.refused(&case, 404, "ResourceNotFoundException");
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    // The other two 404s of the same routes, which the sentence above must not be confused
+    // with: an app that resolves to nothing, and an environment that does resolve but holds
+    // no configuration.
+    let case = "DisableAccessControl on an app nothing created";
+    let message = disable(&emulator, ABSENT_APP, PRODUCTION_ENVIRONMENT)
+        .await
+        .refused(case, 404, "ResourceNotFoundException");
+    assert_eq!(
+        message,
+        app_not_found_message(ABSENT_APP),
+        "case {case:?}: expected the unknown-app sentence, got {message:?}"
+    );
+
+    let case = "GetAccessControl on an environment that holds no configuration";
+    let message = get(&emulator, APP, PREVIEW_ENVIRONMENT)
+        .await
+        .refused(case, 404, "ResourceNotFoundException");
+    assert_eq!(
+        message,
+        not_enabled_message(APP, PREVIEW_ENVIRONMENT),
+        "case {case:?}: expected the not-enabled sentence, got {message:?}"
     );
 }

@@ -87,8 +87,9 @@ pub use page_token::{
 };
 
 pub use unresolved_arn::{
-    unresolved_arn_decision, unresolved_arn_refusal, unresolved_refusal, AddressedResource,
-    UnresolvedClass, UnresolvedDecision, UnresolvedRefusal, FORBIDDEN_CODE, NOT_FOUND_CODE,
+    unresolved_arn_decision, unresolved_arn_refusal, unresolved_bot_decision, unresolved_refusal,
+    AddressedResource, UnresolvedClass, UnresolvedDecision, UnresolvedRefusal, FORBIDDEN_CODE,
+    NOT_FOUND_CODE,
 };
 
 pub use user_expiration::{
@@ -1030,6 +1031,28 @@ pub fn identity_kind(arn: &str) -> Option<IdentityKind> {
         }
         _ => None,
     }
+}
+
+/// Whether `arn` addresses the `AppInstanceBot` SPACE of an app instance — the path an
+/// `AppInstanceBot` is spelled at, `app-instance/<id>/bot/…`, whatever the `bot` segment
+/// carries below it.
+///
+/// Between the two questions either side of it. [`identity_kind`] answers which identity an
+/// ARN NAMES, so it holds only for a bot path carrying exactly one id; this one holds for
+/// every path spelled in that bot's space, an id-less `…/bot`, a path running deeper than a
+/// bot and an id of any shape alike, because a caller addressing any of them is addressing
+/// a bot of that app instance and this service mints no other resource there.
+/// [`names_identity_resource`] is wider still: it holds for the app instance itself and for
+/// its USER space too, which name no bot at all.
+pub fn addresses_app_instance_bot(arn: &str) -> bool {
+    let Some(resource) = arn.splitn(6, ':').nth(5) else {
+        return false;
+    };
+    let tokens: Vec<&str> = resource.split('/').collect();
+    matches!(
+        tokens.as_slice(),
+        [APP_INSTANCE_RESOURCE_TYPE, id, BOT_SEGMENT, ..] if !id.is_empty()
+    )
 }
 
 /// Whether `arn` names an IDENTITY of the `AppInstance` `app_instance_arn` names — an

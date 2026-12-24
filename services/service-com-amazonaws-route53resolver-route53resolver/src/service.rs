@@ -24,8 +24,9 @@
 //!   correctly. The default returns `None`, so every request resolves through the
 //!   generated routing table. Return `Some(op)` to route one yourself.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. This one is wired up: every half of the answer stays
+//!   the framework's, with the one exception of the ORDER an enumerated type's
+//!   admissible values are listed in ([`enum_value_sets`]).
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -40,6 +41,9 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+/// The order this service lists an enumerated type's admissible values in when it refuses a
+/// value outside that type.
+mod enum_value_sets;
 /// Every modelled operation of this service, served so that a constraint clause states the
 /// value the request carried rather than the framework's elision or count summary of it.
 pub mod submitted_values;
@@ -131,16 +135,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // required member, or a value outside a declared bound) so this service can
+        // state it the way the service it emulates states it, which no model records.
+        //
+        // ONE thing is this service's own, and it is applied to every constrained member
+        // of every operation of it alike: the order an enumerated type's admissible values
+        // are listed in when a value outside that type is refused ([`enum_value_sets`]).
+        // Every other half of the answer — the code, the envelope, the member path, the
+        // value half and every requirement's wording — is the framework's own, read back
+        // through it, so a refusal stated here and one the framework's walk states cannot
+        // differ in anything but that order.
+        enum_value_sets::as_stated(refusal)
     }
 
     fn override_routing_error(

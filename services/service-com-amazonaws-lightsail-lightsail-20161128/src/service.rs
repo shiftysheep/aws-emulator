@@ -97,6 +97,12 @@ use std::sync::Arc;
 
 pub mod container_image_registry;
 
+/// This service's HAND-AUTHORED type modules, declared from here because
+/// `ops/types/mod.rs` carries `@generated` and a model update rewrites it from the
+/// model alone, dropping their `mod` lines. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// The refusal CLASS a body the FRAMEWORK rendered carries: the modelled `code` member a
 /// Lightsail client branches on, for the one refusal no handler of this service gets to
 /// answer itself.

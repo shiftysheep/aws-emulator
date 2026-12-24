@@ -6,7 +6,8 @@
 //! resolves the model data its variants' models name against Amazon S3 as each model's
 //! execution role, snapshots its variants as `ProductionVariantSummary`s and stores the
 //! endpoint in `Creating`, with the instant the clock owes it its outcome — `InService`, or
-//! `Failed` with the `FailureReason` naming the model data that could not be downloaded.
+//! `Failed` with the `FailureReason` naming the model data that could not be downloaded —
+//! and auto-tracks the lineage of the deployment (`crate::state::deployment_lineage`).
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -259,6 +260,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .iter()
                     .chain(config.shadow_production_variants.iter().flatten()),
             );
+            // What this deployment SERVES, resolved under the same guard as the rest of the
+            // plan: the upstream of the lineage this deployment auto-tracks.
+            let lineage_sources = crate::state::deployment_sources(
+                &store,
+                config
+                    .production_variants
+                    .iter()
+                    .chain(config.shadow_production_variants.iter().flatten()),
+            );
             PlannedEndpoint {
                 production_variants: crate::state::variant_summaries(
                     &config.production_variants,
@@ -277,6 +287,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 tracing_config: config.tracing_config.clone(),
                 demand,
                 artifacts,
+                lineage_sources,
             }
         };
 
@@ -296,12 +307,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
 
         let now = ::std::time::SystemTime::now();
+        // The identity behind this call, resolved BEFORE this service's store is reached (it
+        // is read from other services' records on the same engine): it is recorded as the
+        // creator of the lineage entities this deployment auto-tracks.
+        let created_by = crate::state::caller_user_context(&*self.engine, ctx);
         let mut store = state.lock();
         if store.endpoints.contains_key(&input.endpoint_name) {
             return Err(crate::scaffolded::Scaffolded::validation(format!(
                 "Cannot create already existing endpoint \"{arn}\"."
             )));
         }
+        // Taken off the plan before the plan is moved into the record below.
+        let planned_lineage_sources = planned.lineage_sources;
         store.endpoints.insert(
             input.endpoint_name.clone(),
             crate::state::Endpoint {
@@ -334,8 +351,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 deployment_artifacts: planned.artifacts,
             },
         );
+        // SageMaker tracks the lineage of a model deployment itself: deploying a model to an
+        // endpoint produces the lineage entities of what it stands up and the edges joining
+        // them, which is what the lineage queries report for this deployment from here on.
+        let tracked = store.track_deployment_lineage(
+            &region,
+            &input.endpoint_name,
+            &arn,
+            &planned_lineage_sources,
+            &created_by,
+            now,
+        );
         drop(store);
 
+        // Every resource this call brought into being is recorded: the endpoint, and each
+        // lineage entity auto-tracking created for its deployment.
+        for created_arn in &tracked.created_arns {
+            crate::state::record_state_change(Self::NAME, created_arn, ctx);
+        }
         crate::state::record_state_change(Self::NAME, &arn, ctx);
         Ok(CreateEndpointOutput { endpoint_arn: arn })
     }
@@ -358,4 +391,6 @@ struct PlannedEndpoint {
     demand: ::std::collections::BTreeMap<String, i64>,
     /// The model artifacts the fleet has to download to come up.
     artifacts: Vec<crate::state::DeployedArtifact>,
+    /// What this deployment SERVES, which is the upstream of the lineage it auto-tracks.
+    lineage_sources: Vec<crate::state::DeployedSource>,
 }

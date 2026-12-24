@@ -50,7 +50,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{count, create_cluster, ec2_element, ec2_form, list, ok, string, AWSVPC_START};
-use crate::load_balancer_target_groups::{all_texts, elb_call, first_text, health_texts};
+use crate::load_balancer_target_groups::{
+    all_texts, elb_call, first_text, member_blocks, target_health_of,
+};
 
 /// The cluster every row's service runs in.
 const CLUSTER: &str = "defaultnet";
@@ -562,15 +564,43 @@ async fn target_health(router: &MultiServiceRouter, group: &str, case: &str) -> 
     .await
 }
 
+/// `(target id, port, state)` for every registration one group reports — the reading the
+/// suites of this module and the one that scales a service into subnets with no path off their
+/// VPC share, in three views ([`health`], [`registered_targets`] and the triple itself).
+///
+/// `pub(crate)` for the reason [`emulator`] is: that sibling asserts what a bound group holds
+/// and on which port, and a second copy of this reading is how the two would come to read a
+/// group differently.
+pub(crate) async fn registrations(
+    router: &MultiServiceRouter,
+    group: &str,
+    case: &str,
+) -> Vec<(String, String, String)> {
+    let body = target_health(router, group, case).await;
+    // One triple per DESCRIPTION, each leaf read inside that description's own block: a global
+    // scan for one leaf would shorten its vector for a description that carries none and pair
+    // the rest with the wrong target. The state is read inside the description's own health
+    // block, because the administrative override reported beside it carries a `State` of its own
+    // ([`target_health_of`]).
+    member_blocks(&body)
+        .into_iter()
+        .map(|description| {
+            (
+                first_text(description, "Id").unwrap_or_default(),
+                first_text(description, "Port").unwrap_or_default(),
+                first_text(target_health_of(description), "State").unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
 /// `(target id, state)` for every registration one group reports.
 async fn health(router: &MultiServiceRouter, group: &str, case: &str) -> Vec<(String, String)> {
-    let body = target_health(router, group, case).await;
-    let ids = all_texts(&body, "Id");
-    // One state per DESCRIPTION, read inside that description's own health block: the
-    // administrative override reported beside it carries a `State` of its own
-    // ([`health_texts`]).
-    let states = health_texts(&body, "State");
-    ids.into_iter().zip(states).collect()
+    registrations(router, group, case)
+        .await
+        .into_iter()
+        .map(|(id, _, state)| (id, state))
+        .collect()
 }
 
 /// The private IPv4 address of the one RUNNING task of one row's service.
@@ -918,16 +948,16 @@ async fn held_interface(
 }
 
 /// Every `(address, port)` one target group reports a target at, read off the same answer
-/// [`health`] reads its states off.
+/// [`health`] reads its states off ([`registrations`]).
 async fn registered_targets(
     router: &MultiServiceRouter,
     group: &str,
     case: &str,
 ) -> Vec<(String, String)> {
-    let body = target_health(router, group, case).await;
-    all_texts(&body, "Id")
+    registrations(router, group, case)
+        .await
         .into_iter()
-        .zip(all_texts(&body, "Port"))
+        .map(|(id, port, _)| (id, port))
         .collect()
 }
 

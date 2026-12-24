@@ -28,9 +28,9 @@ use super::{
     term_relations_output, term_usage_restrictions, Asset, Domain, Glossary, GlossaryTerm,
 };
 use crate::ops::types::{
-    AssetItem, AssetItemAdditionalAttributes, DataProductItemAdditionalAttributes, Filter,
-    FilterClause, GlossaryItem, GlossaryItemAdditionalAttributes, GlossaryTermItem,
-    GlossaryTermItemAdditionalAttributes, MatchOffset, MatchRationaleItem,
+    AssetItem, AssetItemAdditionalAttributes, DataProductItemAdditionalAttributes,
+    DataProductResultItem, Filter, FilterClause, GlossaryItem, GlossaryItemAdditionalAttributes,
+    GlossaryTermItem, GlossaryTermItemAdditionalAttributes, MatchOffset, MatchRationaleItem,
     SearchInventoryResultItem, TextMatchItem, FILTER_OPERATOR_VALUES,
 };
 
@@ -245,11 +245,64 @@ pub fn inventory_entries(
             .values()
             .map(|term| glossary_term_entry(domain, term))
             .collect(),
-        // A data product is created by `CreateDataProduct`, still a scaffold, so this
-        // store holds none: the scope is searchable and carries no entry, rather than
-        // being refused.
+        SEARCH_SCOPE_DATA_PRODUCT => domain
+            .data_products
+            .values()
+            .filter_map(data_product_entry)
+            .collect(),
         _ => Vec::new(),
     }
+}
+
+/// One data product as a searchable entry, read at its latest revision — the revision
+/// `GetDataProduct` reports when a call names none, so a search and that read describe one
+/// product alike.
+fn data_product_entry(product: &super::DataProduct) -> Option<InventoryEntry> {
+    let revision = product.latest_revision()?;
+    let first = product.first_revision().unwrap_or(revision);
+    let item = DataProductResultItem {
+        domain_id: product.domain_id.clone(),
+        id: product.id.clone(),
+        name: revision.name.clone(),
+        owning_project_id: product.owning_project_id.clone(),
+        description: revision.description.clone(),
+        glossary_terms: (!revision.glossary_terms.is_empty())
+            .then(|| revision.glossary_terms.clone()),
+        created_at: Some(date_time(revision.created_at_ms)),
+        created_by: Some(revision.created_by.clone()),
+        first_revision_created_at: Some(date_time(first.created_at_ms)),
+        first_revision_created_by: Some(first.created_by.clone()),
+        additional_attributes: None,
+    };
+    let mut entry = InventoryEntry {
+        id: product.id.clone(),
+        item: SearchInventoryResultItem::dataProductItem(item),
+        text: BTreeMap::new(),
+        numbers: BTreeMap::new(),
+        searchable: vec![ATTRIBUTE_NAME, "description"],
+    };
+    put(&mut entry, "id", Some(product.id.clone()));
+    put(&mut entry, ATTRIBUTE_NAME, Some(revision.name.clone()));
+    put(&mut entry, "description", revision.description.clone());
+    put(
+        &mut entry,
+        ATTRIBUTE_OWNING_PROJECT_ID,
+        Some(product.owning_project_id.clone()),
+    );
+    put(&mut entry, "createdBy", Some(revision.created_by.clone()));
+    entry
+        .text
+        .insert(ATTRIBUTE_GLOSSARY_TERMS, revision.glossary_terms.clone());
+    // The product came into being with its FIRST revision and was last changed by its
+    // latest one, which is what the two timestamp attributes mean for a revised resource —
+    // the rule an asset's entry follows.
+    entry
+        .numbers
+        .insert(ATTRIBUTE_CREATION_TIME, first.created_at_ms);
+    entry
+        .numbers
+        .insert(ATTRIBUTE_LAST_UPDATED_TIME, revision.created_at_ms);
+    Some(entry)
 }
 
 /// One asset as a searchable entry, read at its latest revision — the revision `GetAsset`

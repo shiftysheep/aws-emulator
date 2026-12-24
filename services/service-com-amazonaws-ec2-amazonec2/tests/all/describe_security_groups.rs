@@ -745,14 +745,17 @@ async fn an_unknown_group_id_or_name_is_refused() {
 
 /// RULE: a `GroupIds` entry this service could never have issued is no group id at all, so
 /// the read is refused `InvalidGroupId.Malformed` with EC2's `Invalid id: "<value>"` instead
-/// of reporting a group that is not there — EC2 hands a long id out as an obfuscated
-/// identifier and decodes it before it resolves anything, so a long-form value above
-/// everything the mint has counted names no group it could ever have held.
+/// of reporting a group that is not there — a value outside EC2's id ALPHABET for the kind
+/// (its prefix followed by lowercase hexadecimal digits) names no group of any account, and
+/// neither does a value printed at the long form's width whose obfuscated identifier is above
+/// everything the mint has counted, because EC2 hands a long id out as an identifier it
+/// decodes before it resolves anything.
 ///
-/// The rows differ along the way a value fails that reading: the shape documentation
-/// examples reach for, the top of the long form, a long form carrying no hexadecimal, and a
-/// value in no id form at all. The groups the account DOES hold are read back afterwards, so
-/// the reading refuses nothing EC2 issued.
+/// The rows differ along the way a value fails that reading: the shape documentation examples
+/// reach for, the top of the long form, a long form carrying no hexadecimal, and a value in no
+/// id form at all. The groups the account DOES hold are read back afterwards, so the reading
+/// refuses nothing EC2 issued. The WIDTHS of a value EC2 can read, and the further ways one
+/// can leave that alphabet, are [`super::security_group_id_widths`]'s subject.
 #[tokio::test]
 async fn a_group_id_this_account_was_never_issued_is_unreadable() {
     let (router, engine) = super::ec2_query::emulator();

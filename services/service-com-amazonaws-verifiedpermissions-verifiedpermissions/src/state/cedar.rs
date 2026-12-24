@@ -29,7 +29,8 @@
 //!   [`MAX_COLLECTION_LEN`] caps one set/record/attribute map,
 //!   [`crate::state::MAX_POLICIES_PER_STORE`] caps the policies walked, and
 //!   [`MAX_BATCH_REQUESTS`] caps how many authorization requests one batch call
-//!   evaluates against that one parsed policy set.
+//!   evaluates against that one parsed policy set, and [`MAX_ENTITY_PARENTS`]
+//!   caps the transitive parents of any one entity the evaluation knows.
 //! * **Depth** — [`MAX_VALUE_DEPTH`] caps the nesting of any context or entity
 //!   value. Every conversion below carries a depth counter and refuses at the
 //!   bound INSTEAD of recursing, so no caller-supplied nesting drives this
@@ -49,6 +50,12 @@ use crate::ops::types::{
 use crate::ops::{paths, InvalidInput};
 
 use super::ScopeEntity;
+
+/// The quota on an entity's transitive parents, and the hierarchies it is judged
+/// over.
+pub mod entity_parents;
+
+pub use entity_parents::{check_parent_quota, too_many_parents_message, MAX_ENTITY_PARENTS};
 
 /// Why a Cedar operation refused to answer.
 ///
@@ -1235,17 +1242,29 @@ pub fn load_policies(store: &super::PolicyStore) -> Result<PreparedPolicies, Ref
         }
     }
     let schema = match store.schema.as_ref() {
-        Some(schema) => Some(
-            parse_schema(&schema.cedar_json)
-                .map_err(|e| {
-                    // The store's own schema was accepted by `PutSchema`, so this
-                    // is service-side state the caller cannot fix.
-                    Refusal::ServiceFault(format!(
-                        "the policy store's schema could not be parsed: {e}"
-                    ))
-                })?
-                .schema,
-        ),
+        Some(schema) => {
+            // The actions the schema declares are entities of the hierarchy this
+            // evaluation walks, so they are held to the same parent quota the
+            // request's own slice is ([`entity_parents`]). A schema `PutSchema`
+            // accepted can still breach it, and then every request in this store
+            // meets the breach — which is what makes it a refusal of the
+            // evaluation and not of the write.
+            check_parent_quota(
+                paths::ENTITIES,
+                &entity_parents::schema_action_parent_edges(&schema.cedar_json),
+            )?;
+            Some(
+                parse_schema(&schema.cedar_json)
+                    .map_err(|e| {
+                        // The store's own schema was accepted by `PutSchema`, so
+                        // this is service-side state the caller cannot fix.
+                        Refusal::ServiceFault(format!(
+                            "the policy store's schema could not be parsed: {e}"
+                        ))
+                    })?
+                    .schema,
+            )
+        }
         None => None,
     };
     Ok(PreparedPolicies {
@@ -1968,13 +1987,11 @@ pub fn entities_to_cedar_json(
             // which is also what makes it a Cedar entity store, where one uid
             // carries one entity.
             //
-            // The identifiers are collected FIRST, which is both what the capacity
-            // is weighed against and what bounds this conversion: the store it
-            // builds holds one entity per distinct identifier, so a list past the
-            // bound is refused for the number of entities it would hold, before any
-            // element is converted, and a list inside the bound converts into a
-            // store of at most `capacity` entities however many elements it took to
-            // write it.
+            // The identifiers are collected FIRST, because the store the list
+            // builds holds one entity per distinct identifier: that is what the
+            // capacity is weighed against, and a list inside the bound converts
+            // into a store of at most `capacity` entities however many elements it
+            // took to write it.
             //
             // Each identifier is recorded with its slot in that store — the order
             // the list first names it — and with the position of the LAST element
@@ -1988,9 +2005,6 @@ pub fn entities_to_cedar_json(
                 ))
                 .and_modify(|(_, last)| *last = index)
                 .or_insert((slot, index));
-            }
-            if at.len() > capacity {
-                return Err(too_many(at.len()));
             }
             // One slot per identifier, filled by the single element that is
             // processed for it: the one the request gave LAST. An element a later
@@ -2022,6 +2036,17 @@ pub fn entities_to_cedar_json(
             parse_cedar_json(text, paths::ENTITIES_CEDAR_JSON)?
         }
     };
+    // The HIERARCHY the store describes, judged over the Cedar JSON both arms
+    // converted into and BEFORE the capacity below: the parent quota is the API's
+    // own ([`entity_parents::MAX_ENTITY_PARENTS`]) while the capacity is this
+    // emulator's bound on the store it builds, so a slice that breaks the quota is
+    // answered with the quota's refusal rather than being masked by a bound AWS
+    // does not state. Each element's own members are judged before this, as the
+    // conversion reads them, so a refusal about ONE element still names it.
+    check_parent_quota(
+        entities_path(entities),
+        &entity_parents::cedar_json_parent_edges(&value),
+    )?;
     // The entity store either arm built, weighed once: for the `cedarJson` arm it
     // is the store as the caller wrote it, and for the list arm it is the store the
     // collapse above already bounded.

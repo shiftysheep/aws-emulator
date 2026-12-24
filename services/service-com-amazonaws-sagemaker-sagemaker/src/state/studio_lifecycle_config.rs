@@ -114,10 +114,7 @@ impl ComAmazonawsSagemakerSagemakerState {
                 .values()
                 .any(|domain| user_settings_name_lifecycle_config(&domain.default_user_settings, arn))
             || self.user_profiles.values().any(|profile| {
-                profile
-                    .user_settings
-                    .as_ref()
-                    .is_some_and(|settings| user_settings_name_lifecycle_config(settings, arn))
+                user_settings_name_lifecycle_config(&profile.user_settings, arn)
             })
     }
 }

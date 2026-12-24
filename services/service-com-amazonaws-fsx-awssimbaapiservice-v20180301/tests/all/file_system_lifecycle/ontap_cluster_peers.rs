@@ -597,7 +597,7 @@ async fn describe_selects_by_id_and_filter_together_and_pages() {
         "paging must walk every stored peer exactly once, got {walked:?}"
     );
 
-    // An id this store holds nothing for: `ClusterPeerNotFound`, naming it.
+    // An id this store holds nothing for: `ClusterPeerNotFound`, stating what was asked.
     let absent = "clusterpeer-0000000000badbeef";
     let (status, code, message) = error_of(
         &router,
@@ -611,9 +611,8 @@ async fn describe_selects_by_id_and_filter_together_and_pages() {
         "expected HTTP 400 ClusterPeerNotFound for an absent id, got {status} {code}"
     );
     assert_eq!(
-        message,
-        format!("Cluster peer '{absent}' does not exist."),
-        "expected the message to name the requested id, got {message:?}"
+        message, "Unable to describe cluster peer because the cluster peer is not found",
+        "expected the fixed sentence this error class states, got {message:?}"
     );
 
     // An id the filters EXCLUDE is refused the same way: the ids and the filters select
@@ -761,9 +760,8 @@ async fn update_mutates_the_stored_record_member_by_member() {
         "expected HTTP 400 ClusterPeerNotFound for an absent id, got {status} {code}"
     );
     assert_eq!(
-        message,
-        format!("Cluster peer '{absent}' does not exist."),
-        "expected the message to name the requested id, got {message:?}"
+        message, "Unable to update cluster peer because the cluster peer is not found",
+        "expected the fixed sentence this error class states, got {message:?}"
     );
 }
 

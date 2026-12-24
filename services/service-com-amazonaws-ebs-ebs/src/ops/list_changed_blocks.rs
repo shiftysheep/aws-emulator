@@ -5,7 +5,9 @@
 //! Implemented: compares the blocks of two snapshots of one lineage out of
 //! [`crate::state`] and reports every block index the two hold different content at — the
 //! symmetric difference of what each side holds — with each side's own block token where
-//! that side holds the index. This is the ONLY file to touch for this operation.
+//! that side holds the index. A side that holds NO block gives the comparison nothing to
+//! compare, so naming one is refused rather than answered with a diff. This is the ONLY
+//! file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -232,17 +234,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .readable_snapshot("firstSnapshotId", first_snapshot_id)
             .map_err(unresolved_snapshot)?;
 
-        // A comparison is of the CONTENT of the snapshot the URI names, so one that holds
-        // no block at all gives it nothing to report: the comparison is refused as a bad
-        // snapshot id (`INVALID_SNAPSHOT_ID`) naming that snapshot, rather than answered
-        // as a diff that found nothing — which would say the two snapshots agree
-        // everywhere. A first side that holds no block is a BASELINE holding nothing,
-        // which has a diff: every block the second snapshot holds.
-        if second.holds_no_block() {
-            return Err(validation(
-                "INVALID_SNAPSHOT_ID",
-                empty_snapshot_message(&input.second_snapshot_id),
-            ));
+        // A comparison is of the CONTENT of BOTH snapshots it names, so EITHER side holding
+        // no block at all leaves it with nothing to compare: the comparison is refused as a
+        // bad snapshot id (`INVALID_SNAPSHOT_ID`) naming the empty snapshot, rather than
+        // answered as a diff — one that found nothing, which would say the two snapshots
+        // agree everywhere, or one that reported every block of the other side, which would
+        // say an incremental read from a base holding no data is possible (recorded
+        // behavior). The snapshot the URI names is judged first, because it is the resource
+        // the request addresses and is resolved first for the same reason.
+        for (snapshot, snapshot_id) in [
+            (second, input.second_snapshot_id.as_str()),
+            (first, first_snapshot_id),
+        ] {
+            if snapshot.holds_no_block() {
+                return Err(validation(
+                    "INVALID_SNAPSHOT_ID",
+                    empty_snapshot_message(snapshot_id),
+                ));
+            }
         }
 
         // "Returns information about the blocks that are different between two Amazon

@@ -152,6 +152,45 @@ pub fn max_results_above_upper_limit(maximum: i32) -> InvalidParameterException 
     }
 }
 
+/// The path the validation envelope names a metric request's page-size member by: the member in
+/// lowerCamel, which is how the layer in front of these handlers spells every member path it
+/// reports.
+pub const MAX_RESULTS_MEMBER_PATH: &str = "maxResults";
+
+/// How the v1 metric endpoints judge the page size a request asks for, or `None` for one they can
+/// cut a page at.
+///
+/// Both bounds are the member's own modelled `@range` (`MaxResult100`, range 1..100), and each END
+/// is stated in the sentence this family's recorded refusals carry for it, which is why neither is
+/// left to the request boundary (`skip_validation` on `MaxResults` in `crate::ops::types`):
+///
+/// * past the CEILING, the family's own published sentence
+///   ([`max_results_above_upper_limit`]), which names that limit and nothing the caller sent — the
+///   same sentence the user-data endpoint of this family states for the same bound
+///   (`crate::ops::get_current_user_data`);
+/// * below the FLOOR, the validation envelope naming the member path and the bound it broke
+///   (`super::constraint_violation`), because this family states no sentence of its own for that
+///   end.
+///
+/// Both travel under the modelled error these two endpoints word a parameter they cannot act on
+/// with, which is the shape their recorded refusals name for a validation refusal as well
+/// (`crate::service::wire::MODELLED_VALIDATION_ERROR_OPERATIONS`), so one request's fault is one
+/// error class to a client whichever end of the range it broke.
+#[must_use]
+pub fn metric_page_size_refusal(max_results: Option<i32>) -> Option<InvalidParameterException> {
+    let requested = max_results?;
+    if requested < super::MAX_RESULT_100_MINIMUM {
+        return Some(InvalidParameterException {
+            message: Some(super::constraint_violation(
+                MAX_RESULTS_MEMBER_PATH,
+                &super::at_least_rule(super::MAX_RESULT_100_MINIMUM),
+            )),
+        });
+    }
+    (requested > super::MAX_RESULT_100_MAXIMUM)
+        .then(|| max_results_above_upper_limit(super::MAX_RESULT_100_MAXIMUM))
+}
+
 /// Whether a filter list names anything at all: an absent list and an empty one narrow nothing,
 /// so neither of them satisfies a rule that asks for a resource to be named.
 ///

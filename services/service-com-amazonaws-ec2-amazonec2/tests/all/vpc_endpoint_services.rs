@@ -1384,9 +1384,9 @@ async fn dry_run_reports_nothing_and_answers_dry_run_operation() {
     );
 }
 
-/// The base endpoint DNS name reported for a service and the entries of an endpoint TO that
-/// service are both names a client RESOLVES AND DIALS, so both announce the host this emulator is
-/// reached at — never a host Amazon Web Services publishes an endpoint at
+/// The base endpoint DNS name reported for a service NAMES THE SERVICE, while the entries of an
+/// endpoint to it name THAT ENDPOINT: the endpoint's own entries sit under the service's label in
+/// the Region's PrivateLink domain, with the endpoint's id as their first label
 /// (`vpc_endpoint_announced_dns_entries.rs` is the suite the endpoint half belongs to).
 #[tokio::test]
 async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
@@ -1436,6 +1436,8 @@ async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
     .await;
 
     let dns_names = super::ec2_query::elements(&endpoint, "dnsName");
+    let endpoint_id = super::ec2_query::element(&endpoint, "vpcEndpointId")
+        .unwrap_or_else(|| panic!("case {case:?}: no vpcEndpointId in {endpoint}"));
     assert_eq!(
         dns_names.len(),
         2,
@@ -1443,19 +1445,20 @@ async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
          entries, got {endpoint}"
     );
     for dns_name in &dns_names {
-        assert_eq!(
-            dns_name, &base,
-            "case {case:?}: expected {dns_name:?} to announce the host this emulator is reached \
-             at, which is the base name the catalogue reports {base:?}"
-        );
         assert!(
-            !service_common::data_plane_addressing::addresses_an_aws_endpoint(dns_name),
-            "case {case:?}: no entry may announce a host AWS publishes an endpoint at, got \
-             {dns_name:?}"
+            dns_name.starts_with(&format!("{endpoint_id}-"))
+                && dns_name.ends_with(&format!(".logs.{REGION}.vpce.amazonaws.com")),
+            "case {case:?}: expected {dns_name:?} to name the endpoint {endpoint_id} under the \
+             service's endpoint domain"
+        );
+        assert_ne!(
+            dns_name, &base,
+            "case {case:?}: an entry names the endpoint, not the service's base endpoint DNS \
+             name {base:?}"
         );
     }
-    // And the catalogue's own name is that address too, rather than a name in a zone Amazon Web
-    // Services serves.
+    // And the catalogue's own name is the address a consumer resolves and dials, rather than a
+    // name in a zone Amazon Web Services serves.
     assert!(
         !service_common::data_plane_addressing::addresses_an_aws_endpoint(&base),
         "case {case:?}: the base endpoint DNS name may not be a host AWS publishes an endpoint \

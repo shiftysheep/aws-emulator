@@ -165,6 +165,21 @@ const INITIATE_ENCRYPTED_MESSAGE: &str =
 const PARAMETERS_MISMATCH_MESSAGE: &str =
     "The provided encryption parameters did not match the ones used originally.";
 
+/// The sentence S3 answers a COMPLETION that needs the parameters for the CHECKSUMS of its
+/// parts, and whose customer-provided key is not the one the upload was initiated under —
+/// absent, or another key.
+///
+/// "This parameter is required only when the object was created using a checksum algorithm"
+/// (`CompleteMultipartUploadRequest$SSECustomerAlgorithm`): the checksums are of the parts'
+/// bytes, and the parts of such an upload are sealed under the caller's key, so what the caller
+/// is told names both halves — that the object was stored under a form of server-side
+/// encryption, and that this request needs the right SSE-C parameters BECAUSE a checksum per
+/// part is in play. Fixed text, naming neither the key nor any other value the request carried
+/// (recorded response).
+const PART_CHECKSUM_PARAMETERS_MESSAGE: &str =
+    "The object was stored using a form of Server Side Encryption. Correct SSE-C request \
+     parameters are required for this request when specifying checksums for each part.";
+
 /// The customer-provided key one request carries, as this service keeps it: the algorithm it
 /// names and the DIGEST of the key, which is all an object records of it and all a later read
 /// is compared against. The key itself is read for its digest and dropped.
@@ -350,6 +365,25 @@ impl PresentedCustomerKey {
         }
         Ok(self.key())
     }
+
+    /// The key with only the check a STATED digest asks for: the digest has to be the digest of
+    /// the key beside it, and a request that states none presents the key alone.
+    ///
+    /// What the `x-amz-copy-source-` members take. The digest member is "a message integrity
+    /// check to ensure that the encryption key was transmitted without error"
+    /// (`CopyObjectRequest$CopySourceSSECustomerKeyMD5`) — a check ON the value beside it, so a
+    /// request stating no digest asks for no check, and the copy RUNS. Nothing is lost by it:
+    /// these parameters are judged against the digest the SOURCE object recorded
+    /// ([`checked_against`]), so a key that is not the one the source was sealed with is still
+    /// refused. Recorded behaviour, and the opposite of what a WRITE that supplies its own key
+    /// takes ([`requested_customer_key`]), where the digest is what S3 answers back and records
+    /// about the object being stored and a request supplying none is refused for it.
+    pub fn with_any_stated_digest(self) -> Result<CustomerKey, CustomerKeyRejection> {
+        match self.stated_md5 {
+            None => Ok(self.key()),
+            Some(_) => self.checked(),
+        }
+    }
 }
 
 /// The SSE-C parameters the three members carry, `None` for a request that carries none of
@@ -484,6 +518,14 @@ pub enum KeyUse {
     /// answers that those parameters are not the ones the source was stored under — the same
     /// sentence a part presenting another key than its upload's is told.
     CopySource,
+    /// Completing a multipart upload that needs the parameters for the CHECKSUMS of its parts:
+    /// "this parameter is required only when the object was created using a checksum algorithm"
+    /// (`CompleteMultipartUploadRequest$SSECustomerAlgorithm`), the checksums being of bytes
+    /// sealed under the caller's key — so a request whose SSE-C parameters are not the upload's
+    /// own cannot be carried out ([`super::INVALID_REQUEST_CODE`], 400) and the sentence states
+    /// that reason ([`PART_CHECKSUM_PARAMETERS_MESSAGE`]), whether the request presented no key
+    /// or another one.
+    CompletionWithPartChecksums,
 }
 
 /// Why a request's customer-provided key cannot be used: its own PARAMETERS, or what they are
@@ -534,7 +576,8 @@ pub fn customer_key_use_refusal(
 ///    whose parameters do not belong to the object it addressed is told so rather than being
 ///    asked for the third SSE-C header it would still not be served with (recorded response);
 /// 2. the integrity check `x-amz-server-side-encryption-customer-key-MD5` exists for
-///    ([`PresentedCustomerKey::checked`]);
+///    ([`PresentedCustomerKey::checked`]) — for the copy's own source parameters, only the check
+///    a stated digest asks for ([`PresentedCustomerKey::with_any_stated_digest`]);
 /// 3. whether the key IS the one the object records — the digest it carries against the digest
 ///    of the key the request carried, which is the only comparison S3 itself can make either.
 ///    What the caller is told for a key that is not it depends on what the key was presented
@@ -554,9 +597,13 @@ pub fn checked_against(
     let Some(presented) = presented else {
         return Ok(None);
     };
-    let key = presented
-        .checked()
-        .map_err(CustomerKeyUseRefusal::Parameters)?;
+    let key = match key_use {
+        // The copy's own source parameters, whose digest member states a check rather than a
+        // value S3 keeps ([`PresentedCustomerKey::with_any_stated_digest`]).
+        KeyUse::CopySource => presented.with_any_stated_digest(),
+        KeyUse::Read | KeyUse::Part | KeyUse::CompletionWithPartChecksums => presented.checked(),
+    }
+    .map_err(CustomerKeyUseRefusal::Parameters)?;
     match mismatch_refusal(stored, &key, key_use) {
         Some(refusal) => Err(CustomerKeyUseRefusal::Object(refusal)),
         None => Ok(Some(key)),
@@ -584,6 +631,7 @@ fn applicability_refusal(
         (false, true) => refused(KEY_NOT_APPLICABLE_MESSAGE),
         (true, false) => refused(match key_use {
             KeyUse::Part => INITIATE_ENCRYPTED_MESSAGE,
+            KeyUse::CompletionWithPartChecksums => PART_CHECKSUM_PARAMETERS_MESSAGE,
             KeyUse::Read | KeyUse::CopySource => KEY_REQUIRED_MESSAGE,
         }),
         _ => None,
@@ -607,6 +655,11 @@ fn mismatch_refusal(
             code: super::ACCESS_DENIED_CODE,
             status: super::ACCESS_DENIED_STATUS,
             message: WRONG_KEY_MESSAGE,
+        },
+        KeyUse::CompletionWithPartChecksums => ReadRefusal {
+            code: super::INVALID_REQUEST_CODE,
+            status: super::INVALID_REQUEST_STATUS,
+            message: PART_CHECKSUM_PARAMETERS_MESSAGE,
         },
         KeyUse::Part | KeyUse::CopySource => ReadRefusal {
             code: super::INVALID_REQUEST_CODE,
@@ -994,7 +1047,9 @@ mod tests {
     /// judged against that object before the integrity check its digest member carries:
     /// parameters that do not apply to the object at all are refused as inapplicable whatever
     /// else the set carries, and only then is the digest the request stated checked and the key
-    /// compared with the one the object was sealed with.
+    /// compared with the one the object was sealed with. The copy's own SOURCE parameters take
+    /// only the check a STATED digest asks for, so a copy stating none is judged by the key
+    /// alone ([`PresentedCustomerKey::with_any_stated_digest`]).
     #[test]
     fn a_key_presented_for_an_object_is_judged_against_it_before_its_digest() {
         let (key, digest) = key_pair(5);
@@ -1082,8 +1137,34 @@ mod tests {
                 "the source's own key with no digest of it",
                 &sealed,
                 without_digest,
+                // The copy's own source parameters: the digest member states a CHECK on the key
+                // beside it rather than a value S3 keeps, so a request stating none asks for no
+                // check and the key stands on its own — it is still the source's own key, which
+                // is what decides the copy.
                 KeyUse::CopySource,
-                Some((INVALID_ARGUMENT, BAD_REQUEST, NEEDS_DIGEST)),
+                None,
+            ),
+            (
+                "another key with no digest of it, for a sealed source",
+                &sealed,
+                (Some(SSE_CUSTOMER_ALGORITHM), Some(other_key.as_str()), None),
+                KeyUse::CopySource,
+                Some((
+                    super::super::INVALID_REQUEST_CODE,
+                    BAD_REQUEST,
+                    PARAMETERS_MISMATCH_MESSAGE,
+                )),
+            ),
+            (
+                "the source's own key under a digest that is not its own",
+                &sealed,
+                (
+                    Some(SSE_CUSTOMER_ALGORITHM),
+                    Some(key.as_str()),
+                    Some(other_digest.as_str()),
+                ),
+                KeyUse::CopySource,
+                Some((INVALID_ARGUMENT, BAD_REQUEST, DIGEST_MISMATCH)),
             ),
             (
                 "another key for a sealed object",

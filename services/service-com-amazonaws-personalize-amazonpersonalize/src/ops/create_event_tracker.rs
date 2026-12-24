@@ -161,7 +161,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::pipeline::limit_reached_message;
         use crate::state::trackers::{
-            event_tracker_arn, EventTrackerRecord, MAX_STORED_EVENT_TRACKERS,
+            event_tracker_arn, mint_event_tracker_id, EventTrackerRecord,
+            MAX_STORED_EVENT_TRACKERS,
         };
         use crate::state::{active_at, mint_tracking_id};
         use std::time::SystemTime;
@@ -219,8 +220,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let arn = event_tracker_arn(&region, &input.name);
-
         // "Only one event tracker can be associated with a dataset group. You will get an
         // error if you call CreateEventTracker using the same dataset group as an existing
         // event tracker": the collision is the tracker already associated with the group,
@@ -232,10 +231,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(already_exists(&existing.event_tracker_arn));
         }
-        // A tracker is addressed by an ARN minted from its name, so the name's uniqueness
-        // is the ARN's: the same name under another group collides as well.
-        if state.event_trackers.contains_key(&arn) {
-            return Err(already_exists(&arn));
+        // A tracker's NAME identifies it among the account's trackers, so a create under a
+        // name a tracker already holds collides with that tracker — in another group as
+        // well — and is answered with the ARN of the tracker holding the name.
+        if let Some(existing) = state
+            .event_trackers
+            .values()
+            .find(|record| record.name == input.name)
+        {
+            return Err(already_exists(&existing.event_tracker_arn));
         }
         if state.event_trackers.len() >= MAX_STORED_EVENT_TRACKERS {
             return Err(CreateEventTrackerErrorModeled::LimitExceededException(
@@ -251,6 +255,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = SystemTime::now();
         let tracking_id = mint_tracking_id();
+        // The tracker's ARN is built from an id this create generates for it, not from the
+        // name the request asked for: the ARN identifies THIS tracker, so it is a value the
+        // request cannot predict and a later create under the same name cannot repeat.
+        let arn = event_tracker_arn(&region, &mint_event_tracker_id());
 
         // "The response includes a tracking ID, which you pass as a parameter when you use
         // the PutEvents operation" — and PutEvents belongs to Amazon Personalize Events, a

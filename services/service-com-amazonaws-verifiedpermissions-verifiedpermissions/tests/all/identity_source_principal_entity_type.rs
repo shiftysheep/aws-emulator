@@ -305,9 +305,12 @@ async fn every_write_of_an_identity_source_settles_its_principal_entity_type() {
         },
     ];
 
-    let store_id = store_with_validation_off(&router).await;
     for row in rows {
         let case = row.case;
+        // One store per row: a policy store holds ONE identity source (the
+        // published quota), and each row drives its own source through its own
+        // sequence of writes.
+        let store_id = store_with_validation_off(&router).await;
         let mut create = row.create.clone();
         create["policyStoreId"] = json!(store_id);
         let created = ok(&router, "CreateIdentitySource", &create).await;

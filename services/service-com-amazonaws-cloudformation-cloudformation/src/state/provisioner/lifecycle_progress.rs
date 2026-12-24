@@ -809,6 +809,14 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `CreateBroker` "is asynchronous": it answers with the broker still
+            // `CREATION_IN_PROGRESS`, serving no client and publishing no `BrokerInstances`, so
+            // the resource's creation is finished once Amazon MQ reports the broker up
+            // ([`super::mq_brokers`]). Boxed, as the arms that reach a service through another
+            // of this emulator's own are.
+            Self::MqBroker => {
+                Box::pin(mq_broker_readiness(ctx, region, physical_resource_id)).await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
@@ -1233,6 +1241,14 @@ impl Provisioner {
                     physical_resource_id,
                 ))
                 .await
+            }
+            // Every return value of an `AWS::AmazonMQ::Broker` except its ARN is Amazon MQ's own
+            // report of a broker that is UP — the wire endpoints of each instance, the addresses
+            // of their network interfaces and the configuration in force — so they are read off
+            // that service once it reports the broker running
+            // ([`super::mq_brokers::mq_broker_ready_attributes`]).
+            Self::MqBroker => {
+                Box::pin(mq_broker_ready_attributes(ctx, region, physical_resource_id)).await
             }
             _ => Ok(BTreeMap::new()),
         }

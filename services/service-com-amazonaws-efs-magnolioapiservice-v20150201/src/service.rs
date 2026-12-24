@@ -24,8 +24,8 @@
 //!   correctly. The default returns `None`, so every request resolves through the
 //!   generated routing table. Return `Some(op)` to route one yourself.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. This service DOES take it, for one thing alone: the ORDER
+//!   the clauses about one member are stated in ([`stated_refusal`]).
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -212,17 +212,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // The centralized walk calls this on a framework-level refusal (an absent required
+        // member, or a value outside a declared bound) to let this service reword it. The
+        // only thing reworded here is the ORDER the clauses of ONE member are stated in; see
+        // [`stated_refusal`].
+        stated_refusal(refusal)
     }
 
     fn override_routing_error(
@@ -266,4 +260,40 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // request and is never absent.
         Some(&self.protocol)
     }
+}
+
+/// This service's `ValidationException` for a request the boundary walk refused, or `None`
+/// when the refusal is not a constraint refusal at all (an unauthenticated caller keeps the
+/// framework's own code and wording).
+///
+/// The clause, the member path, the requirement, the value it quotes and the
+/// `N validation error(s) detected: ` envelope are all the FRAMEWORK's, and the expression a
+/// `@pattern` requirement quotes is the one the model declares, anchors included — so a
+/// refusal of this service reads exactly as the walk renders it, with ONE difference:
+///
+/// * the clauses about ONE member state its EXPRESSION requirement before the bounds on it,
+///   with the members themselves left where the walk that found them reported them. A value
+///   can miss several of one member's constraints at once — an id shorter than the minimum is
+///   also outside the expression — and this service states the expression first: what a
+///   caller is told first is the FORM the value has to take, the bound being one part of that
+///   form, where the framework's own walk emits the bound it checked first.
+///
+/// The ordering is [`::service_common::validation_message::in_pattern_first_order`], the
+/// tree's one home for it, and the wording
+/// [`::service_common::validation_message::aws_validation_refusal_with`], so this service
+/// cannot order or word one refusal differently from another front door that states the same
+/// order. Only WHICH order and WHICH `@pattern` rendering this service states is chosen here.
+fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
+    let Refusal::Invalid(violations) = refusal else {
+        return None;
+    };
+    let stated = Refusal::Invalid(
+        ::service_common::validation_message::in_pattern_first_order(violations)
+            .into_iter()
+            .cloned()
+            .collect(),
+    );
+    ::service_common::validation_message::aws_validation_refusal_with(&stated, |pattern| {
+        pattern.to_string()
+    })
 }

@@ -483,6 +483,16 @@ pub fn health_check_member_given(member: Option<&str>) -> bool {
     member.map(str::trim).is_some_and(|value| !value.is_empty())
 }
 
+/// `sentence` opened with the clause Route 53 puts in front of a refusal that is
+/// about ONE parameter of the request.
+///
+/// Applied per RULE rather than to the class: the refusal of a resource path and of
+/// a search string a type has no behaviour for is worded as the bare sentence, and
+/// the rest of these refusals open with this clause.
+fn as_invalid_parameter(sentence: String) -> String {
+    format!("Invalid parameter : {sentence}")
+}
+
 /// The sentence a configuration carrying a port its `Type` takes no port for is
 /// refused with (`InvalidInput`, HTTP 400), for the health-check type `kind`.
 ///
@@ -492,25 +502,62 @@ pub fn health_check_member_given(member: Option<&str>) -> bool {
 /// is the type's own prose name ([`health_check_type_prose`]), which is how Route 53
 /// names the kind of check a refusal is about.
 fn port_not_taken_message(kind: &str) -> String {
-    format!(
-        "Invalid parameter : {} health checks must not have a port specified.",
-        health_check_type_prose(kind)
-    )
+    as_invalid_parameter(member_not_taken_message(kind, "a port"))
 }
 
 /// The prose name Route 53 states a health-check TYPE by in a sentence about it,
 /// or the modelled value itself for a type it states no prose name for.
 ///
-/// The two types that check no endpoint are the ones such a sentence is about, and
+/// The types that check no endpoint are the ones such a sentence is about, and
 /// the prose for the calculated one is the name this service's own refusal of a
 /// repeated child health check already states it by
-/// ([`DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE`]).
+/// ([`DUPLICATE_CHILD_HEALTH_CHECKS_MESSAGE`]); the two string-match types share
+/// the prose the missing-search-string sentence states their class by
+/// ([`MISSING_SEARCH_STRING_MESSAGE`]). The types that send a request or open a
+/// connection are named by the modelled value itself, which is how the protocol
+/// they speak is spelled.
 fn health_check_type_prose(kind: &str) -> &str {
     match kind {
         HEALTH_CHECK_TYPE_CALCULATED => "Calculated",
         HEALTH_CHECK_TYPE_CLOUDWATCH_METRIC => "CloudWatch metric",
+        HEALTH_CHECK_TYPE_RECOVERY_CONTROL => "Recovery control",
+        other if STRING_MATCH_HEALTH_CHECK_TYPES.contains(&other) => "String match",
         other => other,
     }
+}
+
+/// The kind of health check a refusal names when the rule it states does not
+/// distinguish the types that check an endpoint from one another.
+///
+/// Every type that probes an endpoint ([`ENDPOINT_HEALTH_CHECK_TYPES`]) is a BASIC
+/// health check — the kind whose health is what Route 53's own checkers observe,
+/// as against a check that reads an alarm, adds up children or follows a routing
+/// control. A rule that holds for all of them at once is stated about that family;
+/// a rule that holds for some of them states the type itself
+/// ([`health_check_type_prose`]).
+fn health_check_family_prose(kind: &str) -> &str {
+    if ENDPOINT_HEALTH_CHECK_TYPES.contains(&kind) {
+        return "Basic";
+    }
+    health_check_type_prose(kind)
+}
+
+/// The sentence a configuration carrying a member its `Type` has no behaviour for
+/// is refused with (`InvalidInput`, HTTP 400), for a check of the kind `subject`.
+///
+/// `named` is the member as the sentence names it — the noun phrase Route 53 reads
+/// the member out as, not the member's own spelling — and `subject` the kind of
+/// check the rule is about ([`health_check_type_prose`] for a rule that tells the
+/// endpoint-checking types apart, [`health_check_family_prose`] for one that does
+/// not): no value from the request enters the sentence, because the fault is that
+/// the member is there at all rather than anything about its value.
+fn member_not_taken_message_for(subject: &str, named: &str) -> String {
+    format!("{subject} health checks must not have {named} specified.")
+}
+
+/// [`member_not_taken_message_for`] worded for the health-check type `kind` itself.
+fn member_not_taken_message(kind: &str, named: &str) -> String {
+    member_not_taken_message_for(health_check_type_prose(kind), named)
 }
 
 /// The sentence a configuration whose `Type` searches a response body, yet names
@@ -531,6 +578,185 @@ pub const MISSING_SEARCH_STRING_MESSAGE: &str =
 /// operation that persists a configuration.
 pub const MISSING_ALARM_IDENTIFIER_MESSAGE: &str = "Alarm identifier must not be null.";
 
+/// The sentence a configuration asking for SNI from a `Type` whose probe negotiates
+/// no TLS is refused with (`InvalidInput`, HTTP 400), for the health-check type
+/// `kind`.
+///
+/// `EnableSNI` asks Route 53 "to send the value of FullyQualifiedDomainName to the
+/// endpoint in the client_hello message during TLS negotiation", so only the types
+/// whose probe negotiates TLS ([`TLS_HEALTH_CHECK_TYPES`]) have a `client_hello` to
+/// send it in. The type is the ONE variable part, spelled as the modelled
+/// `HealthCheckType` value the sentence reads it out as.
+fn sni_not_taken_message(kind: &str) -> String {
+    as_invalid_parameter(format!(
+        "Health checks with {kind} type must not enable SNI support."
+    ))
+}
+
+/// The sentence a configuration carrying a member only ONE kind of health check has
+/// is refused with (`InvalidInput`, HTTP 400).
+///
+/// Route 53 words a member that belongs to a single type as the type that may have
+/// it rather than as the type that sent it, so the sentence carries no value from the
+/// request at all: `named` is the member as the sentence names it, and `only` the kind
+/// of check it belongs to as the sentence reads it out MID-CLAUSE — which is why it is
+/// given rather than derived from [`health_check_type_prose`]: the calculated type is
+/// read out in lower case there, and a name carrying capitals of its own (the
+/// CloudWatch an alarm-reading check reads) keeps them wherever it appears.
+fn only_this_type_message(only: &str, named: &str) -> String {
+    as_invalid_parameter(format!(
+        "Only {only} health checks can have {named} specified."
+    ))
+}
+
+/// One `HealthCheckConfig` member and the `Type`s whose behaviour it describes.
+///
+/// `HealthCheckConfig` is ONE shape for every kind of health check, so most of its
+/// members belong to some of them and to none of the others: the member's own
+/// documentation says which, and a configuration carrying a member its `Type` has
+/// no behaviour for describes nothing the service could do with it.
+struct TypeScopedMember {
+    /// The `HealthCheckType` values this member has a behaviour for.
+    types: &'static [&'static str],
+    /// Whether a configuration carries a value for this member at all.
+    carried: fn(&HealthCheckConfig) -> bool,
+    /// The sentence a `Type` outside [`TypeScopedMember::types`] carrying it is
+    /// refused with, worded for that type.
+    message: fn(&str) -> String,
+}
+
+/// Whether a list member of a `HealthCheckConfig` carries anything.
+///
+/// A list of no elements names nothing, exactly as an empty string names no value
+/// ([`health_check_member_given`]) — and the service itself materialises the empty
+/// child list on the type that has one ([`health_check_config_with_defaults`]), so
+/// an empty list cannot count as a member the request carried.
+fn health_check_list_given(members: Option<&Vec<String>>) -> bool {
+    members.is_some_and(|members| !members.is_empty())
+}
+
+/// Every member of a `HealthCheckConfig` that belongs to some `Type`s and not to
+/// others, in the order `HealthCheckConfig` declares them — so a configuration
+/// carrying several members foreign to its type is told about the first of them,
+/// as the shape reads.
+///
+/// Each row's type set is the member's own documentation: `IPAddress` and
+/// `FullyQualifiedDomainName` are the endpoint a probe reaches, so they belong to
+/// the types that probe one ([`ENDPOINT_HEALTH_CHECK_TYPES`]); `Port` is "the port
+/// on the endpoint that you want Amazon Route 53 to perform health checks on",
+/// with "don't specify a value for Port when you specify a value for Type of
+/// CLOUDWATCH_METRIC or CALCULATED"; `ResourcePath` is "the path ... that you want
+/// Amazon Route 53 to request", which only the types that submit a request do;
+/// `SearchString` applies "if the value of Type is HTTP_STR_MATCH or
+/// HTTPS_STR_MATCH"; `HealthThreshold` is "the number of child health checks that
+/// are associated with a CALCULATED health check" and `ChildHealthChecks` is
+/// "(CALCULATED Health Checks Only)"; `AlarmIdentifier` identifies the alarm "to
+/// use to determine whether the specified health check is healthy" and
+/// `InsufficientDataHealthStatus` the status to assign "when CloudWatch has
+/// insufficient data", both of which only the alarm-reading type has; and
+/// `RoutingControlArn` is the routing control a RECOVERY_CONTROL check follows; and
+/// `EnableSNI` asks for the name in a `client_hello`, which only the types that
+/// negotiate TLS send ([`TLS_HEALTH_CHECK_TYPES`]).
+const TYPE_SCOPED_MEMBERS: &[TypeScopedMember] = &[
+    TypeScopedMember {
+        types: ENDPOINT_HEALTH_CHECK_TYPES,
+        carried: |config| health_check_member_given(config.ip_address.as_deref()),
+        message: |kind| member_not_taken_message(kind, "an IP address"),
+    },
+    TypeScopedMember {
+        types: &[
+            "HTTP",
+            "HTTPS",
+            "HTTP_STR_MATCH",
+            "HTTPS_STR_MATCH",
+            HEALTH_CHECK_TYPE_TCP,
+            HEALTH_CHECK_TYPE_RECOVERY_CONTROL,
+        ],
+        carried: |config| config.port.is_some(),
+        message: port_not_taken_message,
+    },
+    TypeScopedMember {
+        types: &["HTTP", "HTTPS", "HTTP_STR_MATCH", "HTTPS_STR_MATCH"],
+        carried: |config| health_check_member_given(config.resource_path.as_deref()),
+        message: |kind| member_not_taken_message(kind, "a resource path"),
+    },
+    TypeScopedMember {
+        types: ENDPOINT_HEALTH_CHECK_TYPES,
+        carried: |config| health_check_member_given(config.fully_qualified_domain_name.as_deref()),
+        message: |kind| member_not_taken_message(kind, "a fully qualified domain name"),
+    },
+    TypeScopedMember {
+        types: STRING_MATCH_HEALTH_CHECK_TYPES,
+        carried: |config| health_check_member_given(config.search_string.as_deref()),
+        message: |kind| member_not_taken_message(kind, "a search string"),
+    },
+    TypeScopedMember {
+        types: &[HEALTH_CHECK_TYPE_CALCULATED],
+        carried: |config| config.health_threshold.is_some(),
+        message: |_| only_this_type_message("calculated", "a health threshold"),
+    },
+    TypeScopedMember {
+        types: &[HEALTH_CHECK_TYPE_CALCULATED],
+        carried: |config| health_check_list_given(config.child_health_checks.as_ref()),
+        message: |_| only_this_type_message("calculated", "child health checks"),
+    },
+    TypeScopedMember {
+        types: TLS_HEALTH_CHECK_TYPES,
+        // Only ASKING for SNI names the behaviour: the service materialises
+        // `EnableSNI` as false on every type that probes an endpoint
+        // ([`health_check_config_with_defaults`]), and a check that sends no
+        // `client_hello` does not send the name in one either way.
+        carried: |config| config.enable_sni == Some(true),
+        message: sni_not_taken_message,
+    },
+    TypeScopedMember {
+        types: &[HEALTH_CHECK_TYPE_CLOUDWATCH_METRIC],
+        carried: |config| config.alarm_identifier.is_some(),
+        // The alarm is named by its REGION, "the region that the alarm was created
+        // in" — the one member of an `AlarmIdentifier` the request always carries,
+        // since both of its members are `@required` — and the article in front of it
+        // is the one Route 53 writes, kept as the service words it so a client
+        // matching the sentence matches.
+        message: |kind| {
+            as_invalid_parameter(member_not_taken_message_for(
+                health_check_family_prose(kind),
+                "an metric region",
+            ))
+        },
+    },
+    TypeScopedMember {
+        types: &[HEALTH_CHECK_TYPE_CLOUDWATCH_METRIC],
+        carried: |config| {
+            health_check_member_given(config.insufficient_data_health_status.as_deref())
+        },
+        message: |kind| {
+            as_invalid_parameter(member_not_taken_message_for(
+                health_check_family_prose(kind),
+                "an insufficient data health state",
+            ))
+        },
+    },
+    TypeScopedMember {
+        types: &[HEALTH_CHECK_TYPE_RECOVERY_CONTROL],
+        carried: |config| health_check_member_given(config.routing_control_arn.as_deref()),
+        message: |_| only_this_type_message("recovery control", "a routing control ARN"),
+    },
+];
+
+/// The MESSAGE a configuration carrying a member FOREIGN to its `Type` is refused
+/// with, or `None` when every member it carries belongs to that type.
+///
+/// The whole table is read in the order `HealthCheckConfig` declares its members
+/// ([`TYPE_SCOPED_MEMBERS`]), so the first foreign member of the shape is the one
+/// reported.
+fn foreign_member_problem(config: &HealthCheckConfig) -> Option<String> {
+    let kind = config.r#type.as_str();
+    TYPE_SCOPED_MEMBERS
+        .iter()
+        .find(|member| !member.types.contains(&kind) && (member.carried)(config))
+        .map(|member| (member.message)(kind))
+}
+
 /// The MESSAGE a configuration that does not hold together is refused with, or
 /// `None` when it holds together.
 ///
@@ -538,9 +764,14 @@ pub const MISSING_ALARM_IDENTIFIER_MESSAGE: &str = "Alarm identifier must not be
 /// constrains each member on its own, so the rules that relate them — an
 /// endpoint type needs an endpoint to check, a string-match type needs the
 /// string to search for, an alarm-backed type needs the alarm, a
-/// routing-control type needs the routing control, and the two types that check
-/// no endpoint take no port — are the service's to enforce, under the
-/// `InvalidInput` its model declares.
+/// routing-control type needs the routing control, and no type takes a member
+/// whose behaviour it does not have ([`foreign_member_problem`]) — are the
+/// service's to enforce, under the `InvalidInput` its model declares.
+///
+/// A member FOREIGN to the type is judged before the members that type requires:
+/// a configuration carrying a member the service would do nothing with describes
+/// a check of a different kind from the one its `Type` names, so what it is
+/// missing for the type it did name says nothing a caller can act on.
 ///
 /// The WHOLE sentence, rather than a clause a caller prefixes: Route 53 states
 /// the missing alarm as its own sentence ([`MISSING_ALARM_IDENTIFIER_MESSAGE`]),
@@ -553,6 +784,9 @@ pub const MISSING_ALARM_IDENTIFIER_MESSAGE: &str = "Alarm identifier must not be
 pub fn health_check_config_problem(config: &HealthCheckConfig) -> Option<String> {
     let given = |member: &Option<String>| health_check_member_given(member.as_deref());
     let kind = config.r#type.as_str();
+    if let Some(problem) = foreign_member_problem(config) {
+        return Some(problem);
+    }
     // The children a CALCULATED check adds up are read on every assessment of it,
     // so the list's published maximum is held to here, whatever a request sends.
     let children = config.child_health_checks.as_deref().unwrap_or_default().len();
@@ -580,15 +814,6 @@ pub fn health_check_config_problem(config: &HealthCheckConfig) -> Option<String>
             return Some(MISSING_SEARCH_STRING_MESSAGE.to_string());
         }
         return None;
-    }
-    // "Don't specify a value for Port when you specify a value for Type of
-    // CLOUDWATCH_METRIC or CALCULATED."
-    if matches!(
-        kind,
-        HEALTH_CHECK_TYPE_CLOUDWATCH_METRIC | HEALTH_CHECK_TYPE_CALCULATED
-    ) && config.port.is_some()
-    {
-        return Some(port_not_taken_message(kind));
     }
     match kind {
         // `AlarmIdentifier` "identifies the CloudWatch alarm that you want

@@ -325,8 +325,13 @@ fn update_cases(targets: &Targets) -> Vec<UpdateCase> {
                     "configuration",
                     standard_with_protocol(
                         interface_arn,
+                        // The service resolves the forward error correction state of an RTP
+                        // destination that asked for none, so the STORED configuration
+                        // carries it (`mc::FORWARD_ERROR_CORRECTION_STATE_DISABLED`).
                         json!({"rtp": {"destinationAddress": "198.51.100.24",
-                            "destinationPort": 5006}}),
+                            "destinationPort": 5006,
+                            "forwardErrorCorrection":
+                                mc::FORWARD_ERROR_CORRECTION_STATE_DISABLED}}),
                         "RTP",
                     ),
                 ),

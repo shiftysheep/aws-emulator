@@ -65,7 +65,8 @@ use crate::ops::types::{
     IntegrationConfig, IntegrationIdentifier, IntegrationSummary, InternalServerException,
     LambdaIntegrationConfig, LambdaIntegrationIdentifier, LambdaIntegrationSummary,
     OpenHours, QConnectIntegrationConfig, QConnectIntegrationIdentifier, QConnectIntegrationSummary,
-    Schedule, SmsChannelSubtypeParameters, Source, TelephonyChannelSubtypeParameters, TimeWindow,
+    Schedule, SegmentAttributeValue, SmsChannelSubtypeParameters, Source,
+    TaskChannelSubtypeParameters, TelephonyChannelSubtypeParameters, TimeWindow,
     WhatsAppChannelSubtypeParameters, DAY_OF_WEEK_VALUES, EVENT_TYPE_VALUES,
 };
 
@@ -110,39 +111,51 @@ fn is_arn_region(candidate: &str) -> bool {
         && ordinal.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// The Region this service roots a request and its minted ARNs in, given the region text
+/// it was handed: `candidate` itself while that is a Region this service's own ARNs can
+/// carry ([`is_arn_region`]), and [`DEFAULT_REGION`] otherwise — for text that is no
+/// Region label, and for the empty text a request carrying no credential scope leaves.
+///
+/// The ONE place that decision is made, read by [`request_region`] for the region a
+/// request's records resolve in and by [`campaign_arn`] for the region a minted ARN is
+/// rooted in, so the two cannot drift apart: a campaign's ARN is addressed back to this
+/// service by its tag operations, whose `arn` the model binds to a shape admitting only a
+/// Region of that grammar, so a record filed under one region whose ARN named another
+/// would be a campaign whose whole tag plane no caller could reach.
+fn arn_region(candidate: &str) -> &str {
+    if is_arn_region(candidate) {
+        candidate
+    } else {
+        DEFAULT_REGION
+    }
+}
+
 /// The region this service serves this request in: the SigV4 credential scope's region
-/// when that value names a Region at all ([`is_arn_region`]), and [`DEFAULT_REGION`]
+/// when that value names a Region at all, and [`DEFAULT_REGION`]
 /// otherwise — for a request carrying no credential scope, and for one whose scope
 /// carries text that is no Region label.
 ///
 /// ONE value for both things a region decides here, so the two cannot disagree: which
 /// region's records the request resolves in, and which region the ARNs minted while
-/// serving it are rooted in. A campaign's ARN is addressed back to this service by its
-/// tag operations, whose `arn` the model binds to a shape admitting only a Region of
-/// that grammar, so a campaign served under a scope outside it would be a record whose
-/// whole tag plane no caller could reach; such a request is served in the default region
-/// instead, the one region whose ARNs resolve.
+/// serving it are rooted in. Both read [`arn_region`], which is where that decision is
+/// written; a request carrying no scope carries no region text either, and the empty text
+/// it leaves is no Region label, so the same decision serves it.
 pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
-    ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
+    let scope_region = ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
         .map(|scope| scope.region)
-        .filter(|region| is_arn_region(region))
-        .unwrap_or_else(|| DEFAULT_REGION.to_string())
+        .unwrap_or_default();
+    arn_region(&scope_region).to_string()
 }
 
 /// The ARN of a campaign: `arn:aws:connect-campaigns:<region>:<account>:campaign/<id>`.
 ///
 /// Built through [`emulator_server::emulator_arn`] so the account segment is the
-/// emulator's canonical placeholder account rather than a literal, and rooted in
-/// `region` only when that is a Region this service's own ARNs can carry
-/// ([`is_arn_region`]) — otherwise in [`DEFAULT_REGION`], so every ARN this service
-/// mints is one its own ARN-addressed operations can be given back.
+/// emulator's canonical placeholder account rather than a literal, and rooted in the
+/// Region [`arn_region`] resolves `region` to — the same decision [`request_region`]
+/// files the record under, so every ARN this service mints is one its own ARN-addressed
+/// operations can be given back, in the region that holds the record it names.
 pub fn campaign_arn(region: &str, id: &str) -> String {
-    let region = if is_arn_region(region) {
-        region
-    } else {
-        DEFAULT_REGION
-    };
-    ::emulator_server::emulator_arn(ARN_NAMESPACE, region, &format!("campaign/{id}"))
+    ::emulator_server::emulator_arn(ARN_NAMESPACE, arn_region(region), &format!("campaign/{id}"))
 }
 
 /// The resource-type segment of the only ARN family this service's tag operations
@@ -963,6 +976,94 @@ static ATTRIBUTE_NAME_SCHEMA: LazyLock<::aws_smithy_schema::Schema> = LazyLock::
     .with_traits(&ATTRIBUTE_NAME_TRAITS)
 });
 
+/// The modelled `ReferenceName` rules, from
+/// `smithy_query(query="shape", shape="TaskReferences")`: `@length(min: 1, max: 4096)`,
+/// and no pattern.
+///
+/// Restated for the reason [`ATTRIBUTE_NAME_MIN_LEN`] is — `ReferenceName` is the KEY
+/// shape of a map (`TaskReferences`), the one leaf no generated schema carries the
+/// constraints of. Pinned to `smithy-model/` by `tests/all/task_channel_subtype.rs`.
+pub const REFERENCE_NAME_MIN_LEN: i64 = 1;
+/// See [`REFERENCE_NAME_MIN_LEN`].
+pub const REFERENCE_NAME_MAX_LEN: i64 = 4096;
+
+/// The modelled `SegmentAttributeName` rules, from
+/// `smithy_query(query="shape", shape="SegmentAttributes,SegmentAttributeName")`:
+/// `@length(min: 1, max: 128)`, and no pattern.
+///
+/// Restated for the reason [`REFERENCE_NAME_MIN_LEN`] is, and pinned to `smithy-model/`
+/// beside it.
+pub const SEGMENT_ATTRIBUTE_NAME_MIN_LEN: i64 = 1;
+/// See [`SEGMENT_ATTRIBUTE_NAME_MIN_LEN`].
+pub const SEGMENT_ATTRIBUTE_NAME_MAX_LEN: i64 = 128;
+
+/// The schema a key of the map `shape_id` names is judged against: one string member
+/// carrying the key shape's own `@length` (`traits`), since the map member's generated
+/// schema carries the VALUE shape's traits and not the key's.
+///
+/// The one builder for a key shape whose only requirement is a length bound — neither
+/// `TaskReferences`'s key nor `SegmentAttributes`'s declares a pattern, and neither map
+/// is marked `@sensitive`, so a refusal about one states the offending key.
+fn length_bounded_key_schema(
+    shape_id: ::aws_smithy_schema::ShapeId,
+    traits: &'static LazyLock<::aws_smithy_schema::TraitMap>,
+) -> ::aws_smithy_schema::Schema {
+    ::aws_smithy_schema::Schema::new_member(
+        shape_id,
+        ::aws_smithy_schema::ShapeType::String,
+        "key",
+        0,
+    )
+    .with_traits(traits)
+}
+
+/// A trait map holding nothing but the `@length` bounds `$min`..`$max`, the whole of what
+/// a length-bounded map key shape declares.
+macro_rules! length_traits {
+    ($min:expr, $max:expr) => {
+        LazyLock::new(|| {
+            let mut traits = ::aws_smithy_schema::TraitMap::new();
+            traits.insert(Box::new(
+                ::aws_smithy_schema_server::constraints::LengthTrait::new(Some($min), Some($max)),
+            ));
+            traits
+        })
+    };
+}
+
+/// `ReferenceName`'s constraints as the trait map the framework's constraint walk reads
+/// them from, built from [`REFERENCE_NAME_MIN_LEN`] and its sibling.
+static REFERENCE_NAME_TRAITS: LazyLock<::aws_smithy_schema::TraitMap> =
+    length_traits!(REFERENCE_NAME_MIN_LEN, REFERENCE_NAME_MAX_LEN);
+
+/// `SegmentAttributeName`'s constraints, as [`REFERENCE_NAME_TRAITS`] carries its own.
+static SEGMENT_ATTRIBUTE_NAME_TRAITS: LazyLock<::aws_smithy_schema::TraitMap> =
+    length_traits!(SEGMENT_ATTRIBUTE_NAME_MIN_LEN, SEGMENT_ATTRIBUTE_NAME_MAX_LEN);
+
+/// The schema a task reference key is judged against ([`length_bounded_key_schema`]).
+static REFERENCE_NAME_SCHEMA: LazyLock<::aws_smithy_schema::Schema> = LazyLock::new(|| {
+    length_bounded_key_schema(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.connectcampaignsv2#TaskReferences$key",
+            "com.amazonaws.connectcampaignsv2",
+            "key",
+        ),
+        &REFERENCE_NAME_TRAITS,
+    )
+});
+
+/// The schema a segment attribute key is judged against ([`length_bounded_key_schema`]).
+static SEGMENT_ATTRIBUTE_NAME_SCHEMA: LazyLock<::aws_smithy_schema::Schema> = LazyLock::new(|| {
+    length_bounded_key_schema(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.connectcampaignsv2#SegmentAttributes$key",
+            "com.amazonaws.connectcampaignsv2",
+            "key",
+        ),
+        &SEGMENT_ATTRIBUTE_NAME_TRAITS,
+    )
+});
+
 /// Why `key` is not a value the string shape behind `schema` admits — the requirement it
 /// broke, and whether the clause may state the key's own text — or `None` when it is one.
 ///
@@ -1012,6 +1113,58 @@ pub fn attribute_keys_violation<'k>(
     })
 }
 
+/// Why the keys of the task-reference MAP at `member` are a bad request, or `None` when
+/// every one of them is a key `ReferenceName` admits.
+///
+/// The same rule [`attribute_keys_violation`] states, for the other key shape the task
+/// channel's parameters carry: a map's KEY never reaches the boundary walk, so the
+/// `@length` of `TaskReferences`'s key is enforced here or nowhere.
+pub fn reference_keys_violation<'k>(
+    member: &str,
+    keys: impl IntoIterator<Item = &'k str>,
+) -> Option<String> {
+    map_keys_violation(member, keys, |key| {
+        string_key_violation(&REFERENCE_NAME_SCHEMA, key)
+    })
+}
+
+/// Why the keys of the segment-attribute MAP at `member` are a bad request, or `None`
+/// when every one of them is a key `SegmentAttributeName` admits.
+///
+/// The same rule [`attribute_keys_violation`] states, for the last key shape the task
+/// channel's parameters carry. `SegmentAttributes` nests — a value of the map may carry
+/// a map of the same shape through `SegmentAttributeValue$valueMap` — so the keys of
+/// every map the tree holds are weighed, each under the path its own map arrives at: the
+/// key shape's rule is the map's, not the top level's. The walk recurses only as deep as
+/// the parsed request nests, which the protocol's own decoder refuses past its nesting
+/// limit before a handler is reached.
+pub fn segment_attribute_keys_violation(
+    member: &str,
+    attributes: &HashMap<String, SegmentAttributeValue>,
+) -> Option<String> {
+    let violation = map_keys_violation(member, attributes.keys().map(String::as_str), |key| {
+        string_key_violation(&SEGMENT_ATTRIBUTE_NAME_SCHEMA, key)
+    });
+    if violation.is_some() {
+        return violation;
+    }
+    // Ordered, so a tree whose nested maps each break the rule is refused with the same
+    // sentence every time; the path is the one the boundary walk's own builder gives a
+    // map entry's value, then the member inside it.
+    let mut nested: Vec<(&String, &SegmentAttributeValue)> = attributes.iter().collect();
+    nested.sort_unstable_by_key(|(key, _)| *key);
+    nested.into_iter().find_map(|(key, value)| {
+        let value_map = value.value_map.as_ref()?;
+        segment_attribute_keys_violation(
+            &format!(
+                "{member}.{}.valueMap",
+                ::aws_smithy_schema_server::constraints::path::entry(&elided(key))
+            ),
+            value_map,
+        )
+    })
+}
+
 /// Why the `ChannelSubtypeParameters` at `member` are a bad request, or `None` when
 /// the parameters of the channel in force satisfy every constraint their shape
 /// declares — the source-number and template ARNs among them, and the keys of the
@@ -1019,9 +1172,11 @@ pub fn attribute_keys_violation<'k>(
 ///
 /// As the union section above settles it, the leaves of the structure behind the channel
 /// in force are a backstop here and a map's KEY is the first line of defence, so the key
-/// shape of the `Attributes` map behind each channel is weighed beside them through
-/// [`attribute_keys_violation`] — without which a request could name an attribute
-/// `AttributeName` does not admit and still be taken into a campaign's buffer.
+/// shape of every map behind the channel is weighed beside them — the `Attributes` map
+/// each channel carries ([`attribute_keys_violation`]), and the task channel's
+/// `references` and `segmentAttributes` beside it ([`reference_keys_violation`] and
+/// [`segment_attribute_keys_violation`]) — without which a request could name a key the
+/// key shape does not admit and still be taken into a campaign's buffer.
 pub fn channel_subtype_parameters_violation(
     member: &str,
     parameters: &ChannelSubtypeParameters,
@@ -1071,27 +1226,34 @@ pub fn channel_subtype_parameters_violation(
                 whats_app.template_parameters.keys().map(String::as_str),
             )
         }),
-    }
-}
-
-/// The `ChannelSubtype` value a request's `channelSubtypeParameters` asks to reach
-/// someone on.
-///
-/// The union's four members are the four channels, and the values are the model's own
-/// `ChannelSubtype` catalog (`CHANNEL_SUBTYPE_VALUES` in [`crate::ops::types`]) — the
-/// same catalog [`StoredCampaign::channel_subtypes`] reports a campaign's configuration
-/// in, so the two can be compared directly.
-///
-/// The one place the union is read as a channel name: both the check a batch makes
-/// against the campaign's configuration and [`StoredOutboundRequest::channel_subtype`]
-/// go through it, so a stored request's channel is derived from the parameters it was
-/// submitted with rather than kept as a second copy of them.
-pub fn requested_channel_subtype(parameters: &ChannelSubtypeParameters) -> &'static str {
-    match parameters {
-        ChannelSubtypeParameters::Telephony(_) => "TELEPHONY",
-        ChannelSubtypeParameters::Sms(_) => "SMS",
-        ChannelSubtypeParameters::Email(_) => "EMAIL",
-        ChannelSubtypeParameters::whatsApp(_) => "WHATSAPP",
+        ChannelSubtypeParameters::Task(task) => structure_refusal(
+            &format!("{member}.task"),
+            task,
+            &TaskChannelSubtypeParameters::SCHEMA,
+        )
+        .or_else(|| {
+            attribute_keys_violation(
+                &format!("{member}.task.attributes"),
+                task.attributes
+                    .iter()
+                    .flatten()
+                    .map(|(key, _)| key.as_str()),
+            )
+        })
+        .or_else(|| {
+            reference_keys_violation(
+                &format!("{member}.task.references"),
+                task.references.iter().flatten().map(|(key, _)| key.as_str()),
+            )
+        })
+        .or_else(|| {
+            task.segment_attributes.as_ref().and_then(|attributes| {
+                segment_attribute_keys_violation(
+                    &format!("{member}.task.segmentAttributes"),
+                    attributes,
+                )
+            })
+        }),
     }
 }
 
@@ -1438,21 +1600,30 @@ pub trait OptionalMembersOnly {
     fn holds_no_member(&self) -> bool;
 }
 
-/// State, once, which member of `ChannelSubtypeConfig` carries the block of which
-/// `ChannelSubtype` catalog value, and derive from that one table everything this
-/// service decides about a channel's block.
+/// State, once, which member of `ChannelSubtypeConfig` carries the block of the channel
+/// which member of `ChannelSubtypeParameters` asks for, and under which `ChannelSubtype`
+/// catalog value — if any — a reader reports that channel; derive from that one table
+/// everything this service decides about a channel's block.
 ///
-/// Three things are asked of the structure — whether it holds a given channel's block
-/// ([`StoredCampaign::channel_subtypes`], which `ListCampaigns` reports a campaign's
-/// configuration by and `PutOutboundRequestBatch` weighs a request's channel against),
-/// whether it holds no block at all ([`OptionalMembersOnly::holds_no_member`], the one
-/// emptiness test every writer and the removal of a block decide by), and taking one
-/// block out ([`StoredCampaign::clear_channel_subtype_config`]) — and naming each
-/// member here ONCE is what keeps them answering about the same set of channels: a block
-/// the structure gains, or a catalog value that comes to name one, is a row added here
-/// and all three follow it.
+/// Five things are asked of the structure — whether it holds the block of a channel the
+/// catalog names ([`StoredCampaign::channel_subtypes`], which `ListCampaigns` reports a
+/// campaign's configuration by), whether it holds the block of the channel a request
+/// names ([`dials_requested_channel`], which `PutOutboundRequestBatch` weighs a request
+/// against), whether it holds no block at all
+/// ([`OptionalMembersOnly::holds_no_member`], the one emptiness test every writer and the
+/// removal of a block decide by), taking one block out
+/// ([`StoredCampaign::clear_channel_subtype_config`]), and reading a request's channel as
+/// a catalog value ([`requested_channel_subtype`]) — and naming each member here ONCE is
+/// what keeps them answering about the same set of channels: a block the structure gains,
+/// or a catalog value that comes to name one, is a row added here and all five follow it.
+///
+/// A row is `<union member> => <config member> as <catalog value>`, the catalog value
+/// being `Some(..)` for a channel the model's `ChannelSubtype` catalog names and `None`
+/// for a channel it does not: the task channel has a block and takes outbound requests,
+/// but no `ChannelSubtype` value names it, so no reader reports it and no request to
+/// remove its block can name it.
 macro_rules! channel_subtype_blocks {
-    ($($channel_subtype:literal => $block:ident),+ $(,)?) => {
+    ($($parameters:ident => $block:ident as $channel_subtype:expr),+ $(,)?) => {
         impl OptionalMembersOnly for ChannelSubtypeConfig {
             /// Every member of `ChannelSubtypeConfig` is a channel block, and the model
             /// marks none of them `@required`, so a config holding no block is
@@ -1470,10 +1641,9 @@ macro_rules! channel_subtype_blocks {
             config: &ChannelSubtypeConfig,
             channel_subtype: &str,
         ) -> bool {
-            match channel_subtype {
-                $($channel_subtype => config.$block.is_some(),)+
-                _ => false,
-            }
+            [$(($channel_subtype, config.$block.is_some()),)+]
+                .into_iter()
+                .any(|(named, held)| channel_subtype_named(channel_subtype, named) && held)
         }
 
         /// Take the block of the channel `channel_subtype` names out of `config`,
@@ -1485,21 +1655,66 @@ macro_rules! channel_subtype_blocks {
             config: &mut ChannelSubtypeConfig,
             channel_subtype: &str,
         ) -> bool {
-            match channel_subtype {
-                $($channel_subtype => config.$block.take().is_some(),)+
-                _ => false,
+            $(if channel_subtype_named(channel_subtype, $channel_subtype) {
+                return config.$block.take().is_some();
+            })+
+            false
+        }
+
+        /// Whether a campaign holding `config` dials the channel `parameters` asks for:
+        /// whether that channel's block is one the config holds.
+        ///
+        /// The one gate `PutOutboundRequestBatch` weighs a request's channel by. It is
+        /// asked of the stored configuration rather than of the catalog values a reader
+        /// reports, so a channel the model's `ChannelSubtype` catalog does not name is
+        /// dialled exactly when its block is configured, like every other channel. A
+        /// campaign holding no config at all is configured for no channel and dials none.
+        pub fn dials_requested_channel(
+            config: Option<&ChannelSubtypeConfig>,
+            parameters: &ChannelSubtypeParameters,
+        ) -> bool {
+            let Some(config) = config else {
+                return false;
+            };
+            match parameters {
+                $(ChannelSubtypeParameters::$parameters(_) => config.$block.is_some(),)+
+            }
+        }
+
+        /// The `ChannelSubtype` value a request's `channelSubtypeParameters` asks to
+        /// reach someone on, or `None` when the channel it names is one the model's
+        /// `ChannelSubtype` catalog does not name.
+        ///
+        /// The one place the union is read as a catalog value, which
+        /// [`StoredOutboundRequest::channel_subtype`] reports a stored request's channel
+        /// through, so that channel is derived from the parameters it was submitted with
+        /// rather than kept as a second copy of them.
+        pub fn requested_channel_subtype(
+            parameters: &ChannelSubtypeParameters,
+        ) -> Option<&'static str> {
+            match parameters {
+                $(ChannelSubtypeParameters::$parameters(_) => $channel_subtype,)+
             }
         }
     };
 }
 
-// The values are the model's own `ChannelSubtype` catalog (`CHANNEL_SUBTYPE_VALUES` in
-// [`crate::ops::types`]); the members are the whole of `ChannelSubtypeConfig`.
+/// Whether the channel `asked` names is the channel `named` names — `named` being the
+/// catalog value of a [`channel_subtype_blocks!`] row, which a channel the catalog does
+/// not name leaves empty.
+fn channel_subtype_named(asked: &str, named: Option<&str>) -> bool {
+    named == Some(asked)
+}
+
+// The catalog values are the model's own `ChannelSubtype` catalog
+// (`CHANNEL_SUBTYPE_VALUES` in [`crate::ops::types`]), the union members the whole of
+// `ChannelSubtypeParameters` and the config members the whole of `ChannelSubtypeConfig`.
 channel_subtype_blocks! {
-    "EMAIL" => email,
-    "SMS" => sms,
-    "TELEPHONY" => telephony,
-    "WHATSAPP" => whats_app,
+    Email => email as Some("EMAIL"),
+    Sms => sms as Some("SMS"),
+    Telephony => telephony as Some("TELEPHONY"),
+    whatsApp => whats_app as Some("WHATSAPP"),
+    Task => task as None,
 }
 
 /// State, once, which member of `CommunicationTimeConfig` carries the time window of
@@ -1587,6 +1802,12 @@ pub fn configured<C: OptionalMembersOnly>(config: C) -> Option<C> {
         Some(config)
     }
 }
+
+/// Structural equality for the modelled shapes a campaign record holds, which is what
+/// [`write_member`] asks its question with. The shapes are rendered from the model and
+/// derive no `PartialEq` of their own, so the comparison lives in this module rather
+/// than as an edit to a generated file the next model update would drop.
+mod campaign_value_equality;
 
 /// Write `value` into the record member `member` points at, reporting whether that
 /// CHANGED what a reader of the member sees.
@@ -1703,8 +1924,9 @@ pub struct StoredOutboundRequest {
 
 impl StoredOutboundRequest {
     /// The `ChannelSubtype` this request was submitted for, derived from the
-    /// parameters it carried by [`requested_channel_subtype`].
-    pub fn channel_subtype(&self) -> &'static str {
+    /// parameters it carried by [`requested_channel_subtype`] — `None` for a request on
+    /// a channel that catalog does not name.
+    pub fn channel_subtype(&self) -> Option<&'static str> {
         requested_channel_subtype(&self.channel_subtype_parameters)
     }
 

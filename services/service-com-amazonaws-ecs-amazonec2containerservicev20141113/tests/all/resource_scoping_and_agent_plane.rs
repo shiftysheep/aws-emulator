@@ -51,27 +51,16 @@
 //! `DescribeTasks`, `DescribeServices`, `DescribeClusters` or `ListServicesByNamespace`, and
 //! every Amazon EC2 resource is created through EC2's own API.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
     answered, awsvpc_network_configuration, cloud_map, cluster_with_capacity,
     create_auto_scaling_group, ec2, ec2_element, emulator_with_cloud_map, emulator_with_ec2, list,
-    ok, refusal, register_capacity, register_definition, service, string, ACCOUNT, SIGNED_REGION,
+    ok, poll_until, refusal, register_capacity, register_definition, service, string, ACCOUNT,
+    SIGNED_REGION,
 };
 use crate::task_lifecycle::container;
-
-/// Long enough for the attachments update an association starts to complete: "Cluster
-/// attachments must be in UPDATE_COMPLETE or UPDATE_FAILED state before they can be
-/// updated", a transition the clock owes one
-/// `state::TRANSITION_SPAN` after the call, with margin for a loaded test machine.
-const ONE_SPAN: Duration = Duration::from_millis(
-    service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::TRANSITION_SPAN
-        .as_millis() as u64
-        + 400,
-);
 
 /// The image every container below starts from; irrelevant to these rules, so one value.
 const IMAGE: &str = "public.ecr.aws/nginx/nginx:latest";
@@ -328,7 +317,7 @@ async fn a_capacity_provider_strategy_may_only_name_providers_the_cluster_holds(
 }
 
 #[tokio::test]
-async fn the_provider_a_cluster_runs_tasks_on_cannot_be_dropped_from_the_association() {
+async fn the_provider_a_cluster_runs_tasks_on_is_released_while_those_tasks_run_on() {
     let router = service();
     let case = "setup";
     let cluster = "dropscope";
@@ -345,8 +334,9 @@ async fn the_provider_a_cluster_runs_tasks_on_cannot_be_dropped_from_the_associa
     .await;
     // "Cluster attachments must be in UPDATE_COMPLETE or UPDATE_FAILED state before they can
     // be updated": the association the setup wrote completes one span later, so the drops
-    // below are weighed on their own merits and not refused for a busy cluster.
-    tokio::time::sleep(ONE_SPAN).await;
+    // below are weighed on their own merits and not refused for a busy cluster. Waited for as
+    // the CONDITION it is.
+    settled_attachments(&router, cluster, case).await;
 
     // One task on the provider the ACCOUNT created — capacity that provider stands up for
     // the cluster — and one on a managed Fargate provider, which stands nothing up.
@@ -366,24 +356,11 @@ async fn the_provider_a_cluster_runs_tasks_on_cannot_be_dropped_from_the_associa
         .await;
     }
 
-    // Dropping the provider whose capacity a task runs on is refused, and the association
-    // is left as it was.
-    let case = "dropping the provider a task runs on";
-    let (code, message) = refusal(
-        &router,
-        "PutClusterCapacityProviders",
-        json!({
-            "cluster": cluster,
-            "capacityProviders": [FARGATE, FARGATE_SPOT],
-            "defaultCapacityProviderStrategy": [],
-        }),
-        case,
-    )
-    .await;
-    assert_eq!(
-        code, "ResourceInUseException",
-        "case {case:?}: expected the in-use refusal, got {code} with {message:?}"
-    );
+    // Dropping the provider whose capacity a task of the CALLER's own runs on is served: that
+    // task is already on the capacity it runs on and Amazon ECS is placing nothing further for
+    // it, so the association is released and the task is left exactly as it was.
+    let case = "dropping the provider a standalone task runs on";
+    associate(&router, cluster, &[FARGATE, FARGATE_SPOT], case).await;
     let described = ok(
         &router,
         "DescribeClusters",
@@ -400,24 +377,44 @@ async fn the_provider_a_cluster_runs_tasks_on_cannot_be_dropped_from_the_associa
         .collect();
     assert_eq!(
         held,
-        vec![
-            FARGATE.to_string(),
-            FARGATE_SPOT.to_string(),
-            "standsupcapacity".to_string()
-        ],
-        "case {case:?}: a refused put leaves the association where it was, got {described}"
+        vec![FARGATE.to_string(), FARGATE_SPOT.to_string()],
+        "case {case:?}: expected the provider dropped, got {described}"
     );
 
-    // A managed Fargate provider stands no capacity up for the cluster, so dropping it is
-    // served while its task runs on — and the task is still there afterwards.
+    // And the same holds for a managed Fargate provider, which stands no capacity up for the
+    // cluster at all — so both tasks are still there once their providers have been dropped.
     let case = "dropping a managed Fargate provider a task runs on";
-    associate(&router, cluster, &[FARGATE, "standsupcapacity"], case).await;
+    settled_attachments(&router, cluster, case).await;
+    associate(&router, cluster, &[FARGATE], case).await;
     let tasks = ok(&router, "ListTasks", json!({ "cluster": cluster }), case).await;
     assert_eq!(
         list(&tasks, "taskArns", case).len(),
         2,
         "case {case:?}: the running tasks outlive the disassociation, got {tasks}"
     );
+}
+
+/// Wait until `cluster` reports no capacity-provider attachments update in flight — "cluster
+/// attachments must be in UPDATE_COMPLETE or UPDATE_FAILED state before they can be updated",
+/// so a caller that associates and then associates again waits for the CONDITION.
+async fn settled_attachments(router: &MultiServiceRouter, cluster: &str, case: &str) {
+    poll_until(
+        case,
+        "the cluster's capacity-provider attachments to settle",
+        || async {
+            ok(
+                router,
+                "DescribeClusters",
+                json!({ "clusters": [cluster], "include": ["ATTACHMENTS"] }),
+                case,
+            )
+            .await
+        },
+        |described| {
+            described["clusters"][0]["attachmentsStatus"].as_str() != Some("UPDATE_IN_PROGRESS")
+        },
+    )
+    .await;
 }
 
 // ---------------------------------------------------------------------------

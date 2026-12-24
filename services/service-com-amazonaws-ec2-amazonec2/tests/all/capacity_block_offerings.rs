@@ -145,6 +145,26 @@ fn whole_hour_at_or_after(at: i64) -> i64 {
     }
 }
 
+/// How far ahead of the call [`pinned_start_secs`] puts the start it names. Generous on
+/// purpose: it only has to still be in the future by the time the last call of a comparison
+/// is served, however slow or loaded the host is.
+const PINNED_START_HOURS_AHEAD: i64 = 48;
+
+/// A whole-hour instant comfortably ahead of now, for a search whose offerings are compared
+/// with ANOTHER call's.
+///
+/// A search that names no `StartDateRange` is answered with the window opening on the first
+/// whole hour at or after the moment of THAT call, and an offering's id is derived from its
+/// window — so two calls either side of an hour boundary are answered with different windows
+/// and different ids, which makes any comparison of them a race against the clock. A search
+/// that names a whole-hour start already in the future is answered with exactly that window
+/// whenever it runs (`a_named_whole_hour_start_is_answered_with_exactly_that_window` pins
+/// that), so a comparison across calls tests what it is about rather than how long the host
+/// took between them.
+fn pinned_start_secs() -> i64 {
+    whole_hour_at_or_after(now_seconds()) + PINNED_START_HOURS_AHEAD * SECONDS_PER_HOUR
+}
+
 /// A timestamp as an ec2Query form value.
 fn timestamp(at_epoch_seconds: i64) -> String {
     DateTime::from_secs(at_epoch_seconds)
@@ -495,6 +515,101 @@ async fn the_requested_date_range_bounds_the_window() {
     }
 }
 
+/// One row of the named-start table: the case, the Region the call is signed for, how many
+/// hours ahead of the call the named start sits, the reservation duration in hours, and the
+/// fields naming the dimension the search reserves.
+type NamedStartCase = (&'static str, &'static str, i64, i32, Vec<(String, String)>);
+
+/// A search that NAMES a whole-hour start already in the future is answered with exactly that
+/// window, whenever it is made: the window opens at the start it asked for and closes a
+/// duration later. Nothing about such an answer moves with the clock, which is what lets two
+/// calls of one search — a walk and the single page it is compared with — be compared at all.
+#[tokio::test]
+async fn a_named_whole_hour_start_is_answered_with_exactly_that_window() {
+    let (router, _engine) = super::ec2_query::emulator();
+
+    // (case, Region, hours ahead of the call the named start sits, duration hours, the
+    // dimension the search names). The rows differ along the Region, how far ahead the start
+    // is — from the next whole hour to a quarter out — the duration, covering both published
+    // increments, and whether it is instances or UltraServers that are reserved.
+    let cases: [NamedStartCase; 4] = [
+        (
+            "the next whole hour",
+            "us-east-1",
+            1,
+            24,
+            vec![
+                field("InstanceType", "p5.48xlarge"),
+                field("InstanceCount", 2),
+            ],
+        ),
+        (
+            "two days ahead",
+            "eu-west-2",
+            48,
+            168,
+            vec![
+                field("InstanceType", "trn1.32xlarge"),
+                field("InstanceCount", 64),
+            ],
+        ),
+        (
+            "a quarter ahead",
+            "ap-southeast-1",
+            90 * 24,
+            336,
+            vec![field("InstanceCount", 8)],
+        ),
+        (
+            "an UltraServer search a week ahead",
+            "us-west-2",
+            7 * 24,
+            504,
+            vec![
+                field("UltraserverType", "u-p6e-gb200x72"),
+                field("UltraserverCount", 2),
+            ],
+        ),
+    ];
+
+    for (case, region, hours_ahead, duration_hours, dimension) in cases {
+        let start_secs = whole_hour_at_or_after(now_seconds()) + hours_ahead * SECONDS_PER_HOUR;
+        let mut params = vec![
+            field("CapacityDurationHours", duration_hours),
+            field("StartDateRange", timestamp(start_secs)),
+        ];
+        params.extend(dimension);
+
+        let first = search(&router, region, case, &params).await;
+        assert!(
+            !first.is_empty(),
+            "case {case:?}: expected the Region's zones to offer the named window, got none"
+        );
+        for offering in &first {
+            let (start, end) = offering.window(case);
+            assert_eq!(
+                start, start_secs,
+                "case {case:?}: expected the window to open at the whole hour the search \
+                 named, {start_secs}, got {start} in {offering:?}"
+            );
+            assert_eq!(
+                end - start,
+                i64::from(duration_hours) * SECONDS_PER_HOUR,
+                "case {case:?}: expected a window of {duration_hours} hours, got {start}..{end}"
+            );
+        }
+
+        // The same search made again — at whatever instant it lands on — is answered with the
+        // same offerings, ids included, because none of its terms is read off the clock.
+        let second = search(&router, region, case, &params).await;
+        assert_eq!(
+            first, second,
+            "case {case:?}: a search that names its start must answer the same offerings \
+             whenever it is made, got {first:?} then {second:?}"
+        );
+    }
+}
+
 /// A search for EC2 UltraServers is answered with UltraServer offerings: the type and count
 /// it named, priced on the UltraServers it reserves.
 #[tokio::test]
@@ -626,8 +741,13 @@ async fn the_same_search_answers_the_same_offerings() {
     let (router, _engine) = super::ec2_query::emulator();
 
     // Rows: an instance search, an UltraServer search, and a search bounded by a date range —
-    // the three shapes of search this operation answers.
+    // the three shapes of search this operation answers. Each names the start it wants
+    // ([`pinned_start_secs`]), so both calls of a row are answered with the one window and the
+    // comparison is of the answer rather than of which side of an hour boundary each call
+    // landed on; the window a search that names NO start is answered with is pinned by
+    // `every_zone_of_the_signed_region_offers_the_searched_window`.
     let now = now_seconds();
+    let pinned_start = timestamp(pinned_start_secs());
     let cases: [(&str, Vec<(String, String)>); 3] = [
         (
             "an instance search",
@@ -635,6 +755,7 @@ async fn the_same_search_answers_the_same_offerings() {
                 field("InstanceType", "p5.48xlarge"),
                 field("InstanceCount", 4),
                 field("CapacityDurationHours", 48),
+                field("StartDateRange", &pinned_start),
             ],
         ),
         (
@@ -643,6 +764,7 @@ async fn the_same_search_answers_the_same_offerings() {
                 field("UltraserverType", "u-p6e-gb200x72"),
                 field("UltraserverCount", 2),
                 field("CapacityDurationHours", 24),
+                field("StartDateRange", &pinned_start),
             ],
         ),
         (
@@ -893,9 +1015,16 @@ async fn max_results_and_next_token_page_one_search() {
     // A search that covers the whole catalog in every zone, so there is more than one page to
     // walk whatever page size is asked for. It names the count it wants and no instance type,
     // which is the instance dimension named and so a search this operation answers.
+    //
+    // It also names the start it wants ([`pinned_start_secs`]), which is what makes the walk
+    // below comparable with the single page above it: every call of this test is answered with
+    // that one window, so the offerings (and so the ids) a page carries do not depend on which
+    // side of an hour boundary the call landed on.
+    let pinned_start = timestamp(pinned_start_secs());
     let base = vec![
         field("CapacityDurationHours", 24),
         field("InstanceCount", 2),
+        field("StartDateRange", &pinned_start),
         field("MaxResults", 100),
     ];
     let full = search(&router, region, "one page of 100", &base).await;
@@ -918,6 +1047,7 @@ async fn max_results_and_next_token_page_one_search() {
             let mut params = vec![
                 field("CapacityDurationHours", 24),
                 field("InstanceCount", 2),
+                field("StartDateRange", &pinned_start),
                 field("MaxResults", page_size),
             ];
             if let Some(token) = &token {
@@ -995,10 +1125,13 @@ async fn max_results_and_next_token_page_one_search() {
 
     // A token is bound to the search that minted it: presented back against a DIFFERENT
     // search it is refused, rather than resuming at a position inside a set it never
-    // described. The rows change one search member each.
+    // described. The rows change one search member each — the start bound the minting search
+    // named included, which the last row moves by an hour rather than by an offset that could
+    // land on the same instant the minting search named.
     let minting = vec![
         field("CapacityDurationHours", 24),
         field("InstanceCount", 4),
+        field("StartDateRange", &pinned_start),
         field("MaxResults", 2),
     ];
     let (status, body) = describe(&router, region, &minting).await;
@@ -1007,29 +1140,39 @@ async fn max_results_and_next_token_page_one_search() {
         "minting a token: expected HTTP 200, got {status} with body {body}"
     );
     let token = element(&body, "nextToken").expect("minting a token: a page must follow");
+    let another_start = timestamp(pinned_start_secs() + SECONDS_PER_HOUR);
     let others: [(&str, Vec<(String, String)>); 4] = [
         (
             "another duration",
-            vec![field("CapacityDurationHours", 48), field("InstanceCount", 4)],
+            vec![
+                field("CapacityDurationHours", 48),
+                field("InstanceCount", 4),
+                field("StartDateRange", &pinned_start),
+            ],
         ),
         (
             "another instance count",
-            vec![field("CapacityDurationHours", 24), field("InstanceCount", 8)],
+            vec![
+                field("CapacityDurationHours", 24),
+                field("InstanceCount", 8),
+                field("StartDateRange", &pinned_start),
+            ],
         ),
         (
             "an instance type the first search did not name",
             vec![
                 field("CapacityDurationHours", 24),
                 field("InstanceCount", 4),
+                field("StartDateRange", &pinned_start),
                 field("InstanceType", "p5.48xlarge"),
             ],
         ),
         (
-            "a start date bound",
+            "another start date bound",
             vec![
                 field("CapacityDurationHours", 24),
                 field("InstanceCount", 4),
-                field("StartDateRange", timestamp(now_seconds() + 48 * SECONDS_PER_HOUR)),
+                field("StartDateRange", &another_start),
             ],
         ),
     ];

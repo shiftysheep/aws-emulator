@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Resolving a resource ARN to the tags this service holds for the resource it addresses.
+//! Resolving a resource ARN to the tags this service holds for the resource it addresses,
+//! and the tag set a tag write leaves behind.
 //!
 //! Amazon Personalize's tagging operations name a resource by its ARN ALONE — no member
 //! says which KIND of resource that is — so the resolution is one walk over every map the
 //! store holds rather than a per-kind lookup written into each tagging handler. The tags
-//! themselves are persisted by the create that was given them, on the same record every
-//! other read of that resource reports from, so a tag listing and a describe can never
-//! disagree about one resource.
+//! live on the same record every other read of that resource reports from — written there
+//! by the create that was given them and by every later tag write — so a tag listing and a
+//! describe can never disagree about one resource.
 
 use super::{
     arn_generic_not_found_message, resource_not_found_message,
@@ -19,52 +20,129 @@ use crate::ops::types::Tag;
 /// `arn:<partition>:<service>:<region>:<account>:<resource>`.
 const ARN_FIELDS_BEFORE_RESOURCE: usize = 5;
 
+/// How many tags one resource holds at most: "The request contains more tag keys than can
+/// be associated with a resource (50 tag keys per resource)"
+/// (`smithy_query(query="shape", shape="TooManyTagKeysException")`).
+pub const MAX_TAGS_PER_RESOURCE: usize = 50;
+
 /// The tags this store holds for the resource `arn` addresses, or `None` when it addresses
 /// no resource the store holds.
 ///
 /// A resource the store DOES hold but keeps no tags for resolves to an empty list rather
 /// than to `None`: a schema is such a resource, because `CreateSchema` takes no `tags`
 /// member at all (`smithy_query(query="operation", operation="CreateSchema")`), so a
-/// schema exists and holds no tags. `None` is reserved for an ARN that addresses nothing,
-/// which is the only case a tagging call refuses as a missing resource.
+/// schema exists and holds no tags until one is attached. `None` is reserved for an ARN
+/// that addresses nothing, which is the only case a tagging call refuses as a missing
+/// resource.
 pub fn tags_of(
     state: &ComAmazonawsPersonalizeAmazonpersonalizeState,
     arn: &str,
 ) -> Option<Vec<Tag>> {
-    stored_tags(state, arn)
-        .cloned()
-        .or_else(|| state.schemas.contains_key(arn).then(Vec::new))
+    stored_tags(state, arn).cloned()
 }
 
-/// The tag list held on the record `arn` keys, for every kind of resource whose record
-/// carries one. Each map is keyed by that resource's own ARN, so at most one of them can
-/// answer.
+/// Which KIND of resource this store holds under `arn`, or `None` when it holds none.
+///
+/// Resolved from the STORE rather than from the ARN's own text ([`resource_kind`]): a
+/// solution and a VERSION of one are addressed inside the same `solution/...` ARN space,
+/// so only the map that actually holds the record says which of them an ARN addresses.
+///
+/// [`MissingResource`] is this service's resource-KIND enum, reused here rather than
+/// duplicated; it is named for the refusal it words, not for the resource's presence.
+fn held_resource(
+    state: &ComAmazonawsPersonalizeAmazonpersonalizeState,
+    arn: &str,
+) -> Option<MissingResource> {
+    if state.schemas.contains_key(arn) {
+        Some(MissingResource::Schema)
+    } else if state.dataset_groups.contains_key(arn) {
+        Some(MissingResource::DatasetGroup)
+    } else if state.datasets.contains_key(arn) {
+        Some(MissingResource::Dataset)
+    } else if state.event_trackers.contains_key(arn) {
+        Some(MissingResource::EventTracker)
+    } else if state.dataset_import_jobs.contains_key(arn) {
+        Some(MissingResource::DatasetImportJob)
+    } else if state.dataset_export_jobs.contains_key(arn) {
+        Some(MissingResource::DatasetExportJob)
+    } else if state.solutions.contains_key(arn) {
+        Some(MissingResource::Solution)
+    } else if state.solution_versions.contains_key(arn) {
+        Some(MissingResource::SolutionVersion)
+    } else if state.campaigns.contains_key(arn) {
+        Some(MissingResource::Campaign)
+    } else if state.filters.contains_key(arn) {
+        Some(MissingResource::Filter)
+    } else {
+        None
+    }
+}
+
+/// The tag list held on the record `arn` keys, for every kind of resource this store
+/// holds. Each map is keyed by that resource's own ARN, so at most one of them can answer.
 fn stored_tags<'a>(
     state: &'a ComAmazonawsPersonalizeAmazonpersonalizeState,
     arn: &str,
 ) -> Option<&'a Vec<Tag>> {
-    state
-        .dataset_groups
-        .get(arn)
-        .map(|record| &record.tags)
-        .or_else(|| state.datasets.get(arn).map(|record| &record.tags))
-        .or_else(|| state.event_trackers.get(arn).map(|record| &record.tags))
-        .or_else(|| {
-            state
-                .dataset_import_jobs
-                .get(arn)
-                .map(|record| &record.tags)
-        })
-        .or_else(|| {
-            state
-                .dataset_export_jobs
-                .get(arn)
-                .map(|record| &record.tags)
-        })
-        .or_else(|| state.solutions.get(arn).map(|record| &record.tags))
-        .or_else(|| state.solution_versions.get(arn).map(|record| &record.tags))
-        .or_else(|| state.campaigns.get(arn).map(|record| &record.tags))
-        .or_else(|| state.filters.get(arn).map(|record| &record.tags))
+    Some(match held_resource(state, arn)? {
+        MissingResource::Schema => &state.schemas.get(arn)?.tags,
+        MissingResource::DatasetGroup => &state.dataset_groups.get(arn)?.tags,
+        MissingResource::Dataset => &state.datasets.get(arn)?.tags,
+        MissingResource::EventTracker => &state.event_trackers.get(arn)?.tags,
+        MissingResource::DatasetImportJob => &state.dataset_import_jobs.get(arn)?.tags,
+        MissingResource::DatasetExportJob => &state.dataset_export_jobs.get(arn)?.tags,
+        MissingResource::Solution => &state.solutions.get(arn)?.tags,
+        MissingResource::SolutionVersion => &state.solution_versions.get(arn)?.tags,
+        MissingResource::Campaign => &state.campaigns.get(arn)?.tags,
+        MissingResource::Filter => &state.filters.get(arn)?.tags,
+    })
+}
+
+/// The same tag list, to WRITE: what a tag mutation edits, so the set it leaves behind is
+/// the one [`tags_of`] reports and every other read of that resource carries.
+///
+/// `None` for an ARN that addresses no resource this store holds — the one case a tagging
+/// call refuses ([`not_found_message`]).
+pub fn tags_mut<'a>(
+    state: &'a mut ComAmazonawsPersonalizeAmazonpersonalizeState,
+    arn: &str,
+) -> Option<&'a mut Vec<Tag>> {
+    Some(match held_resource(state, arn)? {
+        MissingResource::Schema => &mut state.schemas.get_mut(arn)?.tags,
+        MissingResource::DatasetGroup => &mut state.dataset_groups.get_mut(arn)?.tags,
+        MissingResource::Dataset => &mut state.datasets.get_mut(arn)?.tags,
+        MissingResource::EventTracker => &mut state.event_trackers.get_mut(arn)?.tags,
+        MissingResource::DatasetImportJob => &mut state.dataset_import_jobs.get_mut(arn)?.tags,
+        MissingResource::DatasetExportJob => &mut state.dataset_export_jobs.get_mut(arn)?.tags,
+        MissingResource::Solution => &mut state.solutions.get_mut(arn)?.tags,
+        MissingResource::SolutionVersion => &mut state.solution_versions.get_mut(arn)?.tags,
+        MissingResource::Campaign => &mut state.campaigns.get_mut(arn)?.tags,
+        MissingResource::Filter => &mut state.filters.get_mut(arn)?.tags,
+    })
+}
+
+/// `held` with `submitted` applied as an UPSERT: a key already held takes the submitted
+/// value in the position it already occupies, and a key not held is appended in the order
+/// the request lists it. Submitting the same key twice leaves the last value, the same way
+/// two successive tag calls would.
+pub fn upserted(held: &[Tag], submitted: &[Tag]) -> Vec<Tag> {
+    let mut merged = held.to_vec();
+    for tag in submitted {
+        match merged.iter_mut().find(|held| held.tag_key == tag.tag_key) {
+            Some(held) => held.tag_value.clone_from(&tag.tag_value),
+            None => merged.push(tag.clone()),
+        }
+    }
+    merged
+}
+
+/// `held` with every tag whose key `keys` names removed; the survivors keep the order they
+/// were held in, and a key the resource does not hold removes nothing.
+pub fn without_keys(held: &[Tag], keys: &[String]) -> Vec<Tag> {
+    held.iter()
+        .filter(|tag| !keys.contains(&tag.tag_key))
+        .cloned()
+        .collect()
 }
 
 /// The kind of resource the resource field of `arn` names, or `None` when it names none
@@ -110,7 +188,137 @@ pub fn not_found_message(arn: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{not_found_message, resource_kind, MissingResource};
+    use super::{not_found_message, resource_kind, upserted, without_keys, MissingResource};
+    use crate::ops::types::Tag;
+
+    /// A tag, as a record holds it.
+    fn tag(key: &str, value: &str) -> Tag {
+        Tag {
+            tag_key: key.to_string(),
+            tag_value: value.to_string(),
+        }
+    }
+
+    /// The key/value pairs of a tag list, in order — what an assertion compares.
+    fn pairs(tags: &[Tag]) -> Vec<(String, String)> {
+        tags.iter()
+            .map(|tag| (tag.tag_key.clone(), tag.tag_value.clone()))
+            .collect()
+    }
+
+    /// One row of the upsert table: what the resource holds, what the request submits, and
+    /// the key/value pairs the merged set must carry, in order.
+    struct UpsertRow {
+        case: &'static str,
+        held: Vec<Tag>,
+        submitted: Vec<Tag>,
+        expected: Vec<(&'static str, &'static str)>,
+    }
+
+    /// An upsert re-values the keys the resource already holds WHERE IT HOLDS THEM and
+    /// appends the ones it does not, whatever the submitted list's own order and length.
+    #[test]
+    fn an_upsert_re_values_held_keys_in_place_and_appends_new_ones() {
+        // The rows vary what the rule generalises over: how many keys are held and
+        // submitted, whether each submitted key is held already, the POSITION a re-valued
+        // key occupies, and a key submitted twice in one request.
+        let rows = vec![
+            UpsertRow {
+                case: "nothing submitted",
+                held: vec![tag("a", "1")],
+                submitted: vec![],
+                expected: vec![("a", "1")],
+            },
+            UpsertRow {
+                case: "nothing held",
+                held: vec![],
+                submitted: vec![tag("a", "1")],
+                expected: vec![("a", "1")],
+            },
+            UpsertRow {
+                case: "one key re-valued and one added",
+                held: vec![tag("a", "1"), tag("b", "2")],
+                submitted: vec![tag("a", "9"), tag("c", "3")],
+                expected: vec![("a", "9"), ("b", "2"), ("c", "3")],
+            },
+            UpsertRow {
+                case: "the LAST held key re-valued",
+                held: vec![tag("a", "1"), tag("b", "2")],
+                submitted: vec![tag("b", "9")],
+                expected: vec![("a", "1"), ("b", "9")],
+            },
+            UpsertRow {
+                case: "every held key re-valued, in the reverse order",
+                held: vec![tag("a", "1"), tag("b", "2"), tag("c", "3")],
+                submitted: vec![tag("c", "9"), tag("b", "8"), tag("a", "7")],
+                expected: vec![("a", "7"), ("b", "8"), ("c", "9")],
+            },
+            UpsertRow {
+                case: "one key submitted twice",
+                held: vec![],
+                submitted: vec![tag("a", "1"), tag("a", "2")],
+                expected: vec![("a", "2")],
+            },
+            UpsertRow {
+                case: "a key re-valued to the empty value",
+                held: vec![tag("a", "1")],
+                submitted: vec![tag("a", "")],
+                expected: vec![("a", "")],
+            },
+        ];
+
+        for row in rows {
+            let merged = upserted(&row.held, &row.submitted);
+            let expected: Vec<(String, String)> = row
+                .expected
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect();
+            let case = row.case;
+            assert_eq!(
+                pairs(&merged),
+                expected,
+                "case {case:?}: expected the submitted tags upserted onto the held ones, \
+                 got {:?}",
+                pairs(&merged)
+            );
+        }
+    }
+
+    /// A removal deletes exactly the named keys and leaves the survivors in the order they
+    /// were held, whether or not the resource holds each named key.
+    #[test]
+    fn a_removal_deletes_exactly_the_named_keys() {
+        let held = vec![tag("a", "1"), tag("b", "2"), tag("c", "3")];
+        // The rows vary how many keys are named, whether each is held, and whether a key
+        // is named twice.
+        let rows: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
+            ("no key named", vec![], vec!["a", "b", "c"]),
+            ("one held key", vec!["b"], vec!["a", "c"]),
+            ("every held key", vec!["a", "b", "c"], vec![]),
+            ("a key the resource does not hold", vec!["z"], vec!["a", "b", "c"]),
+            ("a held key and an absent one", vec!["a", "z"], vec!["b", "c"]),
+            ("the same key named twice", vec!["c", "c"], vec!["a", "b"]),
+        ];
+
+        for (case, keys, expected) in rows {
+            let keys: Vec<String> = keys.into_iter().map(str::to_string).collect();
+            let survivors = without_keys(&held, &keys);
+            let surviving_keys: Vec<String> = survivors
+                .iter()
+                .map(|tag| tag.tag_key.clone())
+                .collect();
+            assert_eq!(
+                surviving_keys,
+                expected
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<Vec<String>>(),
+                "case {case:?}: expected only the keys the removal did not name, got \
+                 {surviving_keys:?}"
+            );
+        }
+    }
 
     /// Every kind of resource this service mints an ARN for, the segment its ARN carries
     /// and the kind that segment resolves to. Source: the ARN minters in `src/state.rs`,

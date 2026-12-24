@@ -654,11 +654,20 @@ pub const COMMAND_STATUS_DETAILS_NO_INSTANCES_IN_TAG: &str = "NoInstancesInTag";
 
 /// How long after a send the invocation it created has finished running.
 ///
-/// CHOSEN: the span this emulator gives a transition the clock owes. The span is never
-/// zero, so a caller reading an invocation straight after `SendCommand` sees the `Pending`
-/// the send itself reported, and a client polling for a terminal status converges well
-/// inside any budget.
-pub const INVOCATION_COMPLETES_AFTER: Duration = Duration::from_secs(3);
+/// CHOSEN: ONE span of the kind this emulator gives a transition the clock owes, kept to the
+/// order the rest of the emulator's spans are kept to rather than to what the real agent's
+/// poll cycle costs. The span is never zero, so a caller reading an invocation straight after
+/// `SendCommand` sees the `Pending` the send itself reported.
+///
+/// Why it is a SMALL span rather than a generous one: this is the span a client crosses ONCE
+/// PER OBSERVATION it makes inside a machine, and an observation is how a client reads a data
+/// plane at all — one invocation to start a program, one to read what it answered, one per leg
+/// of the network it probes. The script of each of them has already been performed by the time
+/// the send answers (see [`SEND_WAITS_FOR_DELIVERIES`]), so what the span delays is the
+/// REPORTING of an outcome this store already holds; a client that makes a dozen observations
+/// in a row therefore waits a dozen of these, which is what keeps the span one span rather than
+/// several seconds of one.
+pub const INVOCATION_COMPLETES_AFTER: Duration = Duration::from_secs(1);
 
 /// How much of THIS HOST's own clock ONE send spends waiting for the runs it delivers, across
 /// every node it reaches.
@@ -1850,6 +1859,13 @@ pub fn parameter_mismatch<'a>(
 /// a supplied value as [`super::automation::actions::selectors`] reads them against a
 /// produced one. `String` and `StringList` are text as it stands, and a type this service
 /// does not know restricts nothing — a document is never unusable because of one.
+///
+/// A parameter of a LIST type is supplied as a `ParameterValueList` whose entries are the
+/// list's own ELEMENTS ([`super::documents::LIST_PARAMETER_TYPES`], the reading a declared
+/// default of such a parameter is read back with — `super::automation::default_values`), so
+/// ONE value of a `MapList` is one of its maps; the whole list written into a single value is
+/// that list too. Either way every element has to be a mapping, which is what makes the type a
+/// list OF MAPS rather than a list of anything.
 fn value_is_of_type(declared_type: &str, value: &str) -> bool {
     use super::automation::runbook::{
         OUTPUT_TYPE_BOOLEAN, OUTPUT_TYPE_INTEGER, OUTPUT_TYPE_MAP_LIST, OUTPUT_TYPE_STRING_MAP,
@@ -1860,9 +1876,9 @@ fn value_is_of_type(declared_type: &str, value: &str) -> bool {
         OUTPUT_TYPE_INTEGER => value.trim().parse::<i64>().is_ok(),
         OUTPUT_TYPE_BOOLEAN => matches!(value.trim(), "true" | "false" | "True" | "False"),
         OUTPUT_TYPE_STRING_MAP => json().is_ok_and(|held| held.is_object()),
-        OUTPUT_TYPE_MAP_LIST => json().is_ok_and(|held| {
-            held.as_array()
-                .is_some_and(|items| items.iter().all(::serde_json::Value::is_object))
+        OUTPUT_TYPE_MAP_LIST => json().is_ok_and(|held| match held.as_array() {
+            Some(items) => items.iter().all(::serde_json::Value::is_object),
+            None => held.is_object(),
         }),
         _ => true,
     }

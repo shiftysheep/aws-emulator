@@ -213,10 +213,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Request metadata is not read by this operation: the `batchEvaluationId` is
-        // bound into `input` by the centralized request walk, and the ARN this reports is
-        // the one minted when the job was started.
-        let _ = ctx;
+        // The Region the request was signed for is where the key an encrypted job was started
+        // under is looked for; the `batchEvaluationId` is bound into `input` by the centralized
+        // request walk, and the ARN this reports is the one minted when the job was started.
+        let region = crate::state::request_region(ctx.parts());
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetBatchEvaluationErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the shared engine does not carry this service's state".to_string()),
@@ -226,16 +226,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One reading of the clock for the whole response, so the status and the instant
         // of the transition it reports cannot come from two different moments.
         let now = ::std::time::SystemTime::now();
-        let store = state.lock();
-        let job = store
-            .resolve_batch_evaluation(&input.batch_evaluation_id)
-            .map_err(|message| {
-                GetBatchEvaluationErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(message),
+        // The store is read inside a block of its own: the key an encrypted job was started
+        // under is asked about at the service that owns it, so no guard of this plane's store
+        // is held while that one is read.
+        let job = {
+            let store = state.lock();
+            store
+                .resolve_batch_evaluation(&input.batch_evaluation_id)
+                .cloned()
+                .map_err(|message| {
+                    GetBatchEvaluationErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(message),
+                        },
+                    )
+                })?
+        };
+
+        // Reporting an encrypted job means opening the data key its data is sealed under, which
+        // the caller making THIS read has to be allowed to do: a caller whose permission on the
+        // job's key has been taken away since the job was started is refused rather than served
+        // data it can no longer open ([`crate::state::decrypt_denial`]). A job under no customer
+        // managed key, and one this emulator established nothing about, is reported as before.
+        if let (Some(kms_key_arn), Some(wrapped)) =
+            (job.kms_key_arn.as_deref(), job.data_key_ciphertext.as_deref())
+        {
+            if let Some(unusable) = crate::state::decrypt_denial(
+                &*self.engine,
+                ctx,
+                &region,
+                kms_key_arn,
+                crate::state::BATCH_EVALUATION_ARN_CONTEXT_KEY,
+                &job.batch_evaluation_arn,
+                wrapped,
+            )
+            .await
+            {
+                return Err(GetBatchEvaluationErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(unusable.message().to_string()),
                     },
                 )
-            })?;
+                .into());
+            }
+        }
 
         Ok(GetBatchEvaluationOutput {
             batch_evaluation_id: job.batch_evaluation_id.clone(),

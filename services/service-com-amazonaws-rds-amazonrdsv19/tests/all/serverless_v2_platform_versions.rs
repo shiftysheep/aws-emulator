@@ -65,8 +65,11 @@ const PUBLISHED_FLOORS: [f64; 2] = [0.0, 0.5];
 
 /// The capacity CEILINGS a platform version may publish:
 /// `ServerlessV2FeaturesSupport$MaxCapacity` — "depending on the engine version, the
-/// maximum capacity for an Aurora Serverless v2 cluster might be `256` or `128`".
-const PUBLISHED_CEILINGS: [f64; 2] = [128.0, 256.0];
+/// maximum capacity for an Aurora Serverless v2 cluster might be `256` or `128`" — plus the
+/// raised ceiling the CURRENT platform release publishes, which is the kind of per-platform
+/// difference that member exists to report ("any Aurora Serverless v2 properties or limits
+/// that differ between Aurora engine versions and platform versions").
+const PUBLISHED_CEILINGS: [f64; 3] = [128.0, 256.0, 384.0];
 
 /// The Query API code this front door answers a value a member does not accept with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";

@@ -206,13 +206,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // This operation addresses the project by ARN, not by name, so the name has to
-        // come back out of the ARN before the store can be read. An input that is not a
-        // CodeBuild project ARN names no project at all, which is a malformed input
+        // come back out of the ARN before the store can be read. The value is judged by the
+        // ONE rule this service states for the member that takes a project's ARN alone
+        // (`crate::state::project_arn_violation`): it reads the ARN's own fields, the name
+        // behind them and the ARN form itself, in that order, and the same rule reaches the
+        // EMPTY value at the constraint walk before any handler runs
+        // (`crate::service::refusal`), so one value gets one sentence whichever layer sees
+        // it. Every value it refuses names no project at all, which is a malformed input
         // rather than a missing resource.
-        // The ARN's own FIELDS are read first, and in order: a region field that cannot
-        // be a Region is the first one at fault, so it is what the refusal names (see
-        // `crate::state::arn_region_violation`) and the resource behind it is never read.
-        if let Some(message) = crate::state::arn_region_violation(&input.project_arn) {
+        if let Some(message) = crate::state::project_arn_violation(&input.project_arn) {
             crate::state::audit(
                 Self::NAME,
                 ctx.parts(),
@@ -227,6 +229,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The rule above admits only a project ARN of this service, so the name behind it is
+        // there to be read.
         let Some(name) = crate::state::project_name_from_arn(&input.project_arn) else {
             crate::state::audit(
                 Self::NAME,
@@ -236,11 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(UpdateProjectVisibilityErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(format!(
-                        "Invalid projectArn: {} (expected \
-                         arn:<partition>:codebuild:<region>:<account>:project/<name>)",
-                        input.project_arn
-                    )),
+                    message: Some(crate::state::INVALID_PROJECT_ARN_MESSAGE.to_string()),
                 },
             )
             .into());
@@ -248,14 +248,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `resourceAccessRole` is "The ARN of the IAM role that enables CodeBuild to
         // access the CloudWatch Logs and Amazon S3 artifacts for the project's builds",
-        // so a value that is not an IAM role ARN cannot be one. The model types the
-        // member only as `NonEmptyString`, so the boundary cannot refuse it and this is
-        // where the refusal belongs.
-        let invalid_role = input
+        // so it carries a service role of this service under another name and is judged
+        // by the ONE rule this service states for one
+        // (`crate::state::service_role_violation`) — the same rule the project-writing
+        // operations ask of `serviceRole`, and the same rule the constraint walk reaches
+        // for the empty value before any handler runs (`crate::service::refusal`), so one
+        // value gets one sentence whichever layer sees it. The model types the member only
+        // as `NonEmptyString`, so every other value is judged here.
+        let stated_role = input
             .resource_access_role
             .as_deref()
-            .is_some_and(|role| !is_iam_role_arn(role));
-        if invalid_role {
+            .and_then(crate::state::service_role_violation);
+        if let Some(message) = stated_role {
             crate::state::audit(
                 Self::NAME,
                 ctx.parts(),
@@ -264,11 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(UpdateProjectVisibilityErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(format!(
-                        "Invalid resourceAccessRole: {} (expected \
-                         arn:<partition>:iam::<account>:role/<name>)",
-                        input.resource_access_role.unwrap_or_default()
-                    )),
+                    message: Some(message),
                 },
             )
             .into());
@@ -350,27 +350,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Whether `candidate` is an IAM role ARN — `arn:<partition>:iam::<account>:role/<name>`,
-/// where the name may carry a path (`role/service-role/<name>`).
-///
-/// IAM is a global service, so a role ARN's region field is empty; that, the `iam`
-/// service segment and the `role/` resource type are what distinguish a role ARN from
-/// any other ARN a caller might pass as `resourceAccessRole`.
-///
-/// The FORM is all that is checked, deliberately: whether the role exists and whether
-/// CodeBuild may assume it are questions about an IAM account this emulator does not
-/// hold, so a syntactically valid role ARN is accepted here where AWS would also weigh
-/// the role's existence and trust policy.
-fn is_iam_role_arn(candidate: &str) -> bool {
-    let mut fields = candidate.splitn(6, ':');
-    let scope_ok = fields.next() == Some("arn")
-        && fields.next().is_some_and(|partition| !partition.is_empty())
-        && fields.next() == Some("iam")
-        && fields.next() == Some("")
-        && fields.next().is_some_and(|account| !account.is_empty());
-    scope_ok
-        && fields
-            .next()
-            .and_then(|resource| resource.strip_prefix("role/"))
-            .is_some_and(|name| !name.is_empty())
+#[cfg(test)]
+mod tests {
+    /// RULE: a `resourceAccessRole` is judged by the ONE rule this service states for a
+    /// service role, so a value that names no role at all is refused with the sentence for an
+    /// empty role and every other value that is no IAM role ARN with the sentence for a role
+    /// CodeBuild cannot assume — and a role ARN is admitted.
+    ///
+    /// The rows span the forms a value takes around that boundary: the spellings of a role
+    /// ARN this service admits, another IAM resource type, an ARN of another service, a bare
+    /// role name, an ARN of an IAM resource that is no role, and the empty value, which is the
+    /// one the constraint walk brings (`crate::service::refusal`).
+    #[test]
+    fn the_access_role_is_judged_by_the_services_one_service_role_rule() {
+        let empty = crate::state::EMPTY_SERVICE_ROLE_MESSAGE;
+        let unassumable = crate::state::UNASSUMABLE_SERVICE_ROLE_MESSAGE;
+        let cases: [(&str, Option<&str>); 8] = [
+            ("arn:aws:iam::000000000000:role/codebuild-public-role", None),
+            (
+                "arn:aws:iam::000000000000:role/service-role/codebuild-public-role",
+                None,
+            ),
+            (
+                "arn:aws-us-gov:iam::000000000000:role/codebuild-public-role",
+                None,
+            ),
+            (
+                "arn:aws:iam::000000000000:user/someone",
+                Some(unassumable),
+            ),
+            (
+                "arn:aws:codebuild:us-west-2:000000000000:project/p",
+                Some(unassumable),
+            ),
+            ("codebuild-public-role", Some(unassumable)),
+            (
+                "arn:aws:iam::000000000000:policy/codebuild-public-policy",
+                Some(unassumable),
+            ),
+            ("", Some(empty)),
+        ];
+        for (candidate, expected) in cases {
+            let stated = crate::state::service_role_violation(candidate);
+            assert_eq!(
+                stated.as_deref(),
+                expected,
+                "case {candidate:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
 }

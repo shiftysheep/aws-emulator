@@ -160,10 +160,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The cursor of a tag page carries how many of the resource's tags the pages so
         // far have returned: a tag has no creation sequence of its own, and the list is
-        // ordered by when each key was first applied.
+        // ordered by when each key was first applied. A `NextToken` the page-token decoder
+        // cannot read is that decoder's failure rather than this operation's, so it is
+        // refused with that layer's own exception naming this operation
+        // ([`crate::state::pagination_token`]) and not with the client error this operation
+        // models.
         let already_returned = usize::try_from(
-            crate::state::listing::resume_after(input.next_token.as_deref())
-                .map_err(listing_refused)?,
+            crate::state::listing::resume_after(Self::NAME, input.next_token.as_deref())
+                .map_err(crate::state::pagination_token::UnreadablePageToken::into_refusal)?,
         )
         .unwrap_or(usize::MAX);
         let page_size = crate::state::listing::page_size(input.max_results);
@@ -198,11 +202,5 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// This operation's modelled client error, from a shared tagging refusal.
 fn refused(refusal: crate::state::tagging::TagRefusal) -> ListTagsForResourceError {
-    ListTagsForResourceErrorModeled::InvalidRequestException(refusal.into_invalid_request()).into()
-}
-
-/// This operation's modelled client error, from a shared listing refusal — what a
-/// `NextToken` this service never issued earns.
-fn listing_refused(refusal: crate::state::listing::FilterRefusal) -> ListTagsForResourceError {
     ListTagsForResourceErrorModeled::InvalidRequestException(refusal.into_invalid_request()).into()
 }

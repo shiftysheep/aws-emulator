@@ -7,17 +7,16 @@
 //!
 //! A rate within the account's range for the limit — at least the rate the
 //! category includes at no additional cost, at most the account's maximum — is
-//! stored and echoed back, unless the limit ALREADY STANDS at exactly that
-//! rate: such a request adjusts nothing and is refused instead, so a caller can
-//! tell a limit that already stands where it asked from one this call moved.
-//! The rate a limit stands at is the rate a read of it publishes as its
-//! `ProvisionedLimitValue`, which is the rate an adjustment provisioned, or the
-//! rate its category includes while nothing has adjusted it — what Amazon
-//! Cognito enforces until the account provisions more — so sending a read's own
-//! report back is refused whichever of the two put the limit there. A rate
-//! outside the range is refused on the bound it missed, and every refused
-//! request stores nothing, so the limit a later read reports is the one that was
-//! already in force.
+//! stored and echoed back, unless this account has ALREADY PROVISIONED exactly
+//! that rate for that definition: such a request provisions nothing and is
+//! refused instead, so a caller can tell a limit it has already set from one
+//! this call moved. A limit the account has provisioned NOTHING for is in no
+//! such state, whatever rate it is enforced at, so its first provisioning is
+//! stored at every rate of the range — the rate a read of it publishes as its
+//! `ProvisionedLimitValue` while nothing has provisioned it, the rate its
+//! category includes, among them. A rate outside the range is refused on the
+//! bound it missed, and every refused request stores nothing, so the limit a
+//! later read reports is the one that was already in force.
 //!
 //! ## Shape of an operation
 //!
@@ -223,9 +222,9 @@ fn invalid_definition(failure: crate::state::LimitLookupFailure) -> UpdateProvis
 /// "thrown when the Amazon Cognito service encounters an invalid parameter"
 /// (this service's model) — and nothing about the account: a rate below the
 /// rate the limit includes is under the bottom of the range this operation
-/// accepts, and the rate the limit already stands at asks this operation to
-/// set a limit to where it already stands, so the value the request carried is
-/// the parameter the caller has to change.
+/// accepts, and the rate the account has already provisioned asks this
+/// operation to provision what it provisioned before, so the value the request
+/// carried is the parameter the caller has to change.
 fn refused(refusal: crate::state::RateRefusal) -> UpdateProvisionedLimitError {
     use crate::state::RateRefusal;
     let message = Some(refusal.message());

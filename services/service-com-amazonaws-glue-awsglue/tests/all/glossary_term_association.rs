@@ -443,10 +443,10 @@ async fn associating_with_an_unknown_asset_is_refused() {
             error_code(&body).contains("EntityNotFoundException"),
             "case {case}: expected EntityNotFoundException for {identifier:?}, got {body}"
         );
-        // The refusal's `Message` member, pinned exactly: this surface's refusal text is
-        // itself a JSON document carrying the sentence under a `Message` key, with the
-        // identifier from the request as its one variable part.
-        let expected = format!(r#"{{"Message":"Asset not found: {identifier}"}}"#);
+        // The refusal's `Message` member, pinned exactly: this surface carries the sentence
+        // itself in that member, with the identifier from the request as its one variable
+        // part.
+        let expected = format!("Asset not found: {identifier}");
         assert_eq!(
             error_message(&body),
             expected,
@@ -585,11 +585,10 @@ async fn refused_association(
 }
 
 /// The `Message` an association refuses an unresolvable term id with, pinned exactly: this
-/// surface's refusal text is itself a JSON document carrying the sentence under a `Message`
-/// key, and the id that resolved to nothing is its one variable part, taken verbatim from
-/// the request.
+/// surface carries the sentence itself in that member, and the id that resolved to nothing is
+/// its one variable part, taken verbatim from the request.
 fn expected_term_miss_message(identifier: &str) -> String {
-    format!(r#"{{"Message":"Glossary term not found: {identifier}"}}"#)
+    format!("Glossary term not found: {identifier}")
 }
 
 /// A term id the catalog holds no live term under is refused with HTTP 400
@@ -845,7 +844,7 @@ async fn deleting_an_associated_term_leaves_its_id_on_the_asset() {
             error_code(&body).contains("EntityNotFoundException"),
             "case {case}: expected EntityNotFoundException for {doomed:?}, got {body}"
         );
-        let expected = format!(r#"{{"Message":"Business glossary term {doomed} not found."}}"#);
+        let expected = format!("Business glossary term {doomed} not found.");
         assert_eq!(
             error_message(&body),
             expected,

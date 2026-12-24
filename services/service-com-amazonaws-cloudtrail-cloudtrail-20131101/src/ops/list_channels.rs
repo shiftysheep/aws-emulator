@@ -187,18 +187,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .clamp(1, LIST_CHANNELS_MAX_PAGE_SIZE),
             None => LIST_CHANNELS_DEFAULT_PAGE_SIZE,
         };
+        // A token is read only once the member's own modelled constraints are satisfied: the
+        // `@pattern` of `PaginationToken` is applied to the WHOLE value before any handler of
+        // this service runs (`crate::service::whole_value_patterns`), so a value this member
+        // does not admit is a constraint violation rather than a stale token.
         let resume_at = match input.next_token.as_deref() {
             Some(token) => Some(
                 crate::state::page_token::decode(
                     token,
                     page_size,
                     &region,
-                    Self::NAME,
                     crate::state::channels::is_minted_channel_id,
                 )
-                .map_err(|message| {
+                .ok_or_else(|| {
                     ListChannelsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
-                        message: Some(message),
+                        message: Some(crate::state::page_token::NOT_VALID_MESSAGE.to_string()),
                     })
                 })?,
             ),

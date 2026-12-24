@@ -9,7 +9,8 @@
 //! reservoir has been divided EVERY statistics document naming it is answered a
 //! target document (the rate the division was made under, the share the
 //! reporting service holds or, for a service that was in no division, what the
-//! zero-sum pool left unclaimed, and an expiry computed from the call time),
+//! zero-sum pool left unclaimed, and — where that share is a share of something
+//! — an expiry computed from the call time),
 //! whatever `ClientID` reports it and whether or not the account still holds the
 //! rule; a document is answered in `UnprocessedStatistics` only when the account
 //! holds no rule under the name AND no division of its reservoir stands.
@@ -155,6 +156,13 @@ async fn divide(xray: &Xray, case: &Case, at: f64) {
     );
 }
 
+/// The quota a document reports for a share of `size`: a share of SOMETHING is
+/// an allocation and is reported, a share of nothing is no allocation and is
+/// reported as no quota at all.
+fn granted_share(size: i64) -> Option<i64> {
+    (size > 0).then_some(size)
+}
+
 /// The `ClientID` of the n-th service in the division.
 fn in_division(index: usize) -> String {
     client_id(u32::try_from(index).expect("the index fits a u32") + 1)
@@ -226,29 +234,39 @@ async fn every_client_reporting_for_a_divided_reservoir_is_answered_a_target() {
                 case.case,
                 case.fixed_rate
             );
+            // A share of NOTHING is no allocation, so the document carries no
+            // quota at all rather than a quota of zero.
+            let granted = granted_share(case.unclaimed);
             assert_eq!(
                 quota,
-                Some(case.unclaimed),
-                "case {:?} (deleted: {deleted}): expected the unclaimed {} of a pool of {}, got {quota:?}",
+                granted,
+                "case {:?} (deleted: {deleted}): expected the unclaimed {} of a pool of {} ({granted:?}), got {quota:?}",
                 case.case,
                 case.unclaimed,
                 case.reservoir_size
             );
             assert_eq!(
                 interval,
-                Some(i64::from(SAMPLING_TARGET_INTERVAL_SECONDS)),
-                "case {:?} (deleted: {deleted}): a granted share comes with the cadence to come back at, got {interval:?}",
+                granted.map(|_| i64::from(SAMPLING_TARGET_INTERVAL_SECONDS)),
+                "case {:?} (deleted: {deleted}): the cadence to come back at goes with a granted share and nothing else, got {interval:?}",
                 case.case
             );
             // The expiry is computed from THIS call, not from the division.
             let target = target_for(&newcomer, RULE).expect("the target was asserted above");
             let ttl = target.get("ReservoirQuotaTTL").and_then(Value::as_f64);
             let span = f64::from(SAMPLING_TARGET_INTERVAL_SECONDS);
-            assert!(
-                ttl.is_some_and(|ttl| ttl > asked_at && ttl - asked_at <= span + 1.0),
-                "case {:?} (deleted: {deleted}): the share must expire within {span}s of the call at {asked_at}, got {ttl:?}",
-                case.case
-            );
+            match granted {
+                Some(_) => assert!(
+                    ttl.is_some_and(|ttl| ttl > asked_at && ttl - asked_at <= span + 1.0),
+                    "case {:?} (deleted: {deleted}): the share must expire within {span}s of the call at {asked_at}, got {ttl:?}",
+                    case.case
+                ),
+                None => assert!(
+                    ttl.is_none(),
+                    "case {:?} (deleted: {deleted}): nothing was granted, so nothing expires, got {ttl:?}",
+                    case.case
+                ),
+            }
 
             if deleted {
                 // A poller that keeps reporting for the departed rule keeps
@@ -262,7 +280,7 @@ async fn every_client_reporting_for_a_divided_reservoir_is_answered_a_target() {
                 );
                 assert_eq!(
                     served(&again, RULE, case.case).1,
-                    Some(case.unclaimed),
+                    granted_share(case.unclaimed),
                     "case {:?}: the standing division answers the same share again, got {again:?}",
                     case.case
                 );
@@ -279,12 +297,9 @@ async fn every_client_reporting_for_a_divided_reservoir_is_answered_a_target() {
                     "case {:?} (deleted: {deleted}): a service in the division is answered, not declined, got {answer:?}",
                     case.case
                 );
-                claimed += served(&answer, RULE, case.case).1.unwrap_or_else(|| {
-                    panic!(
-                        "case {:?} (deleted: {deleted}): a divided pool grants a share, got {answer:?}",
-                        case.case
-                    )
-                });
+                // A service whose share of the division floored to nothing is
+                // answered no quota at all, which claims nothing of the pool.
+                claimed += served(&answer, RULE, case.case).1.unwrap_or(0);
             }
             assert_eq!(
                 claimed,

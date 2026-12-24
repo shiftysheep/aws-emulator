@@ -1329,9 +1329,10 @@ const RESTATED_WINDOW_START: &str = "2099-01-01T00:00:00Z";
 /// The rows span what the rule generalises over: which member of the record the write
 /// carries, and the FORM of that value — a bare ARN, each arm of a union, a structure of
 /// a number and a duration, a window of timestamps, a nested map of lists, a list of
-/// limits, a structure holding no member at all, and a channel-subtype config naming one
-/// channel beside one naming two. Every value is fixed text, so a row's `body` is the
-/// same bytes however often it is sent.
+/// limits, a structure holding no member at all, a channel-subtype config naming one
+/// channel beside one naming two, each outbound mode a channel block can be in, and the
+/// optional members those modes and the local-time-zone config carry. Every value is
+/// fixed text, so a row's `body` is the same bytes however often it is sent.
 fn restatable_configuration_writes() -> Vec<Restatable> {
     vec![
         Restatable {
@@ -1437,6 +1438,96 @@ fn restatable_configuration_writes() -> Vec<Restatable> {
             body: json!({"channelSubtypeConfig": two_channel_config_on_flow(7)}),
             normalising: None,
             changed: json!({"channelSubtypeConfig": two_channel_config_on_flow(8)}),
+        },
+        Restatable {
+            // The task channel: a block of `ChannelSubtypeConfig` like any other, whose
+            // `TaskOutboundConfig` marks both its members optional.
+            what: "a channel-subtype config naming the task channel",
+            suffix: "/channel-subtype-config",
+            body: json!({"channelSubtypeConfig": {"task": {
+                "outboundMode": {"agentless": {}},
+                "defaultOutboundConfig": {"contactFlowId": "flow-0002"}
+            }}}),
+            normalising: None,
+            changed: json!({"channelSubtypeConfig": {"task": {
+                "outboundMode": {"agentless": {}},
+                "defaultOutboundConfig": {"taskTemplateId": "tt-0001"}
+            }}}),
+        },
+        Restatable {
+            // A preview telephony block, whose `agentActions` list carries the one value
+            // `AgentAction` declares (`AGENT_ACTION_VALUES`); the changed value is the
+            // same block with that optional list left out.
+            what: "a channel-subtype config whose telephony block previews with agent actions",
+            suffix: "/channel-subtype-config",
+            body: json!({"channelSubtypeConfig": {"telephony": {
+                "outboundMode": {"preview": {
+                    "bandwidthAllocation": 1.0,
+                    "timeoutConfig": {"durationInSeconds": 30},
+                    "agentActions": ["DISCARD"]
+                }},
+                "defaultOutboundConfig": {"connectContactFlowId": "flow-0044"}
+            }}}),
+            normalising: None,
+            changed: json!({"channelSubtypeConfig": {"telephony": {
+                "outboundMode": {"preview": {
+                    "bandwidthAllocation": 1.0,
+                    "timeoutConfig": {"durationInSeconds": 30}
+                }},
+                "defaultOutboundConfig": {"connectContactFlowId": "flow-0044"}
+            }}}),
+        },
+        Restatable {
+            // A predictive telephony block pacing by abandonment rate, whose
+            // `connectionStartPoint` is one of `ConnectionStartPoint`'s values
+            // (`CONNECTION_START_POINT_VALUES`); the changed value moves that member
+            // alone.
+            what: "a channel-subtype config whose telephony block paces by abandonment rate",
+            suffix: "/channel-subtype-config",
+            body: json!({"channelSubtypeConfig": {"telephony": {
+                "outboundMode": {"predictive": {
+                    "bandwidthAllocation": 1.0,
+                    "pacingStrategies": [{"abandonmentRate": {
+                        "targetRate": 0.05,
+                        "connectionStartPoint": "GREETING_START",
+                        "connectionThresholdSeconds": 20,
+                        "evaluationWindow": "PT1H"
+                    }}]
+                }},
+                "defaultOutboundConfig": {"connectContactFlowId": "flow-0045"}
+            }}}),
+            normalising: None,
+            changed: json!({"channelSubtypeConfig": {"telephony": {
+                "outboundMode": {"predictive": {
+                    "bandwidthAllocation": 1.0,
+                    "pacingStrategies": [{"abandonmentRate": {
+                        "targetRate": 0.05,
+                        "connectionStartPoint": "CONNECTED_TO_SYSTEM",
+                        "connectionThresholdSeconds": 20,
+                        "evaluationWindow": "PT1H"
+                    }}]
+                }},
+                "defaultOutboundConfig": {"connectContactFlowId": "flow-0045"}
+            }}}),
+        },
+        Restatable {
+            // A local time zone config detecting a recipient's zone, whose
+            // `localTimeZoneDetectionScope` is one of that shape's values
+            // (`LOCAL_TIME_ZONE_DETECTION_SCOPE_VALUES`); the changed value moves that
+            // member alone.
+            what: "a communication-time config naming a local-time-zone detection scope",
+            suffix: "/communication-time",
+            body: json!({"communicationTimeConfig": {"localTimeZoneConfig": {
+                "defaultTimeZone": "America/New_York",
+                "localTimeZoneDetection": ["AREA_CODE"],
+                "localTimeZoneDetectionScope": "ALL_AVAILABLE"
+            }}}),
+            normalising: None,
+            changed: json!({"communicationTimeConfig": {"localTimeZoneConfig": {
+                "defaultTimeZone": "America/New_York",
+                "localTimeZoneDetection": ["AREA_CODE"],
+                "localTimeZoneDetectionScope": "PRIMARY_ONLY"
+            }}}),
         },
     ]
 }

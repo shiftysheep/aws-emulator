@@ -32,7 +32,8 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::{
 
 use crate::error_messages::failure;
 use crate::state_machine_lifecycle::{
-    create_machine, describe_execution, start_execution, Emulator, PAST_THE_EXECUTION_DELAY,
+    create_machine, describe_execution, settled_execution, start_execution, Emulator,
+    PAST_THE_EXECUTION_DELAY,
 };
 
 /// The name the ONE state of each definition below carries.
@@ -165,6 +166,108 @@ async fn a_template_field_whose_path_selects_nothing_names_the_field_and_the_pat
             cause.contains(&opening),
             "case {case:?}: expected a cause carrying {opening:?}, got {cause:?}"
         );
+    }
+}
+
+/// The members of the context object's `Execution` block, in the order the service
+/// serializes them in — which is what a client reading the quoted document in a cause reads.
+const EXECUTION_MEMBERS: [&str; 6] = [
+    "Id",
+    "Input",
+    "StartTime",
+    "Name",
+    "RoleArn",
+    "RedriveCount",
+];
+
+/// RULE: the document a `States.Runtime` path diagnosis quotes for a `$$` path is the
+/// CONTEXT OBJECT as the service renders it, whose `Execution` block carries its members in
+/// one fixed order — so a client comparing the cause text reads the same string whichever
+/// field, template or state the unresolvable context path was written in.
+///
+/// The rows differ along what the rule generalises over: which payload template carries the
+/// bad context path (a `Map`'s `ItemSelector`, a `Pass`'s `Parameters`, a `ResultSelector`),
+/// which block of the context object the path reaches into, and whether the execution was
+/// started with an input at all.
+#[tokio::test]
+async fn the_context_object_a_runtime_cause_quotes_orders_its_execution_members() {
+    let emulator = Emulator::new();
+
+    // (case, the one state under test, the execution input)
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "a Map ItemSelector naming an item member no item carries",
+            json!({
+                "Type": "Map",
+                "ItemsPath": "$.items",
+                "ItemSelector": { "bad.$": "$$.Map.Item.Invalid" },
+                "ItemProcessor": {
+                    "StartAt": "P",
+                    "States": { "P": { "Type": "Pass", "End": true } },
+                },
+                "End": true,
+            }),
+            r#"{"items":[1]}"#,
+        ),
+        (
+            "a Pass Parameters naming an execution member the context object has none of",
+            json!({
+                "Type": "Pass",
+                "Parameters": { "bad.$": "$$.Execution.Absent" },
+                "End": true,
+            }),
+            r#"{"any":"input"}"#,
+        ),
+        (
+            "a ResultSelector naming a state-machine member, over an empty input",
+            json!({
+                "Type": "Map",
+                "ItemsPath": "$.items",
+                "ItemProcessor": {
+                    "StartAt": "P",
+                    "States": { "P": { "Type": "Pass", "End": true } },
+                },
+                "ResultSelector": { "bad.$": "$$.StateMachine.Absent" },
+                "End": true,
+            }),
+            r#"{"items":[]}"#,
+        ),
+    ];
+
+    for (index, (case, state, input)) in cases.into_iter().enumerate() {
+        let definition = json!({ "StartAt": STATE, "States": { STATE: state } }).to_string();
+        let machine = create_machine(&emulator, &format!("context-order-{index}"), &definition).await;
+        let execution = start_execution(&emulator, &machine, "only", input).await;
+        let described = settled_execution(&emulator, case, &execution).await;
+
+        let cause = described
+            .get("cause")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            described.get("error").and_then(Value::as_str),
+            Some(RUNTIME_ERROR),
+            "case {case:?}: expected the run to fail with {RUNTIME_ERROR}, got {described:?}"
+        );
+        // The quoted document opens after the one sentence this diagnosis is worded with.
+        let quoted = cause
+            .split_once("could not be found in the input '")
+            .map(|(_, quoted)| quoted.to_string())
+            .unwrap_or_else(|| panic!("case {case:?}: no quoted document in the cause {cause:?}"));
+        let mut at = 0usize;
+        for member in EXECUTION_MEMBERS {
+            let needle = format!("\"{member}\":");
+            let found = quoted.find(&needle).unwrap_or_else(|| {
+                panic!("case {case:?}: the quoted context object names no {member}: {quoted:?}")
+            });
+            assert!(
+                found >= at,
+                "case {case:?}: expected the Execution members in the order \
+                 {EXECUTION_MEMBERS:?}, got {quoted:?}"
+            );
+            at = found;
+        }
     }
 }
 

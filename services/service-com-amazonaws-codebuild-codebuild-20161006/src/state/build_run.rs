@@ -199,7 +199,7 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
                         id: &run.id,
                         recorded: false,
                     };
-                    let recorded = perform(&callback, &*engine, &region, &run).await;
+                    let recorded = perform(&callback, &*engine, &region, &run, &state).await;
                     let completed: Vec<_> = state
                         .lock()
                         .record_build_run(&run, &region, recorded)
@@ -493,11 +493,17 @@ fn agent_lines(phases: &[BuildPhase]) -> Vec<String> {
 }
 
 /// Perform one claimed build's run: its input, its commands, and its output.
+///
+/// `state` is this service's own store, read (and never held across a call) for the one step
+/// that needs what the ACCOUNT holds rather than what the build carries: where the report runs
+/// this build produced have to be exported to is a property of the report groups those runs
+/// belong to ([`super::report_exports`]).
 async fn perform<Eng: Send + Sync + 'static>(
     callback: &EmbeddedEmulator,
     engine: &Eng,
     region: &str,
     claimed: &ClaimedRun,
+    state: &::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
 ) -> RecordedRun {
     let project_name = claimed.project_name.as_str();
     let mut seed = BuildSeed::default();
@@ -621,11 +627,19 @@ async fn perform<Eng: Send + Sync + 'static>(
         }
     }
     // The cache the project carries, unless it was reset after the cache was written: a
-    // build started after `InvalidateProjectCache` restores nothing saved before it.
+    // build started after `InvalidateProjectCache` restores nothing saved before it. WHICH
+    // cache object that is depends on the paths this build's own buildspec declares — the
+    // cache version ([`super::build_cache::cache_object`]) — so the specification is read for
+    // them here, from the source tree the build was just given.
     let cache = claimed.build.cache.clone().unwrap_or_default();
+    let cache_paths = super::buildspec::declared_cache_paths(
+        super::buildspec::declared_buildspec(&claimed.build),
+        &seed.files,
+    );
     if claimed.cache_restorable {
-        seed.files
-            .extend(build_cache::restore(callback, region, &cache, project_name).await);
+        seed.files.extend(
+            build_cache::restore(callback, region, &cache, project_name, &cache_paths).await,
+        );
     }
 
     // The specification's OWN references: a buildspec declares variables that name a value
@@ -814,6 +828,24 @@ async fn perform<Eng: Send + Sync + 'static>(
             artifact_upload::ArtifactUpload::Refused(context) => {
                 refusal = refusal.or(Some(context));
             }
+        }
+    }
+
+    // The RAW DATA of each report run this build produced goes where the group that run
+    // belongs to is configured to export it, which is part of the same output work: the
+    // objects are written as the build, so an export the role may not make is refused before
+    // anything is written and the phase that puts the build's output carries the refusal —
+    // exactly as an artifact object the same role may not put does. Where each run's raw data
+    // goes is read off the store once, with no call made while it is held.
+    let exports = {
+        let held = state.lock();
+        super::report_exports(&held, claimed, &reports)
+    };
+    for export in &exports {
+        if let Some(context) =
+            super::export_raw_data(callback, region, export, identity.as_ref()).await
+        {
+            refusal = refusal.or(Some(context));
         }
     }
 

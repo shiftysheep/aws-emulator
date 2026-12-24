@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAnalysisLogExport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAnalysisLogExport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAnalysisLogExport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one stored analysis log export: the record `StartAnalysisLogExport` wrote, with
+//! the write the CLOCK already owes it materialized first
+//! (`crate::state::settle_analysis_log_exports`) — an export's log object falls due a span
+//! after the call that started it, so a read reports the status that write reached rather
+//! than one a read invents.
 //!
 //! ## Shape of an operation
 //!
@@ -151,20 +148,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAnalysisLogExport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAnalysisLogExportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAnalysisLogExport"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(GetAnalysisLogExportErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let membership_id = input.membership_identifier;
+        let export_id = input.analysis_log_export_identifier;
+
+        // The writes the clock already owes are materialized BEFORE the store's guard is
+        // taken, because writing an export's log object is work no guard is held for.
+        st::settle_analysis_log_exports(&self.engine, ::std::time::SystemTime::now()).await;
+
+        let store = state.lock();
+
+        if !store.memberships.contains_key(&membership_id) {
+            return Err(GetAnalysisLogExportErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(
+                        &membership_id,
+                        st::caller_account_id(),
+                    ),
+                    resource_id: membership_id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        }
+
+        match store.analysis_log_export(&membership_id, &export_id) {
+            Some(record) => Ok(GetAnalysisLogExportOutput {
+                analysis_log_export: record.export.clone(),
+            }),
+            // `resourceId` names the export the request addressed; `resourceType` reports
+            // the MEMBERSHIP it was addressed under, because the model's `ResourceType`
+            // catalog declares no analysis-log-export value, and the message names what was
+            // not found.
+            None => Err(GetAnalysisLogExportErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::analysis_log_export_not_found_message(&membership_id, &export_id),
+                    resource_id: export_id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into()),
+        }
     }
 }

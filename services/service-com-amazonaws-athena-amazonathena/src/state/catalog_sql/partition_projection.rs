@@ -61,6 +61,11 @@ const TYPE_INTEGER: &str = "integer";
 /// The value for a key whose values are the dates of a range, written under a format.
 const TYPE_DATE: &str = "date";
 
+/// The value for a key whose values are not declared at all but supplied by the STATEMENT:
+/// "the values are provided in the query itself", which is what makes a predicate fixing the
+/// key the only way such a partition is addressed.
+const TYPE_INJECTED: &str = "injected";
+
 /// How the relative form of a date bound names the instant the range is relative to:
 /// `NOW`, on its own or with an offset after it (`NOW-3DAYS`).
 const RELATIVE_NOW: &str = "NOW";
@@ -87,8 +92,11 @@ pub enum KeyProjection {
         /// The latest date the key takes.
         to: NaiveDateTime,
     },
-    /// EVERY value: the key whose values the query supplies ([`TYPE_INJECTED`]), and one
-    /// whose properties declare values this module cannot read.
+    /// EVERY value, because the key's values are the ones the STATEMENT supplies
+    /// ([`TYPE_INJECTED`]): such a key declares no value of its own, so which partition is
+    /// read follows from the predicate alone.
+    Injected,
+    /// EVERY value: a key whose properties declare values this module cannot read.
     Any,
 }
 
@@ -112,8 +120,15 @@ impl KeyProjection {
                 .is_ok_and(|number| number >= *from && number <= *to),
             Self::Dates { format, from, to } => instant_of(value, format)
                 .is_some_and(|instant| instant >= *from && instant <= *to),
-            Self::Any => true,
+            Self::Injected | Self::Any => true,
         }
+    }
+
+    /// Whether this key's values are the ones the STATEMENT supplies, which is what the
+    /// `injected` type declares.
+    #[must_use]
+    pub fn is_injected(&self) -> bool {
+        matches!(self, Self::Injected)
     }
 }
 
@@ -143,7 +158,10 @@ fn of_key(parameters: &HashMap<String, String>, key: &str) -> KeyProjection {
         TYPE_INTEGER => integers(parameters, key),
         TYPE_DATE => dates(parameters, key),
         // The `injected` type — "values are provided in the query itself" — names no value of
-        // its own, and neither does a type this module does not read: both admit every value.
+        // its own.
+        TYPE_INJECTED => Some(KeyProjection::Injected),
+        // A type this module does not read admits every value, exactly as an injected key
+        // does, so a projection it cannot read narrows nothing.
         _ => None,
     };
     read.unwrap_or(KeyProjection::Any)

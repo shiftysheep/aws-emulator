@@ -466,6 +466,26 @@ async fn a_source_selection_past_the_prefix_bound_compiles_no_query() {
                 body.get("queryId").is_none(),
                 "case {case:?}: a refused query mints no queryId, got {body}"
             );
+            // The sentence is the COMPILE FAILURE of that selection: that the compilation
+            // failed, and the bound it broke stated over the selector key the prefixes are
+            // named under — fixed text naming the limit, and nothing of the submitted
+            // prefixes.
+            let said = body["message"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a refusal carries a message, got {body}"));
+            let sentence =
+                crate::harness::without_sdk_envelope(case, said, REFUSAL_STATUS, MALFORMED);
+            assert_eq!(
+                sentence, PREFIX_CAP_REFUSAL,
+                "case {case:?}: expected the selection's compile failure, got {sentence:?}"
+            );
         }
     }
 }
+
+/// The sentence a `SOURCE` command naming more log-group name prefixes than one selection may is
+/// refused with: the prefix every compile failure of this service opens with, then that the
+/// compilation failed and the bound it broke. Spelled out here rather than read from the crate, so
+/// the wording itself is what the rows pin.
+const PREFIX_CAP_REFUSAL: &str =
+    "Compile Error - Compilation Failed: Only up to 5 namePrefixes are allowed";

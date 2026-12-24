@@ -188,6 +188,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // most recent first."
         let order = input.sort_order.clone().unwrap_or_else(|| "DESC".to_string());
         let descending = order != "ASC";
+        // The filter's key shape carries constraints no walk ahead of this handler applies.
+        if let Some(refusal) = crate::state::metadata_key_refusal(
+            crate::state::METADATA_FILTERS_MEMBER,
+            input.metadata_filters.iter().flat_map(|filters| filters.keys()),
+        ) {
+            return Err(ListEventsErrorModeled::ValidationException(refusal).into());
+        }
         let page_size = usize::try_from(
             input
                 .max_results

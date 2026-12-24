@@ -42,8 +42,8 @@
 //!
 //! ## The OAuth 2.0 token endpoints
 //!
-//! Two of this service's operations are the two forms of `POST /v1/token`, and both are
-//! served behind [`oauth2_token_endpoint`], which owns that endpoint's wire contract: how a
+//! Three of this service's operations are the three forms of `POST /v1/token`, and all three
+//! are served behind [`oauth2_token_endpoint`], which owns that endpoint's wire contract: how a
 //! token request's parameters are read, and the RFC 6749 §5.2 error object a request it
 //! cannot accept is refused with. The anonymous form is also what the claim below reaches:
 //! `CreateOAuth2Token` lists NO auth scheme, so its request carries no SigV4 credential
@@ -64,7 +64,7 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The two `/v1/token` operations the generated table also holds, each wrapped in
+    /// The three `/v1/token` operations the generated table also holds, each wrapped in
     /// [`OAuth2TokenEndpoint`] as the form of the endpoint it serves. Keyed by the routing
     /// key the protocol resolves — the key the generated table uses — and built from the
     /// SAME shared engine, so a wrapped operation reads and writes the one store.
@@ -91,6 +91,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     Arc::clone(&engine),
                 ),
                 Endpoint::IamSigned,
+            )) as Box<dyn ErasedOperation>,
+        );
+        token_endpoints.add_operation(
+            "CreateBearerToken",
+            Box::new(OAuth2TokenEndpoint::new(
+                crate::ops::create_bearer_token::CreateBearerToken::new(Arc::clone(&engine)),
+                Endpoint::Bearer,
             )) as Box<dyn ErasedOperation>,
         );
         Self {
@@ -132,7 +139,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<&dyn ErasedOperation> {
         // NOT a re-route: the key is the one the generated table's own protocol resolves,
         // and the operation it names is the one served — wrapped in `OAuth2TokenEndpoint`
-        // for the two `/v1/token` forms, so a token request is read and refused the way
+        // for the three `/v1/token` forms, so a token request is read and refused the way
         // that endpoint's OAuth 2.0 wire contract states. Every other key resolves to
         // `None` here and is served by the generated table, exactly as before.
         let key = self.entry.protocol().routing_key(req).ok()?;
@@ -155,6 +162,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // answers restJson1), so it is reached in `service-common` rather than spelled
         // here, and it reaches every pattern-constrained member of every operation this
         // service models rather than the one `@pattern` a recording happened to break.
+        //
+        // It words the refusals of this service's own operations. The three forms of
+        // `POST /v1/token` are served behind `oauth2_token_endpoint`, which judges their
+        // parameters itself and answers that endpoint's RFC 6749 §5.2 error object, so a
+        // token request that endpoint refuses never reaches this envelope: an OAuth 2.0
+        // client branches on the `error` code, which an AWS constraint report carries none of.
         ::service_common::validation_message::aws_validation_refusal(refusal)
     }
 

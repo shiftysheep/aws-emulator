@@ -17,13 +17,18 @@
 //! this operation models no node-level refusal, and the read is about what was gathered for
 //! the ids it was handed.
 //!
-//! Two things are refused rather than served:
+//! One thing is refused rather than served:
 //!
-//! * a `NextToken` that is not a token this read hands out — the node id a page resumes at
-//!   — which is no page to continue (`InvalidNextToken`);
 //! * a `MaxResults` outside the modelled range, and an `InstanceIds` entry that is not
 //!   shaped like a managed-node id, both of which the centralized boundary walk already
 //!   refuses before this handler runs.
+//!
+//! A `NextToken` is not. The token this read hands out is the node id the next page starts
+//! at, so a token is a POSITION among the reports the request's own ids name: a token this
+//! read did not hand out — one that is not a node id at all — names no position among them,
+//! which is a position past every one of them, so the read reports the empty remainder it
+//! reaches instead of refusing the call (RECORDED BEHAVIOUR, corpus `simparity-wire-aws-v1`,
+//! fixture `ssm-instance-patch-states-unissued-token-on-unknown-nodes`).
 //!
 //! ## Shape of an operation
 //!
@@ -159,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::instance_patch_states::named_instance_patch_state_page_size;
-        use crate::state::{managed_node_id_is_well_formed, request_region, UNISSUED_NEXT_TOKEN};
+        use crate::state::{managed_node_id_is_well_formed, request_region};
 
         // The `InstanceIds` list's length, each id's own spelling and the `MaxResults` range
         // are MODELLED constraints the centralized walk has already refused anything outside
@@ -178,18 +183,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = named_instance_patch_state_page_size(input.max_results)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
-        // The token this read hands out is the node id the next page starts at, so a token
-        // that is not shaped like a node id was never one of ours.
+        // The token this read hands out is the node id the next page starts at, so a token is
+        // a position among the reports the named nodes hold. A token that is not shaped like a
+        // node id names no position among them, which is a position PAST them all: the read
+        // reports the empty remainder it reaches rather than refusing the call.
         let resume_from = match input.next_token.as_deref() {
             None | Some("") => None,
             Some(token) if managed_node_id_is_well_formed(token) => Some(token),
             Some(_) => {
-                return Err(DescribeInstancePatchStatesErrorModeled::InvalidNextToken(
-                    InvalidNextToken {
-                        message: UNISSUED_NEXT_TOKEN,
-                    },
-                )
-                .into())
+                return Ok(DescribeInstancePatchStatesOutput {
+                    instance_patch_states: Some(Vec::new()),
+                    next_token: None,
+                })
             }
         };
 

@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListBillingViewSegments
-//! Reports the persisted segment timeline of one billing view —
-//! `ComAmazonawsBillingAwsbillingState::billing_view_segments` — over the
-//! period the request asks about, which defaults to the current UTC calendar
-//! month. Each reported segment is one record of that timeline, its period
-//! clipped to the requested one, carrying the billing domain and the account
-//! relationships that held over it; a view whose relationships changed
-//! mid-period therefore answers with several segments, and a hidden record is
-//! omitted, so the answer can cover less than the requested period.
+//! Reports the segment timeline of one billing view over the period the request
+//! asks about, which defaults to the current UTC calendar month. The timeline is
+//! the one this service persists for the view —
+//! `ComAmazonawsBillingAwsbillingState::billing_view_segments` — or, for a view
+//! that is another service's resource seen from this plane (a `BILLING_GROUP`
+//! view, the face of a Billing Conductor billing group), the one projected off
+//! that resource, so the two reads of one group agree
+//! (`crate::state::visible_segments`). Each reported segment is one record of
+//! that timeline, its period clipped to the requested one, carrying the billing
+//! domain and the account relationships that held over it; a view whose
+//! relationships changed mid-period therefore answers with several segments, and
+//! a hidden record is omitted, so the answer can cover less than the requested
+//! period.
 //! The account relationships a segment reports are NOT this service's facts:
 //! whether the account belonged to an organization, and which billing group
 //! shaped its data into the `PRO_FORMA` domain, are AWS Organizations' and
@@ -25,9 +30,9 @@
 //! The `arn` names a resource, so it is resolved first: one outside the
 //! caller's account is an `AccessDeniedException` (403), one this account
 //! stores no view under a `ResourceNotFoundException` (404), and one naming a
-//! view that is not the account's PRIMARY view a `ValidationException` (400) —
-//! the modeled `arn` "must reference a primary billing view". A request that
-//! names no ARN is answered for the caller's own PRIMARY view.
+//! `CUSTOM` view a `ValidationException` (400) — the modeled `arn` enumerates
+//! the four types it admits and excludes that one alone. A request that names no
+//! ARN is answered for the caller's own PRIMARY view.
 //! The requested period is held to both rules its members state: its end "must
 //! be after `beginDateInclusive`", and its begin "can't be in the future" — a
 //! period that opens after the clock is refused with the modeled
@@ -82,9 +87,10 @@
 //!
 //! * `arn` (BillingViewArn, pattern
 //!   ^arn:aws[a-z-]*:(billing)::[0-9]{12}:billingview/[a-zA-Z0-9/:_\+=\.\-@]{0,75}[a-zA-Z0-9]$)
-//!   — The Amazon Resource Name (ARN) that uniquely identifies the billing view to query. If
-//!   you don't provide an ARN, the caller's PRIMARY billing view is used. The ARN must
-//!   reference a primary billing view. Custom billing views aren't supported.
+//!   — The Amazon Resource Name (ARN) of the billing view to query. If you don't provide an
+//!   ARN, the request uses your PRIMARY billing view. The billing view must be one of the
+//!   following valid types: PRIMARY, BILLING_GROUP, BILLING_TRANSFER,
+//!   BILLING_TRANSFER_SHOWBACK. CUSTOM billing views aren't supported. …
 //! * `maxResults` (BillingViewsMaxResults, range 1..100) — The number of entries a paginated
 //!   response contains. Valid values range from 1 to 100. The default is 100.
 //! * `nextToken` (PageToken, len 1..4095, pattern ^[-a-zA-Z0-9+=/_]+$) — The pagination token
@@ -222,6 +228,10 @@ fn unusable_page_token() -> ListBillingViewSegmentsError {
 const SCOPE_BILLING_VIEW: &str = "billing view";
 const SCOPE_TIME_RANGE: &str = "time range";
 
+/// The refusal of the one `BillingViewType` the modeled `arn` excludes, in that
+/// member's own words: "CUSTOM billing views aren't supported."
+const UNSUPPORTED_VIEW_TYPE_MESSAGE: &str = "CUSTOM billing views aren't supported.";
+
 /// The requested period as the one scope field a `nextToken` carries for it.
 ///
 /// Both bounds, because both decide what a page reports: a segment is walked
@@ -328,10 +338,11 @@ fn requested_period(
 /// The billing view this request is about: the one its `arn` names, or the
 /// caller's own PRIMARY view when it names none.
 ///
-/// The modeled `arn` "must reference a primary billing view. Custom billing
-/// views aren't supported", so a resolved view of any other `BillingViewType`
-/// makes the request invalid rather than answering with another view's
-/// timeline.
+/// The modeled `arn` enumerates the types it admits — `PRIMARY`,
+/// `BILLING_GROUP`, `BILLING_TRANSFER` and `BILLING_TRANSFER_SHOWBACK` — and
+/// excludes exactly one: "CUSTOM billing views aren't supported." So a resolved
+/// view of any admitted type is answered with its own timeline, and only a
+/// `CUSTOM` view makes the request invalid.
 fn resolve_view<'views>(
     input: &ListBillingViewSegmentsInput,
     state: &'views crate::state::ComAmazonawsBillingAwsbillingState,
@@ -341,10 +352,10 @@ fn resolve_view<'views>(
         Some(arn) => state
             .billing_views
             .get(arn)
-            // A `BILLING_GROUP` view is one of this account's views too, so an
-            // ARN naming one resolves here rather than answering not-found: what
-            // refuses it is the modelled rule below, which admits only a primary
-            // view.
+            // A `BILLING_GROUP` view is one of this account's views too, and one
+            // of the types the member admits, so an ARN naming one resolves here
+            // and is answered with the timeline of the billing group it is the
+            // face of.
             .or_else(|| billing_group_views.get(arn))
             .ok_or_else(|| {
                 // The ARN this request identifies its view by, resolving to
@@ -370,18 +381,17 @@ fn resolve_view<'views>(
             })
             .ok_or_else(|| unavailable("the caller's PRIMARY billing view is unavailable"))?,
     };
-    if view.billing_view_type != crate::state::BILLING_VIEW_TYPE_PRIMARY {
+    if view.billing_view_type == crate::state::BILLING_VIEW_TYPE_CUSTOM {
         return Err(ListBillingViewSegmentsErrorModeled::ValidationException(
             ValidationException {
-                message: "The ARN must reference a primary billing view. Custom billing views \
-                          aren't supported."
-                    .to_string(),
+                message: UNSUPPORTED_VIEW_TYPE_MESSAGE.to_string(),
                 reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
                 field_list: Some(vec![ValidationExceptionField {
                     name: "arn".to_string(),
                     message: format!(
-                        "{} does not reference a primary billing view.",
-                        view.arn
+                        "{} is a {} billing view.",
+                        view.arn,
+                        crate::state::BILLING_VIEW_TYPE_CUSTOM
                     ),
                 }]),
             },
@@ -463,8 +473,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The `BILLING_GROUP` views this account has are Billing Conductor's
         // billing groups seen from this plane, read off that same store so an
         // ARN naming one resolves to the view every other read of this plane
-        // reports.
+        // reports — and so does the timeline of such a view, which is the
+        // group's own rather than anything this store records.
         let billing_group_views = crate::state::billing_group_views(&*self.engine);
+        let billing_group_segments = crate::state::billing_group_view_segments(&*self.engine);
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| unavailable("the billing view store is unavailable"))?;
         let state = state.lock();
@@ -514,15 +526,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // The view's timeline, oldest first: the stored records that overlap the
+        // The view's timeline, oldest first: the records that overlap the
         // requested period and are not hidden, each refined by the account
         // relationships that held over it — so a relationship that changed
         // inside one recorded period reports as several segments, each with its
-        // own time range. The page resumes strictly after the key of the last
-        // entry the previous page returned, so an entry recorded between pages
-        // cannot make the walk skip or repeat another one.
+        // own time range. The records are the ones this store holds for the
+        // view, or the ones projected for a view that is another service's
+        // resource seen from here (`state::visible_segments`). The page resumes
+        // strictly after the key of the last entry the previous page returned,
+        // so an entry recorded between pages cannot make the walk skip or repeat
+        // another one.
         let mut matched = crate::state::reported_segments(
-            state.billing_view_segments_of(&view.arn),
+            state
+                .visible_segments(&view.arn, &billing_group_segments)
+                .into_iter(),
             &relationships,
             begin_secs,
             end_secs,

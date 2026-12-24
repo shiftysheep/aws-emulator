@@ -243,6 +243,19 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
         self.projects.get(&arn)
     }
 
+    /// The project a `ProjectIdentifier` names, for MUTATION: the ONE record every read of
+    /// that project projects ([`project_view`]), so a rename, a retention change and an
+    /// archive are each written where the next read finds them.
+    ///
+    /// Resolved through the very lookup a read resolves the identifier with
+    /// ([`Self::project_arn_of`]), so a mutation and a read of the same identifier can never
+    /// address two different records.
+    #[must_use]
+    pub fn project_mut(&mut self, identifier: &str, region: &str) -> Option<&mut ProjectRecord> {
+        let arn = self.project_arn_of(identifier, region)?;
+        self.projects.get_mut(&arn)
+    }
+
     /// Whether `identifier` names a project of this account in `region` — the SCOPE a
     /// project-scoped call is taken under.
     ///

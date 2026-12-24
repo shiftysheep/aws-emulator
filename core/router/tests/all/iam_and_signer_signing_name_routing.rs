@@ -14,9 +14,10 @@
 //! AmbiguousService` — which is not an AWS error code at all — for all of it, including
 //! each service's own operations.
 //!
-//! `shared_signing_name_routing.rs` pins the same rule for the `s3`/`s3-control` and
-//! `iam`/`iam-toolbox` pairs over a hand-mounted router; this suite assembles the WHOLE
-//! router instead, and adds the host-style routing signal and the `signer` pair.
+//! `shared_signing_name_routing.rs` once read the same rule for the `s3`/`s3-control` and
+//! `iam`/`iam-toolbox` pairs over a hand-mounted router and is retired (see its own header);
+//! this suite assembles the WHOLE router instead, and adds the host-style routing signal and
+//! the `signer` pair.
 //!
 //! Two pairs share a name here:
 //!

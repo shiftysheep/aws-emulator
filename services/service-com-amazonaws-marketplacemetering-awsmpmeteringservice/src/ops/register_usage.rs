@@ -204,19 +204,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // What the REQUEST has to carry to be read at all, before anything is resolved from
-        // it and before the caller is judged: `ProductCode` is `@required`, and the shape it
-        // targets admits the empty string (`@length` 0..255), so a request that named no
-        // product is refused as the constraint violation it is rather than treated as naming
-        // a product nobody published — the same refusal whatever credential signed it, as
-        // its sibling `MeterUsage` answers for the same member.
-        if let Some(clause) = crate::service::required_members::empty_required_member(
-            crate::service::required_members::PRODUCT_CODE_MEMBER,
-            &input.product_code,
-        ) {
-            return Err(RegisterUsageError::validation(clause));
+        // What the request NAMES is read first: the product code has to name a product, and a
+        // member that names none is refused as that member before anything the request is
+        // judged against — where the caller is metering from below, and what the seller's
+        // catalog holds after it ([`crate::service::required_members`]).
+        if let Some(message) =
+            crate::service::required_members::product_code_refusal(Some(&input.product_code))
+        {
+            return Err(RegisterUsageError::validation(message));
         }
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RegisterUsageErrorModeled::InternalServiceErrorException(
                 InternalServiceErrorException {
@@ -282,14 +278,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
-        // Whether this product's seller entitled this caller, and the sentence it is refused
-        // with, are the service's one decision
-        // ([`crate::state::Product::entitlement_refusal`]) — taken here, where the product is
-        // in hand, and owed only on the initial call below. The buyer's own credentials sign
-        // this call, so the caller is named by its account id.
-        let not_entitled = product.entitlement_refusal(
-            crate::state::CustomerIdentity::new(None, Some(&customer)),
+        // Whether a grant of this product to this caller is in force now, and the sentence a
+        // caller without one is refused with, are the service's one decision
+        // ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::entitlement_refusal_at`])
+        // — taken here, where the product is in hand, and owed only on the initial call
+        // below. This operation reports no instant of its own, so the registration is judged
+        // against the grants in force at the instant it is made. The buyer's own credentials
+        // sign this call, so the caller is named by its account id.
+        let not_entitled = state.entitlement_refusal_at(
             &input.product_code,
+            crate::state::CustomerIdentity::new(None, Some(&customer)),
+            crate::state::now_epoch_secs(),
         );
 
         let registration = match stored {

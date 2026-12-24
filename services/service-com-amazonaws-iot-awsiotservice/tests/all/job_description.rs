@@ -95,9 +95,12 @@ impl Reply {
     }
 }
 
-/// The emulator under test: ONE shared engine with the IoT service mounted on it.
+/// The emulator under test: ONE shared engine with the IoT service mounted on it. The
+/// engine is kept so a case can bring the accounting of a job's rollout forward
+/// (`job_rollout_accounting::account_the_job_rollout`) instead of waiting on the clock.
 struct Emulator {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -105,8 +108,8 @@ impl Emulator {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
     }
 
     async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Reply {
@@ -430,11 +433,14 @@ async fn a_created_job_reads_back_member_for_member() {
         );
 
         // The progress is COUNTED from the executions the create queued: one QUEUED
-        // execution per targeted device. `processingTargets` is reported for none of
-        // them — the create has finished rolling out to every target by the time it
-        // answers, and the member "will be null after the job execution has finished
+        // execution per targeted device, once the ACCOUNTING of the rollout that handed
+        // them out is due (`job_rollout_accounting`, the suite for that rule), which is
+        // brought forward here rather than waited for. `processingTargets` is reported for
+        // none of them — the member "will be null after the job execution has finished
         // rolling out to all the target devices".
         let devices = i64::try_from(case.things.len()).expect("a handful of devices");
+        crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, case.job_id);
+        let read = emulator.describe_job(case.job_id).await;
         assert_eq!(
             read.body
                 .pointer("/job/jobProcessDetails/numberOfQueuedThings")

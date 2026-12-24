@@ -266,8 +266,9 @@ async fn startup_capabilities_follow_the_members_the_containers_declare() {
 /// elastic network interface requires the task-networking capabilities too — the Docker
 /// remote-API floor and the agent's own task-ENI capability — and the Docker remote-API
 /// version the ordering feature is served by comes last, as a recorded list carries it. The
-/// revision is pinned to the capacity Amazon ECS runs itself, which has no container instance
-/// making the container-create call, so no version of that call is required.
+/// revision is pinned to the capacity Amazon ECS runs itself, which does not withhold the
+/// version the container-create call is served at: its `awsvpc` networking is a feature that
+/// call carries.
 #[tokio::test]
 async fn the_task_networking_capabilities_are_derived_beside_them() {
     let router = service();
@@ -275,6 +276,7 @@ async fn the_task_networking_capabilities_are_derived_beside_them() {
     let expected = [
         CONTAINER_HEALTH_CHECK,
         CONTAINER_ORDERING,
+        DOCKER_1_21,
         DOCKER_1_18,
         TASK_ENI,
         DOCKER_1_29,

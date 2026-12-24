@@ -432,7 +432,8 @@ fn created_response(record: &crate::state::DataIntegrationRecord) -> CreateDataI
 }
 
 /// What the STORE says about this request before anything is written: the resource a
-/// replayed `ClientToken` already minted, the duplicate-name refusal, or the quota
+/// replayed `ClientToken` already minted (or the refusal of a token that minted another
+/// resource than this request addresses), the duplicate-name refusal, or the quota
 /// refusal for a store that is full. `None` when the create may proceed.
 ///
 /// One function so the check before the awaited KMS lookup and the check under the
@@ -441,7 +442,7 @@ fn refusal_from_state(
     state: &crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState,
     input: &CreateDataIntegrationInput,
 ) -> Option<Result<CreateDataIntegrationOutput, CreateDataIntegrationError>> {
-    idempotent_replay(state, input.client_token.as_deref())
+    idempotent_replay(state, input)
         .or_else(|| duplicate_name(state, &input.name).map(Err))
         .or_else(|| quota_exceeded(state).map(Err))
 }
@@ -477,15 +478,31 @@ fn quota_exceeded(
 /// duplicate-name refusal. `None` when this token created nothing.
 ///
 /// `ClientToken` is an `@idempotencyToken` (`smithy_query(query="operation",
-/// operation="CreateDataIntegration")`), which is what makes the call repeatable.
+/// operation="CreateDataIntegration")`), which is what makes the call repeatable. The
+/// replay is SCOPED to the resource the request addresses — a DataIntegration is
+/// identified by its `Name`, the member whose collision this operation refuses as a
+/// duplicate: a token that minted an integration under another name is not a retry of
+/// this request, so it is refused rather than answered with a resource the caller did not
+/// ask about (the same rule `CreateDataIntegrationAssociation` applies to its parent).
 fn idempotent_replay(
     state: &crate::state::ComAmazonawsAppintegrationsAmazonappintegrationserviceState,
-    client_token: Option<&str>,
+    input: &CreateDataIntegrationInput,
 ) -> Option<Result<CreateDataIntegrationOutput, CreateDataIntegrationError>> {
     let record = state
         .data_integration_idempotency
-        .get(client_token?)
+        .get(input.client_token.as_deref()?)
         .and_then(|id| state.data_integrations.get(id))?;
+    if record.name != input.name {
+        return Some(Err(
+            CreateDataIntegrationErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(crate::state::client_token_minted_other_resource(
+                    crate::state::DATA_INTEGRATION_RESOURCE,
+                    &[(crate::state::NAME_MEMBER, &input.name)],
+                )),
+            })
+            .into(),
+        ));
+    }
     Some(Ok(created_response(record)))
 }
 

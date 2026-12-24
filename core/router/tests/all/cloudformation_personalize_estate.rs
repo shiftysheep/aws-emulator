@@ -819,18 +819,27 @@ async fn a_stack_creates_the_personalize_estate_it_declares() {
         let Some(tracker_name) = row.tracker_name else {
             continue;
         };
-        let tracker_arn = personalize_arn(region, &format!("event-tracker/{tracker_name}"));
+        // An event tracker's ARN carries an id that service generates for it rather than the
+        // declared name, so the ARN the stack published is checked against the one Amazon
+        // Personalize itself lists for that name — a value no naming rule computes.
+        let trackers = listed_event_trackers(&router, region, &group_arn).await;
+        let tracker_arn = trackers
+            .get(tracker_name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected Amazon Personalize to list the event tracker \
+                     {tracker_name:?} of {group_arn}, got {trackers:?}"
+                )
+            })
+            .clone();
+        assert!(
+            tracker_arn.starts_with(&personalize_arn(region, "event-tracker/")),
+            "case {case:?}: expected an event-tracker ARN of {region}, got {tracker_arn}"
+        );
         assert_eq!(
             outputs.get("TrackerRef").map(String::as_str),
             Some(tracker_arn.as_str()),
             "case {case:?}: expected the TrackerRef output to be {tracker_arn}, got {outputs:?}"
-        );
-        let trackers = listed_event_trackers(&router, region, &group_arn).await;
-        assert_eq!(
-            trackers.get(tracker_name).map(String::as_str),
-            Some(tracker_arn.as_str()),
-            "case {case:?}: expected Amazon Personalize to list the event tracker \
-             {tracker_name:?} of {group_arn} as {tracker_arn}, got {trackers:?}"
         );
         let tracker = described(
             &router,

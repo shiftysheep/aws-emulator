@@ -13,8 +13,9 @@
 //! features configuration for the hosted zone, including accelerated recovery settings and
 //! status information" is reported for every zone, carrying the features that zone HAS.
 //! Which ones those are the service documents per kind of zone: accelerated recovery, which
-//! "cannot be configured" on a private zone, is a public zone's — and is reported only once
-//! an accepted update has configured it; public DNS fallback is "supported only for private
+//! "cannot be configured" on a private zone, is a public zone's — every public zone reports
+//! the status it is in for it, off until an accepted update turns it on; public DNS
+//! fallback is "supported only for private
 //! hosted zones"; Change History and the change guardrails are every zone's, bar the one
 //! guardrail that "applies only to public hosted zones".
 //!
@@ -33,7 +34,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::CHANGE_HISTORY_DISABLED;
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    HOSTED_ZONE_TIER_STANDARD, PUBLIC_DNS_FALLBACK_DISABLED,
+    ACCELERATED_RECOVERY_DISABLED, HOSTED_ZONE_TIER_STANDARD, PUBLIC_DNS_FALLBACK_DISABLED,
 };
 
 use crate::hosted_zone_features_envelope::{expected_guardrail_set, update_comment};
@@ -161,10 +162,10 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
         reply.body
     );
     let accelerated = reply.first("Features/AcceleratedRecoveryStatus");
-    // A projection reports the status of the accelerated-recovery SETTING the zone holds,
-    // and no zone of this table holds one: nothing here configures the feature, and a
-    // private zone cannot have it configured at all.
-    let expected_accelerated: Option<&str> = None;
+    // Accelerated recovery is a feature of a PUBLIC hosted zone, so a public zone reports
+    // the status it is in for it — the off status while nothing has turned it on, as here —
+    // and a private zone, which it cannot be configured on, reports no such member.
+    let expected_accelerated = (!row.private).then_some(ACCELERATED_RECOVERY_DISABLED);
     assert_eq!(
         accelerated, expected_accelerated,
         "case {label:?}: expected the accelerated-recovery status {expected_accelerated:?}, \

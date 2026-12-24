@@ -2787,11 +2787,14 @@ const CUSTOM_POLICY_KIND: &str = "custom";
 /// How a refusal names the kind of policy the class creates:
 /// `CreateLifecyclePolicyRequest$PolicyClass` documents
 /// [`MULTI_AVAILABILITY_ZONE_POLICY_CLASS`] as the class that "Creates a
-/// MultiAvailabilityZone policy". Such a policy is configured from the same
-/// members a custom policy is, and the ONE thing it differs from a classless
-/// custom policy in is the language its configuration is written in
-/// ([`policy_language_for`]), which is why a refusal about that language names
-/// it by this name rather than [`CUSTOM_POLICY_KIND`].
+/// MultiAvailabilityZone policy". Such a policy is a kind of its own rather than
+/// a custom one — its configuration is written in the language a default policy's
+/// is ([`policy_language_for`], `PolicyDetails$PolicyLanguage`: "`SIMPLIFIED` To
+/// create a default or MultiAvailabilityZone policy") and it is built from the
+/// request-body parameters its class takes rather than the members documented for
+/// a custom policy alone ([`custom_policy_only_violation`]) — which is why every
+/// refusal about it names it by this name rather than by
+/// [`CUSTOM_POLICY_KIND`].
 const MULTI_AVAILABILITY_ZONE_POLICY_KIND: &str = "MultiAvailabilityZone";
 
 /// The `PolicyDetails` members a CUSTOM policy alone is configured from that
@@ -2836,30 +2839,41 @@ pub fn custom_policy_only_parameters_in_policy_details(
 }
 
 /// Why Amazon Data Lifecycle Manager refuses the configuration a request states
-/// for a DEFAULT policy, or `None` when it states only members such a policy
-/// carries.
+/// for a policy that is not a CUSTOM one, or `None` when it states only members
+/// the policy it writes carries.
 ///
 /// The mirror image of the `[Default policies only]` rule
 /// ([`DefaultPolicyOnlyRequest::violation`]): a configuration member the
 /// documentation gives to one kind of policy is accepted only by a request for a
-/// policy of that kind, so a request creating or updating a DEFAULT policy may
-/// state none of the members a custom policy alone is configured from
+/// policy of that kind, so a request creating or updating a policy of ANY OTHER
+/// kind — a DEFAULT policy, or one carrying the MultiAvailabilityZone class —
+/// may state none of the members a custom policy alone is configured from
 /// ([`custom_policy_only_parameters_in_policy_details`]). Refused rather than
 /// dropped or stored: storing one would leave the record holding a configuration
 /// of a kind it is not — a second copy of the target type beside
-/// [`LifecyclePolicyRecord::default_policy_type`] for `ResourceTypes` — and
-/// dropping it would report a configuration other than the one the caller
-/// stated.
+/// [`LifecyclePolicyRecord::default_policy_type`] or beside the one the class
+/// fixes for `ResourceTypes`, and schedules, target tags or actions on a policy
+/// built from none of them ([`omitted_configuration_members`]) — and dropping it
+/// would report a configuration other than the one the caller stated.
 ///
-/// `default_policy` is the kind of policy the request is for, which is the write
-/// path's to state: a create reads it off the request and an update off the
-/// policy it addresses, whose kind it cannot change
+/// The two facts name the kind of policy the request is for, the same pair every
+/// other refusal names a kind by ([`policy_kind_name`]): a policy of the class is
+/// a kind of its own rather than a custom one
+/// (`PolicyDetails$PolicyLanguage`: "`SIMPLIFIED` To create a default or
+/// MultiAvailabilityZone policy. `STANDARD` To create a custom policy"), so the
+/// `[Custom ... policies only]` members belong to neither of them. The kind is
+/// the write path's to state: a create reads it off the request and an update off
+/// the policy it addresses, whose kind it cannot change
 /// ([`immutable_member_changed`]).
 pub fn custom_policy_only_violation(
     default_policy: bool,
+    multi_availability_zone: bool,
     details: Option<&PolicyDetails>,
 ) -> Option<InvalidRequestException> {
-    if !default_policy {
+    // Which kind of policy those two facts name, read from the ONE derivation of
+    // that name, so this rule and every refusal that names a kind agree on which
+    // policies are custom ones.
+    if policy_kind_name(default_policy, multi_availability_zone) == CUSTOM_POLICY_KIND {
         return None;
     }
     let refused = custom_policy_only_parameters_in_policy_details(details);
@@ -2867,7 +2881,7 @@ pub fn custom_policy_only_violation(
 }
 
 /// The `InvalidRequestException` for members a CUSTOM policy alone is configured
-/// from, stated by a request for a DEFAULT policy.
+/// from, stated by a request for a policy of another kind.
 ///
 /// The message is built from the request — it names the parameters refused and
 /// the kind of policy that takes them — exactly as
@@ -3265,7 +3279,9 @@ pub fn omitted_configuration_members(
         // without any of them. The members a CUSTOM policy is built from are
         // documented for a custom policy alone ("[Custom snapshot policies
         // only]", "[Custom snapshot and AMI policies only]"), so none of them is
-        // required of a policy of that class.
+        // required of a policy of that class — and none of them may be stated
+        // for one either ([`custom_policy_only_violation`]), so a request that
+        // reaches this rule states none.
         PolicyKind::Custom {
             multi_availability_zone: true,
         } => return Vec::new(),

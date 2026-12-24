@@ -35,12 +35,12 @@ const INTERFACE_SERVICE: &str = "com.amazonaws.us-east-1.logs";
 /// a prefix list for, which is what a gateway endpoint's route is destined for.
 const GATEWAY_SERVICE: &str = "com.amazonaws.us-east-1.s3";
 
-/// The host every `DnsEntry` of an endpoint announces: the host this emulator is reached at,
-/// which for a service mounted in this process is the host of the base
-/// `smithy_server_runtime::UNSERVED_URL_BASE` names — the address
-/// `smithy_server_runtime::OperationContext::endpoint` reports for an emulator that opened no
-/// listener. The rule that value follows is `vpc_endpoint_announced_dns_entries.rs`'s.
-const ANNOUNCED_HOST: &str = "emulator.invalid";
+/// The DNS label Amazon Web Services publishes the PrivateLink endpoint names of a Region
+/// under, between the Region's own label and the DNS suffix of its partition — so the
+/// endpoint-specific names of an endpoint in the commercial partition end in
+/// `.vpce.amazonaws.com` (`ec2::state::private_link_dns_domain`). The rule the names of an
+/// endpoint follow is `vpc_endpoint_announced_dns_entries.rs`'s.
+const PRIVATE_LINK_DOMAIN: &str = "vpce.amazonaws.com";
 
 /// How long a poll waits for a move the clock owes before giving up. Far past
 /// [`ec2::state::TRANSITION_DELAY`], so a loaded or slow host cannot fail the assertion: the
@@ -419,10 +419,10 @@ async fn the_subnets_an_endpoint_serves_follow_the_additions_and_removals() {
         // "(Interface endpoint) The DNS entries for the endpoint" (`DnsEntries`): the
         // endpoint's regional entry plus one per zone it is served in, and one per name its
         // private hosted zones answer — the service's default public DNS name on each domain it
-        // answers it, two for a service named under `amazonaws.com`. Every entry announces the
-        // host this emulator is reached at (`vpc_endpoint_announced_dns_entries.rs`). An
-        // endpoint left serving NO subnet has no endpoint network interface for a name to
-        // resolve to, so it reports no entry at all
+        // answers it, two for a service named under `amazonaws.com`. The endpoint's OWN entries
+        // are names of the endpoint under the domain the service's endpoint names sit in
+        // (`vpc_endpoint_announced_dns_entries.rs`). An endpoint left serving NO subnet has no
+        // endpoint network interface for a name to resolve to, so it reports no entry at all
         // (`vpc_endpoint_dns_entries_follow_its_interfaces.rs`).
         let dns_names = set_members(case, &described, "dnsEntrySet", "dnsName");
         let expected_entries = match expected.is_empty() {
@@ -436,10 +436,25 @@ async fn the_subnets_an_endpoint_serves_follow_the_additions_and_removals() {
              through {} subnet(s), got {dns_names:?}",
             expected.len()
         );
+        let own = dns_names.len().saturating_sub(2);
         assert!(
-            dns_names.iter().all(|name| name == ANNOUNCED_HOST),
-            "case {case:?}: expected every entry to announce the host this emulator is reached \
-             at ({ANNOUNCED_HOST:?}), got {dns_names:?}"
+            dns_names.iter().take(own).all(|name| name
+                .starts_with(&format!("{endpoint_id}-"))
+                && name.ends_with(&format!(".logs.{REGION}.{PRIVATE_LINK_DOMAIN}"))),
+            "case {case:?}: expected the endpoint's own entries to name the endpoint under the \
+             service's endpoint domain, got {dns_names:?}"
+        );
+        assert_eq!(
+            dns_names[own..],
+            if expected.is_empty() {
+                Vec::new()
+            } else {
+                vec![
+                    format!("logs.{REGION}.amazonaws.com"),
+                    format!("logs.{REGION}.api.aws"),
+                ]
+            }[..],
+            "case {case:?}: expected an entry per name the service publishes, got {dns_names:?}"
         );
     }
 }
@@ -753,10 +768,9 @@ async fn private_dns_is_enabled_and_disabled_with_the_name_it_resolves() {
     )
     .await;
     // The public name private DNS resolves inside the VPC, derived from the service the
-    // endpoint is to rather than written out: `logs.us-east-1.amazonaws.com`. It is the
-    // service's OWN host, so no entry of the endpoint ever announces it — what says whether the
-    // private hosted zone is held is the number of entries
-    // (`vpc_endpoint_announced_dns_entries.rs` is the suite the announced host belongs to).
+    // endpoint is to rather than written out: `logs.us-east-1.amazonaws.com`. The endpoint
+    // carries an ENTRY for it exactly while the private hosted zone that answers it is held
+    // (`vpc_endpoint_announced_dns_entries.rs` is the suite the entry's name belongs to).
     let public_name = format!(
         "{service}.{REGION}.{suffix}",
         service = INTERFACE_SERVICE
@@ -795,10 +809,11 @@ async fn private_dns_is_enabled_and_disabled_with_the_name_it_resolves() {
             "case {case:?}: expected an entry per intercepted name present only while private \
              DNS is on, got {dns_names:?}"
         );
-        assert!(
-            !dns_names.contains(&public_name),
-            "case {case:?}: the service's own public name {public_name:?} must not be \
-             announced as an address, got {dns_names:?}"
+        assert_eq!(
+            dns_names.contains(&public_name),
+            enabled,
+            "case {case:?}: expected the service's own public name {public_name:?} among the \
+             entries exactly while private DNS is on, got {dns_names:?}"
         );
     }
 }

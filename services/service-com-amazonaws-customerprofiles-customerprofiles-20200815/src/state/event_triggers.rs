@@ -21,12 +21,40 @@ use std::time::SystemTime;
 
 use crate::ops::types::{
     EventTriggerCondition, EventTriggerLimits, EventTriggerSummaryItem, IntentFilterDefinition,
+    Period,
 };
 
 /// Emulator resource guard, NOT an AWS quota: the most event triggers this emulator stores
 /// for one domain. Set well above any realistic emulator workload, and checked before the
 /// insert so repeated `CreateEventTrigger` calls cannot grow the store without bound.
 pub const MAX_EVENT_TRIGGERS_PER_DOMAIN: usize = 1_000;
+
+/// The invocation limits a trigger created without any of its own is held under: at most ten
+/// destination invocations per profile per day, with no ingestion-latency bound. A trigger
+/// controls how often it fires for one profile either way, so a create that states no
+/// `EventTriggerLimits` is held under the service's own policy rather than under none, and
+/// every read of the trigger reports that policy.
+pub fn default_event_trigger_limits() -> EventTriggerLimits {
+    EventTriggerLimits {
+        event_expiration: None,
+        periods: Some(vec![Period {
+            unit: DEFAULT_LIMIT_PERIOD_UNIT.to_string(),
+            value: DEFAULT_LIMIT_PERIOD_VALUE,
+            max_invocations_per_profile: Some(DEFAULT_MAX_INVOCATIONS_PER_PROFILE),
+            unlimited: false,
+        }]),
+    }
+}
+
+/// The unit of the default policy's one period, out of `PeriodUnit`
+/// (MINUTES | HOURS | DAYS | WEEKS | MONTHS).
+const DEFAULT_LIMIT_PERIOD_UNIT: &str = "DAYS";
+
+/// How many of [`DEFAULT_LIMIT_PERIOD_UNIT`] the default policy's one period spans.
+const DEFAULT_LIMIT_PERIOD_VALUE: i32 = 1;
+
+/// How many destination invocations per profile the default policy allows in its period.
+const DEFAULT_MAX_INVOCATIONS_PER_PROFILE: i32 = 10;
 
 /// One stored event trigger: the object type it watches, the conditions and limits that
 /// decide when it fires, the filters narrowing which profiles it fires for, the tags its
@@ -50,7 +78,9 @@ pub struct StoredEventTrigger {
     pub segment_filter: Option<String>,
     /// `IntentFilterDefinition`, as stored.
     pub intent_filter_definition: Option<IntentFilterDefinition>,
-    /// `EventTriggerLimits`, as stored.
+    /// `EventTriggerLimits`, as stored: the policy the create stated, or the service's own
+    /// ([`default_event_trigger_limits`]) for a create that stated none, so every stored
+    /// trigger carries the policy it fires under.
     pub event_trigger_limits: Option<EventTriggerLimits>,
     /// `Tags`, as stored. Only a create carries them: no event-trigger operation of this
     /// surface takes a tag map for an existing trigger.
@@ -78,7 +108,8 @@ pub struct ReportedEventTrigger {
     pub segment_filter: Option<String>,
     /// `IntentFilterDefinition`: absent for a trigger stored without one.
     pub intent_filter_definition: Option<IntentFilterDefinition>,
-    /// `EventTriggerLimits`: absent for a trigger stored without one.
+    /// `EventTriggerLimits`: the policy the trigger fires under, which every stored trigger
+    /// carries — the one its create stated, or the service's own.
     pub event_trigger_limits: Option<EventTriggerLimits>,
     /// `CreatedAt`.
     pub created_at: Option<::aws_smithy_types::DateTime>,

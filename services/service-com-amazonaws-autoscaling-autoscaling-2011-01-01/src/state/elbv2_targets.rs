@@ -939,6 +939,101 @@ pub fn awaits_an_elb_health_check(group: &StoredGroup, owed: usize, identifier: 
     elb_health_checks_enabled(group)
 }
 
+/// The state the attachment `identifier` names is reported in when this emulator keeps NO
+/// registration records for the kind of resource it names — a VPC Lattice target group, read
+/// through the traffic-source projection, names nothing either load-balancing service holds a
+/// registration in — so the registrations the attachment OWES are everything there is to go
+/// on. `owed` is how many it owes, one per instance of the group that takes one:
+///
+/// * `Adding` — the group holds instances, and no registration of them is recorded anywhere.
+/// * `Added` / `InService` — the group owes no registration, so every instance of it IS
+///   registered, and which of the two it is turns on the one question it always turns on
+///   ([`awaits_an_elb_health_check`]): the attachment waits in `Added` for the health check
+///   that puts it in service, except the one the group's own create made.
+///
+/// So an attachment of such a kind is reported exactly as one of a kind whose registrations ARE
+/// recorded and all in place, rather than held out of the state the member documents for it.
+pub fn unrecorded_source_state(
+    group: &StoredGroup,
+    owed: usize,
+    identifier: &str,
+) -> &'static str {
+    if owed > 0 {
+        return ATTACHMENT_ADDING;
+    }
+    if awaits_an_elb_health_check(group, owed, identifier) {
+        ATTACHMENT_ADDED
+    } else {
+        ATTACHMENT_IN_SERVICE
+    }
+}
+
+/// How many registrations every attachment of the group `group` owes: one per instance of it
+/// that takes a load-balancer registration — the very set a reconcile puts in place
+/// ([`wanted_of`]).
+fn registrations_owed(group: &StoredGroup) -> usize {
+    group
+        .active_instances()
+        .filter(|instance| instance.takes_load_balancer_registration())
+        .count()
+}
+
+/// The state each traffic source of `sources` is reported in for the group `group`, in the
+/// order given — what `DescribeTrafficSources` answers for an attachment of ANY kind.
+///
+/// ONE association is in ONE state however a client asks for it, so each identifier is read
+/// where the registrations it owes are KEPT, through the very read the per-kind operation
+/// answers with: an `elbv2` target group against Elastic Load Balancing v2's own records
+/// ([`attachment_states`], which `DescribeLoadBalancerTargetGroups` reports), a Classic Load
+/// Balancer against Elastic Load Balancing's
+/// ([`crate::state::elb_classic_instances::attachment_states`], which `DescribeLoadBalancers`
+/// reports). A kind this emulator records no registration for is reported from the group's own
+/// facts ([`unrecorded_source_state`]).
+///
+/// Each store is read in turn and never inside the other, which is the lock order this module's
+/// header states.
+pub fn traffic_source_states<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    group: &StoredGroup,
+    sources: &[crate::ops::types::TrafficSourceIdentifier],
+    now: SystemTime,
+) -> Vec<&'static str> {
+    let names_a_load_balancer = |source: &crate::ops::types::TrafficSourceIdentifier| {
+        source.r#type.as_deref().map(str::trim)
+            == Some(crate::state::elb_classic_instances::TRAFFIC_SOURCE_TYPE_ELB)
+    };
+    let target_groups: Vec<String> = sources
+        .iter()
+        .filter(|source| names_a_target_group(source.r#type.as_deref(), &source.identifier))
+        .map(|source| source.identifier.clone())
+        .collect();
+    let load_balancers: Vec<String> = sources
+        .iter()
+        .filter(|source| names_a_load_balancer(source))
+        .map(|source| source.identifier.clone())
+        .collect();
+    let mut of_target_groups = attachment_states(engine, group, &target_groups, now).into_iter();
+    let mut of_load_balancers =
+        crate::state::elb_classic_instances::attachment_states(engine, group, &load_balancers, now)
+            .into_iter();
+    let owed = registrations_owed(group);
+    // Each per-kind read answered one state per identifier handed to it, in the order they were
+    // handed over, so the answers are taken back in that same order — one per source of that
+    // kind, which is why neither iterator can run out.
+    sources
+        .iter()
+        .map(|source| {
+            if names_a_target_group(source.r#type.as_deref(), &source.identifier) {
+                return of_target_groups.next().unwrap_or(ATTACHMENT_ADDING);
+            }
+            if names_a_load_balancer(source) {
+                return of_load_balancers.next().unwrap_or(ATTACHMENT_ADDING);
+            }
+            unrecorded_source_state(group, owed, &source.identifier)
+        })
+        .collect()
+}
+
 /// The state each target group in `arns` is reported in for the group `group`, in the order
 /// given — what `DescribeLoadBalancerTargetGroups` answers for an attachment.
 ///

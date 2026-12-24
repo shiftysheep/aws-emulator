@@ -927,20 +927,12 @@ async fn start_flow_records_a_run_that_describe_flow_execution_records_returns()
         retried.get("executionId")
     );
 
-    // A different call while the run is in progress is a conflict, not a second run.
-    let conflicting = call(
-        &router,
-        "/start-flow",
-        &json!({ "flowName": flow_name, "clientToken": "run-token-2" }),
-    )
-    .await;
-    assert_eq!(
-        (conflicting.status, conflicting.error.as_str()),
-        (409, "ConflictException"),
-        "expected starting a running flow to conflict, got {} {:?}",
-        conflicting.status,
-        conflicting.body
-    );
+    // A call carrying a token of its own while this run is still unfinished is SERVED and
+    // starts a run of its own — an on-demand flow runs whenever it is asked — so no such
+    // call is issued here: this case follows the ONE run it started through to its outcome.
+    // That rule, and the only `StartFlow` AppFlow does refuse as a conflict (one made while
+    // another `StartFlow` of the flow is still being served), are driven by
+    // `flow_concurrent_start`.
 
     // The clock owed this run a terminal status, which whichever call reads it next
     // materialises; the read is repeated until it reports one.

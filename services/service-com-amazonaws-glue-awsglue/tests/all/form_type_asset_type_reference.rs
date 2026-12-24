@@ -95,12 +95,12 @@ async fn delete_form_type(router: &MultiServiceRouter, identifier: &str) -> (u16
 }
 
 /// The message the refusal carries for a form type addressed as `addressed` that the asset
-/// type `holder` declares: the sentence this surface words it with, carried as the JSON
-/// document every refusal of the business-catalog surface puts on the wire.
+/// type `holder` declares: the sentence this surface words it with, which is the whole value
+/// of the refusal's `Message`.
 fn conflict_message(addressed: &str, holder: &str) -> String {
     format!(
-        "{{\"Message\":\"Metadata form type {addressed} cannot be deleted because it is \
-         referenced by asset type {holder}.\"}}"
+        "Metadata form type {addressed} cannot be deleted because it is referenced by asset \
+         type {holder}."
     )
 }
 

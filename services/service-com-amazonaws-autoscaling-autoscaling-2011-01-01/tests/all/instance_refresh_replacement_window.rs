@@ -13,15 +13,21 @@
 //! replacement before taking out the instance it replaces — the group, and the account's
 //! own Amazon EC2 instances, SURGE above that capacity while the two exist side by side —
 //! while a refresh with no such room takes the instance out first and launches its
-//! replacement after, so the group DIPS below its desired capacity instead. A refresh takes
-//! an instance out first only while the instances left behind still meet the FLOOR it runs
-//! under — `MinHealthyPercentage` "specifies the minimum percentage of the group to keep in
-//! service, healthy, and ready to use to support your workload to allow the operation to
-//! continue", also "expressed as a percentage of the desired capacity", and "the default is 90
-//! percent, or the percentage set in the instance maintenance policy for the Auto Scaling
-//! group, if defined" — so a refresh whose floor leaves no room to dip into surges even with no
-//! ceiling stated at all. Either way the refresh ends `Successful` with the group serving its
-//! capacity from the replacements alone.
+//! an instance out first unless the ceiling it runs under leaves it nowhere to be taken out
+//! to: "explicitly setting MaxHealthyPercentage to 100 is not equivalent to omitting it. When
+//! MaxHealthyPercentage is explicitly set and it is mathematically impossible to replace
+//! instances while honoring both MinHealthyPercentage and MaxHealthyPercentage bounds
+//! simultaneously, Auto Scaling launches a new instance before terminating an old one
+//! (temporarily exceeding the desired capacity). When MaxHealthyPercentage is omitted, Auto
+//! Scaling terminates an instance and launches its replacement simultaneously" (that member's
+//! own documentation) — so a floor that leaves no room to dip into sends the refresh the other
+//! way round only where a ceiling is stated at all, and a refresh under NO stated ceiling never
+//! exceeds the desired capacity, whatever `MinHealthyPercentage` ("the minimum percentage of
+//! the group to keep in service, healthy, and ready to use to support your workload to allow
+//! the operation to continue", also "expressed as a percentage of the desired capacity", whose
+//! "default is 90 percent, or the percentage set in the instance maintenance policy for the
+//! Auto Scaling group, if defined") leaves it. Either way the refresh ends `Successful` with
+//! the group serving its capacity from the replacements alone.
 //!
 //! The rows span what that rule generalises over: how many instances the group holds (one,
 //! two, three), where the ceiling comes from (the refresh's own preferences, or the
@@ -155,10 +161,11 @@ const ROWS: &[Row] = &[
         window: Window::InPlace,
     },
     Row {
-        case: "two instances under a floor that leaves no room to dip into",
+        case: "two instances under a floor that leaves no room to dip into and a stated \
+               ceiling",
         capacity: 2,
         floor: Some(100),
-        ceiling: Ceiling::Unstated,
+        ceiling: Ceiling::Requested(100),
         window: Window::Surge,
     },
     Row {
@@ -166,7 +173,14 @@ const ROWS: &[Row] = &[
         capacity: 1,
         floor: None,
         ceiling: Ceiling::Unstated,
-        window: Window::Surge,
+        window: Window::InPlace,
+    },
+    Row {
+        case: "two instances under a floor that leaves no room to dip into and no ceiling",
+        capacity: 2,
+        floor: Some(100),
+        ceiling: Ceiling::Unstated,
+        window: Window::InPlace,
     },
 ];
 
@@ -512,13 +526,18 @@ async fn the_bottom_of_the_ceiling_range_opens_no_room_and_replaces_in_place() {
 }
 
 #[tokio::test]
-async fn a_floor_that_leaves_no_room_to_dip_into_surges_the_group() {
+async fn a_stated_ceiling_and_a_floor_that_leaves_no_room_surges_the_group() {
     the_window_rule_holds_for(6, &ROWS[6]).await;
 }
 
 #[tokio::test]
-async fn the_floors_own_default_surges_a_group_serving_one_instance() {
+async fn the_floors_own_default_replaces_a_group_serving_one_instance_in_place() {
     the_window_rule_holds_for(7, &ROWS[7]).await;
+}
+
+#[tokio::test]
+async fn an_unstated_ceiling_replaces_in_place_whatever_the_floor_leaves() {
+    the_window_rule_holds_for(8, &ROWS[8]).await;
 }
 
 /// What STOPPED the refresh while one of its replacements was in flight.

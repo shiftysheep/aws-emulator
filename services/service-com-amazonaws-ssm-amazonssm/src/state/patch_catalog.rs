@@ -6,19 +6,20 @@
 //! [`super::patch_properties`] holds the patch metadata Patch Manager publishes as
 //! PROPERTY LISTS — the products, product families, classifications and severities an
 //! operating system's available patches carry. The patches THEMSELVES are the same
-//! catalogue seen one patch at a time: a vendor publishes its updates on a monthly
-//! release cycle, so the catalogue of an operating system is one patch per published
-//! product per monthly release ([`published_patches`]), carrying the property values that
-//! product's group publishes. It exists in every account and Region without anybody
-//! creating it, the way the predefined baselines
-//! ([`super::patch_baselines::PREDEFINED_BASELINES`]) and the published documents do, and
-//! no call of this service's model adds a patch to it.
+//! catalogue seen one patch at a time: what a client NAMES a patch by is the id its vendor
+//! publishes it under — a Knowledge Base article, or the security bulletin the update went
+//! out in — so the catalogue holds the updates published under those ids
+//! ([`super::published_windows_updates`]), which are the records a client names in a
+//! baseline and looks one up by, beside one stand-in patch per published product per
+//! monthly release ([`published_patches`]) carrying the property values that product's
+//! group publishes — the fill of a vendor's catalogue no emulator can hold whole. It exists
+//! in every account and Region without anybody creating it, the way the predefined
+//! baselines ([`super::patch_baselines::PREDEFINED_BASELINES`]) and the published documents
+//! do, and no call of this service's model adds a patch to it.
 //!
-//! What a client NAMES a patch by is the id its vendor publishes it under — a Knowledge
-//! Base article, or the security bulletin the update went out in — so the catalogue holds
-//! the updates published under those ids ([`super::published_windows_updates`]) beside the
-//! monthly stand-ins: a baseline naming a published update is evaluated against the record
-//! the vendor published for it rather than against nothing.
+//! What a read reports FIRST is the catalogue's own order and not the reader's clock
+//! ([`catalog_order`]): the earliest release leads it, so the records the vendor published
+//! are where a read of them starts and the monthly fill follows.
 //!
 //! What makes a published patch EFFECTIVE is a patch baseline: "the current effective
 //! patches (the patch and the approval state) for the specified patch baseline"
@@ -147,23 +148,37 @@ pub fn unsupported_operating_system(operating_system: &str) -> String {
 }
 
 /// The lower bound the modelled page size of an effective-patch read carries
-/// (`DescribeEffectivePatchesForPatchBaselineRequest$MaxResults`, range 1..100).
+/// (`DescribeEffectivePatchesForPatchBaselineRequest$MaxResults`, range 1..100), and the only
+/// one this read enforces.
 pub const MIN_EFFECTIVE_PATCH_PAGE_SIZE: i32 = 1;
 
-/// The upper bound of the same member, and the page a request naming no `MaxResults` is
-/// served up to: "the maximum number of patches to return (per page)" bounds a page the
-/// caller asked to be bounded, so a caller asking for no bound is served the whole page
-/// the operation allows.
-pub const MAX_EFFECTIVE_PATCH_PAGE_SIZE: i32 = 100;
+/// The page a request naming no `MaxResults` is served: "the maximum number of patches to
+/// return (per page)" bounds a page the caller asked to be bounded, so a caller asking for no
+/// bound is served the page the operation serves by default — the upper bound of the member's
+/// modelled range, which is the largest page the model expresses.
+///
+/// It is NOT a ceiling on what a request may ask for: RECORDED BEHAVIOUR (corpus
+/// `simparity-wire-aws-v1`, fixture `ssm-effective-patches-baseline-id-and-page-size-ceilings`
+/// step `task#3`) shows this read SERVING a `MaxResults` of 101, as the sibling available-patch
+/// read whose member targets the same shape is recorded serving one
+/// ([`super::available_patches::DEFAULT_AVAILABLE_PATCH_PAGE_SIZE`]), so the band it holds the
+/// member to server-side is the floor alone ([`effective_patch_page_size`], and the member's
+/// `skip_validation` in
+/// `crate::ops::types::describe_effective_patches_for_patch_baseline_types`).
+pub const DEFAULT_EFFECTIVE_PATCH_PAGE_SIZE: i32 = 100;
 
 /// The page size an effective-patch read serves, or the refusal message for a `MaxResults`
-/// outside the modelled range — which the boundary walk already refuses, so this is a
-/// backstop rather than the first line of defence (see [`super::page_size`]).
+/// the read does not admit.
+///
+/// The ONE bound enforced here is the floor, stated through the crate's one statement of a
+/// floor-only page size ([`super::page_size_above_the_floor`], which the two sibling patch
+/// reads bound their own pages with): a page of zero patches, or of fewer than none, is no
+/// page at all, while a value ABOVE the modelled maximum is SERVED, at the size it asked for.
 pub fn effective_patch_page_size(max_results: Option<i32>) -> Result<usize, String> {
-    super::page_size(
+    super::page_size_above_the_floor(
         max_results,
         MIN_EFFECTIVE_PATCH_PAGE_SIZE,
-        MAX_EFFECTIVE_PATCH_PAGE_SIZE,
+        DEFAULT_EFFECTIVE_PATCH_PAGE_SIZE,
     )
 }
 
@@ -535,7 +550,8 @@ impl EffectivePatchRecord {
     }
 }
 
-/// The patches Patch Manager publishes for `operating_system`, newest release first.
+/// The patches Patch Manager publishes for `operating_system`, in the catalogue's own order
+/// ([`catalog_order`]).
 ///
 /// The Windows catalogue holds the updates the vendor published under its own article ids
 /// ([`super::published_windows_updates`]) — the entries a client names in a baseline and looks up
@@ -553,8 +569,15 @@ impl EffectivePatchRecord {
 /// of one product's catalogue reports a vendor's year of updates rather than a single patch
 /// per month.
 pub fn published_patches(operating_system: &str, at: SystemTime) -> Vec<PublishedPatch> {
+    // The updates published under the vendor's own article ids, for the one operating
+    // system whose vendor identifies a patch that way ([`PublishedPatch::kb_number`]: "the
+    // Microsoft Knowledge Base ID of the patch. Applies to Windows patches only").
+    let mut patches: Vec<PublishedPatch> = if operating_system == PATCH_SET_OPERATING_SYSTEM {
+        published_windows_update_patches(at)
+    } else {
+        Vec::new()
+    };
     let releases = monthly_releases(at, MONTHLY_RELEASES);
-    let mut patches = Vec::new();
     // The ordinal of the product within this operating system's catalogue, which is what
     // makes the minted ids unique and gives each product its own position in the rotation
     // through the property values its group publishes.
@@ -573,23 +596,31 @@ pub fn published_patches(operating_system: &str, at: SystemTime) -> Vec<Publishe
             ordinal += 1;
         }
     }
-    // The updates published under the vendor's own article ids, for the one operating
-    // system whose vendor identifies a patch that way ([`PublishedPatch::kb_number`]: "the
-    // Microsoft Knowledge Base ID of the patch. Applies to Windows patches only").
-    if operating_system == PATCH_SET_OPERATING_SYSTEM {
-        patches.extend(published_windows_update_patches(at));
-    }
-    // A total order, taken from the patches themselves rather than from the request:
-    // newest release first, then by product and by the patch's own id, so two reads report
-    // the same sequence and a page resumes at the patch the last one stopped at.
-    patches.sort_by(|left, right| {
-        right
-            .release_date
-            .cmp(&left.release_date)
-            .then_with(|| left.product.cmp(&right.product))
-            .then_with(|| left.id.cmp(&right.id))
-    });
+    patches.sort_by(catalog_order);
     patches
+}
+
+/// The order a read reports two records of the published catalogue in: the EARLIER release
+/// first and, within one release, the record whose catalogue id sorts first
+/// ([`PublishedPatch::id`]).
+///
+/// The order is the catalogue's own — taken from the records rather than from the request or
+/// from the instant the read is made — so two reads report the same sequence, a page resumes
+/// at the record the last one stopped at, and what a read reports first does not move as the
+/// clock does: the records the vendor published longest ago lead the catalogue, and the
+/// monthly stand-in records this crate fills the rest of the catalogue with
+/// ([`published_patch`]) follow them rather than displacing them.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-create-patch-baseline-and-inspect-patches`, whose catalogue read reports the three
+/// records of one article in catalogue-id order, and
+/// `ssm-describe-effective-patches-for-new-baseline`, whose baseline read opens on the pair
+/// of records of the earliest release the catalogue holds for it): the one place both patch
+/// reads order the catalogue, so a catalogue read and a baseline read agree on it.
+pub fn catalog_order(left: &PublishedPatch, right: &PublishedPatch) -> ::std::cmp::Ordering {
+    left.release_date
+        .cmp(&right.release_date)
+        .then_with(|| left.id.cmp(&right.id))
 }
 
 /// The instants the monthly releases a catalogue read at `at` reports patches of were

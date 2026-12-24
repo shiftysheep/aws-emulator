@@ -152,7 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // An idempotency record naming a deleted agent context can never replay
         // anything again, and nothing else would ever reclaim it.
-        store.forget_tokens_naming_agent_context(&id);
+        store.forget_tokens_naming(&id);
 
         Ok(DeleteAgentContextOutput {})
     }

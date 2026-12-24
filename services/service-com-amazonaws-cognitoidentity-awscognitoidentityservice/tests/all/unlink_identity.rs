@@ -22,7 +22,9 @@
 //!   `ResourceNotFoundException`, a login of another identity and a `Logins` entry the pool
 //!   does not accept are each a `NotAuthorizedException` — and a
 //!   value outside a constraint the MODEL states is refused ahead of the operation with a
-//!   `ValidationException`, every one of them HTTP 400.
+//!   `ValidationException`, every one of them HTTP 400. The one bound this endpoint admits a
+//!   value PAST is the provider-name list's element maximum, whose rule
+//!   `crate::login_provider_constraint_refusals` states.
 //!
 //! The harness is `identity_pool_flow`'s: one shared engine behind the same
 //! `MultiServiceRouter` the production router builds.
@@ -512,7 +514,11 @@ async fn a_call_the_store_cannot_act_on_is_refused() {
     let at_max_length_identity = format!("us-east-1:{}", "a".repeat(45));
     let past_max_length_identity = format!("us-east-1:{}", "a".repeat(46));
     let one_provider = json!(["graph.facebook.com"]);
-    let past_max_length_provider = json!(["x".repeat(129)]);
+    // The provider-name list is admitted past the maximum its element shape declares and
+    // refused past the one this endpoint enforces
+    // (`crate::login_provider_constraint_refusals` states that rule), so the refusal below is
+    // about a name outside THAT length.
+    let past_enforced_length_provider = json!(["x".repeat(2_049)]);
 
     // (case, request, expected status, expected error code)
     let cases: Vec<(&str, Value, u16, &str)> = vec![
@@ -638,11 +644,11 @@ async fn a_call_the_store_cannot_act_on_is_refused() {
             "ValidationException",
         ),
         (
-            "a provider name in LoginsToRemove past the modelled maximum length",
+            "a provider name in LoginsToRemove past the length this endpoint enforces",
             unlink_request(
                 Some(&identity_id),
                 Some(logins_map(&own_login)),
-                Some(past_max_length_provider),
+                Some(past_enforced_length_provider),
             ),
             400,
             "ValidationException",

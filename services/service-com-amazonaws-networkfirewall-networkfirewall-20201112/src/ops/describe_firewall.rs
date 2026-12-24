@@ -163,7 +163,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // "The current status of the firewall endpoint instantiation in the subnet"
+        // (`Attachment$Status`) is what this call reports, so the instantiation the clock has
+        // already made due is performed in Amazon EC2 BEFORE the record is read: a firewall
+        // whose provisioning span has passed is reported `READY` with its endpoints actually
+        // in their subnets (`crate::state::firewall_endpoints::settle_placements`). The hop
+        // runs with no store guard held, and materialises only a change that was owed at the
+        // same instant whether or not anybody asked.
+        let region = crate::state::request_region(ctx);
+        crate::state::firewall_endpoints::settle_placements(ctx, &*self.engine, &region).await;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DescribeFirewallErrorModeled::InternalServerError(InternalServerError {

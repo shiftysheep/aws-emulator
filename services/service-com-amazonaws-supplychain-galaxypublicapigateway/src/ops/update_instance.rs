@@ -179,7 +179,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A mutation of an instance is served only while the instance is `Active`: an
         // instance still initializing, or already settling an accepted deletion, is
         // refused by the STATE machine (`ValidationException`, HTTP 400) rather than as a
-        // not-found, because the instance does exist and nothing about it changes.
+        // not-found, because the instance does exist and nothing about it changes. The
+        // deletion half of that is the rule every write addressed to an instance obeys
+        // ([`crate::service::instance_authorization::instance_mutation_refusal`]); the
+        // instance's OWN members are held to the whole of it.
         if !record.is_active() {
             return Err(UpdateInstanceErrorModeled::ValidationException(
                 ValidationException {

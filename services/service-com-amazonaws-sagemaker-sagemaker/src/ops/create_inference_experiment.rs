@@ -262,28 +262,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        // The experiment runs ON an endpoint and compares models deployed behind it, so a
-        // reference this account does not hold backs no experiment at all: both references
-        // are resolved before anything is stored. The model gives this operation no
-        // `ResourceNotFound`, so an unresolvable reference is a 400 `ValidationException`
-        // carrying the hosting family's own sentence.
-        if !store.endpoints.contains_key(&input.endpoint_name) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::could_not_find(
-                    crate::state::ENDPOINT_KIND_LABEL,
-                    &input.endpoint_name,
-                ),
-            ));
-        }
-        if let Some(variant) = input
-            .model_variants
-            .iter()
-            .find(|variant| !store.models.contains_key(&variant.model_name))
-        {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::could_not_find(crate::state::MODEL_KIND_LABEL, &variant.model_name),
-            ));
-        }
+        // The experiment runs ON an endpoint and compares models deployed behind it, but
+        // nothing in the model makes either reference a precondition of the CREATE: the
+        // operation declares no not-found failure, and the runtime details the experiment
+        // needs are what the asynchronous experiment state machine fetches once the creation
+        // is under way. So a reference this account does not hold YET is accepted here and
+        // answered later, as the terminal status the experiment settles in
+        // (`crate::state::InferenceExperiment::settle_endpoint_runtime_lookup`), rather than
+        // as a refusal of a well-formed request. What this create still refuses is what the
+        // REQUEST itself cannot satisfy — a name already in use, a shadow configuration
+        // selecting nothing to compare, a window that is no window, and the account's limits.
+        //
         // The store is bounded, so a caller varying `Name` cannot grow it without end.
         // `ResourceLimitExceeded` is the limit failure this operation models.
         if !store.inference_experiments_below_quota() {
@@ -325,31 +314,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::deployed_variant_images(&shadow_deployments, &store.models);
         let shadow_summaries =
             crate::state::variant_summaries(&shadow_deployments, &shadow_images);
-        // The endpoint is resolved AGAIN rather than assumed: the deployment is part of what
-        // this create promises, so an endpoint the check above admitted and that is somehow
-        // not here leaves nothing to deploy onto, and the create is refused for it rather than
-        // answering 200 for a shadow test standing on nothing.
-        let Some(endpoint) = store.endpoints.get_mut(&input.endpoint_name) else {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::could_not_find(
-                    crate::state::ENDPOINT_KIND_LABEL,
-                    &input.endpoint_name,
-                ),
-            ));
-        };
-        // One variant name is one variant on the endpoint: a name it already shadows is
-        // replaced rather than listed twice.
-        endpoint.shadow_production_variants.retain(|serving| {
-            !shadow_summaries
-                .iter()
-                .any(|deployed| deployed.variant_name == serving.variant_name)
-        });
-        endpoint.shadow_production_variants.extend(shadow_summaries);
-        for (instance_type, count) in &demand {
-            *endpoint
-                .instance_usage
-                .entry(instance_type.clone())
-                .or_default() += count;
+        // The shadow variants are stood up on the endpoint the experiment names — WHERE that
+        // endpoint is already serving. An endpoint this account does not hold yet has no
+        // fleet to deploy onto, so nothing is deployed and nothing is claimed for it: the
+        // experiment's own state machine reports whether the endpoint was ever reached.
+        if let Some(endpoint) = store.endpoints.get_mut(&input.endpoint_name) {
+            // One variant name is one variant on the endpoint: a name it already shadows is
+            // replaced rather than listed twice.
+            endpoint.shadow_production_variants.retain(|serving| {
+                !shadow_summaries
+                    .iter()
+                    .any(|deployed| deployed.variant_name == serving.variant_name)
+            });
+            endpoint.shadow_production_variants.extend(shadow_summaries);
+            for (instance_type, count) in &demand {
+                *endpoint
+                    .instance_usage
+                    .entry(instance_type.clone())
+                    .or_default() += count;
+            }
         }
 
         store.inference_experiments.insert(
@@ -372,6 +355,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // this call.
                 status: crate::state::STATUS_CREATING.to_string(),
                 status_reason: None,
+                creation_failed: false,
                 creation_time: now,
                 last_modified_time: now,
                 completion_time: None,

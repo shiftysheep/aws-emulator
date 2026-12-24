@@ -240,7 +240,9 @@ async fn a_name_deleted_a_moment_ago_cannot_be_created_again() {
 }
 
 /// `ListQueues` accepts a `MaxResults` at each published bound and refuses one outside
-/// the range, rather than quietly paging at a size the caller did not ask for.
+/// the range, rather than quietly paging at a size the caller did not ask for — except a
+/// ZEROED one, which names no page size at all and is served the page a request naming none
+/// is served.
 #[tokio::test]
 async fn list_queues_accepts_a_page_size_only_inside_the_published_range() {
     let router = emulator();
@@ -262,8 +264,13 @@ async fn list_queues_accepts_a_page_size_only_inside_the_published_range() {
             true,
         ),
         (
-            format!("MaxResults of {}, one below the lower bound", min - 1),
+            format!("MaxResults of {}, which asks for no result at all", min - 1),
             json!({"MaxResults": min - 1}),
+            true,
+        ),
+        (
+            format!("MaxResults of {}, below the lower bound", min - 2),
+            json!({"MaxResults": min - 2}),
             false,
         ),
         (

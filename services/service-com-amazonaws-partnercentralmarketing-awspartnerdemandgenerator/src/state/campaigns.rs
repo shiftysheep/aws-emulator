@@ -27,10 +27,6 @@ pub const CAMPAIGN_STATE_ACTIVE: &str = "ACTIVE";
 /// one with no assets at all.
 pub const CAMPAIGN_STATE_DRAFT: &str = "DRAFT";
 
-/// `CampaignAssetState` of a live asset — a member of
-/// [`crate::ops::types::CAMPAIGN_ASSET_STATE_VALUES`].
-pub const CAMPAIGN_ASSET_STATE_ACTIVE: &str = "ACTIVE";
-
 /// `SortOrder` reversing the attribute's own order — a member of
 /// [`crate::ops::types::SORT_ORDER_VALUES`].
 const SORT_ORDER_DESCENDING: &str = "DESCENDING";
@@ -87,24 +83,11 @@ pub struct CampaignRecord {
     /// The tags applied at create. Removed with the campaign, as `DeleteCampaign`
     /// documents ("Its tags are removed with it").
     pub tags: Vec<Tag>,
-    /// The campaign's assets. Empty in this slice — no operation creates one yet — and
-    /// the field is what `State` and `ActivationIssues` are derived from, so both
-    /// follow the assets rather than a stored status.
+    /// The campaign's assets, in the order they were instantiated. What `State` and
+    /// `ActivationIssues` are derived from, so both follow the assets rather than a
+    /// stored status; `BatchCreateCampaignAsset` is the only operation that adds one, and
+    /// the records themselves live in [`super::assets`].
     pub assets: Vec<CampaignAssetRecord>,
-}
-
-/// A stored campaign asset, reduced to what a read of the CAMPAIGN derives from it.
-#[derive(Debug, Clone)]
-pub struct CampaignAssetRecord {
-    /// The asset's own id, which an activation issue names in `AffectedAssetIds`.
-    pub id: String,
-    /// `CampaignAssetState`, one of [`crate::ops::types::CAMPAIGN_ASSET_STATE_VALUES`]:
-    /// a campaign is `ACTIVE` while any of its assets is.
-    pub state: String,
-    /// The `CampaignSetting`s this asset's blueprint fields draw from the campaign —
-    /// `CampaignAssetTemplateField$CampaignSetting` — so an unset one of them is an
-    /// activation issue naming this asset.
-    pub required_campaign_settings: Vec<String>,
 }
 
 impl CampaignRecord {
@@ -235,12 +218,7 @@ pub fn activation_issues(record: &CampaignRecord) -> Vec<ActivationIssue> {
             let affected: Vec<String> = record
                 .assets
                 .iter()
-                .filter(|asset| {
-                    asset
-                        .required_campaign_settings
-                        .iter()
-                        .any(|setting| setting == rule.setting)
-                })
+                .filter(|asset| asset.draws_on(rule.setting))
                 .map(|asset| asset.id.clone())
                 .collect();
             (!affected.is_empty()).then(|| ActivationIssue {

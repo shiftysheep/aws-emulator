@@ -229,6 +229,10 @@ pub fn refusal<Eng: Send + Sync + 'static>(
 /// account holds. The resource-based policies that parameter carries take part in the decision
 /// ([`attached_parameter_policies`]), so a document attached to the parameter restricts a read
 /// of it the way AWS's combined evaluation does.
+///
+/// A name whose ARN is past the budget a parameter ARN has is refused before any document is
+/// read at all, because there is no resource for a statement to cover
+/// ([`decide_about_parameter`]).
 pub fn parameter_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -237,12 +241,42 @@ pub fn parameter_refusal<Eng: Send + Sync + 'static>(
     name: &str,
 ) -> Option<String> {
     let attached = attached_parameter_policies(engine, region, name);
-    decide(
-        &caller(engine, ctx),
-        operation,
-        &super::parameter_arn(region, name),
-        &attached,
-    )
+    decide_about_parameter(&caller(engine, ctx), operation, region, name, &attached)
+}
+
+/// The decision [`parameter_refusal`] and [`parameter_refusal_as_role`] both take: about the
+/// ARN the NAMED parameter would carry, with the budget that ARN has to fit inside read first.
+///
+/// A resource-scoped call is authorized against the resource's ARN, and a parameter's ARN is
+/// only an ARN at all up to [`super::resource_policies::MAX_PARAMETER_ARN_CHARACTERS`]
+/// characters — "the maximum length for a parameter name that you specify is 1011 characters.
+/// This count of 1011 characters includes the characters in the ARN that precede the name you
+/// specify" (`smithy_query(query="doc",shape="PutParameterRequest",member="Name")`), where the
+/// modelled `PSParameterName` admits twice that. A name whose ARN is past the budget therefore
+/// names a resource no statement could ever cover, so no grant can be found for the call and
+/// it is refused for the authorization it is: the sentence names the principal, the action and
+/// the ARN built from the name the request carried, and nothing of the store is read for it.
+/// The refusal is the same whichever call named it, so a name a write cannot address is not a
+/// name a read can either.
+fn decide_about_parameter(
+    caller: &Caller,
+    operation: &str,
+    region: &str,
+    name: &str,
+    resource_policies: &[String],
+) -> Option<String> {
+    let resource = super::parameter_arn(region, name);
+    let action = action_for(operation);
+    if resource.chars().count() > super::resource_policies::MAX_PARAMETER_ARN_CHARACTERS {
+        // No rule withheld the grant: there is no resource for one to be written about, so the
+        // sentence states the principal, the action and the resource alone.
+        return Some(iam::not_authorized_to_perform(
+            &caller.arn,
+            &action,
+            &resource,
+        ));
+    }
+    decide_action(caller, &action, &resource, resource_policies)
 }
 
 /// [`parameter_refusal`] for a call another AWS service performs as a ROLE of the account on
@@ -265,10 +299,11 @@ pub fn parameter_refusal_as_role<Eng: Send + Sync + 'static>(
     name: &str,
 ) -> Option<String> {
     let attached = attached_parameter_policies(engine, region, name);
-    decide(
+    decide_about_parameter(
         &role_caller(engine, role_arn, session_arn),
         operation,
-        &super::parameter_arn(region, name),
+        region,
+        name,
         &attached,
     )
 }

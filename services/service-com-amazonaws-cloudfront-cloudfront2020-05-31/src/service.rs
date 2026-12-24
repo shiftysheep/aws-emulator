@@ -110,6 +110,9 @@ pub mod absent_required_header;
 /// Whether IAM lets a request perform the action it asks for on the resource it addressed
 /// — the step an operation takes before it reads or writes anything.
 pub mod authorization;
+/// How a FLOATING-POINT member of a response is written on this service's XML wire: as a
+/// decimal carrying a fractional part, which the framework's writer does not do.
+pub mod decimal_floats;
 pub mod edge;
 /// What the edge REPORTS about the viewer traffic it served: the per-distribution CloudWatch
 /// series every answer it serves is counted into.

@@ -43,9 +43,23 @@ use super::*;
 pub(in crate::state) const CLOUDWATCH_ALARM: &str = "AWS::CloudWatch::Alarm";
 
 /// The operations this module calls, as Amazon CloudWatch's own model names them.
-const PUT_METRIC_ALARM: &str = "PutMetricAlarm";
+///
+/// The put is stated with the refused call ([`put_alarm_configuration`]), because it is what
+/// says that THIS type's provider made it: the name and the diagnostic shape of the exception a
+/// refusal raises are that provider's own and are recorded against this operation
+/// ([`crate::state::provisioning::SDK_PROVIDER_SHAPES`]).
+pub(in crate::state) const PUT_METRIC_ALARM: &str = "PutMetricAlarm";
 const DELETE_ALARMS: &str = "DeleteAlarms";
 const DESCRIBE_ALARMS: &str = "DescribeAlarms";
+
+/// The LEGACY query error code Amazon CloudWatch reports a call it refuses as malformed under —
+/// the code an `awsQueryCompatible` service states for the request-validation class, which is
+/// what a client of it branches on.
+///
+/// Read by [`crate::state::provisioner::Provisioner::handler_error_class`]: this type's provider
+/// maps none of that service's own exceptions, so a refusal carrying this code is reported under
+/// the plugin's class for a service that failed.
+pub(in crate::state) const CLOUDWATCH_VALIDATION_ERROR: &str = "ValidationError";
 
 /// The error code CloudWatch answers for an alarm it does not hold (`ResourceNotFound`, the
 /// 404 `DeleteAlarms` models), which is what says a delete has nothing left to remove.
@@ -277,6 +291,10 @@ pub(super) async fn metric_alarm_arn(
 /// CloudFormation decides — the call behind both this type's create and its update, so the
 /// two cannot send a different request for the same declaration.
 ///
+/// The call NAMES the operation it makes: that is what says which of Amazon CloudWatch's
+/// resource providers was refused, and so which name and which diagnostic shape the exception
+/// its own SDK client raised carries ([`crate::state::provisioning::SDK_PROVIDER_SHAPES`]).
+///
 /// The alarm's own ARN is the one CloudFormation's naming rules compute for the resource
 /// (`arn:<partition>:cloudwatch:<region>:<account>:alarm:<name>`), and the put answers no
 /// document at all, so nothing of the answer is recorded on the resource.
@@ -286,12 +304,13 @@ async fn put_alarm_configuration(
     name: &str,
     properties: &Value,
 ) -> Result<Created, Refusal> {
-    call_query_compatible_json_rpc(
+    call_query_compatible_json_rpc_named(
         ctx,
         CLOUDWATCH_SIGNING_NAME,
         region,
         AWS_JSON_1_0,
         &format!("{CLOUDWATCH_TARGET_PREFIX}.{PUT_METRIC_ALARM}"),
+        PUT_METRIC_ALARM,
         &Value::Object(alarm_request(name, properties)),
     )
     .await?;

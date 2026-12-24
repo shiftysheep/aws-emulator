@@ -478,7 +478,10 @@ pub(super) fn encoded(value: &str, set: &'static ::percent_encoding::AsciiSet) -
 /// travels as the literal value the call carried instead of as a segment the URL resolves
 /// away — so no argument can walk the request out of the plane the call addresses, which is
 /// the rule the api id and the stage are held to by [`names_a_segment`].
-fn filled_path(resource_path: &str, values: &BTreeMap<&str, String>) -> String {
+/// `pub(super)` because the request an OPENAPI-schema target's tool makes fills its
+/// operation's path template the same way ([`super::open_api_schema`]): one reading of what
+/// a call-supplied value may fill a path with.
+pub(super) fn filled_path(resource_path: &str, values: &BTreeMap<&str, String>) -> String {
     let filled: Vec<String> = resource_path
         .split('/')
         .map(|segment| match template_parameter(segment) {
@@ -523,7 +526,10 @@ fn template_parameter(segment: &str) -> Option<&str> {
 
 /// A JSON argument as the string a request parameter carries: a string as it stands, and
 /// every other value as its JSON text, so a number or a boolean travels as it was written.
-fn text_of(value: &Value) -> String {
+///
+/// `pub(super)` because an OPENAPI-schema target's tool carries its own parameters the same
+/// way ([`super::open_api_schema`]).
+pub(super) fn text_of(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         other => other.to_string(),

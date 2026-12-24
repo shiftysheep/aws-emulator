@@ -26,6 +26,18 @@ tracing = { workspace = true }
 # JOSE segments of a minted access token, and its one deterministic mixing function for a
 # derived identifier.
 service-common = { path = "../common" }
+# The credential broker's CONTROL plane, whose store OWNS the credential providers: this data
+# plane models no operation that creates one, so every `credentialProviderArn` is resolved
+# against that plane's record of the provider — its type, the grants it allows, the
+# session-binding URLs it accepts and the secret its API key lives in
+# (src/state/provider_registry.rs).
+service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane = { workspace = true }
+# `aws-sdk-secretsmanager`: an API key credential provider's key lives in a Secrets Manager
+# secret rather than in either plane's store, so `GetApiKey` reads it out of the service that
+# holds it, through the in-process callback into this same emulator
+# (src/state/provider_registry.rs). Default features only — the SDK's own TLS and DNS stacks
+# are never used, because the transport is the callback's.
+aws-sdk-secretsmanager = { version = "1", default-features = false }
 # `getrandom`: the operating system's entropy, which the unguessable handle of a pending
 # consent session is drawn from.
 getrandom = "0.3"
@@ -37,6 +49,10 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Secrets Manager, mounted beside this service in the test harness: the API key a credential
+# provider vends really lives in one of that service's secrets, so the retrieval is driven end
+# to end against the service that holds it.
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 
 [lints]
 workspace = true

@@ -2256,6 +2256,7 @@ mod tests {
             description: None,
             state: "ENABLED".to_string(),
             kms_key_arn: None,
+            sealed_data_key: None,
             action_after_completion: None,
             target: Target::default(),
             flexible_time_window: FlexibleTimeWindow {

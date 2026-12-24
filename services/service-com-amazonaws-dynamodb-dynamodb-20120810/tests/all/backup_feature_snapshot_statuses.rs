@@ -8,10 +8,15 @@
 //! The rule pinned here: a status a setting reaches ASYNCHRONOUSLY is never frozen into a
 //! stored record in its transient value. A backup records the source table's TTL SETTING,
 //! so the status every backup reader projects from it is the one the clock holds when the
-//! backup is READ — `ENABLING` only while the change is still owed, and `ENABLED` once it
-//! has fallen due — exactly as the table's own `DescribeTimeToLive` reader projects it;
-//! and one settled backup status is reported from the single-backup path and the listing
-//! path alike.
+//! backup is READ — a record taken while a TTL change was still owed reads `ENABLED` once
+//! that change has fallen due, exactly as the table's own `DescribeTimeToLive` reader
+//! projects it, where a frozen capture would still read `ENABLING` — and one settled backup
+//! status is reported from the single-backup path and the listing path alike.
+//!
+//! The reader a client POLLS answers once the transition the clock owes the BACKUP has
+//! fallen due (see `DescribeBackup`), so every reading below is of a settled record: the
+//! transient `CREATING` status is read off the create's own answer and off the listing,
+//! which report the record as it stands.
 //!
 //! Each rule is asserted over a SET of rows — whether a TTL change had settled when the
 //! backup was taken, whether TTL was ever set at all, and the attribute it names — rather
@@ -42,10 +47,9 @@ const AVAILABLE_DEADLINE: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One row: what it is called, the TTL attribute to enable (or `None` to leave TTL
-/// untouched), whether the TTL change is waited out BEFORE the backup is taken, the TTL
-/// status the backup reports while it is still being created, and the status and
-/// attribute it reports once everything the clock owed has fallen due.
-type Row<'a> = (&'a str, Option<&'a str>, bool, &'a str, &'a str, Value);
+/// untouched), whether the TTL change is waited out BEFORE the backup is taken, and the TTL
+/// status and attribute the record reports once everything the clock owed has fallen due.
+type Row<'a> = (&'a str, Option<&'a str>, bool, &'a str, Value);
 
 /// Wait out one transient span, so whatever the clock owes a table or its TTL setting is
 /// due.
@@ -88,11 +92,6 @@ fn ttl_pair(body: &Value) -> (Value, Value) {
 /// The `BackupStatus` a `BackupDescription`-bearing response reports.
 fn backup_status(body: &Value) -> Value {
     body["BackupDescription"]["BackupDetails"]["BackupStatus"].clone()
-}
-
-/// `DescribeBackup` for `arn`.
-async fn describe_backup(router: &MultiServiceRouter, arn: &str) -> Value {
-    ok(router, "DescribeBackup", json!({"BackupArn": arn})).await
 }
 
 /// Poll `DescribeBackup` until the backup reports `AVAILABLE`, answering that
@@ -145,12 +144,11 @@ async fn listed_status(router: &MultiServiceRouter, table: &str, arn: &str) -> V
 /// one change per (so a `DISABLING` capture is not reachable on a table of its own).
 fn rows(longest_attribute: &str) -> [Row<'_>; 4] {
     [
-        ("no TTL was ever set", None, false, "DISABLED", "DISABLED", Value::Null),
+        ("no TTL was ever set", None, false, "DISABLED", Value::Null),
         (
             "TTL had settled on before the backup was taken",
             Some("expires_at"),
             true,
-            "ENABLED",
             "ENABLED",
             json!("expires_at"),
         ),
@@ -158,7 +156,6 @@ fn rows(longest_attribute: &str) -> [Row<'_>; 4] {
             "TTL was still enabling when the backup was taken",
             Some("ttl"),
             false,
-            "ENABLING",
             "ENABLED",
             json!("ttl"),
         ),
@@ -168,7 +165,6 @@ fn rows(longest_attribute: &str) -> [Row<'_>; 4] {
             "TTL was still enabling, over the longest attribute name",
             Some(longest_attribute),
             false,
-            "ENABLING",
             "ENABLED",
             json!(longest_attribute),
         ),
@@ -180,9 +176,7 @@ async fn a_backup_reports_the_ttl_status_the_clock_holds_when_it_is_read() {
     let router = emulator();
     let longest = "e".repeat(255);
 
-    for (case, attribute, settled_first, creating_status, settled_status, settled_attribute) in
-        rows(&longest)
-    {
+    for (case, attribute, settled_first, settled_status, settled_attribute) in rows(&longest) {
         let name = format!("Snapshot{}", case.replace([' ', ','], ""));
         create_active_table(&router, case, &name).await;
         if let Some(attribute) = attribute {
@@ -215,20 +209,26 @@ async fn a_backup_reports_the_ttl_status_the_clock_holds_when_it_is_read() {
             "case {case:?}: CreateBackup mints a BackupArn, got {created}"
         );
 
-        // While the backup itself is still being taken, what it records is the status the
-        // clock holds right then: a TTL change still in flight is reported in its
-        // transient status rather than as settled.
-        let creating = describe_backup(&router, &arn).await;
+        // The create's own answer reports the transient status it opens: "the backup is
+        // created asynchronously" (the `CreateBackup` doc), so the record is `CREATING`
+        // until the span the create opened has elapsed, and the listing reports it as it
+        // stands as well.
         assert_eq!(
-            (backup_status(&creating), ttl_pair(&creating).0),
-            (json!("CREATING"), json!(creating_status)),
-            "case {case:?}: expected a CREATING backup recording TTL {creating_status}, got \
-             {creating}"
+            (
+                created["BackupDetails"]["BackupStatus"].clone(),
+                listed_status(&router, &name, &arn).await,
+            ),
+            (json!("CREATING"), json!("CREATING")),
+            "case {case:?}: expected the create and the listing to report a CREATING backup, \
+             got {created}"
         );
 
         // Once everything the clock owed has fallen due, the recorded setting reports its
         // SETTLED status — the one a client polling for TTL to be on waits for — and the
-        // attribute it is in force for.
+        // attribute it is in force for. A row whose TTL change was still owed when the
+        // backup was taken reads the settled status too: the status is projected from the
+        // setting the record holds at every read, where a frozen capture would still state
+        // the transient one.
         let available = describe_backup_when_available(&router, case, &arn).await;
         assert_eq!(
             ttl_pair(&available),
@@ -287,18 +287,19 @@ async fn every_status_a_backup_record_reports_is_one_the_model_declares() {
         .unwrap_or_default()
         .to_string();
 
-    // The walk a backup is read through: while it is being taken, once it is available,
-    // and in the response that removes it. Each status either reader states must come from
-    // the model's own value table rather than a spelling this emulator invented.
-    let creating = describe_backup(&router, &arn).await;
+    // The walk a backup is read through: the create's own answer while it is being taken,
+    // the reader once it is available, and the response that removes it. Each status either
+    // reader states must come from the model's own value table rather than a spelling this
+    // emulator invented.
     let available = describe_backup_when_available(&router, "declared statuses", &arn).await;
     let deleted = ok(&router, "DeleteBackup", json!({"BackupArn": arn})).await;
+    assert_eq!(
+        created["BackupDetails"]["BackupStatus"],
+        json!("CREATING"),
+        "case while creating: expected the create to report a CREATING backup, got {created}"
+    );
 
-    for (case, body) in [
-        ("while creating", &creating),
-        ("once available", &available),
-        ("once deleted", &deleted),
-    ] {
+    for (case, body) in [("once available", &available), ("once deleted", &deleted)] {
         let backup = backup_status(body);
         let backup = backup.as_str().unwrap_or("<no BackupStatus>");
         assert!(
@@ -313,11 +314,13 @@ async fn every_status_a_backup_record_reports_is_one_the_model_declares() {
         );
     }
 
-    // The two readings of the same record differ exactly in the half the clock settled:
-    // the transient status is what the record reported while the change was still owed.
+    // The record was taken while the TTL change was still owed, and both readings state the
+    // status the clock holds when they answer: a capture frozen at the instant the backup
+    // was taken would still state `ENABLING`.
     assert_eq!(
-        (ttl_pair(&creating).0, ttl_pair(&available).0),
-        (json!("ENABLING"), json!("ENABLED")),
-        "case the whole walk: expected ENABLING then ENABLED, got {creating} then {available}"
+        (ttl_pair(&available).0, ttl_pair(&deleted).0),
+        (json!("ENABLED"), json!("ENABLED")),
+        "case the whole walk: expected the settled TTL status from both readings, got \
+         {available} then {deleted}"
     );
 }

@@ -251,12 +251,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .message_mut_in(sub_channel_id.as_deref(), &input.message_id)
             // Redacting is an ACTION on the message, and the model states on `Target` that
             // only a caller who can see a targeted message takes actions on it: a message
-            // addressed at targets the caller is neither among nor the sender of is withheld
+            // addressed at targets the caller is neither among nor the sender of — and one a
+            // channel flow has not sent to the channel's recipients at all — is withheld
             // from this caller exactly as a message the channel does not hold is, moderator
-            // or not ([`crate::state::ChannelMessageRecord::visible_to`]). Deleting such a
+            // or not ([`crate::state::ChannelMessageRecord::visible_to_at`]). Deleting such a
             // message is the one action the model does give a caller that cannot see it, and
             // it is reserved to an app-instance administrator (`DeleteChannelMessage`).
-            .filter(|m| m.visible_to(&caller))
+            .filter(|m| m.visible_to_at(&caller, now))
             .ok_or_else(|| {
                 // This operation models no `NotFoundException`, and a message the channel
                 // does not hold is refused at the message level with the modelled

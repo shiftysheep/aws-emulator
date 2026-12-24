@@ -943,11 +943,16 @@ pub fn contact_not_found(arn: &str) -> ResourceNotFoundException {
 pub const TAGGING_NOT_FOUND_CODE: &str =
     ::service_common::tagging_refusal::TAG_NOT_FOUND_ERROR_CODE;
 
-/// The HTTP status that refusal carries, which is this service's OWN: a tag call this
-/// service's frontend resolves to no email contact is answered 404, the status of the
-/// missing resource it looked for, so the status is the one thing not taken from the shared
-/// reading above.
-pub const TAGGING_NOT_FOUND_STATUS: u16 = 404;
+/// The HTTP status that refusal carries, which is THIS service's to state: the shared
+/// reading leaves the status with the serving service, because a family whose frontend is
+/// recorded answering the class in another status states that one for itself. This service's
+/// frontend answers it as the missing resource it looked for.
+///
+/// That status is the value the shared reading already records for the class
+/// ([`::service_common::tagging_refusal::TAG_NOT_FOUND_STATUS`], the value its `TAG_NOT_FOUND`
+/// class carries), so this crate NAMES it rather than spelling the same number a second time:
+/// the choice stays here, the value is written once.
+pub const TAGGING_NOT_FOUND_STATUS: u16 = ::service_common::tagging_refusal::TAG_NOT_FOUND_STATUS;
 
 /// What the tag plane states for a resource it holds no record of: FIXED text, naming
 /// neither the resource it looked for nor the ARN the request asked about.
@@ -961,10 +966,15 @@ const TAGGED_RESOURCE_NOT_FOUND: &str = ::service_common::tagging_refusal::TAG_N
 /// lookup `TagResource`, `UntagResource` and `ListTagsForResource` share.
 ///
 /// Shared by every operation that resolves a resource by tag ARN, so the three cannot answer
-/// it differently. The code is not the modelled shape's, which is why this goes out through
-/// the unmodelled channel rather than through [`contact_not_found`] — whose sentence, and
-/// whose `resourceId` / `resourceType` members, belong to the refusal the CONTACT operations
-/// of this service answer.
+/// it differently. Each of the three values it states — the code and the sentence, which are
+/// the frontend's own, and the status this service answers that class in — is written once,
+/// in the workspace's one reading of that class
+/// ([`::service_common::tagging_refusal::TAG_NOT_FOUND`], which
+/// `::service_common::tagging_refusal::TaggingRefusal::not_found` hands back whole), and named
+/// from there above. The code is not the modelled shape's, which is
+/// why this goes out through the unmodelled channel rather than through
+/// [`contact_not_found`] — whose sentence, and whose `resourceId` / `resourceType` members,
+/// belong to the refusal the CONTACT operations of this service answer.
 pub fn tagged_resource_not_found<E>() -> crate::scaffolded::Scaffolded<E> {
     crate::scaffolded::Scaffolded::unmodeled(
         TAGGING_NOT_FOUND_CODE,

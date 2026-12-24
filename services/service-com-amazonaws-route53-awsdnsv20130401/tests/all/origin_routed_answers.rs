@@ -302,7 +302,11 @@ pub(crate) struct ClientSubnet {
 /// One query for `name` of type `A`, framed the way a resolver frames it: written as its own
 /// octets, so what travels is the message a resolver sends rather than anything the emulator
 /// composed, with the client subnet in the OPT record's options when the row states one.
-fn query(name: &str, subnet: Option<ClientSubnet>) -> Vec<u8> {
+///
+/// `pub(crate)` for the reason [`SOA_TYPE_CODE`] is: a sibling suite that carries the same query
+/// on another transport frames it through THIS harness rather than growing a second copy of the
+/// option layout.
+pub(crate) fn query(name: &str, subnet: Option<ClientSubnet>) -> Vec<u8> {
     let mut packet = Packet::new_query(QUERY_ID);
     packet.questions.push(Question::new(
         Name::new(name).expect("a test name"),
@@ -364,7 +368,7 @@ pub(crate) struct Answered {
 /// The OPT record is the last record of the message, so it is the one whose data runs to the end:
 /// the root owner name, the type, the payload size where a class stands, the extended flags where
 /// a TTL stands, the length of its data, and then the options themselves.
-fn echoed_subnet(bytes: &[u8]) -> Option<(u16, u8, u8, Vec<u8>)> {
+pub(crate) fn echoed_subnet(bytes: &[u8]) -> Option<(u16, u8, u8, Vec<u8>)> {
     for start in (0..bytes.len()).rev() {
         if bytes[start] != 0 {
             continue;
@@ -415,7 +419,15 @@ pub(crate) fn asked(
         .unwrap_or_else(|| {
             panic!("case {case:?}: the server at {address} must answer the query for {name:?}")
         });
-    let parsed = Packet::parse(&reply)
+    read_answer(case, &reply)
+}
+
+/// What one reply came to, read off the octets that came back — whichever transport carried them.
+///
+/// `pub(crate)` for the reason [`query`] is: a sibling suite that carries the same query on
+/// another transport reads what came back through THIS harness.
+pub(crate) fn read_answer(case: &str, reply: &[u8]) -> Answered {
+    let parsed = Packet::parse(reply)
         .unwrap_or_else(|error| panic!("case {case:?}: the reply must parse: {error}"));
     assert_eq!(
         parsed.id(),
@@ -445,7 +457,7 @@ pub(crate) fn asked(
                 )
             })
             .collect(),
-        echoed_subnet: echoed_subnet(&reply),
+        echoed_subnet: echoed_subnet(reply),
     }
 }
 

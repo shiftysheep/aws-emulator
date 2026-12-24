@@ -215,6 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // LOCK ORDER: the shared jobs store first, the shared execution store second,
         // as `crate::state::job_store` documents.
+        let now = ::service_common::iot_job_executions::now_epoch_seconds();
         let mut registry = jobs.lock();
         let mut pending = executions.lock();
         // `force`: "When true, you can delete a job which is IN_PROGRESS. Otherwise,
@@ -246,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            crate::state::job_progress(job, &pending).status
+            crate::state::job_progress(job, &pending, now).status
         };
         if !::service_common::iot_jobs::is_terminal_job_status(&reported_status) && !input.force {
             return Err(DeleteJobErrorModeled::InvalidStateTransitionException(

@@ -3,17 +3,19 @@
 //! End-to-end tests for the window a `CreateEventSourceMapping` opens, and for what that
 //! window does and does not decide.
 //!
-//! THE RULE: `CreateEventSourceMapping` only ACCEPTS the mapping — it answers 202 — so what
-//! it stored is still being stood up when the answer is written, whatever polling it asked for
-//! ("When true, the event
+//! THE RULE: `CreateEventSourceMapping` only ACCEPTS the mapping — it answers 202 — so it
+//! answers the transitional `Creating` while it left something to be stood up: the poller its
+//! polling setting asks for ("When true, the event
 //! source mapping is active. When false, Lambda pauses polling and invocation. Default:
 //! True", `smithy_query(query="doc", shape="CreateEventSourceMappingRequest",
-//! member="Enabled")`): every create answers the transitional `Creating` and the CLOCK settles
+//! member="Enabled")`), or the place in the stream a positioned source is read from; the CLOCK
+//! then settles
 //! the mapping into the state its setting asks for. The CONSEQUENCE pinned here is
 //! what the window that opens decides: the mapping is not AVAILABLE to be written
 //! while it is open, so an update arriving inside it is refused with the modelled
 //! `ResourceInUseException` (HTTP 400) and changes nothing, while the identical update is
-//! accepted once the mapping reports the state its setting asked for.
+//! accepted once the mapping reports the state its setting asked for — and a create that stood
+//! nothing up opened no such window at all, so the update straight after it is taken.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
 //! `true`, `false`) crossed with the event source the mapping polls (a queue and both shard
@@ -71,7 +73,7 @@ fn rows() -> Vec<Row> {
             function: "esm-window-any-queue-paused",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false }),
-            created_as: STATE_CREATING,
+            created_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -93,11 +95,11 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: a create answers the transitional state whatever polling it asked for, the clock
+/// RULE: a create answers the transitional state while it left something to stand up, the clock
 /// settles the mapping into the state its setting asks for, and the mapping is available to be
 /// written exactly outside that transitional window: an update inside it is refused with the
 /// modelled `ResourceInUseException` and changes nothing, and the identical one is accepted
-/// after it.
+/// after it — while a create that answered a terminal state opened no window to be refused in.
 #[tokio::test]
 async fn a_create_answers_the_state_its_polling_asks_for_and_withholds_nothing() {
     for row in rows() {
@@ -130,7 +132,7 @@ async fn a_create_answers_the_state_its_polling_asks_for_and_withholds_nothing()
         // The state a create answers is the one these suites state once, read off the
         // request rather than off the answer being checked.
         assert_eq!(
-            created_state(&row.extras),
+            created_state(Some(row.event_source), &row.extras),
             row.created_as,
             "case {case:?}: the row's created state is the one the rule reads off the request"
         );
@@ -143,7 +145,9 @@ async fn a_create_answers_the_state_its_polling_asks_for_and_withholds_nothing()
 
         // Inside the window the create opened, the mapping is NOT available to be written:
         // the move out of `Creating` is still owed by the clock, which is the conflict with
-        // "the resource's availability" `ResourceInUseException` states.
+        // "the resource's availability" `ResourceInUseException` states. A create that answered
+        // a terminal state left no such move owed, so it opened no window.
+        let opens_a_window = row.created_as == STATE_CREATING;
         let straight_away = call(
             &router,
             "PUT",
@@ -151,32 +155,43 @@ async fn a_create_answers_the_state_its_polling_asks_for_and_withholds_nothing()
             &json!({ "BatchSize": 7 }),
         )
         .await;
-        assert_eq!(
-            (
+        if opens_a_window {
+            assert_eq!(
+                (
+                    straight_away.status,
+                    straight_away.error_code().contains(RESOURCE_IN_USE)
+                ),
+                (400, true),
+                "case {case:?}: an update inside the create's own window is refused with \
+                 {RESOURCE_IN_USE}, got {} {}",
                 straight_away.status,
-                straight_away.error_code().contains(RESOURCE_IN_USE)
-            ),
-            (400, true),
-            "case {case:?}: an update inside the create's own window is refused with \
-             {RESOURCE_IN_USE}, got {} {}",
-            straight_away.status,
-            straight_away.text()
-        );
-        assert_eq!(
-            refusal_message(&straight_away),
-            Some(UPDATE_IN_USE_MESSAGE.to_string()),
-            "case {case:?}: expected {UPDATE_IN_USE_MESSAGE:?}, got {}",
-            straight_away.text()
-        );
-        // A refused update changes nothing: the batch size it stated is nowhere in the
-        // mapping an independent read reports.
-        let untouched = get_mapping(&router, &uuid).await;
-        assert_ne!(
-            untouched.json().get("BatchSize").cloned(),
-            Some(json!(7)),
-            "case {case:?}: the refused update may not have been applied, got {}",
-            untouched.text()
-        );
+                straight_away.text()
+            );
+            assert_eq!(
+                refusal_message(&straight_away),
+                Some(UPDATE_IN_USE_MESSAGE.to_string()),
+                "case {case:?}: expected {UPDATE_IN_USE_MESSAGE:?}, got {}",
+                straight_away.text()
+            );
+            // A refused update changes nothing: the batch size it stated is nowhere in the
+            // mapping an independent read reports.
+            let untouched = get_mapping(&router, &uuid).await;
+            assert_ne!(
+                untouched.json().get("BatchSize").cloned(),
+                Some(json!(7)),
+                "case {case:?}: the refused update may not have been applied, got {}",
+                untouched.text()
+            );
+        } else {
+            assert_eq!(
+                straight_away.status,
+                202,
+                "case {case:?}: a create that stood nothing up opened no window, so the update \
+                 straight after it is taken, got {} {}",
+                straight_away.status,
+                straight_away.text()
+            );
+        }
 
         // And once the clock has settled the mapping into the state its own setting asked
         // for, the update is taken — nothing about the request changed.

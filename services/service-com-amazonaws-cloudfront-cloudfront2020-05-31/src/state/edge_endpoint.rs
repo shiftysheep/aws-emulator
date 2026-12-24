@@ -185,7 +185,7 @@ const EDGE_PATH_PREFIX: &str = "/_aws/cloudfront";
 /// admitted. The one value the data plane still needs, the viewer's `Origin`, travels under a
 /// reserved name of this emulator's own instead
 /// ([`crate::service::edge::response_headers::VIEWER_ORIGIN`]).
-const HEADERS_NOT_FORWARDED: [&str; 8] = [
+const HEADERS_NOT_FORWARDED: [&str; 10] = [
     "host",
     "content-length",
     "transfer-encoding",
@@ -194,11 +194,20 @@ const HEADERS_NOT_FORWARDED: [&str; 8] = [
     "sec-fetch-site",
     "sec-fetch-mode",
     "sec-fetch-dest",
+    VIEWER_JA3_HEADER,
+    VIEWER_JA4_HEADER,
 ];
 
 /// The reserved name the viewer's `Origin` is forwarded under, stated once by the module that
 /// reads it.
 const VIEWER_ORIGIN_HEADER: &str = crate::service::edge::response_headers::VIEWER_ORIGIN;
+
+/// The reserved names the viewer's own TLS fingerprints are forwarded under, stated once by
+/// the module that reads them: a value a VIEWER sent under either name is not forwarded
+/// (they are in [`HEADERS_NOT_FORWARDED`] above), so the only values the data plane reads
+/// there are the ones this address computed from the handshake it terminated.
+const VIEWER_JA3_HEADER: &str = crate::service::web_acl::VIEWER_JA3_FINGERPRINT;
+const VIEWER_JA4_HEADER: &str = crate::service::web_acl::VIEWER_JA4_FINGERPRINT;
 
 /// WHICH distribution a viewer request this address accepted is served from — the one
 /// thing the two addresses of this service differ in.
@@ -804,7 +813,7 @@ async fn serve_connection(
     // connection is all that says so, and the data plane is told through the scheme of the
     // request it is handed ([`forwarded`]), which is where the edge reads the viewer's
     // scheme from.
-    let Some((conn, encrypted)) =
+    let Some(negotiated) =
         ::service_common::in_band_tls::negotiated_scheme_answering(conn, upgrader, {
             // WHICH server names this address presents a certificate for, and WHOSE TLS
             // server presents it, is the address's own
@@ -817,6 +826,11 @@ async fn serve_connection(
     else {
         return;
     };
+    let ::service_common::in_band_tls::Negotiated {
+        conn,
+        encrypted,
+        fingerprints,
+    } = negotiated;
     // The MESSAGE before the request: a viewer that wrote no readable HTTP request is answered
     // by the EDGE here, so its refusal carries the edge's own headers rather than the HTTP
     // server's canned reply, and everything readable is handed to that server with every byte
@@ -828,6 +842,7 @@ async fn serve_connection(
     let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
         let target = Arc::clone(&target);
         let callback = callback.clone();
+        let fingerprints = fingerprints.clone();
         async move {
             // A panic anywhere behind this address — in the dispatch machinery or in the
             // handler of the operation the forwarded leg reaches — is CONTAINED here and
@@ -839,7 +854,7 @@ async fn serve_connection(
             Ok::<_, ::std::convert::Infallible>(
                 ::emulator_server::contain_panics(
                     facts,
-                    answer(target, callback, request, encrypted),
+                    answer(target, callback, request, encrypted, fingerprints),
                 )
                 .await,
             )
@@ -1030,11 +1045,16 @@ fn body_ceiling() -> usize {
 
 /// Answer one viewer request from the data plane of the distribution this address resolves
 /// it to ([`EdgeTarget`]).
+///
+/// `fingerprints` are the TLS fingerprints of the handshake this connection was opened with,
+/// which only the connection says and which travel to the data plane with the request
+/// ([`forwarded`]).
 async fn answer(
     target: Arc<dyn EdgeTarget>,
     callback: EmbeddedEmulator,
     request: ::http::Request<::hyper::body::Incoming>,
     encrypted: bool,
+    fingerprints: Option<::service_common::tls_client_fingerprint::ClientFingerprints>,
 ) -> ::http::Response<Full<Bytes>> {
     let (parts, body) = request.into_parts();
     // One permit per request IN FLIGHT, taken BEFORE this request makes this service do
@@ -1069,8 +1089,13 @@ async fn answer(
         let Ok(collected) = limited.collect().await else {
             return generated(PAYLOAD_TOO_LARGE, BODY_TOO_LARGE);
         };
-        let Some(forwarded) = forwarded(parts, collected.to_bytes(), &distribution, encrypted)
-        else {
+        let Some(forwarded) = forwarded(
+            parts,
+            collected.to_bytes(),
+            &distribution,
+            encrypted,
+            fingerprints.as_ref(),
+        ) else {
             return generated(BAD_GATEWAY, NO_DISTRIBUTION);
         };
         match callback.http_connector().call(forwarded).await {
@@ -1120,6 +1145,7 @@ fn forwarded(
     body: Bytes,
     distribution: &str,
     encrypted: bool,
+    fingerprints: Option<&::service_common::tls_client_fingerprint::ClientFingerprints>,
 ) -> Option<RtRequest> {
     let viewer_path = within_the_distribution(parts.uri.path())?;
     let query = parts
@@ -1155,6 +1181,16 @@ fn forwarded(
         .and_then(|value| value.to_str().ok())
     {
         builder = builder.header(VIEWER_ORIGIN_HEADER, origin);
+    }
+    // The viewer's own TLS FINGERPRINTS, under reserved names of this emulator's own: only
+    // the connection this address terminated says what the viewer's TLS stack offered, and
+    // the web ACL in front of the distribution inspects it
+    // (`FieldToMatch$JA3Fingerprint`). Like the `Origin` above, they travel under names no
+    // client sets and no origin request carries.
+    if let Some(fingerprints) = fingerprints {
+        builder = builder
+            .header(VIEWER_JA3_HEADER, &fingerprints.ja3)
+            .header(VIEWER_JA4_HEADER, &fingerprints.ja4);
     }
     let built = builder.body(SdkBody::from(body)).ok()?;
     RtRequest::try_from(built).ok()

@@ -332,30 +332,39 @@ async fn each_published_socket_reaches_the_path_it_stands_for() {
             row.case
         )
     });
-    // The published pair is the WRITE path's socket: the address of the listener this service
-    // holds for the cluster, beside the port the core assigned it.
+    // The published WRITE member is the write path's socket: the address of the listener this
+    // service holds for the cluster, carrying the port the core assigned it — which the cluster's
+    // `Port` does not name, that being the port its engine is CONFIGURED on.
     let listener = cluster_listener_address(&engine, row.case, identifier);
+    let dialled_writer = crate::db_clusters::dialable_endpoint(&writer, port);
     assert_eq!(
-        (writer.as_str(), port),
-        (listener.0.as_str(), listener.1),
-        "case {:?}: expected the address of the cluster's own listener, got {writer}:{port}",
+        dialled_writer,
+        (listener.0.clone(), listener.1),
+        "case {:?}: expected the address of the cluster's own listener, got {writer:?} beside \
+         <Port> {port}",
         row.case
     );
     // The READ path is a socket of its own over the same volume; the model carries one `Port` for
     // the pair, so that socket's port is read where the listener itself lives.
     let reader_port = cluster_reader_listener_port(&engine, row.case, identifier);
     assert_ne!(
-        reader_port, port,
+        reader_port, dialled_writer.1,
         "case {:?}: the read path is answered on a listener of its own, got the write path's \
-         port {port} for both",
-        row.case
+         port {} for both",
+        row.case, dialled_writer.1
     );
 
-    // What a client does with a published address: compose it with the port the path it wants is
-    // answered on and open a session. Both are opened through the register of the planes this
-    // emulator serves in process, which resolves the address exactly as the control plane
-    // published it.
-    let mut writes = session_on(&engine, row.case, "the write path", &writer, port).await;
+    // What a client does with a published address: dial the socket the path it wants is answered
+    // on and open a session. Both are opened through the register of the planes this emulator
+    // serves in process, which resolves the address exactly as the control plane published it.
+    let mut writes = session_on(
+        &engine,
+        row.case,
+        "the write path",
+        &dialled_writer.0,
+        dialled_writer.1,
+    )
+    .await;
     for statement in [
         "CREATE TABLE ledger (id integer PRIMARY KEY, note text)",
         "INSERT INTO ledger (id, note) VALUES (1, 'written through the writer name')",
@@ -368,7 +377,15 @@ async fn each_published_socket_reaches_the_path_it_stands_for() {
         });
     }
 
-    let mut reads = session_on(&engine, row.case, "the read path", &reader, reader_port).await;
+    let dialled_reader = crate::db_clusters::dialable_endpoint(&reader, port);
+    let mut reads = session_on(
+        &engine,
+        row.case,
+        "the read path",
+        &dialled_reader.0,
+        dialled_reader.1,
+    )
+    .await;
     // The read path reports itself read-only — PostgreSQL's `transaction_read_only`, which a
     // session on a standby is in and cannot leave — and refuses the write the writer took.
     let reported = reads
@@ -435,7 +452,12 @@ async fn each_published_socket_reaches_the_path_it_stands_for() {
 /// (`service_common::dialable_data_planes`), which is where the addresses this emulator answers a
 /// plane at are recorded — so WHICH plane answers is decided by the socket the client dialled,
 /// exactly as it is for a client that dials it from outside.
-async fn session_on(
+///
+/// `pub(crate)` so a sibling suite that reads a published pair whose port is the one the
+/// cluster's engine is CONFIGURED on — the pair a global database publishes with its primary's
+/// `Port` (`crate::global_cluster_writer_endpoint`) — opens its session the same way rather than
+/// writing the lookup again.
+pub(crate) async fn session_on(
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     which: &str,

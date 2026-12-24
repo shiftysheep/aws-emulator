@@ -26,8 +26,8 @@
 //! WHICH `BadRequestException` a triple it cannot serve gets is
 //! `deprecated_get_configuration_refusals`: the (Application, Configuration) pair resolving
 //! to no configuration profile is the profile refusal, and everything below that pair — an
-//! environment label nothing holds, a triple with no deployment, a deployed version the
-//! hosted store does not hold — is the deployment-level `No deployed version …`.
+//! environment label nothing holds, a triple with no deployment, a deployment that delivered
+//! no content of AppConfig's own — is the deployment-level `No deployed version …`.
 //!
 //! Every case drives real HTTP requests through the router the emulator's front door
 //! uses, so what is asserted is what an AppConfig client sees on the wire: the payload
@@ -613,6 +613,104 @@ async fn the_configuration_in_force_is_served_for_every_spelling_of_the_triple()
     }
 }
 
+/// RULE: a deployment DELIVERS the content of the version it names when its rollout starts,
+/// and this read answers what was delivered — so deleting that hosted configuration version
+/// afterwards takes it out of the hosted store's own reader while leaving the deployed
+/// configuration in service: the same bytes, the same `ConfigurationVersion` and the same
+/// `ContentType` are still answered, and a feature-flags profile's document is still the
+/// projection its `Type` owes.
+#[tokio::test]
+async fn a_pruned_hosted_version_is_still_served_from_what_was_deployed() {
+    let router = router();
+
+    for content in contents() {
+        let case = content.case;
+        let application_name = format!("pruned-{}", case.replace(' ', "-"));
+        let environment_name = "production";
+        let profile_name = "pruned";
+
+        let application = create_application(&router, &application_name).await;
+        let environment = create_environment(&router, &application, environment_name).await;
+        let profile =
+            create_hosted_profile(&router, &application, profile_name, content.profile_type).await;
+        let version = host_version(
+            &router,
+            &application,
+            &profile,
+            case,
+            content.content_type,
+            &content.stored,
+            None,
+        )
+        .await;
+        deploy_to_every_target(
+            &router,
+            &application,
+            &environment,
+            &profile,
+            ALL_AT_ONCE,
+            &version.to_string(),
+            case,
+        )
+        .await;
+        assert_served(
+            case,
+            &get_configuration(&router, &application, &environment, &profile, None).await,
+            &content.served,
+            &version.to_string(),
+            content.content_type,
+        );
+
+        // The version the standing deployment delivered is pruned, as a client that caps how
+        // many versions a profile holds prunes one.
+        let version_uri = format!(
+            "/applications/{application}/configurationprofiles/{profile}\
+             /hostedconfigurationversions/{version}"
+        );
+        let deleted = send(
+            &router,
+            "DELETE",
+            &version_uri,
+            "application/json",
+            Vec::new(),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            deleted.status,
+            204,
+            "case {case:?}: DeleteHostedConfigurationVersion must answer 204, got {} / {}",
+            deleted.status,
+            String::from_utf8_lossy(&deleted.body)
+        );
+        let read_back = send(
+            &router,
+            "GET",
+            &version_uri,
+            "application/json",
+            Vec::new(),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            read_back.status,
+            404,
+            "case {case:?}: the hosted store must no longer hold the pruned version, got {} / {}",
+            read_back.status,
+            String::from_utf8_lossy(&read_back.body)
+        );
+
+        // THE RULE: what the deployment delivered is still what this read answers.
+        assert_served(
+            case,
+            &get_configuration(&router, &application, &environment, &profile, None).await,
+            &content.served,
+            &version.to_string(),
+            content.content_type,
+        );
+    }
+}
+
 /// RULE: what is served follows the deployment history — the newest deployment still in
 /// force decides, a withdrawn deployment stops deciding, and a version deployed by its
 /// LABEL is served under its own version NUMBER.
@@ -799,7 +897,7 @@ async fn client_configuration_version_decides_whether_the_content_is_sent() {
 /// that failed: the (Application, Configuration) pair resolving no configuration profile is
 /// reported as that profile not being found under the application, while everything below
 /// that pair — an environment label nothing holds, a triple with no configuration in force,
-/// a deployed version AppConfig's hosted store does not hold — is reported as no deployed
+/// a deployment that delivered no content of AppConfig's own — is reported as no deployed
 /// version for the triple the request spelled.
 #[tokio::test]
 async fn every_unservable_triple_is_the_one_modelled_bad_request() {

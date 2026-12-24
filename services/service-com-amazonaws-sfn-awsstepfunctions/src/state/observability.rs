@@ -517,33 +517,40 @@ pub fn log_group_of(configuration: &crate::ops::types::LoggingConfiguration) -> 
 pub const DELIVERY_RESOURCE_MEMBER: &str = "resourceId";
 
 /// The expression the identifier of the resource a CloudWatch Logs delivery is set up for
-/// must satisfy, spelled as a character class the whole identifier is read against.
+/// must satisfy, spelled exactly as the service that reads the identifier publishes it.
 ///
-/// The identifier is the state machine's ARN, and an ARN of this service is made of its
-/// separators and of segments that are letters, digits, `_` and `-`: the partition, the
-/// Region and the account are, the resource type is, and the only segment a CALLER writes
-/// is the name — which is what `name`'s own documentation restricts for exactly this
-/// reason, "To enable logging with CloudWatch Logs, the name should only contain 0-9,
-/// A-Z, a-z, - and _" (the member's own text, in this operation's contract). So a name
-/// inside that set keeps the ARN inside this class, and a name outside it — of any other
-/// script, or carrying ASCII punctuation this service's name rule itself admits — puts the
-/// ARN outside it.
+/// The identifier is the state machine's ARN, and the expression is a whole-value one
+/// (the `^`…`$` pair it is written with) over a non-empty run (`+`) of ASCII letters,
+/// digits and the punctuation an ARN and a resource path are made of: `.`, `\`, `/`, `-`,
+/// `_` and `:`. The only segment of the ARN a CALLER writes is the name — which is what
+/// `name`'s own documentation restricts for exactly this reason, "To enable logging with
+/// CloudWatch Logs, the name should only contain 0-9, A-Z, a-z, - and _" (the member's
+/// own text, in this operation's contract) — so a name outside the class above, of
+/// another script or carrying ASCII punctuation this service's name rule itself admits
+/// (`@`, `!`, `+`, `=`, `(`, `)`), puts the ARN outside this expression, while a name
+/// inside it keeps the ARN inside.
 ///
-/// The text is what the refusal QUOTES as the expression the identifier failed, and the
-/// anchors written around the whole value are dropped by the one place this service quotes
-/// an expression ([`super::pattern_violation_message`]); the CHECK is
-/// [`names_a_deliverable_resource`], which reads the same class without a regex engine.
-pub const DELIVERY_RESOURCE_ID_PATTERN: &str = r"^[\w\-:]*$";
+/// The text is what the refusal QUOTES as the expression the identifier failed, so it is
+/// the DECLARING service's own spelling, anchors included: it belongs to that service's
+/// member rather than to a shape of this model, so the pair is part of the published
+/// expression and is not dropped (`crate::service::validation`'s list of the expressions
+/// quoted as declared names it, which is the one place this service decides the quoting).
+/// The CHECK is [`names_a_deliverable_resource`], which reads the same class without a
+/// regex engine.
+pub const DELIVERY_RESOURCE_ID_PATTERN: &str = r"^[0-9A-Za-z.\\/\-_:]+$";
 
 /// Whether `value` is an identifier a CloudWatch Logs delivery can be set up for — the
 /// character class [`DELIVERY_RESOURCE_ID_PATTERN`] declares, read exactly as that
-/// expression is written: `\w` is an ASCII letter, digit or `_`, beside the `-` a segment
-/// may carry and the `:` an ARN separates its segments with.
+/// expression is written: a non-empty run of ASCII letters and digits and of the
+/// punctuation that expression escapes or lists — `.`, `\`, `/`, `-`, `_` and the `:` an
+/// ARN separates its segments with.
 #[must_use]
 pub fn names_a_deliverable_resource(value: &str) -> bool {
-    value
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | ':'))
+    !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(character, '.' | '\\' | '/' | '-' | '_' | ':')
+        })
 }
 
 /// Why a logging configuration that DELIVERS cannot be applied to the state machine
@@ -565,7 +572,14 @@ pub fn names_a_deliverable_resource(value: &str) -> bool {
 /// envelope the service that could not take the identifier words it in
 /// ([`super::pattern_violation_message`]), behind the opening every refusal of a logging
 /// configuration carries: the value is the state machine's ARN, quoted at the member
-/// CloudWatch Logs reports it at.
+/// CloudWatch Logs reports it at, and the expression is that service's own, as it
+/// publishes it ([`DELIVERY_RESOURCE_ID_PATTERN`]).
+///
+/// The sentence is TERMINATED, like every other sentence this error states
+/// ([`super::LOG_GROUP_ARN_NEEDS_QUALIFIER`] and the clauses beside it in
+/// [`super::invalid_logging_reason`]): the clause carried inside it is a validation
+/// envelope, which ends without a stop of its own, so the period that closes this
+/// service's sentence is written here.
 ///
 /// A configuration that delivers nothing sets no delivery up, so nothing is decided for
 /// it: `OFF` — the level a configuration that states none is in force at — is served for
@@ -580,7 +594,7 @@ pub fn undeliverable_resource_reason(
         return None;
     }
     Some(format!(
-        "Invalid Logging Configuration: {}",
+        "Invalid Logging Configuration: {}.",
         super::pattern_violation_message(
             DELIVERY_RESOURCE_MEMBER,
             DELIVERY_RESOURCE_ID_PATTERN,

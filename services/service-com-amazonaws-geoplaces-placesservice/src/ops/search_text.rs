@@ -487,11 +487,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `NextToken` belongs to the query that issued it, so the query travels
         // inside the token as a fingerprint — the query AS RUN, whichever member
-        // or retained context each of its dimensions came from. The KIND a resumed
-        // query declares is one of those dimensions, because it decides which
-        // places the term selects: a token issued for a category query names no
-        // page of the business-chain query of the same term, nor of the free-form
-        // search of it, which names no kind at all.
+        // or retained context each of its dimensions came from. Every member that
+        // decides WHICH places the query selects, or the order it selects them in,
+        // is one of those dimensions. The KIND a resumed query declares is one,
+        // because it decides which places the term selects: a token issued for a
+        // category query names no page of the business-chain query of the same
+        // term, nor of the free-form search of it, which names no kind at all. The
+        // political view is another, because it decides which country each record
+        // is in and so which of them the country filter admits (above), and it is
+        // fingerprinted in the resolved alpha-3 form the view is applied in, so the
+        // alpha-2 and alpha-3 spellings of one view resume one sequence.
         let fingerprint = crate::state::query_fingerprint(&[
             ("QueryText", query_text.to_string()),
             (
@@ -500,6 +505,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .map(|resumed| resumed.query_type.clone())
                     .unwrap_or_default(),
+            ),
+            (
+                "PoliticalView",
+                political_view.clone().unwrap_or_default(),
             ),
             (
                 "BiasPosition",

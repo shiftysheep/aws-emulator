@@ -296,6 +296,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::updated_branding_settings(branding.settings.as_ref(), input.settings.as_ref());
             branding.assets = crate::state::updated_branding_assets(&branding.assets, supplied_assets);
         }
+        // "The new friendly name that you want to apply to the requested branding
+        // style" (this operation's `ManagedLoginBrandingName`): a name the request
+        // carries replaces the stored one, and a request that leaves it out keeps
+        // whatever the style was named.
+        if let Some(name) = input.managed_login_branding_name.clone() {
+            branding.name = Some(name);
+        }
         branding.use_cognito_provided_values = input.use_cognito_provided_values;
         branding.last_modified_date = now;
 

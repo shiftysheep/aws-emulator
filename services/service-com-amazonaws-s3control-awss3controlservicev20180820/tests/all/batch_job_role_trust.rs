@@ -19,9 +19,8 @@
 //! another casing), what it states instead (another service's principal, a
 //! near-miss principal, an explicit deny beside the grant, an action that is not
 //! the assume), where IAM holds the role (at the root or under a path), and a
-//! well-formed role ARN this emulator's IAM holds nothing under — which is
-//! evidence about this store rather than about the role, so such a job still
-//! runs.
+//! well-formed role ARN of this account that IAM holds no role under at all —
+//! nothing to assume, so that job cannot run either.
 //!
 //! Every role here is created through IAM's own `CreateRole`, every object is
 //! written and read through Amazon S3's own operations, and the tag a row looks
@@ -56,11 +55,12 @@ pub(crate) const MANIFEST_KEY: &str = "manifest/manifest.csv";
 /// the recorded failure of such a job, which carries this code.
 pub(crate) const ASSUME_ROLE_FAILURE_CODE: &str = "AccessDenied";
 
-/// The fixed text of the `FailureReason` such a job carries: the DENIAL that
-/// failure code is, with the role the request named as its variable part. The
-/// grant the role's trust policy is missing follows it; the whole sentence is
-/// pinned by [`crate::batch_job_access_denied_reason`].
-pub(crate) const ASSUME_ROLE_FAILURE_TEXT: &str = "Access denied for the IAM role";
+/// The fixed text the `FailureReason` such a job carries opens with, ahead of
+/// the role the request named — its one variable part. What the role's trust
+/// policy has to allow follows it; the whole sentence is pinned by
+/// [`crate::batch_job_access_denied_reason`]. Source: the recorded failure of a
+/// job whose role could not be assumed.
+pub(crate) const ASSUME_ROLE_FAILURE_TEXT: &str = "Could not assume the IAM role:";
 
 /// The longest `FailureReason` the model lets that member carry: the
 /// `@length(min: 1, max: 256)` of `JobFailureReason`
@@ -72,8 +72,9 @@ pub(crate) const FAILURE_REASON_LENGTH_MAX: usize = 256;
 enum Verdict {
     /// The role grants the assume: the job runs and tags its target.
     Runs,
-    /// IAM holds a trust document that withholds the assume: the job settles
-    /// failed and the target is left untagged.
+    /// Nothing admits this service to the role — IAM holds a trust document
+    /// that withholds the assume, or no role of this account at all: the job
+    /// settles failed and the target is left untagged.
     Unassumable,
 }
 
@@ -160,11 +161,11 @@ fn rows() -> Vec<Row> {
             verdict: Verdict::Runs,
         },
         Row {
-            case: "a role IAM holds nothing under",
+            case: "a role of this account IAM holds nothing under",
             path: "/",
             role_name: "batch-ops-absent",
             trust: None,
-            verdict: Verdict::Runs,
+            verdict: Verdict::Unassumable,
         },
         Row {
             case: "another service's principal only",
@@ -360,12 +361,10 @@ async fn a_job_runs_only_under_a_role_whose_trust_policy_admits_batch_operations
                             && reason.starts_with(ASSUME_ROLE_FAILURE_TEXT)
                             && reason.contains(&role_arn)
                             && reason.contains(BATCH_OPERATIONS_PRINCIPAL)
-                            && reason.contains(ASSUME_ROLE)
                     }),
                     "case {case:?}: expected a FailureReasons entry with code \
                      {ASSUME_ROLE_FAILURE_CODE:?} opening {ASSUME_ROLE_FAILURE_TEXT:?} and \
-                     naming {role_arn}, {BATCH_OPERATIONS_PRINCIPAL} and {ASSUME_ROLE}, got \
-                     {reported:?}"
+                     naming {role_arn} and {BATCH_OPERATIONS_PRINCIPAL}, got {reported:?}"
                 );
                 // The job ran no task at all, which its `ProgressSummary`
                 // accounts for: the role comes before the object list.

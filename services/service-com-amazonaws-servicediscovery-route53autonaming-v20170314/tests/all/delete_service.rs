@@ -116,10 +116,10 @@ async fn an_empty_service_is_deleted_by_id_or_by_arn() {
             "case {case:?}: re-creating a deleted service reuses its derived id"
         );
         let read = ok(&router, "GetService", json!({ "Id": recreated })).await;
-        assert_eq!(
-            read["Service"]["InstanceCount"],
-            json!(0),
-            "case {case:?}: the re-created service starts empty, got {read}"
+        assert!(
+            read["Service"]["InstanceCount"].is_null(),
+            "case {case:?}: the re-created service starts empty, so it reports no \
+             InstanceCount, got {read}"
         );
     }
 }

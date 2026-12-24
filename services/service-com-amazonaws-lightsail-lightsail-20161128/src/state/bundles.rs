@@ -446,17 +446,20 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
 ///
 /// The Windows column is published independently of the Linux/Unix one HERE too,
 /// and independently of the other family's Windows column: the plan table prices
-/// this family's 16 GB Windows row at $134, which is $60 above its Linux/Unix row
-/// where the general-purpose family's Windows row of the same size and vCPU count
-/// is $30 above its own — so neither that family's licence schedule nor any
-/// per-core, per-GB or per-plan markup of this family's Linux/Unix column
-/// reproduces it. A figure here that a recording prices differently is a figure to
-/// correct in this table, not in the handler.
+/// this family's Windows rows at $134 for 16 GB, $264 at 32 GB, $524 at 64 GB,
+/// $1,044 at 128 GB and $2,104 at 256 GB — each a figure a recorded `GetBundles`
+/// answer reports for that row's `bundleId`. The licence each of them adds to its
+/// own Linux/Unix row is $60, $120, $230, $460 and $930, which is neither a
+/// constant markup nor a constant per-vCPU or per-GB rate, and the 16 GB row adds
+/// $60 where the general-purpose family's row of the same size and vCPU count adds
+/// $30 — so neither that family's licence schedule nor any markup of this family's
+/// Linux/Unix column reproduces this one. A figure here that a recording prices
+/// differently is a figure to correct in this table, not in the handler.
 ///
-/// CHOSEN, and KNOWN-UNVERIFIED, for the Windows rows above the 16 GB one: no
+/// CHOSEN, and KNOWN-UNVERIFIED, for the two Windows rows above the 256 GB one: no
 /// recorded answer prices them, so they carry the figures this table was first
-/// written with — the ones the per-vCPU licence derivation above produced, which
-/// the 16 GB row shows this column is not published by. They are therefore
+/// written with — the ones a per-vCPU licence derivation produced, which the rows
+/// below them show this column is not published by. They are therefore
 /// placeholders to be REPLACED row by row as a recording prices them, never
 /// figures to re-derive from another row or column; the open report on this
 /// catalog's tail tracks them. What holds of them meanwhile is only what the
@@ -495,7 +498,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         power: 4_000,
         price_usd_per_month: 144.0,
         windows: Some(WindowsPlan {
-            price_usd_per_month: 184.0,
+            price_usd_per_month: 264.0,
             disk_size_in_gb: 320,
             power: 4_000,
             ipv6_only_price_usd_per_month: None,
@@ -514,7 +517,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         power: 5_000,
         price_usd_per_month: 294.0,
         windows: Some(WindowsPlan {
-            price_usd_per_month: 374.0,
+            price_usd_per_month: 524.0,
             disk_size_in_gb: 640,
             power: 5_000,
             ipv6_only_price_usd_per_month: None,
@@ -535,7 +538,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         power: 6_000,
         price_usd_per_month: 584.0,
         windows: Some(WindowsPlan {
-            price_usd_per_month: 774.0,
+            price_usd_per_month: 1_044.0,
             disk_size_in_gb: 1_280,
             power: 6_000,
             ipv6_only_price_usd_per_month: None,
@@ -554,7 +557,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         power: 7_000,
         price_usd_per_month: 1_174.0,
         windows: Some(WindowsPlan {
-            price_usd_per_month: 1_544.0,
+            price_usd_per_month: 2_104.0,
             disk_size_in_gb: 1_280,
             power: 7_000,
             ipv6_only_price_usd_per_month: None,

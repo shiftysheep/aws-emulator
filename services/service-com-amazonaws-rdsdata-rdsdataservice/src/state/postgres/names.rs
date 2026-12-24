@@ -2,7 +2,8 @@
 
 //! How a name the caller wrote reaches the engine.
 //!
-//! A statement is parsed as PostgreSQL and then RENDERED into the grammar the
+//! A statement is parsed in the grammar of the engine the addressed cluster runs
+//! and then RENDERED into the grammar the
 //! engine behind it parses, and the two grammars reserve different words: a word
 //! PostgreSQL admits as a name (`nothing`, `index`, `transaction` — every
 //! non-reserved key word, and every word that is no key word of PostgreSQL at
@@ -10,7 +11,9 @@
 //! using it as a name is then refused for a syntax error PostgreSQL never has.
 //!
 //! So every name the parse found is rendered as a DELIMITED identifier, which
-//! both grammars read as exactly that name whatever words they reserve.
+//! both grammars read as exactly that name whatever words they reserve — and in the ONE
+//! delimiter the engine reads, whichever delimiter the caller's own family writes a name
+//! with.
 //! Delimiting is the only thing it changes: the engine compares identifiers
 //! without regard to case whether they are delimited or not, so a name still
 //! resolves to the same table or column it did, and the name a result column
@@ -267,9 +270,10 @@ fn quote_object_name(name: &mut ObjectName) {
     }
 }
 
-/// Delimit one name, leaving a name the caller already delimited as it wrote it.
+/// Delimit one name, in the ONE delimiter the engine behind this data plane reads: a name
+/// the caller delimited in its own family's delimiter (MySQL's backtick) names what it
+/// names, so it is rendered as that same name delimited the engine's way, which is what
+/// keeps one name one name wherever the rest of this front end compares it.
 fn quote(name: &mut Ident) {
-    if name.quote_style.is_none() {
-        name.quote_style = Some(IDENTIFIER_QUOTE);
-    }
+    name.quote_style = Some(IDENTIFIER_QUOTE);
 }

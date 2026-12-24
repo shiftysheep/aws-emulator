@@ -123,15 +123,17 @@ async fn available_instance(
     .await;
 }
 
-/// The `Endpoint` and `Port` a cluster envelope publishes, asserting on the way that the
-/// endpoint member carries no port of its own.
+/// The pair a client DIALS, as a cluster envelope publishes it: the endpoint member's own
+/// authority where it carries one — the WRITE path's socket is not the one the cluster's
+/// configured `Port` names — else that `Port` beside it
+/// ([`crate::db_clusters::dialable_endpoint`]).
 fn published_pair(case: &str, envelope: &str) -> (String, u16) {
     let endpoint = text(envelope, "Endpoint");
     let port = text(envelope, "Port");
     assert!(
-        !endpoint.is_empty() && !endpoint.contains(':'),
-        "case {case:?}: expected a host carrying no port of its own as the endpoint, got \
-         {endpoint:?}"
+        !endpoint.is_empty(),
+        "case {case:?}: expected the address the cluster's plane is answered at as the \
+         endpoint, got {endpoint:?}"
     );
     let parsed = port.parse::<u16>().unwrap_or_else(|_| {
         panic!("case {case:?}: expected the port the engine listens on, got {port:?}")
@@ -140,7 +142,7 @@ fn published_pair(case: &str, envelope: &str) -> (String, u16) {
         parsed != 0,
         "case {case:?}: expected a port a client can dial, got {parsed}"
     );
-    (endpoint, parsed)
+    crate::db_clusters::dialable_endpoint(&endpoint, parsed)
 }
 
 /// `unique_violation` and `foreign_key_violation`: the conditions the two refusals this

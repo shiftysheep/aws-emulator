@@ -5,7 +5,10 @@
 //! [`crate::state::ComAmazonawsLakeformationAwslakeformationState`]'s
 //! `data_cells_filters`, looked up by the (table catalog, database, table, filter name)
 //! tuple [`crate::state::data_cells_filter_key`] renders — the same identity
-//! `CreateDataCellsFilter` stored it under. The response is the stored filter itself, and
+//! `CreateDataCellsFilter` stored it under. The response is the stored filter itself —
+//! which carries `ColumnNames` as the EMPTY list for a filter that names its columns by the
+//! wildcard instead, the member being reported rather than elided
+//! ([`crate::state::stored_data_cells_filter`]) — and
 //! a tuple no filter was created for is the modelled `EntityNotFoundException`. Reporting
 //! only — it writes nothing.
 //!

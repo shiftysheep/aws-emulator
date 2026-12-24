@@ -224,6 +224,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // What the CONNECTOR publishes about itself — its name, its owner, its version, the
+        // modes it supports, the data transfer types it moves, the API versions it publishes,
+        // the credentials it takes and the runtime settings it needs — is no part of this
+        // request: it is what the connector's own function answers when AppFlow asks it for the
+        // connector's configuration, which is what this ask does
+        // (`crate::state::published_connector_configuration`). A connector that answers the ask
+        // with a failure instead of a configuration publishes nothing to register it with, so
+        // the registration is refused with what that connector answered; one that could not be
+        // asked at all is registered from what the request stated. Asked before the store's
+        // guard is taken, because the ask runs the connector's own function.
+        let publication = crate::state::published_connector_configuration(
+            ctx,
+            &connector_label,
+            &lambda_arn,
+        )
+        .await;
+        if let crate::state::ConnectorPublication::Failed(answered) = &publication {
+            return Err(
+                RegisterConnectorErrorModeled::ConnectorServerException(ConnectorServerException {
+                    message: Some(answered.clone()),
+                    error_code: Some(crate::state::CONNECTOR_ERROR_CODE.to_string()),
+                })
+                .into(),
+            );
+        }
+
         // WHO registered the connector: the principal the request's credential speaks for,
         // resolved the one way this service resolves it. Asked before the store's guard is
         // taken, because the question is put to the stores that hold the account's records of
@@ -314,12 +340,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // What the registration REPORTS: the members this call stated, plus the ones AppFlow
-        // records of its own. Everything the CONNECTOR publishes about itself — its name, its
-        // owner, its version, its application type, the connection modes it supports and the
-        // data transfer types it moves — is what AppFlow learns by calling the connector's own
-        // Lambda, which this emulator does not call, so those members stay unset rather than
-        // being filled with values nothing published.
-        let registration = crate::state::ConnectorRegistration {
+        // recorded of its own, plus what the CONNECTOR published about itself when AppFlow
+        // asked its function for the connector's configuration — its name, its owner, its
+        // version, the connection modes it supports and the data transfer types it moves, which
+        // the detail every listing reports holds, and the API versions, credentials and runtime
+        // settings only the configuration a read projects reports
+        // (`crate::state::ConnectorPublication::record_onto`). A connector that published
+        // nothing leaves those members unset rather than filled with values nothing published.
+        let mut registration = crate::state::ConnectorRegistration {
             detail: ConnectorDetail {
                 connector_label: Some(connector_label.clone()),
                 // A registered connector is of the one `ConnectorType` that stands for a
@@ -332,8 +360,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ..ConnectorDetail::default()
             },
             connector_provisioning_config: input.connector_provisioning_config,
+            published: crate::state::PublishedConnectorContract::default(),
             client_token: input.client_token,
+            last_update_client_token: None,
         };
+        publication.record_onto(&mut registration.detail, &mut registration.published);
         store
             .registered_connectors
             .insert(connector_label.clone(), registration);

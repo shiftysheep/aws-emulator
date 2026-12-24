@@ -46,9 +46,14 @@
 //!
 //! The api is read PER REQUEST, by the id its record is stored under, so a `DeleteApi` decides
 //! the next request on an already-open connection: an api the account no longer holds serves
-//! nothing here, and dropping the handle this socket's life hangs off
-//! ([`crate::state::invoke_plane_transport::InvokePlaneTransport::forget_own_endpoint`]) closes
-//! the port.
+//! nothing here, and what this address answers from then on is the `execute-api` endpoint space's
+//! own answer for an api id the account does not hold (`super::invoke`, the `404`
+//! `{"message":"Not Found"}` stated there). The port is kept for that reason — the address was
+//! published to a client, which keeps dialling it
+//! ([`crate::state::invoke_plane_transport::InvokePlaneTransport::retire_own_endpoint`], which
+//! bounds how many such addresses answer at once) — while a socket opened for a create that was
+//! then REFUSED is closed, since no caller was ever handed that address
+//! ([`crate::state::invoke_plane_transport::InvokePlaneTransport::forget_own_endpoint`]).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -79,10 +84,10 @@ const FORBIDDEN_MESSAGE: &str = super::data_plane::FORBIDDEN_MESSAGE;
 /// Opening the address changes no api and is idempotent: the first socket an api gets is kept,
 /// so one api is advertised at one address for as long as the store lives and a client may keep
 /// a document it was handed. One socket per api, and an account holds at most
-/// [`crate::state::MAX_APIS`] apis, so what this opens is bounded by that quota and each handle
-/// is dropped — closing its port — when its api is deleted
-/// ([`crate::state::invoke_plane_transport::InvokePlaneTransport::forget_own_endpoint`]), as is
-/// the one a create or import refused after opening it. What the api
+/// [`crate::state::MAX_APIS`] apis, so what this opens is bounded by that quota; the socket of a
+/// create or import REFUSED after opening it is dropped — closing its port — and the socket of an
+/// api that was DELETED keeps answering the endpoint space's own answer, bounded by
+/// [`crate::state::invoke_plane_transport::MAX_RETIRED_OWN_ENDPOINTS`]. What the api
 /// itself REPORTS is untouched — the record, its `ApiEndpoint` and every other member read
 /// exactly as they did before — so a reporting operation may publish this address without
 /// changing what a later caller sees. The store guard is taken and released around the bind

@@ -291,21 +291,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(MFA_METHOD_REQUIRED_MESSAGE.to_string()));
         }
 
-        // The mirror of that rule: turning MFA OFF is turning the challenge off,
-        // so the same call cannot ACTIVATE a factor to present it with. `OFF` is
-        // the mode in which "MFA tokens are not required and cannot be specified
-        // during user registration" (`MfaConfiguration` in this service's model),
-        // so a request that asks for it while switching one of the factors on
-        // ([`activates_an_mfa_factor`]) asks for two things at once and is refused
-        // before anything is stored. Switching a factor OFF alongside is the
-        // documented way to deactivate it, so a factor configuration that
-        // activates nothing is stored as sent.
-        if mfa_configuration == crate::state::MFA_OFF
-            && activates_an_mfa_factor(input.software_token_mfa_configuration.as_ref())
-        {
-            return Err(invalid_parameter(MFA_OFF_WITH_A_FACTOR_MESSAGE.to_string()));
-        }
-
         // SMS codes are delivered through the Amazon SNS caller that
         // `SmsConfiguration` names, so a pool that offers SMS as an MFA factor needs
         // one: configuring `SmsMfaConfiguration` without a caller to send through —
@@ -339,14 +324,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Err(feature_unavailable_in_tier(message));
             }
-            // An email MFA code is an email the POOL sends, so it goes out through
-            // the pool's own email sender: a pool sending through Amazon Cognito's
-            // built-in email account cannot deliver it, so the factor is refused on
-            // such a pool rather than configured as one nothing would send
-            // ([`crate::state::email_mfa_sender_refusal`]). Asked after the plan,
-            // because a pool whose plan excludes the factor altogether is told that
-            // first, and before the first write, so the refusal leaves the pool
-            // exactly as the call found it.
+        }
+
+        // The mirror of the rule above: turning MFA OFF is turning the challenge
+        // off, so the same call cannot ACTIVATE a factor to present it with. `OFF`
+        // is the mode in which "MFA tokens are not required and cannot be specified
+        // during user registration" (`MfaConfiguration` in this service's model),
+        // so a request that asks for it while switching one of the factors on
+        // ([`activates_an_mfa_factor`]) asks for two things at once and is refused
+        // before anything is stored. Switching a factor OFF alongside is the
+        // documented way to deactivate it, so a factor configuration that
+        // activates nothing is stored as sent.
+        //
+        // This combination is what the request ASKS FOR, so it is settled before
+        // any rule about whether the pool could actually deliver one of the factors
+        // it names (the sender rule below): a caller is told the two asks conflict
+        // rather than told to repair a factor this call may not configure at all.
+        // It is settled AFTER the feature-plan gate, because a factor the pool's
+        // plan does not include cannot be configured on it in any mode.
+        if mfa_configuration == crate::state::MFA_OFF
+            && activates_an_mfa_factor(
+                input.email_mfa_configuration.as_ref(),
+                input.software_token_mfa_configuration.as_ref(),
+            )
+        {
+            return Err(invalid_parameter(MFA_OFF_WITH_A_FACTOR_MESSAGE.to_string()));
+        }
+
+        // An email MFA code is an email the POOL sends, so it goes out through the
+        // pool's own email sender: a pool sending through Amazon Cognito's built-in
+        // email account cannot deliver it, so the factor is refused on such a pool
+        // rather than configured as one nothing would send
+        // ([`crate::state::email_mfa_sender_refusal`]). Asked before the first
+        // write, so the refusal leaves the pool exactly as the call found it.
+        if input.email_mfa_configuration.is_some() {
             if let Some(message) =
                 crate::state::email_mfa_sender_refusal(&pool.email_configuration)
             {
@@ -420,16 +431,22 @@ const MFA_OFF_WITH_A_FACTOR_MESSAGE: &str =
 /// Whether this request SWITCHES ON one of the factors an MFA challenge is
 /// presented over, which is what a request turning MFA off may not do.
 ///
-/// A factor's configuration activates it only where it carries an activation
-/// state that is on: `SoftwareTokenMfaConfigType.Enabled` is "the activation
-/// state of TOTP MFA" (this service's model) and is the only such flag the
-/// factors have. The SMS and email blocks carry the message a code is sent with
-/// and the pool's own SMS delivery settings — "user pool configuration for
-/// delivery of SMS messages" that you "can set in `CreateUserPool` and
-/// `UpdateUserPool`, or in `SetUserPoolMfaConfig`" — which a pool keeps whether
-/// or not MFA is on, so neither of them switches a factor on by itself.
-fn activates_an_mfa_factor(software_token: Option<&SoftwareTokenMfaConfigType>) -> bool {
-    software_token.is_some_and(|software_token| software_token.enabled)
+/// A factor whose configuration carries an activation state is switched on by
+/// that state: `SoftwareTokenMfaConfigType.Enabled` is "the activation state of
+/// TOTP MFA" (this service's model) and is the only such flag the factors have.
+/// `EmailMfaConfigType` carries none — it is the template "for user pool email
+/// message MFA and sign-in with one-time passwords", which a pool holds only to
+/// challenge with — so carrying the block at all is what switches that factor on,
+/// the same reading [`enables_an_mfa_factor`] takes of it. `SmsMfaConfiguration`
+/// is the exception: its members are the pool's OWN SMS delivery settings, "user
+/// pool configuration for delivery of SMS messages" that you "can set in
+/// `CreateUserPool` and `UpdateUserPool`, or in `SetUserPoolMfaConfig`", which a
+/// pool keeps whether or not MFA is on, so carrying it switches nothing on.
+fn activates_an_mfa_factor(
+    email: Option<&EmailMfaConfigType>,
+    software_token: Option<&SoftwareTokenMfaConfigType>,
+) -> bool {
+    email.is_some() || software_token.is_some_and(|software_token| software_token.enabled)
 }
 
 /// Whether this request leaves the pool with at least one MFA factor to

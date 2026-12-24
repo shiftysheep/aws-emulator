@@ -1009,12 +1009,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The environment variables read above, answered HERE with every other refusal, so
         // that nothing below it can turn the request away.
         //
-        // The configuration holds the variables the request named, and holds NONE where it
-        // named none — a request that stated the member with no variable in it leaves the
-        // function with no environment variable, which is the same holding as a request that
-        // stated no member at all, so every read of either reports no `Environment` member.
+        // A create states the WHOLE configuration of the function it makes, so the
+        // configuration holds the `Environment` the request stated and holds none where the
+        // request stated no such member: an `Environment` is a holding of its own — "a
+        // function's environment variable settings" — and the number of variables its map
+        // names, none included, is what that holding carries rather than whether there is one.
+        // So a function created with an environment naming no variable holds a configured
+        // environment over an empty map, and only a function whose create named no
+        // `Environment` at all holds none; every read reports the member for exactly the
+        // first ([`crate::state::FunctionConfig::environment`]).
         let environment = requested_environment.map_err(invalid_parameter)?;
-        let environment = (!environment.is_empty()).then_some(environment);
+        let environment = input.environment.is_some().then_some(environment);
 
         // "To connect a function to a VPC, Lambda creates an elastic network interface for
         // each subnet in your function's VPC configuration": the attachment IS those

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateCurationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateCurationPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateCurationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -135,11 +126,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `CreateCurationPolicyError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#CreateCurationPolicy")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#CreateCurationPolicy",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum CreateCurationPolicyErrorModeled {
     ConflictException(ConflictException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -193,18 +188,137 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateCurationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateCurationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateCurationPolicy"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        // `autoRejectAfterSeconds`' documented range is narrower than the one its
+        // shape models, so the window the boundary walk admitted is checked here.
+        if let Some(refusal) =
+            crate::state::auto_reject_after_seconds_rejection(input.auto_reject_after_seconds)
+        {
+            return Err(CreateCurationPolicyErrorModeled::ValidationException(refusal).into());
+        }
+
+        let tags = crate::state::sorted_tags(input.tags.clone());
+        let user_tags = crate::state::user_tag_count(&tags);
+        if user_tags > crate::state::MAX_USER_TAGS {
+            return Err(
+                CreateCurationPolicyErrorModeled::ServiceQuotaExceededException(
+                    crate::state::user_tag_quota_exceeded(user_tags),
+                )
+                .into(),
+            );
+        }
+
+        let fingerprint = request_fingerprint(&input, &tags);
+        let mut store = state.lock();
+
+        // `clientToken`'s doc: "A retry with the same token and the same parameters
+        // returns the curation policy that the first request created." A token this
+        // service remembers against OTHER parameters is one request changed under a
+        // single token, which every create of this service refuses by naming
+        // `clientToken`.
+        let remembered = store.replayed(Self::NAME, input.client_token.as_deref(), |s, id| {
+            s.curation_policies.contains_key(id)
+        });
+        if let Some(remembered) = remembered {
+            if remembered.fingerprint != fingerprint {
+                return Err(CreateCurationPolicyErrorModeled::ValidationException(
+                    crate::state::field_validation(
+                        "clientToken",
+                        format!(
+                            "The clientToken {} was already used for a different \
+                             CreateCurationPolicy request.",
+                            input.client_token.unwrap_or_default()
+                        ),
+                    ),
+                )
+                .into());
+            }
+            if let Some(stored) = store.curation_policies.get(&remembered.resource_id) {
+                return Ok(crate::curation_policy_output!(
+                    CreateCurationPolicyOutput,
+                    &stored.working_copy()
+                ));
+            }
+        }
+
+        if store.curation_policies.len() >= crate::state::MAX_CURATION_POLICIES {
+            return Err(
+                CreateCurationPolicyErrorModeled::ServiceQuotaExceededException(
+                    crate::state::store_full(
+                        crate::state::RESOURCE_TYPE_CURATION_POLICY,
+                        crate::state::MAX_CURATION_POLICIES,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        let id = store.mint_curation_policy_id();
+        let seq = store.next_seq();
+        let record = crate::state::StoredCurationPolicy {
+            arn: crate::state::curation_policy_arn(&region, &id),
+            id: id.clone(),
+            name: input.name,
+            // `description`'s doc across this service: "An empty string is the same
+            // as none."
+            description: crate::state::stored_description(input.description),
+            policy_document: input.policy_document,
+            // "If you omit it, proposals held under this policy are never rejected
+            // automatically", which the output reports as an absent member.
+            auto_reject_after_seconds: input.auto_reject_after_seconds,
+            revision_id: crate::state::mint_revision_id(),
+            // "The policy starts as an unpublished draft", and DRAFT is "The policy
+            // has never been published, so no agent context enforces it."
+            status: crate::state::CURATION_POLICY_STATUS_DRAFT.to_string(),
+            // `lastPublishedVersion` is "Absent until the policy's first version is
+            // created": only CreateCurationPolicyVersion publishes one.
+            versions: ::std::collections::BTreeMap::new(),
+            tags,
+            created_at: now,
+            // `updatedAt`'s doc: "Equal to createdAt until the first update."
+            updated_at: now,
+            seq,
+        };
+        let output =
+            crate::curation_policy_output!(CreateCurationPolicyOutput, &record.working_copy());
+        store.curation_policies.insert(id.clone(), record);
+        store.remember(Self::NAME, input.client_token.as_deref(), &id, fingerprint);
+
+        Ok(output)
     }
+}
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The curation policy store is unavailable.";
+
+/// The fingerprint a `clientToken` retry is compared against: everything the request
+/// configures, so "the same token and the same parameters" can be told from the same
+/// token carrying different ones.
+fn request_fingerprint(
+    input: &CreateCurationPolicyInput,
+    tags: &::std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut fingerprint = String::new();
+    fingerprint.push_str(&crate::state::fingerprint_part("name", &input.name));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "description",
+        &input.description,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "policyDocument",
+        &input.policy_document,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "autoRejectAfterSeconds",
+        &input.auto_reject_after_seconds,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part("tags", tags));
+    fingerprint
 }

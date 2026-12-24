@@ -253,10 +253,11 @@ async fn the_history_read_refuses_every_token_it_did_not_issue_for_this_listing(
 }
 
 #[tokio::test]
-async fn the_alarm_listing_reads_a_token_it_did_not_issue_as_the_end_of_its_walk() {
+async fn the_alarm_listing_reads_a_token_it_did_not_issue_as_no_position_at_all() {
     // The same rule through a read that SERVES an unplaceable continuation instead of refusing
-    // one: a token it never issued carries no cursor of its enumeration, so it names the END of
-    // that enumeration and the walk carrying it is answered the EMPTY final page.
+    // one: a token it never issued carries no cursor of its enumeration, so it names no position
+    // of that enumeration and the request carrying it is answered the FIRST page, exactly as the
+    // same request without the member is.
     let router = build_router();
     let names: Vec<String> = (0..3)
         .map(|index| format!("token-integrity-listed-{index:02}"))
@@ -309,8 +310,11 @@ async fn the_alarm_listing_reads_a_token_it_did_not_issue_as_the_end_of_its_walk
             .collect();
         assert_eq!(
             (reported, next_token(&answered)),
-            (Vec::<String>::new(), None),
-            "case {case:?} ({token:?}): expected the empty final page and no token, got \
+            (
+                names.get(..1).unwrap_or_default().to_vec(),
+                Some(minted.clone())
+            ),
+            "case {case:?} ({token:?}): expected the first page and the token it owes, got \
              {answered}"
         );
     }

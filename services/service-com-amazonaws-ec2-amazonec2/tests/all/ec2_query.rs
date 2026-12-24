@@ -13,6 +13,7 @@
 //! of the XML. What each operation asserts lives in that operation's own suite.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -27,10 +28,10 @@ pub const API_VERSION: &str = "2016-11-15";
 /// `smithy_server_runtime::UNSERVED_URL_BASE` (a host RFC 6761 reserves so that nothing
 /// resolves it).
 ///
-/// The suffix of every name a response publishes for a client to RESOLVE AND DIAL: a VPC
-/// endpoint's own `DnsEntry` and a Region's announced endpoint. The DNS names an endpoint
-/// SERVICE publishes (`ServiceDetail$BaseEndpointDnsNames`, `$PrivateDnsName`) are that
-/// service's published identity rather than one endpoint's address, so they do not sit here.
+/// The suffix of every name a response publishes for a client to RESOLVE AND DIAL: a Region's
+/// announced endpoint, and the base endpoint DNS name the catalogue reports a consumer. The names
+/// an interface VPC ENDPOINT publishes (`VpcEndpoint$DnsEntries`) name that endpoint under the
+/// domain its service's endpoint names sit in, so they do not sit here.
 pub fn announced_zone() -> &'static str {
     let base = smithy_server_runtime::UNSERVED_URL_BASE;
     base.split_once("://")
@@ -422,6 +423,87 @@ pub async fn described_instance_state(
         .and_then(|name| name.text())
         .unwrap_or_default()
         .to_string()
+}
+
+/// The deadline every poll of this harness gives up at: a large multiple of the service's own
+/// transition span, so what a suite waits on is the CONDITION and never a span of time — all
+/// the deadline bounds is a hang.
+pub fn poll_deadline() -> Duration {
+    ec2::state::TRANSITION_DELAY * 60
+}
+
+/// One look inside that deadline, short enough that the deadline costs many looks rather than
+/// one.
+pub const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Look again until `instance_id` reports `wanted`, or [`poll_deadline`] passes: what is waited
+/// on is the STATE the instance reports, never a span of time.
+///
+/// Lives here, beside the plumbing every suite shares, because every suite that drives a launch
+/// or a termination to its settled state waits for it the same way.
+pub async fn poll_until_instance_state(
+    case: &str,
+    router: &MultiServiceRouter,
+    region: &str,
+    instance_id: &str,
+    wanted: &str,
+) {
+    let deadline = Instant::now() + poll_deadline();
+    loop {
+        let reported = described_instance_state(router, region, instance_id).await;
+        if reported == wanted {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {instance_id} never reached {wanted:?}, last reported {reported:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The interface ids the `subnet-id`-narrowed `DescribeNetworkInterfaces` reports for
+/// `subnets`, in the order it reports them.
+pub async fn interfaces_in_subnets(
+    case: &str,
+    router: &MultiServiceRouter,
+    region: &str,
+    subnets: &[&str],
+) -> Vec<String> {
+    let (status, body) = call(
+        router,
+        region,
+        "DescribeNetworkInterfaces",
+        &filters(&[("subnet-id", subnets)]),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DescribeNetworkInterfaces must report the interfaces of {subnets:?}, \
+         got {status} with body {body}"
+    );
+    elements(&body, "networkInterfaceId")
+}
+
+/// Assert `action` answered the `requestId` + `return=true` success envelope EC2 serves for a
+/// call whose modelled output is `Unit`, which every detach and every delete of this service
+/// is.
+pub fn assert_unit_success(case: &str, action: &str, status: u16, body: &str) {
+    assert_eq!(
+        status, 200,
+        "case {case:?}: {action} must answer HTTP 200, got {status} with body {body}"
+    );
+    assert_eq!(
+        envelope_children(case, body, action, "return"),
+        vec!["true".to_string()],
+        "case {case:?}: expected {action}Response to carry return=true, got {body}"
+    );
+    assert!(
+        envelope_children(case, body, action, "requestId")
+            .first()
+            .is_some_and(|request_id| !request_id.is_empty()),
+        "case {case:?}: expected {action}Response to carry a requestId, got {body}"
+    );
 }
 
 /// The id of the PRIMARY network interface of `instance_id`: the interface attached to it at

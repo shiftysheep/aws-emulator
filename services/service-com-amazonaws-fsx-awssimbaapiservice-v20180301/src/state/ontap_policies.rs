@@ -484,24 +484,25 @@ fn due_target(pending: Option<PendingTransition>, now: Instant) -> Option<Transi
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PolicyLimitReached;
 
-/// The `SnapmirrorPolicyNotFound$Message` for a policy id this store holds nothing for,
-/// from the shared wording in [`super::ontap_not_found_message`] under this resource's own
-/// name.
-pub fn snapmirror_policy_not_found_message(snapmirror_policy_id: &str) -> String {
-    super::ontap_not_found_message(SNAPMIRROR_POLICY, snapmirror_policy_id)
+/// The `SnapmirrorPolicyNotFound$Message` for a policy id this store holds nothing for, as
+/// asked about by the operation named in `action`, from the shared wording in
+/// [`super::ontap_not_found_message`] under this resource's own name.
+pub fn snapmirror_policy_not_found_message(action: super::OntapLookup) -> String {
+    super::ontap_not_found_message(SNAPMIRROR_POLICY, action)
 }
 
 /// The `SnapshotPolicyNotFound$Message` for a policy id this store holds nothing for. See
 /// [`snapmirror_policy_not_found_message`].
-pub fn snapshot_policy_not_found_message(snapshot_policy_id: &str) -> String {
-    super::ontap_not_found_message(SNAPSHOT_POLICY, snapshot_policy_id)
+pub fn snapshot_policy_not_found_message(action: super::OntapLookup) -> String {
+    super::ontap_not_found_message(SNAPSHOT_POLICY, action)
 }
 
-/// The names AWS writes these two resources with in prose, which their messages are built
-/// from.
+/// The names AWS writes these two resources with inside a sentence, which their messages are
+/// built from. The capital M of "SnapMirror" is part of the product name, so it stands
+/// wherever the name appears.
 const SNAPMIRROR_POLICY: &str = "SnapMirror policy";
 /// See [`SNAPMIRROR_POLICY`].
-const SNAPSHOT_POLICY: &str = "Snapshot policy";
+const SNAPSHOT_POLICY: &str = "snapshot policy";
 
 /// The `BadRequest$Message` for a create that would hold more policies of one family than
 /// [`MAX_POLICIES_PER_FILE_SYSTEM`], worded once beside the bound itself.

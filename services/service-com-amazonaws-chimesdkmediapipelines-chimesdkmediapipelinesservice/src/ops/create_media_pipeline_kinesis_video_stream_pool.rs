@@ -275,6 +275,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .lock()
                 .tag_within(&pool_arn, tags, crate::state::MAX_TAGS_PER_RESOURCE);
         }
+        // And the pool's ARN is published as a LIVE resource of its kind in that same
+        // directory, whether or not it carries tags: the member serving the next tagging call
+        // may be a sibling that cannot read this store, so this is what tells it the ARN names
+        // a resource that exists (see `crate::state::tag_directory`).
+        crate::state::tag_directory::publish_live_resource(&tag_directory, &pool_arn);
 
         Ok(CreateMediaPipelineKinesisVideoStreamPoolOutput {
             kinesis_video_stream_pool_configuration: Some(stored),

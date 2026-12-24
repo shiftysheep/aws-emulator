@@ -9,12 +9,13 @@
 //! (`smithy_query(query="operation", operation="UpdateEventSourceMapping,\
 //! DeleteEventSourceMapping")` binds it to both, at `httpError` 400): an UPDATE conflicts with
 //! the mapping still being STOOD UP by its create, and a DELETE with a mapping still applying a
-//! change it accepted. So inside the window its own create opened both writes are refused (HTTP
-//! 400) and change nothing, and the identical call is accepted once the clock has closed that
-//! window — while inside the window an ACCEPTED UPDATE opened the mapping has been stood up, so
-//! a further update is TAKEN and supersedes the change in flight and only the delete is
-//! refused. Each of the two refusals carries its own FIXED sentence, naming neither the mapping
-//! nor the state it is in.
+//! change it accepted. So inside the window its own create opened the update is refused (HTTP
+//! 400) and changes nothing while the TEARDOWN is taken — nothing was accepted on the mapping
+//! beyond the create itself — and the identical update is accepted once the clock has closed
+//! that window; inside the window an ACCEPTED UPDATE opened the mapping has been stood up, so a
+//! further update is TAKEN and supersedes the change in flight and only the delete is refused.
+//! Each of the two refusals carries its own FIXED sentence, naming neither the mapping nor the
+//! state it is in.
 //!
 //! Two further halves of the rule are pinned here, because a refusal that is not one is worse
 //! than no refusal: the refused update leaves the mapping's stored configuration untouched (an
@@ -40,7 +41,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::event_source_mappings::{
     await_mapping_state, call, create_function, create_mapping, create_request, get_mapping,
     refusal_message, router_on, Answer, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI,
-    QUEUE_SOURCE, STATE_ENABLED,
+    QUEUE_SOURCE, STATE_CREATING, STATE_ENABLED,
 };
 
 /// The modelled error a write of a mapping that has not settled is refused with
@@ -182,12 +183,12 @@ async fn given_mapping(router: &MultiServiceRouter, row: &Row) -> String {
     })
 }
 
-/// RULE: inside the window its own create opened, both writes of a mapping are refused with
-/// the modelled in-use error and change nothing — and once the clock has closed that window
-/// the identical update is accepted and takes effect, and the identical delete is accepted
-/// too.
+/// RULE: inside the window its own create opened, an UPDATE of a mapping is refused with the
+/// modelled in-use error and changes nothing — and once the clock has closed that window the
+/// identical update is accepted and takes effect — while the DELETE, whose own conflict is a
+/// change accepted on a mapping already standing, is taken inside that same window.
 #[tokio::test]
-async fn both_writes_are_refused_inside_the_window_a_create_opened() {
+async fn the_window_a_create_opened_withholds_the_update_and_takes_the_teardown() {
     for row in rows() {
         let case = row.case;
         // One store per row, so the window under test is this mapping's own and nothing else
@@ -215,19 +216,47 @@ async fn both_writes_are_refused_inside_the_window_a_create_opened() {
             untouched.text()
         );
 
-        // So is the delete, with its own sentence — and the mapping is still there to read.
-        let refused_delete = delete_mapping(&router, &uuid).await;
-        assert_in_use(
-            case,
-            "DeleteEventSourceMapping",
-            DELETE_IN_USE_MESSAGE,
-            &refused_delete,
+        // The delete is NOT: the phase the modelled sentence pairs with it is a change
+        // accepted on a mapping that is already standing, and the create accepted none. A twin
+        // of the row's mapping, created on its own function and torn down inside its own
+        // creating window, is taken and reports the `Deleting` state that teardown moves it
+        // into.
+        let twin_function = format!("{}-twin", row.function);
+        create_function(&router, &twin_function).await;
+        let twin = create_mapping(
+            &router,
+            &create_request(&twin_function, Some(row.event_source), &row.create_extras),
+        )
+        .await;
+        assert_eq!(
+            (twin.status, twin.string("State")),
+            (202, Some(STATE_CREATING.to_string())),
+            "case {case:?}: the twin must be created and report {STATE_CREATING}, got {} {}",
+            twin.status,
+            twin.text()
         );
+        let twin_uuid = twin.string("UUID").unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the twin's create answers a UUID, got {}",
+                twin.text()
+            )
+        });
+        let torn_down = delete_mapping(&router, &twin_uuid).await;
+        assert_eq!(
+            (torn_down.status, torn_down.string("State")),
+            (202, Some(STATE_DELETING.to_string())),
+            "case {case:?}: a mapping still being created must be deletable, got {} {}",
+            torn_down.status,
+            torn_down.text()
+        );
+
+        // The mapping under test is untouched by that teardown, and still reads as the create
+        // left it.
         let still_there = get_mapping(&router, &uuid).await;
         assert_eq!(
             (still_there.status, batch_size(&still_there)),
             (200, Some(row.created_batch_size)),
-            "case {case:?}: the refused delete must leave the mapping where it was, got {} {}",
+            "case {case:?}: the refused update must leave the mapping where it was, got {} {}",
             still_there.status,
             still_there.text()
         );

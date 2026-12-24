@@ -545,6 +545,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         crate::state::owning_api::settle(&*self.engine, ctx, now).await;
         let resolution = crate::state::owning_api::Resolution::of(
+            &native,
             ctx,
             &region,
             &input.type_name,
@@ -726,94 +727,104 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The request is recorded under a fresh lock and judged against the store once
-        // more under THAT lock, so what lands is judged against the store as it is THEN.
+        // more under THAT lock, so what lands is judged against the store as it is THEN —
+        // and under a lock whose SCOPE ends before the call the work is made of, which is
+        // made below once this scope has released it.
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        store.materialise_due(now, &native);
-        match judge_against_store(&store, &resolution, &native, &region, &input, &fingerprint)? {
-            StoreVerdict::Replay(progress_event, request_token) => {
-                drop(store);
-                crate::state::audit(
-                    ctx.parts(),
-                    Self::NAME,
-                    &resource,
-                    &request_token,
-                    crate::state::OUTCOME_REPLAYED,
-                );
-                return Ok(UpdateResourceOutput {
-                    progress_event: Some(*progress_event),
-                });
-            }
-            StoreVerdict::Update(properties, ..) if properties != base => {
-                // The model the patch was computed against is no longer the model the
-                // store holds, so applying it would discard whatever changed it: an
-                // operation overlapped this one, which is the contention refusal — the
-                // holding request has already terminated, so there is none to name.
-                return Err(concurrent_operation(&input.identifier, None));
-            }
-            StoreVerdict::Update(..) => {}
-        }
-
-        let Some(request_token) = store.allocate_request_token() else {
-            return Err(UpdateResourceErrorModeled::ServiceInternalErrorException(
-                ServiceInternalErrorException {
-                    message: Some("could not allocate a free request token".to_string()),
-                },
-            )
-            .into());
-        };
-        let record = crate::state::RequestRecord::accepted(
-            request_token.clone(),
-            input.type_name.clone(),
-            // The request is recorded against the resource's OWN primary identifier, so the
-            // event it reports names the resource the way every other answer does.
-            Some(identifier),
-            crate::state::OPERATION_UPDATE,
-            now,
-            crate::state::ResourceEffect::Update {
-                properties: patched,
-                // Where the resource is patched by the service that OWNS the type, this is
-                // the Region it is patched in — the one this call was signed for.
-                region,
-            },
-            // The role this update is to be carried out as, whose permissions the work it
-            // owes is judged against when it falls due.
-            input.role_arn.clone(),
-        )
-        // The model the patch leaves behind is the model this update SUBMITS, and it is
-        // known right here: the event this call answers with reports it, so a client reads
-        // the values the update leaves behind off the answer rather than off a second read.
-        .submitting(submitted);
-        let record = match hooks {
-            // "FAIL: this will fail the Hook invocation and the request associated with it":
-            // the patch is never applied, so the request is recorded in its terminal status
-            // owing nothing.
-            Some(hooks) => {
-                let refused = hooks.refused.clone();
-                let recorded = record.with_hooks(hooks);
-                match refused {
-                    Some(reason) => recorded.vetoed(reason),
-                    None => recorded,
+        let (request_token, progress_event) = {
+            let mut store = state.lock();
+            store.materialise_due(now, &native);
+            match judge_against_store(&store, &resolution, &native, &region, &input, &fingerprint)?
+            {
+                StoreVerdict::Replay(progress_event, request_token) => {
+                    drop(store);
+                    crate::state::audit(
+                        ctx.parts(),
+                        Self::NAME,
+                        &resource,
+                        &request_token,
+                        crate::state::OUTCOME_REPLAYED,
+                    );
+                    return Ok(UpdateResourceOutput {
+                        progress_event: Some(*progress_event),
+                    });
                 }
+                StoreVerdict::Update(properties, ..) if properties != base => {
+                    // The model the patch was computed against is no longer the model the
+                    // store holds, so applying it would discard whatever changed it: an
+                    // operation overlapped this one, which is the contention refusal — the
+                    // holding request has already terminated, so there is none to name.
+                    return Err(concurrent_operation(&input.identifier, None));
+                }
+                StoreVerdict::Update(..) => {}
             }
-            None => record,
-        };
-        let progress_event = crate::state::progress_event(&record);
-        if store.record_request(record).is_err() {
-            return Err(UpdateResourceErrorModeled::ThrottlingException(
-                ThrottlingException {
-                    message: Some(crate::state::THROTTLING_MESSAGE.to_string()),
+
+            let Some(request_token) = store.allocate_request_token() else {
+                return Err(UpdateResourceErrorModeled::ServiceInternalErrorException(
+                    ServiceInternalErrorException {
+                        message: Some("could not allocate a free request token".to_string()),
+                    },
+                )
+                .into());
+            };
+            let record = crate::state::RequestRecord::accepted(
+                request_token.clone(),
+                input.type_name.clone(),
+                // The request is recorded against the resource's OWN primary identifier, so
+                // the event it reports names the resource the way every other answer does.
+                Some(identifier),
+                crate::state::OPERATION_UPDATE,
+                now,
+                crate::state::ResourceEffect::Update {
+                    properties: patched,
+                    // Where the resource is patched by the service that OWNS the type, this
+                    // is the Region it is patched in — the one this call was signed for.
+                    region,
                 },
+                // The role this update is to be carried out as, whose permissions the work it
+                // owes is judged against when it falls due.
+                input.role_arn.clone(),
             )
-            .into());
-        }
-        store.remember_client_token(
-            input.client_token.as_deref(),
-            fingerprint,
-            &request_token,
-            now,
-        );
-        drop(store);
+            // The model the patch leaves behind is the model this update SUBMITS, and it is
+            // known right here: the event this call answers with reports it, so a client reads
+            // the values the update leaves behind off the answer rather than off a second read.
+            .submitting(submitted);
+            let record = match hooks {
+                // "FAIL: this will fail the Hook invocation and the request associated with
+                // it": the patch is never applied, so the request is recorded in its terminal
+                // status owing nothing.
+                Some(hooks) => {
+                    let refused = hooks.refused.clone();
+                    let recorded = record.with_hooks(hooks);
+                    match refused {
+                        Some(reason) => recorded.vetoed(reason),
+                        None => recorded,
+                    }
+                }
+                None => record,
+            };
+            let progress_event = crate::state::progress_event(&record);
+            if store.record_request(record).is_err() {
+                return Err(UpdateResourceErrorModeled::ThrottlingException(
+                    ThrottlingException {
+                        message: Some(crate::state::THROTTLING_MESSAGE.to_string()),
+                    },
+                )
+                .into());
+            }
+            store.remember_client_token(
+                input.client_token.as_deref(),
+                fingerprint,
+                &request_token,
+                now,
+            );
+            (request_token, progress_event)
+        };
+        // The work owed to an owning service's own API is STARTED BY THIS CALL, for the
+        // reason `ops::create_resource` states: that service's own update is what patches the
+        // resource, so it is patched there from the moment this call answers
+        // ([`crate::state::owning_api::settle`]).
+        crate::state::owning_api::settle(&*self.engine, ctx, now).await;
         crate::state::audit(
             ctx.parts(),
             Self::NAME,

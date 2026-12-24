@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! What `PutBucketReplication` refuses a rule's DESTINATION for, and in which words.
+//!
+//! Both rules here are about the destination half of a replication configuration, which is this
+//! service's own state and needs no other service mounted, so they are read in this crate
+//! through its own wire harness (they were driven on the assembled router before, where mounting
+//! every service bought them nothing).
+//!
+//! The rules under test:
+//!
+//! 1. A rule whose destination could never RECEIVE a replica is not stored: replication copies
+//!    object versions, so the destination bucket has to exist and to keep versions, the same
+//!    requirement the source satisfies ("the destination bucket … must have versioning enabled",
+//!    the operation's own documentation). Such a configuration is refused `InvalidRequest`
+//!    (HTTP 400) with the sentence stating the requirement the destination broke, and the bucket
+//!    keeps whatever configuration it had.
+//! 2. A destination whose MEMBERS do not pair is refused the same way: each documented pairing a
+//!    container can state one half of, and the storage class no replica may be stored in, earn
+//!    `InvalidRequest` with the sentence naming the pairing — while the halves stated together,
+//!    or the half that stands alone, are stored.
+//!
+//! Every assertion drives a real HTTP request through the router (the harness the
+//! bucket-lifecycle suite owns), so what is pinned is the wire document: the status, the
+//! `<Code>` and the `<Message>`.
+//!
+//! The rows differ along what the rules generalise over: the STATE of the destination (absent,
+//! never versioned, versioning suspended, the source itself, ready), and WHICH member pairing
+//! the container states one half of.
+
+use smithy_server_runtime::MultiServiceRouter;
+
+use super::bucket_lifecycle::{create_bucket, router, send, Answer};
+use super::bucket_replication::versioned_bucket;
+
+/// The XML namespace a client puts on an Amazon S3 request payload.
+const XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
+
+/// The ARN of the IAM role S3 assumes when it replicates objects.
+const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/s3-replication-role";
+
+/// The code S3 answers a request whose content it cannot carry out as given, and the HTTP
+/// status its published error list carries for it.
+const INVALID_REQUEST: &str = "InvalidRequest";
+/// See [`INVALID_REQUEST`].
+const BAD_REQUEST: u16 = 400;
+
+/// The S3 Replication Time Control container and the metrics that measure it, each with the
+/// 15-minute threshold S3 RTC publishes.
+const REPLICATION_TIME: &str =
+    "<ReplicationTime><Status>Enabled</Status><Time><Minutes>15</Minutes></Time>\
+     </ReplicationTime>";
+/// See [`REPLICATION_TIME`].
+const METRICS: &str =
+    "<Metrics><Status>Enabled</Status><EventThreshold><Minutes>15</Minutes></EventThreshold>\
+     </Metrics>";
+
+/// The `ReplicationConfiguration` payload replicating the whole bucket into `destination`,
+/// whose `Destination` carries the `extra` elements the row names and whose rule carries
+/// `rule_extra`.
+fn replication_payload_with(destination: &str, extra: &str, rule_extra: &str) -> String {
+    // A rule carrying a `Filter` is written in the V2 schema, which requires a
+    // `DeleteMarkerReplication` element of it ("if you specify a `Filter` in your replication
+    // configuration, you must also include a `DeleteMarkerReplication` element", the model's own
+    // `DeleteMarkerReplication` documentation), so one stands here unless the row names its own.
+    let delete_markers = match rule_extra.contains("DeleteMarkerReplication") {
+        true => "",
+        false => "<DeleteMarkerReplication><Status>Disabled</Status></DeleteMarkerReplication>",
+    };
+    format!(
+        "<ReplicationConfiguration xmlns=\"{XMLNS}\"><Role>{ROLE_ARN}</Role>\
+         <Rule><Priority>1</Priority><Filter></Filter><Status>Enabled</Status>{rule_extra}\
+         {delete_markers}\
+         <Destination><Bucket>arn:aws:s3:::{destination}</Bucket>{extra}</Destination></Rule>\
+         </ReplicationConfiguration>"
+    )
+}
+
+/// The same payload with a destination carrying nothing beyond its bucket.
+fn replication_payload(destination: &str) -> String {
+    replication_payload_with(destination, "", "")
+}
+
+/// Put `payload` as `bucket`'s replication configuration.
+async fn put_replication(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    payload: &str,
+) -> Answer {
+    send(router, "PUT", &format!("/{bucket}?replication"), &[], payload).await
+}
+
+/// Read `bucket`'s replication configuration back.
+async fn get_replication(router: &MultiServiceRouter, bucket: &str) -> Answer {
+    send(router, "GET", &format!("/{bucket}?replication"), &[], "").await
+}
+
+/// RULE 1: `PutBucketReplication` stores no rule whose DESTINATION could never receive a
+/// replica, and the refusal states the requirement the destination broke.
+///
+/// The rows span what the rule generalises over: a destination nothing holds, one that is there
+/// with versioning never configured, one whose versioning was SUSPENDED (which keeps no object
+/// versions either), the source bucket itself, and the destination that satisfies both — which
+/// is the row that shows the refusals are about the destination and not about the
+/// configuration.
+#[tokio::test]
+async fn a_replication_destination_that_can_take_no_replica_is_refused() {
+    let router = router();
+    let source = "replication-destination-source";
+    versioned_bucket(&router, source).await;
+
+    // The destinations, each in the state its row is about.
+    let unversioned = "replication-dest-unversioned";
+    let created = create_bucket(&router, unversioned, None, None).await;
+    assert_eq!(
+        created.status, 200,
+        "the unversioned destination must be created, got {} with body {:?}",
+        created.status,
+        String::from_utf8_lossy(&created.body)
+    );
+    let suspended_destination = "replication-dest-suspended";
+    let created = create_bucket(&router, suspended_destination, None, None).await;
+    assert_eq!(
+        created.status, 200,
+        "the suspended destination must be created, got {} with body {:?}",
+        created.status,
+        String::from_utf8_lossy(&created.body)
+    );
+    let suspended = format!(
+        "<VersioningConfiguration xmlns=\"{XMLNS}\">\
+         <Status>Suspended</Status></VersioningConfiguration>"
+    );
+    let answered = send(
+        &router,
+        "PUT",
+        &format!("/{suspended_destination}?versioning"),
+        &[],
+        &suspended,
+    )
+    .await;
+    assert_eq!(
+        answered.status, 200,
+        "the suspended destination must take its versioning status, got {} with body {:?}",
+        answered.status,
+        String::from_utf8_lossy(&answered.body)
+    );
+    let ready = "replication-dest-ready";
+    versioned_bucket(&router, ready).await;
+
+    // (case, the destination the rule names, whether the configuration is stored)
+    let rows: [(&str, &str, bool); 5] = [
+        ("a destination nothing holds", "replication-dest-absent", false),
+        (
+            "a destination whose versioning was never configured",
+            unversioned,
+            false,
+        ),
+        (
+            "a destination whose versioning is suspended",
+            suspended_destination,
+            false,
+        ),
+        ("a destination that is the source bucket", source, false),
+        ("a destination that exists with versioning enabled", ready, true),
+    ];
+
+    for (case, destination, stored) in rows {
+        let answered = put_replication(&router, source, &replication_payload(destination)).await;
+        if !stored {
+            assert_eq!(
+                (answered.status, answered.error_code().as_str()),
+                (BAD_REQUEST, INVALID_REQUEST),
+                "case {case:?}: a rule that could never replicate must be refused, expected \
+                 {BAD_REQUEST} {INVALID_REQUEST:?}, got {} {:?} with body {:?}",
+                answered.status,
+                answered.error_code(),
+                String::from_utf8_lossy(&answered.body)
+            );
+            assert!(
+                answered.error_message().contains("Destination bucket must"),
+                "case {case:?}: the refusal must state the requirement the destination broke, \
+                 got {:?}",
+                answered.error_message()
+            );
+            // Nothing was stored, so the read still reports no configuration at all.
+            let read = get_replication(&router, source).await;
+            assert_eq!(
+                read.status, 404,
+                "case {case:?}: a refused put records nothing, got {} with body {:?}",
+                read.status,
+                String::from_utf8_lossy(&read.body)
+            );
+            continue;
+        }
+        assert_eq!(
+            answered.status, 200,
+            "case {case:?}: a destination that can take a replica is accepted, got {} with body \
+             {:?}",
+            answered.status,
+            String::from_utf8_lossy(&answered.body)
+        );
+        // Round trip: the configuration the put named is the one the bucket holds.
+        let read = get_replication(&router, source).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: the stored configuration must read back, got {} with body {:?}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+        let body = String::from_utf8_lossy(&read.body).into_owned();
+        assert!(
+            body.contains(&format!("arn:aws:s3:::{destination}")),
+            "case {case:?}: the read must report the destination the put named, got {body:?}"
+        );
+    }
+}
+
+/// RULE 2, the other half of the destination's validation: a `Destination` whose MEMBERS do not
+/// describe a destination S3 can write is refused `InvalidRequest` (400) with the requirement
+/// the container broke, and nothing is stored.
+///
+/// The rows span what the rule generalises over: each documented pairing a container can state
+/// one half of (`ReplicationTime` without the `Metrics` that measure it, an
+/// `AccessControlTranslation` without the `Account` whose the replicas become, a rule that OPTS
+/// IN to the objects stored under SSE-KMS without the `EncryptionConfiguration` naming the key
+/// its replicas are sealed under), the one storage class no replica may be stored in, and — the
+/// rows that show the rule is the PAIRING and not the member — a destination naming `Metrics` on
+/// its own and one naming both halves, both of which are stored.
+#[tokio::test]
+async fn a_replication_destination_whose_members_do_not_pair_is_refused() {
+    let router = router();
+    let source = "replication-members-source";
+    let destination = "replication-members-destination";
+    for name in [source, destination] {
+        versioned_bucket(&router, name).await;
+    }
+    let both_halves = format!("{REPLICATION_TIME}{METRICS}");
+
+    // (case, the elements the Destination carries beyond its bucket, the elements the rule
+    // carries, the sentence the refusal states — empty for a row that is stored)
+    let rows: [(&str, &str, &str, &str); 6] = [
+        (
+            "ReplicationTime with no Metrics beside it",
+            REPLICATION_TIME,
+            "",
+            "Replication destination must contain both ReplicationTime and Metrics or neither.",
+        ),
+        (
+            "AccessControlTranslation with no Account beside it",
+            "<AccessControlTranslation><Owner>Destination</Owner></AccessControlTranslation>",
+            "",
+            "Account must be specified if the Owner in AccessControlTranslation has a value",
+        ),
+        (
+            "an opt-in to the SSE-KMS objects with no replica key beside it",
+            "",
+            "<SourceSelectionCriteria><SseKmsEncryptedObjects><Status>Enabled</Status>\
+             </SseKmsEncryptedObjects></SourceSelectionCriteria>",
+            "ReplicaKmsKeyID or UseSourceMultiRegionKey must be specified in \
+             EncryptionConfiguration when SseKmsEncryptedObjects is enabled.",
+        ),
+        (
+            "the storage class no replica may be stored in",
+            "<StorageClass>FSX_OPENZFS</StorageClass>",
+            "",
+            "FSX_OPENZFS is not an accepted value when replicating objects.",
+        ),
+        ("Metrics on its own", METRICS, "", ""),
+        ("both halves of the time control", both_halves.as_str(), "", ""),
+    ];
+
+    for (case, extra, rule_extra, refusal) in rows {
+        let answered = put_replication(
+            &router,
+            source,
+            &replication_payload_with(destination, extra, rule_extra),
+        )
+        .await;
+        if !refusal.is_empty() {
+            assert_eq!(
+                (answered.status, answered.error_code().as_str()),
+                (BAD_REQUEST, INVALID_REQUEST),
+                "case {case:?}: expected {BAD_REQUEST} {INVALID_REQUEST:?}, got {} {:?} with \
+                 body {:?}",
+                answered.status,
+                answered.error_code(),
+                String::from_utf8_lossy(&answered.body)
+            );
+            assert_eq!(
+                answered.error_message(),
+                refusal,
+                "case {case:?}: expected the sentence {refusal:?}, got {:?}",
+                answered.error_message()
+            );
+            continue;
+        }
+        assert_eq!(
+            answered.status, 200,
+            "case {case:?}: a destination whose members pair is accepted, got {} with body {:?}",
+            answered.status,
+            String::from_utf8_lossy(&answered.body)
+        );
+        // Round trip: the configuration the put named is the one the bucket holds.
+        let read = get_replication(&router, source).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: the stored configuration must read back, got {} with body {:?}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+        let body = String::from_utf8_lossy(&read.body).into_owned();
+        assert!(
+            body.contains("<Metrics>"),
+            "case {case:?}: the read must report the members the put named, got {body:?}"
+        );
+    }
+}

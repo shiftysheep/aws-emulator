@@ -71,6 +71,19 @@
 //! country codes, and in which countries an address must carry a state or
 //! region. [`validated_contact_information`] is the one place that decides both,
 //! the question `PutContactInformation` admits a structure by.
+//!
+//! The multi-party approval slice is this record's last one
+//! ([`Account::mpa`]): the approval team in effect for the account and the
+//! configuration request `PutMpaConfiguration` and `DeleteMpaConfiguration`
+//! start, which `GetMpaConfiguration` reports and
+//! [`MpaConfiguration::settled`] carries to its approved state from the clock.
+//! It is the MANAGEMENT account's copy of that slice that protects the
+//! organization ([`ComAmazonawsAccountAccountState::settled_approval_team`]):
+//! it decides whether a primary-email operation may be called on the calling
+//! account at all
+//! ([`ComAmazonawsAccountAccountState::protected_target_account_id`]) and
+//! whether accepting an update starts an approval session of its own
+//! ([`PrimaryEmailApprovalSession`]). The whole slice lives in `state/mpa.rs`.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -80,9 +93,17 @@ use ::aws_smithy_schema_server::constraints::{validate, PatternTrait};
 
 use crate::ops::types::{
     AccessDeniedException, AlternateContact, ConflictException, ContactInformation,
-    ResourceNotFoundException, ValidationException, ValidationExceptionField,
+    PrimaryEmailMpaStatus, ResourceNotFoundException, ValidationException, ValidationExceptionField,
     ALTERNATE_CONTACT_TYPE_VALUES,
 };
+
+/// The multi-party approval slice of this state: the configuration an account
+/// carries, the approval sessions a configuration change and a protected primary
+/// email update wait on, and the refusals that go with them. Re-exported here, so
+/// the store is reached through this one module whatever part of it a handler
+/// needs.
+mod mpa;
+pub use mpa::*;
 
 /// The `AccountState` an account this emulator knows carries.
 ///
@@ -873,6 +894,15 @@ pub struct PrimaryEmailUpdate {
     /// in one place, by this type's own `due_completion`, which every reader and
     /// every writer of the status goes through.
     pub completes_at: Option<SystemTime>,
+    /// The approval session the acceptance of this update started, and `None`
+    /// for an update whose acceptance required no approval.
+    ///
+    /// An acceptance on an account protected by multi-party approval starts one
+    /// ([`PrimaryEmailApprovalSession`]): the update then reports
+    /// `PENDING_APPROVAL` and the address change follows the session's approval
+    /// rather than the acceptance, which is why the completion this update owes
+    /// is counted from the session's decision while one is outstanding.
+    pub mpa: Option<PrimaryEmailApprovalSession>,
 }
 
 impl PrimaryEmailUpdate {
@@ -886,6 +916,7 @@ impl PrimaryEmailUpdate {
             status: PENDING_PRIMARY_EMAIL_UPDATE_STATUS.to_string(),
             updated_at: now,
             completes_at: None,
+            mpa: None,
         }
     }
 
@@ -910,6 +941,25 @@ impl PrimaryEmailUpdate {
         self.status == ACCEPTED_PRIMARY_EMAIL_UPDATE_STATUS
     }
 
+    /// Whether this update has been confirmed and is waiting for the multi-party
+    /// approval session its acceptance started: the change is owed exactly as an
+    /// `ACCEPTED` update's is, with a team's decision in front of it.
+    pub fn is_awaiting_approval(&self) -> bool {
+        self.status == PENDING_APPROVAL_PRIMARY_EMAIL_UPDATE_STATUS
+    }
+
+    /// Whether the address change this update names is already OWED — confirmed
+    /// and not yet applied, whether it waits on the clock alone
+    /// ([`is_accepted`](Self::is_accepted)) or on an approval session
+    /// ([`is_awaiting_approval`](Self::is_awaiting_approval)).
+    ///
+    /// The one question a start that would replace the record and the store-wide
+    /// address question both decide by: a change the service has already
+    /// confirmed is neither discarded nor handed to another account.
+    pub fn change_is_owed(&self) -> bool {
+        self.is_accepted() || self.is_awaiting_approval()
+    }
+
     /// Confirm this update at `now`: it becomes `ACCEPTED`, its one-time
     /// passcode is consumed, and its `COMPLETED` status comes due
     /// [`PRIMARY_EMAIL_UPDATE_COMPLETION`] later.
@@ -918,6 +968,24 @@ impl PrimaryEmailUpdate {
         self.status = ACCEPTED_PRIMARY_EMAIL_UPDATE_STATUS.to_string();
         self.updated_at = now;
         self.completes_at = Some(now + PRIMARY_EMAIL_UPDATE_COMPLETION);
+    }
+
+    /// Confirm this update at `now` on an account protected by multi-party
+    /// approval: the passcode is consumed exactly as [`accept`](Self::accept)
+    /// consumes it, and the update becomes `PENDING_APPROVAL` with the approval
+    /// session `session_arn` outstanding.
+    ///
+    /// The address change follows the SESSION: the model states that when the
+    /// update requires approval "the primary email address changes only after
+    /// the session is approved", so the completion this update owes is counted
+    /// from the session's decision ([`completion_due_at`](Self::completion_due_at))
+    /// rather than from this call.
+    pub fn accept_pending_approval(&mut self, session_arn: String, now: SystemTime) {
+        self.otp = None;
+        self.status = PENDING_APPROVAL_PRIMARY_EMAIL_UPDATE_STATUS.to_string();
+        self.updated_at = now;
+        self.completes_at = None;
+        self.mpa = Some(PrimaryEmailApprovalSession::started(session_arn, now));
     }
 
     /// The instant this update's completion came DUE, once it is owed as of
@@ -934,7 +1002,27 @@ impl PrimaryEmailUpdate {
     /// here alone and cannot drift between the answers those operations give
     /// about one stored instant.
     fn due_completion(&self, now: SystemTime) -> Option<SystemTime> {
-        self.completes_at.filter(|due| now >= *due)
+        self.completion_due_at().filter(|due| now >= *due)
+    }
+
+    /// The instant this update's completion is due at, whether or not that
+    /// instant has arrived: the stored one, and — while an approval session is
+    /// still outstanding — one completion span after the session's own decision,
+    /// because the address change follows the approval.
+    fn completion_due_at(&self) -> Option<SystemTime> {
+        match self.mpa.as_ref().and_then(|session| session.approves_at) {
+            Some(approves_at) => Some(approves_at + PRIMARY_EMAIL_UPDATE_COMPLETION),
+            None => self.completes_at,
+        }
+    }
+
+    /// The instant the approval this update waits on came DUE, once it is owed
+    /// as of `now`, and `None` while no session is outstanding or its decision
+    /// is still ahead of `now`.
+    fn due_approval(&self, now: SystemTime) -> Option<SystemTime> {
+        self.mpa
+            .as_ref()
+            .and_then(|session| session.due_approval(now))
     }
 
     /// This update's status as of `now`: an accepted update whose due instant
@@ -944,9 +1032,23 @@ impl PrimaryEmailUpdate {
     pub fn settled_status(&self, now: SystemTime) -> &str {
         if self.due_completion(now).is_some() {
             COMPLETED_PRIMARY_EMAIL_UPDATE_STATUS
+        } else if self.due_approval(now).is_some() {
+            // The session the acceptance started has been approved, so the
+            // update is confirmed and only its completion is still owed.
+            ACCEPTED_PRIMARY_EMAIL_UPDATE_STATUS
         } else {
             &self.status
         }
+    }
+
+    /// The approval session this update waits on, as of `now`, and `None` for an
+    /// update whose acceptance required no approval — what
+    /// `GetPrimaryEmailUpdateStatus` reports as `MpaStatus`, "present only when
+    /// the update required multi-party approval".
+    pub fn settled_mpa_status(&self, now: SystemTime) -> Option<PrimaryEmailMpaStatus> {
+        self.mpa
+            .as_ref()
+            .map(|session| session.to_mpa_status(now))
     }
 
     /// The address this update has already PUT ON the account as of `now`: the
@@ -965,7 +1067,9 @@ impl PrimaryEmailUpdate {
     /// the due instant for a completion the clock already owes, else the instant
     /// the stored status was written.
     pub fn settled_updated_at(&self, now: SystemTime) -> SystemTime {
-        self.due_completion(now).unwrap_or(self.updated_at)
+        self.due_completion(now)
+            .or_else(|| self.due_approval(now))
+            .unwrap_or(self.updated_at)
     }
 
     /// Materialise the completion the clock already owes: an `ACCEPTED` update
@@ -977,11 +1081,27 @@ impl PrimaryEmailUpdate {
     /// see ([`settled_status`](Self::settled_status) reports the same status
     /// from the same instant without writing), and it is idempotent.
     pub fn settle(&mut self, now: SystemTime) -> Option<String> {
+        self.settle_approval(now);
         let due = self.due_completion(now)?;
         self.status = COMPLETED_PRIMARY_EMAIL_UPDATE_STATUS.to_string();
         self.updated_at = due;
         self.completes_at = None;
         Some(self.requested_email.clone())
+    }
+
+    /// Materialise the approval the clock already owes the session this update
+    /// waits on: the session becomes `APPROVED`, the update becomes `ACCEPTED`
+    /// as of that instant, and its completion is owed a span after it — the same
+    /// record an acceptance that needed no approval writes.
+    ///
+    /// Owed by the CLOCK and idempotent, exactly like the completion it precedes.
+    fn settle_approval(&mut self, now: SystemTime) {
+        let Some(due) = self.mpa.as_mut().and_then(|session| session.settle(now)) else {
+            return;
+        };
+        self.status = ACCEPTED_PRIMARY_EMAIL_UPDATE_STATUS.to_string();
+        self.updated_at = due;
+        self.completes_at = Some(due + PRIMARY_EMAIL_UPDATE_COMPLETION);
     }
 }
 
@@ -1203,6 +1323,11 @@ pub struct Account {
     /// being told of it, and never invents one for an account whose id it was
     /// merely handed.
     pub gov_cloud_account: Option<GovCloudAccountLink>,
+    /// This account's multi-party approval configuration, which
+    /// `PutMpaConfiguration` and `DeleteMpaConfiguration` ask to change and
+    /// `GetMpaConfiguration` reports. Empty for every account that has never
+    /// made a configuration request ([`MpaConfiguration`]).
+    pub mpa: MpaConfiguration,
 }
 
 impl Account {
@@ -1220,6 +1345,7 @@ impl Account {
             primary_email_update: None,
             phone_verification: None,
             gov_cloud_account: None,
+            mpa: MpaConfiguration::default(),
         }
     }
 
@@ -1507,9 +1633,9 @@ impl ComAmazonawsAccountAccountState {
 
     /// Whether `address` is already in use by an account OTHER than
     /// `account_id`: another account holds it, another account's update is
-    /// ACCEPTED for it, so its completion is already owed, or it is the root
-    /// address this emulator owes an account whose record it has not
-    /// materialised yet
+    /// already owed for it (it was accepted, or it is waiting on the approval
+    /// session its acceptance started), or it is the root address this emulator
+    /// owes an account whose record it has not materialised yet
     /// ([`seeded_primary_email_owed`](Self::seeded_primary_email_owed)).
     ///
     /// The question is asked ON BEHALF of one account, and it is asked about
@@ -1544,7 +1670,7 @@ impl ComAmazonawsAccountAccountState {
             .any(|account| {
                 normalized_email_address(&account.primary_email) == address
                     || account.primary_email_update.as_ref().is_some_and(|update| {
-                        update.is_accepted()
+                        update.change_is_owed()
                             && normalized_email_address(&update.requested_email) == address
                     })
             })

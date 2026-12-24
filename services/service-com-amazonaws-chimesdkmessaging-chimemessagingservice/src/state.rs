@@ -2426,19 +2426,41 @@ impl ChannelMessageRecord {
         (!self.redacted).then(|| self.content.clone())
     }
 
-    /// Whether `caller` may SEE this message at all.
+    /// Whether `caller` may SEE this message at all, as of NOW — which is what every
+    /// reporting path built on it answers from ([`Self::visible_to_at`]).
+    pub fn visible_to(&self, caller: &str) -> bool {
+        self.visible_to_at(caller, now_millis())
+    }
+
+    /// Whether `caller` may SEE this message at `now`.
     ///
-    /// The model states the rule twice on `Target` — on the send's request member and on
-    /// the `ChannelMessage` every reader is answered with — "Only the target and the sender
-    /// can view targeted messages. Only users who can see targeted messages can take actions
-    /// on them." So a message stored with a target is addressed at the identities that
-    /// target names and at nobody else: its sender and those identities see it, and for
-    /// every other caller of the channel the message is not there at all. A message sent
-    /// without one is addressed at the channel, so whoever may read the channel sees it.
+    /// Its SENDER always may: the sender is the one identity the service answers about a
+    /// message of its own whatever became of it (`GetChannelMessageStatus`, "Only the message
+    /// sender can invoke this API"). For every OTHER identity two narrowings stand, both
+    /// stated by the model:
+    ///
+    /// * a message is seen by the channel's recipients only once it was SENT to them
+    ///   ([`Self::delivered_at`]): one a channel flow has not settled yet is still being
+    ///   processed, and one settled `FAILED` is the message that action "does not send … to
+    ///   any recipients" (`smithy_query(query="doc", shape="Processor",
+    ///   member="FallbackAction")`), so neither is in any other identity's view of the
+    ///   channel at all; and
+    /// * a delivered message stored with a `Target` went to the identities that target names
+    ///   and to nobody else — "Only the target and the sender can view targeted messages.
+    ///   Only users who can see targeted messages can take actions on them", which the model
+    ///   states both on the send's request member and on the `ChannelMessage` every reader is
+    ///   answered with — while one sent without a target was addressed at the channel, so
+    ///   whoever may read the channel sees it.
     ///
     /// One function, so every operation that reports a channel's messages or acts on one
     /// narrows the audience from the same place and withholds the same records.
-    pub fn visible_to(&self, caller: &str) -> bool {
+    pub fn visible_to_at(&self, caller: &str, now: i64) -> bool {
+        if self.sender_arn == caller {
+            return true;
+        }
+        if !self.delivered_at(now) {
+            return false;
+        }
         let Some(targets) = self
             .target
             .as_deref()
@@ -2446,10 +2468,9 @@ impl ChannelMessageRecord {
         else {
             return true;
         };
-        self.sender_arn == caller
-            || targets
-                .iter()
-                .any(|target| target.member_arn.as_deref() == Some(caller))
+        targets
+            .iter()
+            .any(|target| target.member_arn.as_deref() == Some(caller))
     }
 
     /// The `MessageAttributes` a reader sees, which redaction removes with the content.
@@ -2925,7 +2946,10 @@ pub use channel_flow_processing::{
 /// How every paginated listing of this service cuts a page out of its ordered view and
 /// names the position the next page resumes at, stated once — see [`paged_views`].
 mod paged_views;
-pub use paged_views::{not_in_view_message, page_of, page_refusal_error, Page, PageRefusal};
+pub use paged_views::{
+    not_in_view_message, not_this_view_message, ordered_by_cursor, page_of, page_refusal_error,
+    view_identity, Page, PageRefusal,
+};
 
 /// The ONE refusal a tagging call earns for an ARN of this service that names no resource it
 /// holds — served to this service's own callers and PUBLISHED by its deletes for the siblings
@@ -2939,7 +2963,8 @@ pub use tagging_refusal::{
 /// materialises the ones the clock has made due — see [`channel_expiry`].
 mod channel_expiry;
 pub use channel_expiry::{
-    delete_expired_channels, CREATED_TIMESTAMP_CRITERION, MILLIS_PER_EXPIRATION_DAY,
+    delete_expired_channels, CREATED_TIMESTAMP_CRITERION, DELETION_WINDOW_MILLIS,
+    MILLIS_PER_EXPIRATION_DAY,
 };
 
 /// The ADDRESS a messaging session is opened on, which `GetMessagingSessionEndpoint`
@@ -3338,13 +3363,15 @@ const TOKEN_BASE64: ::base64::engine::GeneralPurpose = ::base64::engine::General
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
 /// Every handler reaches the store through here, which is also where the deletions the CLOCK
-/// owes are materialised: a channel whose `ExpirationSettings` interval has already elapsed
-/// is removed before the handler sees the store
+/// owes are materialised: a channel whose `ExpirationSettings` interval elapsed, and whose
+/// documented deletion window has since closed, is removed before the handler sees the store
 /// ([`delete_expired_channels`]). That is this emulator's "background process [that] deletes
 /// expired channels", and placing it here is what makes it one process rather than a rule
 /// each of the service's fifty-odd handlers would have to remember: a channel is removed only
-/// once the interval the caller configured has elapsed, so every request sees the store it
-/// would have seen had the deletion run the instant it fell due.
+/// once the interval the caller configured and the window that follows it have both elapsed,
+/// so every request sees the store it would have seen had the deletion run the instant it
+/// fell due. An expired channel inside that window is left where it is, so every handler
+/// serves it as the active channel the model says it still is.
 ///
 /// The sweep takes and releases the store lock before the handle is answered, so a caller
 /// that goes on to lock the store itself — which every handler does — cannot deadlock on it.

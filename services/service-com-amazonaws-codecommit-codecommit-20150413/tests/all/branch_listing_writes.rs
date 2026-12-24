@@ -304,7 +304,9 @@ async fn a_repository_filled_to_its_branch_bound_lists_every_reference() {
     }
 
     let case = "a repository at its branch bound";
-    let names = listed(&router, "bound-full", case).await;
+    // A repository at that bound holds more references than one page carries, so the
+    // whole listing is the pages followed to the end.
+    let (names, _sizes) = crate::branch_listing::list_all(&router, "bound-full", case).await;
     assert_eq!(
         names.len(),
         MAX_BRANCHES_PER_REPOSITORY,

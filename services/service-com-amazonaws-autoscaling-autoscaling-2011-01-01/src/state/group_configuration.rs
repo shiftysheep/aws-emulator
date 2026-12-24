@@ -803,6 +803,110 @@ fn policy_states_instance_types(mixed_instances_policy: Option<&MixedInstancesPo
         })
 }
 
+/// The detail Amazon EC2 Auto Scaling carries for an AMI a launch-template version names and
+/// the account resolves no image for, or `None` for a reference whose sentence the owning
+/// service no longer words — which is never replaced by one of this service's own.
+///
+/// An AMI is Amazon EC2's resource ("the ID of the AMI", `RequestLaunchTemplateData$ImageId`),
+/// so the detail is that service's own sentence for an id it can see no image under
+/// ([`ec2::invalid_ami_id_not_found`], the one wording of that refusal in the tree) after this
+/// service's preamble for a launch source it cannot use ([`INVALID_LAUNCH_SOURCE`]) — the
+/// two-part sentence a key pair and an instance profile that do not resolve are reported with
+/// ([`absent_key_pair_detail`], [`super::iam_instance_profiles`]).
+fn absent_image_detail(image_id: &str) -> Option<String> {
+    match ec2::invalid_ami_id_not_found::<()>(image_id) {
+        Ec2Refusal::ServiceError(refusal) => Some(refusal.message),
+        // That constructor answers this refusal and nothing else; a reference whose sentence
+        // it stopped carrying is left unreported rather than reported in words this service
+        // invented for another service's resource.
+        _ => None,
+    }
+}
+
+/// The refusal for a launch source whose launch-template version names an image NO launch
+/// could ever run, or `None` when every version it names one a launch could be made from.
+///
+/// Amazon EC2 Auto Scaling reads the version a group would launch from when the group is
+/// CONFIGURED, and an instance has nothing to run without the image that version names: a
+/// request pointing a group at a reference that names no image is refused instead of stored, so
+/// no group is left behind that could never hold capacity and an update leaves the group on the
+/// version it already had.
+///
+/// WHICH references name no image is the owning service's question, and this asks it exactly as
+/// that service's own launch does, so a configuration refused here and a launch that would be
+/// refused are judged by one reading:
+///
+/// * a value outside the id form that service ISSUES an AMI id in
+///   ([`ec2::issued_image_id_is_well_formed`]) "names no image that could ever exist", which is
+///   what its launch path refuses such a value for — a long-form id it never minted is the
+///   same reference whatever account is asked, and so is the retired short form;
+/// * an id whose image that service holds in ANOTHER Region
+///   ([`ec2::require_image_not_of_another_region`]) names no image a launch from this Region
+///   could run, since an AMI is a resource of one Region — which is why `region`, the Region
+///   this request was signed for, is part of the question, exactly as it is for a key pair
+///   ([`unresolvable_key_pair_error`]).
+///
+/// An id in the issued form that store holds NO image under is left alone: that is an AMI of an
+/// account this emulator keeps no images for, which the owning service's launch is served from,
+/// so this service does not report as absent an image a launch of the group would run.
+///
+/// A value naming a Systems Manager parameter rather than an AMI names no image to resolve
+/// here: such a parameter "will resolve to an AMI ID ON LAUNCH"
+/// (`RequestLaunchTemplateData$ImageId`), so the reference is resolved at the instant of each
+/// launch ([`super::ssm_image_aliases`]) and a parameter the account writes after the group is
+/// configured still launches it.
+///
+/// The SENTENCE is the one Amazon EC2 Auto Scaling answers a launch source whose image does not
+/// exist with: its preamble for a launch source it cannot use ([`INVALID_LAUNCH_SOURCE`])
+/// followed by the owning service's sentence for an AMI id it resolves no image for
+/// ([`absent_image_detail`]) — the two-part sentence every launch-source reference that does
+/// not resolve is reported with here.
+///
+/// Asked of every specification the launch source carries, for the reason
+/// [`launch_template_identity_error`] reads them all, and AFTER
+/// [`unlaunchable_launch_template_error`]: a version naming no image at all is reported for the
+/// launch parameter it is missing. `None` covers a version the account does not hold and an
+/// engine carrying no Amazon EC2 store: there is then no launch parameter to read.
+pub fn unresolvable_launch_image_error<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    region: &str,
+    launch_template: Option<&LaunchTemplateSpecification>,
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> Option<Scaffolded<E>> {
+    let image_ids: Vec<String> =
+        super::ec2_instances::specifications(launch_template, mixed_instances_policy)
+            .into_iter()
+            .filter_map(|specification| {
+                super::ec2_instances::launch_template_data(engine, specification)
+            })
+            .filter_map(|data| data.image_id)
+            .map(|image_id| image_id.trim().to_string())
+            .filter(|image_id| !image_id.is_empty())
+            .filter(|image_id| ec2::ssm_image_alias_parameter(image_id).is_none())
+            .collect();
+    if image_ids.is_empty() {
+        return None;
+    }
+    let absent = match image_ids
+        .iter()
+        .find(|image_id| !ec2::issued_image_id_is_well_formed(image_id))
+    {
+        Some(absent) => absent.clone(),
+        None => {
+            let state = ec2::service_state(engine)?;
+            let store = state.lock();
+            image_ids
+                .into_iter()
+                .find(|image_id| {
+                    ec2::require_image_not_of_another_region::<()>(&store, region, image_id)
+                        .is_err()
+                })?
+        }
+    };
+    absent_image_detail(&absent)
+        .map(|detail| Scaffolded::validation_error(format!("{INVALID_LAUNCH_SOURCE} {detail}")))
+}
+
 /// The refusal for a launch source whose launch-template version names an AMI the instance
 /// type that version's launches would be made as cannot run, or `None` when every pairing the
 /// launch source states could be launched.

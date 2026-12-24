@@ -249,6 +249,26 @@ pub(super) fn disk_snapshot_progress(state: &str) -> &'static str {
     }
 }
 
+/// The bytes one GB of provisioned block storage holds: the binary gigabyte the
+/// modelled `sizeInGb` members report a volume's capacity in.
+pub(super) const BYTES_PER_GB: i64 = 1_024 * 1_024 * 1_024;
+
+/// "The full size of the disk snapshot, in bytes" for a snapshot that captured a
+/// volume of `size_in_gb` GB.
+///
+/// DERIVED from the capacity the snapshot captured: this store keeps no account of
+/// which blocks of a volume carried data, so as far as it can tell all of them did
+/// — the same reading [`disk_snapshot_progress`] reports as `"100%"` once a
+/// snapshot has been taken. The ONE definition of that conversion, so a disk
+/// snapshot and the instance snapshot that sums over its disks cannot measure the
+/// same capacity differently. A size wider than the modelled `long` is reported as
+/// none rather than wrapped.
+pub(super) fn full_snapshot_size_in_bytes(size_in_gb: i32) -> Option<i64> {
+    i64::from(size_in_gb)
+        .checked_mul(BYTES_PER_GB)
+        .filter(|size| *size >= 0)
+}
+
 /// One stored disk snapshot: every member `GetDiskSnapshot` reports, plus the
 /// clock-owed transition its state is waiting on.
 #[derive(Debug, Clone)]
@@ -308,6 +328,14 @@ impl StoredDiskSnapshot {
             from_instance_name,
             from_instance_arn,
             is_from_auto_snapshot: Some(self.is_from_auto_snapshot),
+            // "The full size of the disk snapshot, in bytes": the size of the data
+            // the snapshot HOLDS, which is known once it has been taken — a
+            // snapshot still being taken has captured none of it yet (its own
+            // `progress` reports `0%`), so it reports no size rather than the size
+            // of a copy that does not exist.
+            full_snapshot_size_in_bytes: (self.state == DISK_SNAPSHOT_STATE_COMPLETED)
+                .then_some(self.size_in_gb)
+                .and_then(full_snapshot_size_in_bytes),
         }
     }
 }

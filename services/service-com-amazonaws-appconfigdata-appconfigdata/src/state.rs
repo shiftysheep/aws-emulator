@@ -1131,8 +1131,8 @@ impl UnresolvedResource {
         )
     }
 
-    /// No configuration is deployed for a triple that does resolve, or the version the
-    /// deployment names is not in AppConfig's hosted configuration store.
+    /// No configuration is deployed for a triple that does resolve, or the configuration the
+    /// in-force deployment delivered cannot be read where it lives.
     fn configuration(message: String) -> Self {
         Self {
             resource_type: RESOURCE_TYPE_CONFIGURATION,
@@ -1238,11 +1238,13 @@ pub struct SessionBinding {
 ///
 /// Nor has a triple whose deployed configuration cannot be READ: what the triple has in
 /// force for this session's position is resolved here, through the very two steps a poll
-/// resolves it through ([`served_configuration`]), and a configuration in force that no
-/// store reachable here holds — a hosted version the profile no longer holds, an external
-/// source that holds no such version — is this call's answer, the `Configuration` refusal a
-/// poll of the same triple is given at the same instant. So no token is minted for a
-/// session whose every poll could only be refused.
+/// resolves it through ([`served_configuration`]), and a configuration in force whose content
+/// no store reachable here answers for — an external source that holds no such version — is
+/// this call's answer, the `Configuration` refusal a poll of the same triple is given at the
+/// same instant. So no token is minted for a session whose every poll could only be refused.
+/// What a deployment of AppConfig's OWN hosted store delivered is not among those causes: the
+/// deployment carries that content, so pruning the hosted version the delivery was taken from
+/// leaves the session's configuration readable.
 ///
 /// A rollout that has not reached this session's position YET is the other answer, and a
 /// different one ([`NothingToServe`]): the deployment stands and the configuration it put in
@@ -1342,8 +1344,9 @@ pub fn resolve_deployed_triple<Eng: Send + Sync + 'static>(
             configuration_profile_identifier,
             pending,
         ) {
-            // A source that holds no such version is the same unreadable configuration as a
-            // hosted version the store no longer holds, and is answered the same way.
+            // A source that holds no such version has nothing in force for this read to
+            // serve, which is the same unreadable configuration as a deployment of the
+            // hosted store that delivered no content at all.
             Err(unresolved) => return Some(Err(unresolved)),
             Ok(configuration) => Some(Arc::new(configuration)),
         },
@@ -1377,8 +1380,9 @@ pub fn resolve_deployed_triple<Eng: Send + Sync + 'static>(
 /// resolved from it.
 ///
 /// WHERE those bytes live is the configuration profile's `LocationUri`: a profile on the
-/// AppConfig hosted configuration store has its versions in the control plane's own store,
-/// and one pointing at another source — a Parameter Store parameter, say — has the version
+/// AppConfig hosted configuration store is served the content the in-force deployment
+/// DELIVERED out of that store (`…appconfig…::state::DeliveredConfiguration`), and one
+/// pointing at another source — a Parameter Store parameter, say — has the version
 /// the deployment named at that source, read out of the source's own store
 /// (`configuration_sources::source_configuration`) and served with the media type that
 /// source describes it by. `region` is the Region the reading request was signed for, which
@@ -1454,7 +1458,8 @@ pub fn served_configuration<Eng: Send + Sync + 'static>(
 /// what this carries the resolution to ([`source_content`]).
 #[derive(Debug, Clone)]
 enum PendingConfiguration {
-    /// The hosted version in force, already resolved out of AppConfig's own store.
+    /// The content the in-force deployment delivered out of AppConfig's own store, already
+    /// resolved.
     Hosted(ServedConfiguration),
     /// The configuration lives at an external source: the location the profile points at,
     /// the SOURCE version the in-force deployment named, and the profile's own projection
@@ -1477,7 +1482,7 @@ enum PendingConfiguration {
 /// version and leaves the named one where it was, and one a source lets a caller move
 /// between versions (a Parameter Store label) follows the version it has been moved to. A
 /// source that holds no such version has nothing for this read to serve, which is the same
-/// `Configuration` refusal a hosted version the store does not hold answers with.
+/// `Configuration` refusal a deployment that delivered no content at all answers with.
 ///
 /// WHICH version answered is what the served configuration NAMES itself by
 /// ([`ServedConfiguration::version`]), so it is the source's own identity of that version
@@ -1561,9 +1566,9 @@ enum NothingToServe {
     /// — so a session over the triple is minted, bound to no configuration until a poll the
     /// rollout has reached is served one ([`resolve_deployed_triple`]).
     NotInForceAtThisTarget(UnresolvedResource),
-    /// The configuration in force cannot be READ at all: the hosted configuration version
-    /// the in-force deployment names is no longer in the profile's hosted store, or the
-    /// external source the profile points at holds no such version.
+    /// The configuration in force cannot be READ at all: the external source the profile
+    /// points at holds no such version, or the in-force deployment of a profile on the
+    /// hosted store delivered no content for this service to serve.
     ///
     /// There is no configuration for a session to be over, so this is what the call that
     /// starts one answers with.
@@ -1584,8 +1589,9 @@ impl NothingToServe {
 /// inside an already-locked AppConfig store — the one read both the session's mint and
 /// its polls answer from, so neither decides what "in force" means for itself.
 ///
-/// For a profile whose configuration lives in AppConfig's hosted store that is the
-/// version's content itself; for one that points at another store it is the SOURCE version
+/// For a profile whose configuration lives in AppConfig's hosted store that is the content
+/// the in-force deployment delivered; for one that points at another store it is the SOURCE
+/// version
 /// the in-force deployment named, whose content is read once this guard is released
 /// ([`PendingConfiguration`], [`source_content`]).
 ///
@@ -1625,11 +1631,10 @@ fn served_in(
             )),
         )));
     };
-    // WHICH STORE the version lives in is the profile's own `LocationUri`: the hosted
-    // versions below are AppConfig's own store, and a profile pointing at any other source
-    // has its deployed version's content there instead, read once this store's guard is
-    // released ([`source_content`]). So the hosted-store refusal below answers only for a
-    // profile that uses the hosted store.
+    // WHICH STORE the version lives in is the profile's own `LocationUri`: a profile pointing
+    // at any store other than AppConfig's own has its deployed version's content there,
+    // read once this store's guard is released ([`source_content`]). So the hosted branch
+    // below answers only for a profile that uses the hosted store.
     if !matches!(
         configuration_sources::source_of(&profile.location_uri),
         configuration_sources::ConfigurationSource::Hosted
@@ -1644,7 +1649,14 @@ fn served_in(
             projection: profile.content_projection(),
         }));
     }
-    let Some(version) = profile.resolve_hosted_version(&deployment.configuration_version) else {
+    // What the in-force deployment DELIVERED out of AppConfig's hosted configuration store,
+    // captured onto the deployment when its rollout started
+    // (`…appconfig…::state::DeliveredConfiguration`): a deployment puts the content of the
+    // version it named IN SERVICE, so that content is what is served for as long as the
+    // deployment is in force, and the hosted store entry it was taken from is only the source
+    // of the delivery — `DeleteHostedConfigurationVersion` takes that entry out of the hosted
+    // store's own readers and listings without withdrawing what is already in service.
+    let Some(delivered) = deployment.delivered_configuration() else {
         return Some(Err(NothingToServe::Unreadable(
             UnresolvedResource::configuration(configuration_version_not_hosted(
                 configuration_profile_identifier,
@@ -1653,12 +1665,14 @@ fn served_in(
         )));
     };
     Some(Ok(PendingConfiguration::Hosted(ServedConfiguration {
-        // What the profile's `Type` makes of the stored bytes: the control plane owns that
+        // What the profile's `Type` makes of the delivered bytes: the control plane owns that
         // rule, so the data plane asks the profile rather than deciding here.
-        content: profile.served_content(&version.content),
-        content_type: version.content_type.clone(),
-        version_label: version.version_label.clone(),
-        version: version.version_number.to_string(),
+        content: profile.served_content(&delivered.content),
+        content_type: delivered.content_type.clone(),
+        // WHICH version is in force is what the deployment recorded: the hosted version's
+        // number, and the label that version carried when it was deployed.
+        version_label: deployment.version_label.clone(),
+        version: deployment.configuration_version.clone(),
     })))
 }
 

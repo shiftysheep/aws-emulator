@@ -150,13 +150,26 @@ fn served_cors_method(method: &str) -> Option<&'static str> {
 }
 
 /// The configuration an api CARRIES for the one this request describes: the same document,
-/// with every `AllowMethods` entry spelled as the method it names.
+/// with every `AllowMethods` entry spelled as the method it names and the credentials flag
+/// the api is left standing on materialised.
 ///
-/// A method entry is admitted in any case (see [`validate_cors_methods`]) and API Gateway
-/// reports the configuration back with the method's own canonical spelling, which is also the
-/// spelling a preflight's `Access-Control-Allow-Methods` carries — so the document is
-/// canonicalised where it is STORED and every later reader reports one spelling. The wildcard
-/// is no method and is left as it came, as is every other member of the document.
+/// Two readings, both about what a later reader of the api REPORTS:
+///
+/// * a method entry is admitted in any case (see [`validate_cors_methods`]) and API Gateway
+///   reports the configuration back with the method's own canonical spelling, which is also
+///   the spelling a preflight's `Access-Control-Allow-Methods` carries — so the document is
+///   canonicalised where it is STORED and every later reader reports one spelling. The
+///   wildcard is no method and is left as it came;
+/// * `AllowCredentials` is the one member of the document whose ABSENCE still leaves the api
+///   standing on a value: a configuration that does not allow credentialed requests allows
+///   them not at all, which is the boolean `false`, and the preflight the api answers is
+///   decided by that same value (`crate::service::invoke`). So the configuration an api
+///   carries states the flag it is standing on, however it was written, and every reader of
+///   it — `GetApi`, the create's and the patch's own answer, the exported definition's CORS
+///   extension — reports the policy in full rather than one under-specified document per
+///   writer. The LISTS have no such value: a member that allows nothing and a member never
+///   configured are the same policy only once a list is there to be empty, so an absent list
+///   is left absent (`ExposeHeaders` here) and only the flag is materialised.
 ///
 /// Shared by every writer of an api's CORS document, so the create, the patch and an import
 /// cannot store the same configuration differently.
@@ -169,6 +182,7 @@ pub fn canonical_cors_configuration(mut cors: wire::Cors) -> wire::Cors {
             }
         }
     }
+    cors.allow_credentials.get_or_insert(false);
     cors
 }
 
@@ -275,5 +289,95 @@ mod tests {
             "case \"no AllowMethods member\": expected the member to stay absent, got {:?}",
             without.allow_methods
         );
+    }
+
+    /// The credentials flag a stored configuration states, over the ways a document can be
+    /// written: with the flag off, with it on, and without it at all, each beside a
+    /// different set of the document's other members — because the flag the api is standing
+    /// on is the same whatever else the policy configures.
+    #[test]
+    fn a_stored_configuration_states_the_credentials_flag_it_is_standing_on() {
+        let rows: Vec<(&str, wire::Cors, bool)> = vec![
+            (
+                "no member at all",
+                wire::Cors::default(),
+                // A configuration carrying nothing still allows no credentialed request.
+                false,
+            ),
+            (
+                "the flag left unsaid beside one allowed origin",
+                wire::Cors {
+                    allow_origins: Some(vec!["https://example.com".to_string()]),
+                    ..wire::Cors::default()
+                },
+                false,
+            ),
+            (
+                "the flag left unsaid beside every other member",
+                wire::Cors {
+                    allow_headers: Some(vec!["authorization".to_string()]),
+                    allow_methods: Some(vec!["get".to_string()]),
+                    allow_origins: Some(vec!["https://example.com".to_string()]),
+                    expose_headers: Some(vec!["x-trace".to_string()]),
+                    max_age: Some(120),
+                    allow_credentials: None,
+                },
+                false,
+            ),
+            (
+                "the flag written off",
+                wire::Cors {
+                    allow_credentials: Some(false),
+                    allow_origins: Some(vec![CORS_WILDCARD.to_string()]),
+                    ..wire::Cors::default()
+                },
+                false,
+            ),
+            (
+                "the flag written on",
+                wire::Cors {
+                    allow_credentials: Some(true),
+                    allow_origins: Some(vec!["https://example.com".to_string()]),
+                    ..wire::Cors::default()
+                },
+                true,
+            ),
+            (
+                "the flag written on beside nothing else",
+                wire::Cors {
+                    allow_credentials: Some(true),
+                    ..wire::Cors::default()
+                },
+                true,
+            ),
+        ];
+        for (case, written, expected) in rows {
+            let stored = canonical_cors_configuration(written);
+            assert_eq!(
+                stored.allow_credentials,
+                Some(expected),
+                "case {case:?}: expected the stored flag to be {expected}, got {:?}",
+                stored.allow_credentials
+            );
+        }
+
+        // And the LISTS are not materialised with it: a member the document never
+        // configured stays absent.
+        let stored = canonical_cors_configuration(wire::Cors {
+            allow_origins: Some(vec!["https://example.com".to_string()]),
+            ..wire::Cors::default()
+        });
+        for (member, value) in [
+            ("allowHeaders", stored.allow_headers.is_none()),
+            ("allowMethods", stored.allow_methods.is_none()),
+            ("exposeHeaders", stored.expose_headers.is_none()),
+            ("maxAge", stored.max_age.is_none()),
+        ] {
+            assert!(
+                value,
+                "case {member:?}: a member the document never configured must stay absent, \
+                 got {stored:?}"
+            );
+        }
     }
 }

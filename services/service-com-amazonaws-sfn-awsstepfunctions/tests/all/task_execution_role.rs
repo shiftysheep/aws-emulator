@@ -271,12 +271,39 @@ impl Chain {
 
     /// Create a state machine under `role_arn` and return its ARN.
     pub(crate) async fn machine(&self, name: &str, definition: &str, role_arn: &str) -> String {
-        let created = self
-            .sfn(
-                "CreateStateMachine",
-                &json!({ "name": name, "definition": definition, "roleArn": role_arn }),
-            )
-            .await;
+        self.machine_of_type(name, definition, role_arn, None).await
+    }
+
+    /// The same, created as an EXPRESS workflow.
+    ///
+    /// `pub(crate)` beside [`Chain::machine`] because a suite whose rule generalises over the
+    /// WORKFLOW TYPE creates a child of each through this one harness
+    /// (`tests/all/task_role_for_a_substituted_call.rs`), rather than carrying a second create
+    /// of its own.
+    pub(crate) async fn express_machine(
+        &self,
+        name: &str,
+        definition: &str,
+        role_arn: &str,
+    ) -> String {
+        self.machine_of_type(name, definition, role_arn, Some("EXPRESS"))
+            .await
+    }
+
+    /// The ONE create behind both: the request carries the workflow type only where a caller
+    /// names one, so a STANDARD machine is created exactly as it was before.
+    async fn machine_of_type(
+        &self,
+        name: &str,
+        definition: &str,
+        role_arn: &str,
+        machine_type: Option<&str>,
+    ) -> String {
+        let mut request = json!({ "name": name, "definition": definition, "roleArn": role_arn });
+        if let Some(machine_type) = machine_type {
+            request["type"] = json!(machine_type);
+        }
+        let created = self.sfn("CreateStateMachine", &request).await;
         string(&created, "stateMachineArn")
     }
 

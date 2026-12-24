@@ -237,12 +237,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         // A delete marker has no object behind it to carry a retention: 405, the status S3
-        // answers an object-level call on a marker with, as `HeadObject` answers it for the
-        // same cause — naming the marker in the refusal's two headers (see
-        // `crate::service::wire`'s delete-marker note).
-        if let Some(marker) =
-            version_id.and_then(|named| bucket.delete_marker_version(&input.key, named))
-        {
+        // answers an object-level call on a marker with, as every other version-addressed
+        // subresource of this service answers it — naming the marker in the refusal's two
+        // headers (see `crate::service::wire`'s delete-marker note). The marker a call
+        // ADDRESSES is the version it names, or the key's CURRENT version when it names none
+        // ([`crate::state::Bucket::addressed_delete_marker`]): this subresource has no
+        // version-less form of the key's own 404, so a call behind a marker resolves to that
+        // marker rather than being answered as a key that holds nothing.
+        if let Some(marker) = bucket.addressed_delete_marker(&input.key, version_id) {
             return Err(crate::scaffolded::Scaffolded::delete_marker_method_not_allowed(
                 RETENTION_READ_METHOD,
                 marker,

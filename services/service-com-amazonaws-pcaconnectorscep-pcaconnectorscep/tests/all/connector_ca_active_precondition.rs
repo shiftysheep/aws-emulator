@@ -1,31 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether the private CA a create links is IN SERVICE is an OUTCOME of the connector's
-//! creation, not a precondition of the call.
+//! Whether the private CA a create links is IN SERVICE is a PRECONDITION of the call, checked
+//! before anything is written.
 //!
-//! The RULE these cases assert, over a table rather than one recorded request: a resource a
-//! create only REFERENCES, which the service that owns it HOLDS but reports in a status it
-//! cannot be used from, is resolved — so the call is accepted (HTTP 202), the connector starts
-//! `CREATING`, and the creation lands in `FAILED` carrying the `ConnectorStatusReason` the
-//! model declares for that condition. Only a reference that resolves to NOTHING is refused at
-//! the call, there being no resource to report an outcome about.
+//! The RULE these cases assert, over a table rather than one recorded request: a create whose
+//! referenced resource the service that OWNS it holds in a status other than the one it can be
+//! used from is refused synchronously with this operation's modelled 400 `ValidationException`,
+//! carrying the sentence this service words that precondition with over the identifier the
+//! request supplied, and nothing is admitted to state — the caller is told at once what to put
+//! right instead of being handed a resource. The identical call succeeds once the owning
+//! service reports that resource in service.
 //!
-//! What the model says: `CreateConnector`'s modelled success is HTTP 202 and `ConnectorStatus`
-//! carries `CREATING`, so the creation is asynchronous; `Connector$StatusReason` is
-//! "Information about why connector creation failed, if status is `FAILED`" (smithy_query
-//! shape=Connector member=StatusReason) over an enum that declares `PRIVATECA_INVALID_STATE`
-//! beside the other reasons a reference could not be served (smithy_query
-//! shape=ConnectorStatusReason) — a value only a connector that was created and then failed
-//! can report.
+//! What the model says: `CreateConnector` declares `ValidationException` (errorKind client,
+//! httpError 400, "An input validation error occurred.") beside its 404 for a reference that
+//! resolves to nothing, and `CertificateAuthorityArn` is `@required` (smithy_query
+//! operation=CreateConnector, shape=ValidationException) — so a CA the owning service holds in
+//! a status a connector cannot issue from is this operation's own client error rather than an
+//! outcome reported later on a connector.
 //!
 //! So this suite mounts Private CA beside this service on ONE engine — what the assembled
-//! emulator does — and builds every CA through that service's own front door, asking it for
-//! the status each row rests on rather than assuming it.
+//! emulator does — and builds every CA through that service's own front door, asking it for the
+//! status each row rests on rather than assuming it.
 //!
 //! Rows differ along what the rule generalises over: which status of Private CA's own
 //! catalogue the CA is in (still being created, waiting for its certificate, in service,
 //! disabled again, deleted), how it got there, the Region the CA and the connector live in,
-//! and whether the request also restricts the connector to a VPC endpoint.
+//! and whether the request also restricts the connector to a VPC endpoint or carries tags.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -47,20 +47,11 @@ const OTHER_REGION: &str = "ap-northeast-1";
 
 /// The status a freshly created connector is in until its transition comes due.
 const STATUS_CREATING: &str = scep::state::STATUS_CREATING;
-/// The settled status of a connector whose references all resolved to something servable.
+/// The settled status of a connector whose creation came up.
 const STATUS_ACTIVE: &str = scep::state::STATUS_ACTIVE;
-/// The settled status of a connector whose creation did not come up.
-const STATUS_FAILED: &str = scep::state::STATUS_FAILED;
 
-/// The `ConnectorStatusReason` the model declares for a private CA the owning service holds in
-/// a status it cannot be used from.
-const REASON_INVALID_STATE: &str = scep::state::REASON_PRIVATECA_INVALID_STATE;
-
-/// Every value the model declares for `ConnectorStatusReason`, so a row's expectation is
-/// checked to be a value the wire enum accepts and not a string of this suite's own
-/// (smithy_query shape=ConnectorStatusReason).
-const CONNECTOR_STATUS_REASON_VALUES: &[&str] =
-    scep::ops::types::shared_types::CONNECTOR_STATUS_REASON_VALUES;
+/// The modelled error a precondition this call does not meet is refused with.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// An emulator holding this service AND Amazon Web Services Private CA over one shared
 /// engine, which is what the assembled emulator mounts.
@@ -77,17 +68,31 @@ fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     (router, engine)
 }
 
-/// One `CreateConnector` call for `ca_arn`, signed for `region`, optionally restricted to a
-/// VPC endpoint.
+/// What else a row's `CreateConnector` request carries beside the CA it names, so the outcome
+/// is shown to follow from the CA's status rather than from the rest of the request.
+#[derive(Debug, Clone, Copy, Default)]
+struct Extras {
+    vpc_endpoint_id: Option<&'static str>,
+    client_token: Option<&'static str>,
+    tagged: bool,
+}
+
+/// One `CreateConnector` call for `ca_arn`, signed for `region`.
 async fn create_connector(
     router: &MultiServiceRouter,
     region: &str,
     ca_arn: &str,
-    vpc_endpoint_id: Option<&str>,
+    extras: Extras,
 ) -> harness::Answer {
     let mut request = json!({ "CertificateAuthorityArn": ca_arn });
-    if let Some(vpce) = vpc_endpoint_id {
+    if let Some(vpce) = extras.vpc_endpoint_id {
         request["VpcEndpointId"] = json!(vpce);
+    }
+    if let Some(token) = extras.client_token {
+        request["ClientToken"] = json!(token);
+    }
+    if extras.tagged {
+        request["Tags"] = json!({ "owner": "ca-precondition" });
     }
     harness::call(router, region, "POST", "/connectors", Some(request)).await
 }
@@ -105,10 +110,14 @@ async fn get_connector(router: &MultiServiceRouter, region: &str, arn: &str) -> 
 }
 
 /// How many connectors of `region` name `ca_arn` — read through `ListConnectors`, so a claim
-/// about what the create left behind rests on what this service reports rather than on its
-/// store.
+/// about what a call left behind rests on what this service reports rather than on its store.
 async fn connectors_for(router: &MultiServiceRouter, region: &str, ca_arn: &str) -> usize {
     let listed = harness::call(router, region, "GET", "/connectors", None).await;
+    assert_eq!(
+        listed.status, 200,
+        "expected 200 from ListConnectors, got {} / {:?}",
+        listed.status, listed.body
+    );
     listed.body["Connectors"]
         .as_array()
         .into_iter()
@@ -117,38 +126,67 @@ async fn connectors_for(router: &MultiServiceRouter, region: &str, ca_arn: &str)
         .count()
 }
 
-/// Drive one row: create the connector, check the call was ACCEPTED, that the connector is
-/// still provisioning before its transition comes due, and what the creation lands in once it
-/// has. `reason` is the `ConnectorStatusReason` the row expects, `None` for a creation that
-/// comes up. Answers the connector's ARN.
-async fn assert_settles(
+/// The sentence this service refuses a resource that is not in the state that lets it be used
+/// with, built the one way this service builds it — so the case checks the handler reaches that
+/// builder over the ARN the request supplied rather than re-spelling the sentence here.
+fn not_active_message(resource_arn: &str) -> String {
+    scep::state::resources_not_active_message(resource_arn)
+}
+
+/// Drive one row whose CA is NOT in service: the call is refused, worded over the ARN it named,
+/// and nothing is left behind for it.
+async fn assert_refused(
+    router: &MultiServiceRouter,
+    case: &str,
+    region: &str,
+    ca_arn: &str,
+    extras: Extras,
+) {
+    let before = connectors_for(router, region, ca_arn).await;
+    let answer = create_connector(router, region, ca_arn, extras).await;
+    assert_eq!(
+        (answer.status, answer.error_type.as_str()),
+        (400, VALIDATION_EXCEPTION),
+        "case {case:?}: a create naming a CA that is not in service is refused, so expected 400 \
+         {VALIDATION_EXCEPTION}, got {} / {:?}",
+        answer.status,
+        answer.body
+    );
+    assert_eq!(
+        answer.message(),
+        not_active_message(ca_arn),
+        "case {case:?}: expected the not-active sentence over the ARN the request named, got {:?}",
+        answer.message()
+    );
+    assert_eq!(
+        answer.body["ConnectorArn"],
+        Value::Null,
+        "case {case:?}: a refused create must answer no ConnectorArn, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        connectors_for(router, region, ca_arn).await,
+        before,
+        "case {case:?}: a refused create must leave no connector behind for {ca_arn:?}"
+    );
+}
+
+/// Drive one row whose CA IS in service: the call is accepted, the connector starts
+/// provisioning and comes up, and it is listed under the CA it named. Answers its ARN.
+async fn assert_accepted(
     router: &MultiServiceRouter,
     engine: &engine::InMemoryEngine,
     case: &str,
     region: &str,
     ca_arn: &str,
-    vpc_endpoint_id: Option<&str>,
-    reason: Option<&str>,
+    extras: Extras,
 ) -> String {
-    let expected_status = if reason.is_some() {
-        STATUS_FAILED
-    } else {
-        STATUS_ACTIVE
-    };
-    if let Some(reason) = reason {
-        assert!(
-            CONNECTOR_STATUS_REASON_VALUES.contains(&reason),
-            "case {case:?}: {reason:?} must be a declared ConnectorStatusReason, got \
-             {CONNECTOR_STATUS_REASON_VALUES:?}"
-        );
-    }
-
-    let created = create_connector(router, region, ca_arn, vpc_endpoint_id).await;
+    let created = create_connector(router, region, ca_arn, extras).await;
     assert_eq!(
         (created.status, created.error_type.as_str()),
         (202, ""),
-        "case {case:?}: the create is accepted whatever status the CA it references is in, so \
-         expected 202, got {} / {:?}",
+        "case {case:?}: a create naming a CA in service is accepted, so expected 202, got {} / \
+         {:?}",
         created.status,
         created.body
     );
@@ -159,8 +197,6 @@ async fn assert_settles(
         created.body
     );
 
-    // Before the transition is due the connector reads the same whatever its creation will
-    // land in: still provisioning, with nothing said about why anything failed.
     harness::hold_pending(engine, &arn);
     let creating = get_connector(router, region, &arn).await;
     assert_eq!(
@@ -173,16 +209,12 @@ async fn assert_settles(
 
     harness::release_pending(engine, &arn);
     let settled = get_connector(router, region, &arn).await;
-    let expected_reason = reason.map_or(Value::Null, |reason| json!(reason));
     assert_eq!(
         (settled.connector("Status"), settled.connector("StatusReason")),
-        (&json!(expected_status), &expected_reason),
-        "case {case:?}: expected {expected_status} with StatusReason {expected_reason:?}, got \
-         {:?}",
+        (&json!(STATUS_ACTIVE), &Value::Null),
+        "case {case:?}: a connector whose CA is in service comes up, got {:?}",
         settled.body
     );
-    // The record is the one the request asked for: the CA ARN is stored and reported exactly
-    // as it was named, whatever the outcome of linking it was.
     assert_eq!(
         settled.connector("CertificateAuthorityArn"),
         &json!(ca_arn),
@@ -192,11 +224,11 @@ async fn assert_settles(
     arn
 }
 
-/// Every status Private CA reports a CA in other than `ACTIVE` makes the creation land in
-/// `FAILED` carrying the reason for it, and the `ACTIVE` one brings the connector up —
-/// whatever else the request carries.
+/// Every status Private CA reports a CA in other than `ACTIVE` refuses the create outright and
+/// leaves nothing behind, and the `ACTIVE` one brings a connector up — whatever else the
+/// request carries.
 #[tokio::test]
-async fn a_ca_not_in_service_fails_the_creation_rather_than_refusing_the_call() {
+async fn a_ca_not_in_service_refuses_the_create_rather_than_failing_a_connector() {
     let (router, engine) = emulator();
 
     // The CAs, each built through Private CA's own API and left in a different status: one
@@ -228,30 +260,57 @@ async fn a_ca_not_in_service_fails_the_creation_rather_than_refusing_the_call() 
         .expect("Private CA must delete the certificate authority");
     let creating = harness::created_private_ca(&router, REGION, "scep-ca-status-creating").await;
 
-    // The rows: the CA, whether its creation must come up, and a VPC endpoint id on some of
-    // them, so the outcome is shown to be about the CA and not about the rest of the request.
-    let rows: Vec<(&str, &String, bool, Option<&str>)> = vec![
-        ("a CA still being created", &creating, false, None),
-        ("a CA waiting for its certificate", &pending, false, None),
-        ("a CA in service", &active, true, None),
-        ("a CA its account disabled again", &disabled, false, None),
+    // The rows: the CA, whether the create must be accepted, and what else the request carries
+    // on some of them, so the outcome is shown to be about the CA and not about the rest of the
+    // request.
+    let rows: Vec<(&str, &String, bool, Extras)> = vec![
+        ("a CA still being created", &creating, false, Extras::default()),
+        (
+            "a CA waiting for its certificate",
+            &pending,
+            false,
+            Extras::default(),
+        ),
+        ("a CA in service", &active, true, Extras::default()),
+        (
+            "a CA its account disabled again",
+            &disabled,
+            false,
+            Extras::default(),
+        ),
         (
             "a CA inside the restoration period of its delete",
             &deleted,
             false,
-            None,
+            Extras::default(),
         ),
         (
             "a CA waiting for its certificate, restricted to a VPC endpoint",
             &pending,
             false,
-            Some("vpce-0123abcd"),
+            Extras {
+                vpc_endpoint_id: Some("vpce-0123abcd"),
+                ..Extras::default()
+            },
+        ),
+        (
+            "a CA its account disabled again, with a client token and tags",
+            &disabled,
+            false,
+            Extras {
+                client_token: Some("ca-precondition-token"),
+                tagged: true,
+                ..Extras::default()
+            },
         ),
         (
             "a CA in service, restricted to a VPC endpoint",
             &active,
             true,
-            Some("vpce-00112233445566778"),
+            Extras {
+                vpc_endpoint_id: Some("vpce-00112233445566778"),
+                ..Extras::default()
+            },
         ),
     ];
 
@@ -260,67 +319,54 @@ async fn a_ca_not_in_service_fails_the_creation_rather_than_refusing_the_call() 
     let mut statuses: BTreeSet<String> = BTreeSet::new();
     let mut connectors_created = 0usize;
 
-    for (case, ca_arn, comes_up, vpc_endpoint_id) in rows {
+    for (case, ca_arn, accepted, extras) in rows {
         // What Private CA itself reports: the rule is about that answer, so the row's
         // expectation is checked against it rather than against how this suite built the CA.
         let reported = harness::reported_private_ca_status(&router, REGION, ca_arn).await;
         assert_eq!(
             reported == pca::STATUS_ACTIVE,
-            comes_up,
-            "case {case:?}: a creation comes up exactly when Private CA reports {:?}; it \
+            accepted,
+            "case {case:?}: a create is accepted exactly when Private CA reports {:?}; it \
              reports {reported:?}",
             pca::STATUS_ACTIVE
         );
         statuses.insert(reported);
 
-        let reason = if comes_up {
-            None
+        if accepted {
+            assert_accepted(&router, &engine, case, REGION, ca_arn, extras).await;
+            connectors_created += 1;
         } else {
-            Some(REASON_INVALID_STATE)
-        };
-        assert_settles(
-            &router,
-            &engine,
-            case,
-            REGION,
-            ca_arn,
-            vpc_endpoint_id,
-            reason,
-        )
-        .await;
-        connectors_created += 1;
-
-        // The accepted create left a record behind: one connector per create this row made for
-        // that CA, which is the thing a refusal would not have produced.
-        let listed = connectors_for(&router, REGION, ca_arn).await;
-        assert!(
-            listed >= 1,
-            "case {case:?}: the accepted create must register a connector for {ca_arn:?}, got \
-             {listed}"
-        );
+            assert_refused(&router, case, REGION, ca_arn, extras).await;
+        }
     }
 
     assert!(
         statuses.len() >= 4,
         "the table must rest on several of Private CA's statuses, got {statuses:?}"
     );
+    // Only the rows naming a CA in service left a record: the refused ones registered nothing
+    // at all, which is what the whole rule turns on.
     assert_eq!(
         connectors_for(&router, REGION, &pending).await
-            + connectors_for(&router, REGION, &active).await
             + connectors_for(&router, REGION, &disabled).await
             + connectors_for(&router, REGION, &deleted).await
             + connectors_for(&router, REGION, &creating).await,
+        0,
+        "no refused create may register a connector"
+    );
+    assert_eq!(
+        connectors_for(&router, REGION, &active).await,
         connectors_created,
-        "every row's create must be answered with a connector of its own"
+        "every accepted create must be answered with a connector of its own"
     );
 }
 
-/// The outcome is decided from the CA's status at the instant of the call: the identical call
-/// fails the creation while the CA is waiting for its certificate and brings it up once that
-/// same CA is in service — in either Region this suite uses — and the connector that already
-/// settled keeps the outcome it settled with.
+/// The decision is made from the CA's status at the instant of the call: the identical call is
+/// refused while the CA is waiting for its certificate and brings a connector up once that same
+/// CA is in service — in either Region this suite uses — and the refused call left no record a
+/// later listing reports.
 #[tokio::test]
-async fn the_same_request_comes_up_once_that_ca_reaches_active() {
+async fn the_same_request_is_served_once_that_ca_reaches_active() {
     for (case, region) in [
         ("the Region most cases use", REGION),
         ("a second Region", OTHER_REGION),
@@ -334,16 +380,7 @@ async fn the_same_request_comes_up_once_that_ca_reaches_active() {
             pca::STATUS_PENDING_CERTIFICATE,
             "case {case:?}: the CA must start out waiting for its certificate"
         );
-        let failed = assert_settles(
-            &router,
-            &engine,
-            case,
-            region,
-            &ca_arn,
-            None,
-            Some(REASON_INVALID_STATE),
-        )
-        .await;
+        assert_refused(&router, case, region, &ca_arn, Extras::default()).await;
 
         // That same CA is then put in service through Private CA's own procedure, and the
         // identical call is made again.
@@ -353,24 +390,61 @@ async fn the_same_request_comes_up_once_that_ca_reaches_active() {
             pca::STATUS_ACTIVE,
             "case {case:?}: the CA must now be in service"
         );
-        assert_settles(&router, &engine, case, region, &ca_arn, None, None).await;
+        assert_accepted(&router, &engine, case, region, &ca_arn, Extras::default()).await;
 
-        // The connector created while that CA was not in service settled on what Private CA
-        // reported at the time, and nothing re-decides it.
-        let unchanged = get_connector(&router, region, &failed).await;
-        assert_eq!(
-            (
-                unchanged.connector("Status"),
-                unchanged.connector("StatusReason")
-            ),
-            (&json!(STATUS_FAILED), &json!(REASON_INVALID_STATE)),
-            "case {case:?}: the connector that already settled keeps its outcome, got {:?}",
-            unchanged.body
-        );
         assert_eq!(
             connectors_for(&router, region, &ca_arn).await,
-            2,
-            "case {case:?}: both accepted creates must be listed, the failed one included"
+            1,
+            "case {case:?}: only the accepted create may be listed"
         );
     }
+}
+
+/// A `ClientToken` does not carry the refusal: the token a refused create carried is filed
+/// against nothing, so the same token names the connector the later, accepted call creates.
+#[tokio::test]
+async fn a_refused_create_files_its_client_token_against_nothing() {
+    let (router, engine) = emulator();
+    let ca_arn =
+        harness::pending_certificate_private_ca(&router, &engine, REGION, "scep-token-after-refusal")
+            .await;
+    let extras = Extras {
+        client_token: Some("retried-after-activation"),
+        ..Extras::default()
+    };
+    assert_refused(&router, "before the CA is in service", REGION, &ca_arn, extras).await;
+
+    harness::activate_private_ca(&router, &engine, REGION, &ca_arn).await;
+    let arn = assert_accepted(
+        &router,
+        &engine,
+        "the retry once the CA is in service",
+        REGION,
+        &ca_arn,
+        extras,
+    )
+    .await;
+
+    // The same token now answers with the connector it created, rather than conflicting with a
+    // record the refused call never wrote.
+    let retried = create_connector(&router, REGION, &ca_arn, extras).await;
+    assert_eq!(
+        (retried.status, retried.error_type.as_str()),
+        (202, ""),
+        "the retry carrying the same token is answered with the connector it created, got {} / \
+         {:?}",
+        retried.status,
+        retried.body
+    );
+    assert_eq!(
+        retried.text("ConnectorArn"),
+        arn,
+        "the retry must answer the connector the token was filed against, got {:?}",
+        retried.body
+    );
+    assert_eq!(
+        connectors_for(&router, REGION, &ca_arn).await,
+        1,
+        "the token must not have minted a second connector"
+    );
 }

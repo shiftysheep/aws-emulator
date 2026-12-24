@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::ops::types::CreateUsageLimitOutput;
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Answer, Emulator};
 
 /// How many usage limits the shared store holds right now.
 ///
@@ -1135,8 +1135,8 @@ async fn usage_limits_are_paginated_over_the_documented_window() {
         "case the walked pages: expected the unpaged sequence, got {walked:?}"
     );
 
-    // A cursor this service did not hand out names a position past the end of
-    // the sequence: the read is SERVED with that empty last page.
+    // A cursor this service did not hand out names no position in the sequence:
+    // the read is REFUSED rather than served as an empty last page.
     for (case, cursor) in [
         ("not a cursor at all", "nonsense"),
         ("a bare offset", "20"),
@@ -1146,9 +1146,9 @@ async fn usage_limits_are_paginated_over_the_documented_window() {
             .call("DescribeUsageLimits", &[("Marker", cursor)])
             .await;
         assert_eq!(
-            (bogus.status, bogus.text("Marker")),
-            (200, None),
-            "case {case}: expected the cursor {cursor:?} served with an empty last page, got {} \
+            (bogus.status, bogus.text("Message")),
+            (400, Some(invalid_marker_message(cursor))),
+            "case {case}: expected the cursor {cursor:?} refused as an invalid marker, got {} \
              / {:?} with body {}",
             bogus.status,
             bogus.error_code(),

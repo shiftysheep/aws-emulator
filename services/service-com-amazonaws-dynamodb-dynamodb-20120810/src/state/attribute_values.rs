@@ -120,15 +120,14 @@ pub fn item_size(item: &Item) -> i64 {
 pub(super) const NOT_NUMERIC_MESSAGE: &str = "The parameter cannot be converted to a numeric value";
 
 /// The whole sentence a text that denotes no number earns: [`NOT_NUMERIC_MESSAGE`], then the
-/// text it could not convert behind the separator that introduces it — and the sentence ALONE
-/// for a request that carried no characters at all, there being no text for that separator to
-/// introduce.
+/// separator and the text it could not convert.
+///
+/// The separator belongs to the FIXED half of the sentence, so it is written whatever the text
+/// it introduces: a request that carried no characters at all is named behind it as the nothing
+/// it is, and the sentence ends with the separator rather than losing it.
 ///
 /// One writer for the two halves, so every surface that states this class states it alike.
 pub(super) fn not_numeric_message(text: &str) -> String {
-    if text.is_empty() {
-        return NOT_NUMERIC_MESSAGE.to_string();
-    }
     format!("{NOT_NUMERIC_MESSAGE}: {text}")
 }
 
@@ -143,12 +142,11 @@ pub fn number_rejection(text: &str, fault: NumberFault) -> RequestError {
     match fault {
         NumberFault::NotNumeric => {
             // The sentence names the text it could not convert, behind the separator that
-            // INTRODUCES it: the sentence is the fixed half of the template and the text the
-            // request carried is the variable one, so the separator is there only where there
-            // is a text to introduce — a request that carried NO characters earns the sentence
-            // alone, with nothing after it, as AWS states that one. A surface that states its
-            // clauses with no envelope takes that envelope back off its own clause
-            // (`expressions::check_statement_value`).
+            // INTRODUCES it: the sentence AND that separator are the fixed half of the
+            // template and the text the request carried is the variable one, so a request
+            // that carried NO characters is named behind the separator as the nothing it is.
+            // A surface that states its clauses with no envelope takes that envelope back off
+            // its own clause (`expressions::check_statement_value`).
             refused(not_numeric_message(&clipped(text)))
         }
         NumberFault::Precision => refused(format!(

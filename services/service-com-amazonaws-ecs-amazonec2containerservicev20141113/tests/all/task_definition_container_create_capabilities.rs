@@ -13,8 +13,8 @@
 //! >    NOTHING a revision declares no feature for — the container-runtime API version the
 //! >    CONTAINER-CREATE call Amazon ECS makes for a task's containers is served at included,
 //! >    which a revision needs where it declares a feature that call carries or attaches its
-//! >    containers to the EC2 network stack, and for no other: one that declares none of them,
-//! >    and one pinned to the capacity Amazon ECS runs itself, carry it for nothing.
+//! >    containers to the EC2 network stack, and for no other: a revision that declares none of
+//! >    them carries it for nothing, whichever launch type the registration pins.
 //! > 2. A container the agent PROBES (`ContainerDefinition$healthCheck` "maps to
 //! >    `HealthCheck` in the docker container create command") needs the API version that
 //! >    carries the probe it is created with beside the capability the agent publishes for
@@ -204,7 +204,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "awsvpc pinned to Fargate, whose task has an interface of its own",
         request: plain_awsvpc_fargate,
-        expected: &[DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "three containers declaring nothing require nothing",

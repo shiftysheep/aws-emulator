@@ -54,6 +54,13 @@ pub use network_migration_mapping_update_jobs::*;
 mod network_migration_deployer_jobs;
 pub use network_migration_deployer_jobs::*;
 
+/// The network-migration DEPLOYED STACK concern: the CloudFormation stacks a deployment run
+/// asks CloudFormation to stand up for an execution's segments, which
+/// `ListNetworkMigrationDeployedStacks` reports. Re-exported like every other part of this
+/// state.
+mod network_migration_deployed_stacks;
+pub use network_migration_deployed_stacks::*;
+
 /// The network-migration CODE-GENERATION SEGMENT concern: the components a code-generation
 /// run turns into code, which `ListNetworkMigrationCodeGenerationSegments` reports.
 /// Re-exported like every other part of this state.

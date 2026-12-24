@@ -231,8 +231,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint's Region ([`crate::state::request_region`]).
         let region = crate::state::request_region(ctx);
 
+        // Everything the CLOCK owes this decision, materialised before the cluster's workload
+        // is read: the capacity the account's Amazon EC2 instances owe their clusters and take
+        // back off them, and the tasks a machine that is no longer there stops running — the
+        // whole pass, exactly as the clock pump runs it
+        // ([`crate::state::advance_task_clock`]). What this call is REFUSED for is that
+        // workload ("you can't delete a cluster that has active tasks"), so the refusal is
+        // decided on the workload as of NOW rather than on what the last caller happened to
+        // leave behind. Made with NO guard of this store held, since the pass reads another
+        // service's store under that store's own lock.
+        let now = ::std::time::SystemTime::now();
+        crate::state::advance_task_clock(&*self.engine, now);
+
         let mut guard = state.lock();
-        guard.advance_clock(::std::time::SystemTime::now());
+        guard.advance_clock(now);
 
         let Some(stored) = guard.cluster(&region, &cluster_name).cloned() else {
             return Err(DeleteClusterErrorModeled::ClusterNotFoundException(

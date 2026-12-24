@@ -45,7 +45,7 @@ use crate::harness::{
     call, call_in_region, call_lambda, cell, create_bucket, emulator, emulator_with_engine,
     error_code, exported_recommendation_rows, exported_recommendation_rows_selecting,
     make_analysis_due, opt_in, publish_function_runs, publish_function_version,
-    register_analysed_functions, reported_millis, ObservedRuns, ACCOUNT, LATEST_VERSION, REGION,
+    register_analysed_functions, states_the_instant, ObservedRuns, ACCOUNT, LATEST_VERSION, REGION,
 };
 
 /// The destination bucket these fixtures export to. Compute Optimizer does not create it;
@@ -969,21 +969,6 @@ async fn lambda_timeout(router: &MultiServiceRouter, case: &str, reported: &Valu
         .to_string()
 }
 
-/// The instant one cell of the timestamp column states, as a count of whole milliseconds —
-/// `None` for a cell that states no instant at all.
-///
-/// The file states the instant in RFC 3339 while a modelled timestamp crosses the wire as a
-/// JSON NUMBER, so both sides are compared at the millisecond resolution an AWS JSON timestamp
-/// states.
-fn stated_millis(cell: &str) -> Option<i64> {
-    let at = ::aws_smithy_types::DateTime::from_str(
-        cell,
-        ::aws_smithy_types::date_time::Format::DateTime,
-    )
-    .ok()?;
-    Some(reported_millis(at.as_secs_f64()))
-}
-
 /// The catalog above is the model's: every `ExportableLambdaFunctionField` has an expectation —
 /// so a field the model adds fails here rather than going unasserted — and every column
 /// asserted on its own oracle is one of those fields.
@@ -1125,9 +1110,8 @@ async fn the_export_file_holds_what_the_function_reader_reports() {
                                  got {recommendation}"
                             )
                         });
-                    assert_eq!(
-                        stated_millis(held),
-                        Some(reported_millis(expected)),
+                    assert!(
+                        states_the_instant(held, Some(expected)),
                         "case {case:?}: column {column} of {function} must state the instant the \
                          reader reports ({expected}), got {held:?} in {row:?}"
                     );

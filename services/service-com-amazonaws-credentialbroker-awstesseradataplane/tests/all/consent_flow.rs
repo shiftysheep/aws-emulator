@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for the credential broker's consent flow, driven over HTTP through the
-//! same `MultiServiceRouter` the emulator serves with, against a provider registry seeded the
-//! way the control plane's providers would have seeded it (this data plane models no
-//! provider-creating operation).
+//! same `MultiServiceRouter` the emulator serves with, against the credential providers the
+//! CONTROL plane holds (this data plane models no provider-creating operation, so a provider
+//! is held by the plane that owns one).
 //!
 //! The rules under test here, each asserted over a TABLE of inputs rather than one case:
 //!
@@ -20,21 +20,24 @@
 //! * an unknown provider or session is refused with `ResourceNotFoundException`, echoing the
 //!   identifier from the request.
 //!
-//! This file also holds the fixture the sibling suites drive: one emulator, the seeded
-//! registry, and the four operations as HTTP calls.
+//! This file also holds the fixture the sibling suites drive: one emulator holding the two
+//! planes and the Secrets Manager an API key provider's key lives in, the providers those
+//! suites address, and the four operations as HTTP calls.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_credentialbroker_awstesseradataplane::state::{
-    self, ComAmazonawsCredentialbrokerAwstesseradataplaneState as BrokerState, CredentialProvider,
+    self, ComAmazonawsCredentialbrokerAwstesseradataplaneState as BrokerState,
     CONSENT_SESSION_LIFETIME, MAX_CACHED_TOKEN_LIFETIME,
 };
 use service_com_amazonaws_credentialbroker_awstesseradataplane::EmulatedService;
+use service_com_amazonaws_credentialbrokercontrol_awstesseracontrolplane as control;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The Region every call below is signed for, and the one the seeded ARNs carry.
+/// The Region every call below is signed for, and the one the fixture's ARNs carry.
 pub(crate) const REGION: &str = "us-east-1";
 
 /// The endpoint an SDK addresses this service at (its `endpointPrefix`).
@@ -55,11 +58,8 @@ pub(crate) const CLIENT_CREDENTIALS: &str = "CLIENT_CREDENTIALS";
 /// is more than one value.
 pub(crate) const TOKEN_EXCHANGE: &str = "TOKEN_EXCHANGE";
 
-/// How long the restricted provider's tokens last: shorter than the hour the API documents as
-/// the cap, so a provider's OWN lifetime is what the expiry follows.
-pub(crate) const SHORT_TOKEN_LIFETIME: Duration = Duration::from_secs(15 * 60);
-
-/// The ARN of the seeded provider `(pool, provider)` names.
+/// The ARN of the credential provider `(pool, provider)` names, in the one spelling
+/// `CredentialProviderArn` admits.
 pub(crate) fn provider_arn(pool: &str, provider: &str) -> String {
     state::credential_provider_arn(REGION, pool, provider)
 }
@@ -75,8 +75,7 @@ pub(crate) fn workload_provider() -> String {
     provider_arn("pool1", "workload")
 }
 
-/// The OAuth provider that allows the consent grant but only ONE session-binding URL, and
-/// whose tokens last [`SHORT_TOKEN_LIFETIME`].
+/// The OAuth provider that allows the consent grant but only ONE session-binding URL.
 pub(crate) fn restricted_provider() -> String {
     provider_arn("pool2", "restricted")
 }
@@ -95,13 +94,18 @@ pub(crate) fn long_key_provider() -> String {
     provider_arn("pool2", "apikeylong")
 }
 
-/// A provider ARN of exactly the modelled form that nobody seeds.
+/// A provider ARN of exactly the modelled form that no plane holds a provider under.
 pub(crate) fn unseeded_provider() -> String {
     provider_arn("pool9", "missing")
 }
 
 /// The key [`short_key_provider`] holds: one character, the shortest `ApiKey` there is.
 pub(crate) const SHORT_API_KEY: &str = "k";
+
+/// The JSON key the fixture's own secrets hold their API key under: a secret's value is a
+/// JSON document, and a reference to a secret the caller owns names the member the key sits
+/// in.
+pub(crate) const API_KEY_JSON_KEY: &str = "fixtureKey";
 
 /// The key [`long_key_provider`] holds, well inside the modelled 65536-character maximum.
 pub(crate) fn long_api_key() -> String {
@@ -120,6 +124,23 @@ impl Answer {
     pub(crate) fn text(&self, name: &str) -> String {
         self.body
             .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// The member at the `/`-separated path `path`, if the body carries it.
+    pub(crate) fn at(&self, path: &str) -> Option<&Value> {
+        let mut here = &self.body;
+        for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+            here = here.get(segment)?;
+        }
+        Some(here)
+    }
+
+    /// The string at the `/`-separated path `path`, or the empty string.
+    pub(crate) fn deep(&self, path: &str) -> String {
+        self.at(path)
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string()
@@ -166,51 +187,257 @@ impl Fetched {
     }
 }
 
-/// One emulator holding this service, plus the handle its registry is seeded through.
+/// One emulator holding this data plane, the CONTROL plane whose store owns the credential
+/// providers it resolves, and the Secrets Manager an API key provider's key really lives in —
+/// over ONE shared engine, as `router/src/lib.rs` mounts them.
 pub(crate) struct Broker {
     engine: Arc<engine::InMemoryEngine>,
     router: MultiServiceRouter,
 }
 
 impl Broker {
-    /// An emulator whose registry holds the fixture's providers, spanning what the rules
+    /// An emulator whose control plane holds the fixture's providers, spanning what the rules
     /// generalise over: which grants a provider allows, whether it constrains its
-    /// session-binding URLs, how long its tokens last, and whether it holds an API key.
-    pub(crate) fn new() -> Self {
+    /// session-binding URLs, and whether it holds an API key and in which secret.
+    pub(crate) async fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
         router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(control::EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(
+            service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService::new(Arc::clone(
+                &engine,
+            )),
+        );
         let broker = Self { engine, router };
-        {
-            let store = broker.state();
-            let mut store = store.lock();
-            store.put_provider(CredentialProvider::oauth2(
-                consent_provider(),
-                [AUTHORIZATION_CODE, CLIENT_CREDENTIALS],
-            ));
-            store.put_provider(CredentialProvider::oauth2(
-                workload_provider(),
-                [CLIENT_CREDENTIALS, TOKEN_EXCHANGE],
-            ));
-            store.put_provider(
-                CredentialProvider::oauth2(restricted_provider(), [AUTHORIZATION_CODE])
-                    .with_session_binding_urls([ALLOWED_BINDING_URL])
-                    .with_token_lifetime(SHORT_TOKEN_LIFETIME),
-            );
-            store.put_provider(CredentialProvider::api_key(
-                short_key_provider(),
-                SHORT_API_KEY,
-            ));
-            store.put_provider(CredentialProvider::api_key(
-                long_key_provider(),
-                long_api_key(),
-            ));
-        }
+        broker.hold_oauth_provider(consent_provider(), &[AUTHORIZATION_CODE, CLIENT_CREDENTIALS], None);
+        broker.hold_oauth_provider(workload_provider(), &[CLIENT_CREDENTIALS, TOKEN_EXCHANGE], None);
+        broker.hold_oauth_provider(
+            restricted_provider(),
+            &[AUTHORIZATION_CODE],
+            Some(vec![ALLOWED_BINDING_URL.to_string()]),
+        );
+        // The key an API key provider vends lives in a Secrets Manager secret, so the fixture
+        // puts each one in a real secret of this account and holds the provider against it.
+        broker
+            .hold_api_key_provider(short_key_provider(), "fixture/apikeyshort", SHORT_API_KEY)
+            .await;
+        broker
+            .hold_api_key_provider(long_key_provider(), "fixture/apikeylong", &long_api_key())
+            .await;
         broker
     }
 
-    /// The same store the handlers reach: the seam a provider arrives through, since this API
+    /// Hold an OAuth provider under the ARN `arn`, allowing `grant_types` and the
+    /// session-binding URLs `binding_urls` names, in the plane that OWNS a credential
+    /// provider — exactly as that plane's own create persists one, `READY`.
+    ///
+    /// Every OAuth provider is created with the client it authenticates to its vendor's
+    /// authorization server as, so the fixture's providers carry one too
+    /// ([`oauth_client_id`]).
+    pub(crate) fn hold_oauth_provider(
+        &self,
+        arn: String,
+        grant_types: &[&str],
+        binding_urls: Option<Vec<String>>,
+    ) {
+        let (_, provider_id) = provider_ids(&arn);
+        let vendor =
+            control::ops::types::OAuthVendorConfigurationOutput::githubConfiguration(
+                control::ops::types::GithubOAuthConfigurationOutput {
+                    client_authentication_configuration: Some(
+                        control::ops::types::ClientAuthenticationConfigurationOutput {
+                            client_id: Some(oauth_client_id(&provider_id)),
+                            ..Default::default()
+                        },
+                    ),
+                    ..Default::default()
+                },
+            );
+        let configuration = control::ops::types::CredentialProviderConfigurationOutput::oauthConfiguration(
+            control::ops::types::OAuthCredentialProviderConfigurationOutput {
+                allowed_grant_types: grant_types.iter().map(|grant| (*grant).to_string()).collect(),
+                allowed_session_binding_urls: binding_urls,
+                vendor_configuration_output: Some(vendor),
+                ..Default::default()
+            },
+        );
+        hold_provider(
+            &self.engine,
+            &arn,
+            control::state::PROVIDER_TYPE_OAUTH,
+            configuration,
+        );
+    }
+
+    /// Create a secret named `secret_name` holding `api_key`, and hold an API key provider
+    /// under the ARN `arn` that references it — the `EXTERNAL` source, a secret the caller
+    /// owns, read under the JSON key the reference names. Answers the secret's own ARN.
+    pub(crate) async fn hold_api_key_provider(
+        &self,
+        arn: String,
+        secret_name: &str,
+        api_key: &str,
+    ) -> String {
+        let secret_arn = self
+            .owned_secret(secret_name, API_KEY_JSON_KEY, api_key)
+            .await;
+        self.hold_api_key_secret(
+            arn,
+            control::ops::types::ApiKeySecretOutput {
+                api_key_secret_arn: secret_arn.clone(),
+                api_key_secret_source: control::state::managed_secrets::SECRET_SOURCE_EXTERNAL
+                    .to_string(),
+                api_key_secret_json_key: Some(API_KEY_JSON_KEY.to_string()),
+            },
+        );
+        secret_arn
+    }
+
+    /// A secret of this account holding `material` under `json_key`, created through Secrets
+    /// Manager's own front door. Answers the ARN that service minted for it.
+    pub(crate) async fn owned_secret(&self, name: &str, json_key: &str, material: &str) -> String {
+        let created = self
+            .secrets(
+                "CreateSecret",
+                &json!({
+                    "Name": name,
+                    // A create stakes the secret's initial version, which a raw HTTP request
+                    // has to name: `ClientRequestToken` is 32..64 characters.
+                    "ClientRequestToken": format!("{name:x>32}"),
+                    "SecretString": json!({ json_key: material }).to_string(),
+                }),
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "the fixture secret {name:?} must be created, got {created:?}"
+        );
+        let arn = created.text("ARN");
+        assert!(
+            !arn.is_empty(),
+            "the fixture secret {name:?} must report its ARN, got {created:?}"
+        );
+        arn
+    }
+
+    /// Put `material` into the secret `secret_id` as a new version, the way its owner rotates
+    /// one.
+    pub(crate) async fn rotate_secret(&self, secret_id: &str, json_key: &str, material: &str) {
+        let put = self
+            .secrets(
+                "PutSecretValue",
+                &json!({
+                    "SecretId": secret_id,
+                    "ClientRequestToken": format!("{material:x>32}"),
+                    "SecretString": json!({ json_key: material }).to_string(),
+                }),
+            )
+            .await;
+        assert_eq!(
+            put.status, 200,
+            "the fixture secret {secret_id:?} must take a new version, got {put:?}"
+        );
+    }
+
+    /// Create a secret named `secret_name` holding `api_key` under the layout a secret the
+    /// SERVICE manages is written with, and hold an API key provider under the ARN `arn` that
+    /// records it as `MANAGED` — such a secret reports no `jsonKey`, because its layout is the
+    /// service's own. Answers the secret's ARN.
+    pub(crate) async fn hold_managed_api_key_provider(
+        &self,
+        arn: String,
+        secret_name: &str,
+        api_key: &str,
+    ) -> String {
+        let json_key = control::state::managed_secrets::MANAGED_API_KEY_JSON_KEY;
+        let secret_arn = self.owned_secret(secret_name, json_key, api_key).await;
+        self.hold_api_key_secret(
+            arn,
+            control::ops::types::ApiKeySecretOutput {
+                api_key_secret_arn: secret_arn.clone(),
+                api_key_secret_source: control::state::managed_secrets::SECRET_SOURCE_MANAGED
+                    .to_string(),
+                api_key_secret_json_key: None,
+            },
+        );
+        secret_arn
+    }
+
+    /// Hold an API key provider under the ARN `arn` whose configuration records `secret`.
+    pub(crate) fn hold_api_key_secret(
+        &self,
+        arn: String,
+        secret: control::ops::types::ApiKeySecretOutput,
+    ) {
+        let configuration =
+            control::ops::types::CredentialProviderConfigurationOutput::apiKeyConfiguration(
+                control::ops::types::ApiKeyCredentialProviderConfigurationOutput {
+                    api_key_secret_output: Some(secret),
+                },
+            );
+        hold_provider(
+            &self.engine,
+            &arn,
+            control::state::PROVIDER_TYPE_API_KEY,
+            configuration,
+        );
+    }
+
+    /// Hold an API key provider under the ARN `arn` whose configuration names no secret at
+    /// all — a provider the owning plane holds and reports `READY`, with no key behind it.
+    pub(crate) fn hold_keyless_api_key_provider(&self, arn: String) {
+        let configuration =
+            control::ops::types::CredentialProviderConfigurationOutput::apiKeyConfiguration(
+                control::ops::types::ApiKeyCredentialProviderConfigurationOutput {
+                    api_key_secret_output: None,
+                },
+            );
+        hold_provider(
+            &self.engine,
+            &arn,
+            control::state::PROVIDER_TYPE_API_KEY,
+            configuration,
+        );
+    }
+
+    /// Report `status` for the provider `arn`, as the plane that owns it reports the status of
+    /// a provider the clock has not finished with.
+    pub(crate) fn set_provider_status(&self, arn: &str, status: &str) {
+        let (pool_id, provider_id) = provider_ids(arn);
+        let state = control::state::service_state(&*self.engine).expect("the control plane store");
+        let mut store = state.lock();
+        let mut pool = store
+            .pool(&pool_id)
+            .cloned()
+            .unwrap_or_else(|| panic!("the fixture pool {pool_id:?} must be held"));
+        pool.providers
+            .get_mut(&provider_id)
+            .unwrap_or_else(|| panic!("the provider {arn:?} must be held"))
+            .status = status.to_string();
+        store.put_pool(pool);
+    }
+
+    /// Forget the provider `arn`, as `DeleteCredentialProvider` finishing on the control plane
+    /// leaves it: gone from the plane that owns it.
+    pub(crate) fn forget_provider(&self, arn: &str) {
+        let (pool_id, provider_id) = provider_ids(arn);
+        let state =
+            control::state::service_state(&*self.engine).expect("the control plane store");
+        let mut store = state.lock();
+        let mut pool = store
+            .pool(&pool_id)
+            .cloned()
+            .unwrap_or_else(|| panic!("the fixture pool {pool_id:?} must be held"));
+        assert!(
+            pool.providers.remove(&provider_id).is_some(),
+            "the provider {arn:?} must be held before it is forgotten"
+        );
+        store.put_pool(pool);
+    }
+
+    /// The same store the handlers reach: the consent sessions and the tokens this plane
     /// models no operation that creates one.
     pub(crate) fn state(&self) -> engine::ServiceState<BrokerState> {
         state::service_state(&*self.engine).expect("the credential broker store is reachable")
@@ -226,6 +453,52 @@ impl Broker {
             .header("content-type", "application/json")
             .header("authorization", AUTHORIZATION)
             .body(bytes::Bytes::from(payload))
+            .expect("the test built a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        Answer { status, body }
+    }
+
+    /// One `restJson1` call to the CONTROL plane of the same API, which shares this signing
+    /// name and is told apart by the routes its own model declares.
+    pub(crate) async fn control(&self, route: &str, body: &Value) -> Answer {
+        let host = format!("credentialbroker-control.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(format!("https://{host}{route}"))
+            .header("host", host)
+            .header("content-type", "application/json")
+            .header("authorization", AUTHORIZATION)
+            .body(bytes::Bytes::from(
+                serde_json::to_vec(body).expect("serialize the request body"),
+            ))
+            .expect("the test built a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        Answer { status, body }
+    }
+
+    /// One `awsJson1_1` call to the emulator's own Secrets Manager.
+    pub(crate) async fn secrets(&self, operation: &str, body: &Value) -> Answer {
+        let host = format!("secretsmanager.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method(http::Method::POST)
+            .uri(format!("https://{host}/"))
+            .header("host", host)
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("secretsmanager.{operation}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEMULATORTEST/20260101/{REGION}/\
+                     secretsmanager/aws4_request, SignedHeaders=host, Signature=00"
+                ),
+            )
+            .body(bytes::Bytes::from(
+                serde_json::to_vec(body).expect("serialize the request body"),
+            ))
             .expect("the test built a well-formed request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
@@ -302,6 +575,81 @@ impl Broker {
         )
         .await
     }
+}
+
+/// The OAuth client the fixture's provider `provider_id` authenticates as.
+pub(crate) fn oauth_client_id(provider_id: &str) -> String {
+    format!("{provider_id}-app-client")
+}
+
+/// The pool id and provider id a credential provider ARN embeds, as the plane that owns the
+/// provider reads them.
+pub(crate) fn provider_ids(arn: &str) -> (String, String) {
+    let (pool_id, provider_id) = control::state::provider_ref_from_identifier(arn)
+        .unwrap_or_else(|| panic!("{arn:?} must be a credential provider ARN"));
+    (
+        pool_id.unwrap_or_else(|| panic!("{arn:?} must name its pool")),
+        provider_id,
+    )
+}
+
+/// Hold one credential provider in the plane that OWNS credential providers, under the pool
+/// and provider ids `arn` embeds, with its pool — both `READY`, exactly as that plane's own
+/// creates leave them once the clock has settled.
+///
+/// The records are written through that plane's own seeding seam rather than created over its
+/// API, because the ARNs these suites address are fixed: what is under test is what the data
+/// plane makes of a provider that plane holds, not how that plane mints one.
+pub(crate) fn hold_provider(
+    engine: &engine::InMemoryEngine,
+    arn: &str,
+    provider_type: &str,
+    configuration: control::ops::types::CredentialProviderConfigurationOutput,
+) {
+    let (pool_id, provider_id) = provider_ids(arn);
+    let now = SystemTime::now();
+    let state = control::state::service_state(engine).expect("the control plane store");
+    let mut store = state.lock();
+    let mut pool = store.pool(&pool_id).cloned().unwrap_or(control::state::Pool {
+        id: pool_id.clone(),
+        arn: control::state::pool_arn(REGION, &pool_id),
+        name: pool_id.clone(),
+        status: control::state::STATUS_READY.to_string(),
+        status_reason: None,
+        encryption_configuration: control::state::pool_encryption::or_service_managed(None),
+        identity_center_configuration: None,
+        identity_center_application_arn: None,
+        tags: BTreeMap::new(),
+        created_at: now,
+        updated_at: now,
+        pending: None,
+        providers: BTreeMap::new(),
+        provider_client_tokens: BTreeMap::new(),
+    });
+    pool.providers.insert(
+        provider_id.clone(),
+        control::state::Provider {
+            id: provider_id.clone(),
+            arn: arn.to_string(),
+            pool_id: pool_id.clone(),
+            name: provider_id,
+            provider_type: provider_type.to_string(),
+            status: control::state::STATUS_READY.to_string(),
+            status_reason: None,
+            provider_configuration: configuration,
+            // github publishes no issuer identifier for an OAuth app, and an API key provider
+            // has no authorization server at all, so the fixture's providers name none; the
+            // derived issuer is driven through the control plane's own create
+            // ([`super::control_plane_created_providers`]).
+            authorization_server_issuer: None,
+            managed_secret_discriminator: String::new(),
+            tags: BTreeMap::new(),
+            created_at: now,
+            updated_at: now,
+            pending: None,
+        },
+    );
+    store.put_pool(pool);
 }
 
 /// The base URL this emulator is served at, as a handler reads it (`ctx.endpoint()`): the data
@@ -441,7 +789,7 @@ fn start_cases() -> Vec<StartCase> {
 /// request returns — for every shape of start request.
 #[tokio::test]
 async fn a_started_session_is_stored_bound_and_then_vends_its_token() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
 
     for case in start_cases() {
         let name = case.name;
@@ -594,16 +942,11 @@ async fn a_started_session_is_stored_bound_and_then_vends_its_token() {
             "case {name:?}: the token expiry must be in the future, got {expires_at} at {now}"
         );
         // The broker holds a token "until that token expires, or for up to one hour when the
-        // token's own lifetime is longer than an hour", and never longer than the provider's
-        // own lifetime.
-        let longest = if case.provider == restricted_provider() {
-            SHORT_TOKEN_LIFETIME
-        } else {
-            MAX_CACHED_TOKEN_LIFETIME
-        };
+        // token's own lifetime is longer than an hour".
+        let longest = MAX_CACHED_TOKEN_LIFETIME;
         assert!(
             expires_at <= now + i64::try_from(longest.as_secs()).unwrap_or(i64::MAX),
-            "case {name:?}: the token must not outlive the provider's lifetime of {longest:?}, \
+            "case {name:?}: the token must not outlive the broker's cap of {longest:?}, \
              got {expires_at} at {now}"
         );
 
@@ -667,7 +1010,7 @@ async fn a_started_session_is_stored_bound_and_then_vends_its_token() {
 /// binding affects only the session it names.
 #[tokio::test]
 async fn each_started_session_gets_its_own_handle_and_is_bound_on_its_own() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let request = json!({
         "credentialProviderArn": consent_provider(),
         "sessionBindingUrl": "https://example.com/cb",
@@ -739,7 +1082,7 @@ async fn each_started_session_gets_its_own_handle_and_is_bound_on_its_own() {
 /// has been waiting would be stored, rather than by waiting for a clock.
 #[tokio::test]
 async fn a_session_that_waited_too_long_can_no_longer_be_bound() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let provider = consent_provider();
     let cases: &[(&str, Duration)] = &[
         ("one second past the deadline", Duration::from_secs(1)),
@@ -803,7 +1146,7 @@ async fn a_session_that_waited_too_long_can_no_longer_be_bound() {
 /// that takes one, and whether the identifier names a provider or a session.
 #[tokio::test]
 async fn an_unknown_provider_or_session_is_refused_with_resource_not_found() {
-    let broker = Broker::new();
+    let broker = Broker::new().await;
     let unseeded = unseeded_provider();
     // A session URI of exactly the modelled form that no start call minted.
     let unknown_session = state::session_uri("notasessionthisbrokerminted");

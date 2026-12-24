@@ -82,12 +82,6 @@ pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(50);
 pub(crate) const AVAILABLE: &str = "ApproximateNumberOfMessages";
 pub(crate) const IN_FLIGHT: &str = "ApproximateNumberOfMessagesNotVisible";
 
-/// The stack the emulator's own boot path gives the thread that assembles the router: this chain
-/// — CloudFormation into pipes, the pipe's poll into Amazon SQS, its target stage into Lambda,
-/// the handler's own SDK call back into Amazon SQS — nests more future than a default test
-/// thread's stack holds.
-const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
-
 /// The forwarder both declared functions run: for each record of the batch it was handed it
 /// forwards that record's own `body` to the queue its environment names, through the AWS SDK the
 /// runtime supplies. So one message on a result queue is one record a pipe delivered, and what
@@ -114,23 +108,17 @@ def handler(event, context):
 
 /// Run `body` to completion on a thread sized like the emulator's own boot path, on the
 /// current-thread runtime the pipe's own tasks then run on.
+///
+/// The driver itself is the one this target already shares
+/// ([`crate::s3_notification_invokes_its_lambda_target::on_a_sized_thread`]), which drives the
+/// same chain on the same sized thread: one compiled copy for every suite that needs it rather
+/// than a copy per suite, because this target links every service crate and its compiled code
+/// has to stay inside the link budget.
 pub(crate) fn driven<Body>(name: &'static str, body: Body)
 where
     Body: FnOnce() -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ()>>> + Send + 'static,
 {
-    ::std::thread::Builder::new()
-        .name(name.to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(move || {
-            let runtime = ::tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("build a current-thread runtime");
-            runtime.block_on(body());
-        })
-        .expect("spawn the sized thread")
-        .join()
-        .expect("the suite thread runs to completion");
+    crate::s3_notification_invokes_its_lambda_target::on_a_sized_thread(name, Box::new(body));
 }
 
 /// The emulator as it is ASSEMBLED, on one engine: the pipe's own calls are dispatched back into

@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 /// A request's SigV4 credential scope is what routes it to this service. The
 /// signature is never checked here: the suite turns request authentication off.
-const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
+pub(crate) const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/us-east-1/cognito-idp/aws4_request, \
      SignedHeaders=host;x-amz-date, Signature=0000";
 
@@ -59,7 +59,7 @@ pub(crate) const VERSION_PLACEHOLDER: &str = "{{css_version}}";
 /// `DomainDescriptionType.CloudFrontDistribution` reports ("The Amazon
 /// CloudFront endpoint that hosts your custom domain",
 /// `smithy_query(query="shape",shape="DomainDescriptionType")`).
-const CLOUDFRONT_SUFFIX: &str = ".cloudfront.net";
+pub(crate) const CLOUDFRONT_SUFFIX: &str = ".cloudfront.net";
 
 /// One emulator with just this service mounted.
 pub(crate) fn router() -> MultiServiceRouter {

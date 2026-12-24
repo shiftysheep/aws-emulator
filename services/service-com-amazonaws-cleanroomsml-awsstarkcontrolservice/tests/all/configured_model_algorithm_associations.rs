@@ -826,7 +826,7 @@ async fn a_create_naming_a_resource_this_endpoint_does_not_hold_is_refused() {
 
     // Each row: the case, the region the create is signed for, the membership and the
     // algorithm ARN it names, and the message the refusal must carry. The sentence is the
-    // KIND's: a membership that was not found is reported `<kind> <id> does not exist.`,
+    // KIND's: a membership that was not found is reported `<kind>: <id> not found.`,
     // and a configured model algorithm `<kind>: <arn> not found.`
     let cases: Vec<(&str, &str, String, String, String)> = vec![
         (
@@ -834,14 +834,14 @@ async fn a_create_naming_a_resource_this_endpoint_does_not_hold_is_refused() {
             REGION,
             unknown_membership.to_string(),
             algorithm.clone(),
-            format!("Membership {unknown_membership} does not exist."),
+            format!("Membership: {unknown_membership} not found."),
         ),
         (
             "a membership created in another region",
             REGION,
             other_region_membership.clone(),
             algorithm.clone(),
-            format!("Membership {other_region_membership} does not exist."),
+            format!("Membership: {other_region_membership} not found."),
         ),
         (
             "an algorithm nothing minted",
@@ -1011,8 +1011,9 @@ const ALGORITHM_ARN_CEILING: usize = 2048;
 /// `CreateConfiguredModelAlgorithmAssociation`, which resolves the algorithm it is asked to
 /// associate, exactly as by `GetConfiguredModelAlgorithm`, which resolves the one it is
 /// asked about — whatever the shape of the ARN; its ASSOCIATION is reported the same way;
-/// and the kinds this service words the other way (a membership among them) keep
-/// `<Kind> <identifier> does not exist.`, so one refusal path serves both wordings.
+/// and the kinds this service words the other way keep their own sentence — the membership
+/// a call is scoped to is reported `<Kind>: <identifier> not found.` too, which is the
+/// sentence its own control plane states — so one refusal path serves every wording.
 ///
 /// The rows differ along what the rule generalises over: the form and the length of the
 /// resource id, the partition, the account and the region the ARN names, and the operation
@@ -1124,8 +1125,8 @@ async fn a_not_found_refusal_is_worded_for_the_kind_and_echoes_the_requested_ide
         }
     }
 
-    // The kinds this service words the other way, through the same refusal path: the
-    // sentence changes with the KIND, never with the operation.
+    // The kinds this service words through the same refusal path: the sentence changes
+    // with the KIND, never with the operation.
     let unknown_membership = "11111111-2222-4333-8444-555555555555";
     let unknown_association = format!(
         "arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/{membership}/\
@@ -1134,7 +1135,7 @@ async fn a_not_found_refusal_is_worded_for_the_kind_and_echoes_the_requested_ide
     let other_wording: Vec<(&str, String, Answer)> = vec![
         (
             "a membership no Clean Rooms membership exists for",
-            format!("Membership {unknown_membership} does not exist."),
+            format!("Membership: {unknown_membership} not found."),
             create_association(
                 &router,
                 REGION,

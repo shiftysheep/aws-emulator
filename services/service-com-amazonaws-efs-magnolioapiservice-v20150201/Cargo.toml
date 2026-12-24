@@ -44,6 +44,10 @@ service-com-amazonaws-servicequotas-servicequotasv20190624 = { workspace = true 
 # `ipnet`: the ONE reading of a subnet's CIDR block — which addresses it can assign to a
 # mount target, and whether an address a request named lies inside it.
 ipnet = "2"
+# `sha2`: the digest a mount session's endpoint holds an issued mount token under, so the
+# store keeps no token a reader of it could present at that endpoint
+# (`src/state/mount_sessions.rs`).
+sha2 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -52,7 +56,6 @@ emulator-core-build-support = { workspace = true }
 # One module per `tests/all/<name>.rs`, so a new suite is a new file: this crate's tests
 # are the single `all` target rooted at `tests/all/main.rs`.
 automod = { workspace = true }
-sha2 = { workspace = true }
 hex = { workspace = true }
 # The EC2 service, mounted beside this one in the test harness: that a mount target is
 # placed in a subnet the account really has can only be driven end to end with the owner of

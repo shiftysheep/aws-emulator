@@ -205,7 +205,7 @@ pub enum VisibilityChange {
     /// The record the entry named is in flight for the timeout it asked for.
     Changed,
     /// The receipt handle the entry carried names no record of this queue on that path
-    /// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`], [`RECEIPT_HANDLE_INVALID_MESSAGE`]).
+    /// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
     HandleNotValid,
     /// The handle named a record the queue can act on, and the timeout the entry asked for is
     /// outside the range its member admits

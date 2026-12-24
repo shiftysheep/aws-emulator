@@ -15,6 +15,10 @@
 //!   the characters a name may carry — one sentence for every resource kind and every
 //!   operation that takes such a name, read path included, and the refusal persists
 //!   nothing;
+//! * a configuration-set name built only of admitted characters that runs past the
+//!   documented length ceiling breaks the member's OTHER requirement, so it is refused with
+//!   the sentence naming that ceiling and nothing of the request, from every operation that
+//!   takes the name;
 //! * rendering DATA that is not the object the model says it is refused `400
 //!   BadRequestException` with one fixed sentence, whichever operation read it, and that
 //!   sentence is DISTINCT from the one for data that is an object but states no value for
@@ -186,11 +190,10 @@ fn refused(case: &str, reply: &Reply, status: u16, code: &str, message: &str) {
 }
 
 /// The names outside the one character rule: a space, each punctuation character a caller
-/// is likely to try, a non-ASCII letter, and one character past the documented length bound
-/// (the bound itself is `MAX_…`, from the member's own documentation — "the name can
-/// contain up to 64 alphanumeric characters, including letters, numbers, hyphens (-) and
-/// underscores (_) only").
-fn names_outside_the_rule(bound: usize) -> Vec<String> {
+/// is likely to try, and a non-ASCII letter. A name past the documented LENGTH bound is NOT
+/// among them: that is the member's other requirement, refused in its own sentence (see
+/// [`a_configuration_set_name_past_the_length_ceiling_is_refused_for_its_length`]).
+fn names_outside_the_rule() -> Vec<String> {
     vec![
         "bad name!".to_string(),
         "has.dot".to_string(),
@@ -198,7 +201,6 @@ fn names_outside_the_rule(bound: usize) -> Vec<String> {
         "slash-is-fine/but-not-this".to_string(),
         "star*".to_string(),
         "unicode-\u{e9}".to_string(),
-        "n".repeat(bound + 1),
     ]
 }
 
@@ -211,7 +213,7 @@ async fn a_name_outside_the_character_rule_is_refused_in_awss_own_sentence() {
     // (so the name travels exactly as submitted), and the tenant WRITE and READ paths,
     // which answer the identical sentence because the read validates the name before it
     // looks a tenant up.
-    for name in names_outside_the_rule(MAX_CONFIGURATION_SET_NAME_LEN) {
+    for name in names_outside_the_rule() {
         let created = ses.create_set(json!({"ConfigurationSetName": name})).await;
         refused(
             &format!("CreateConfigurationSet {name:?}"),
@@ -232,7 +234,10 @@ async fn a_name_outside_the_character_rule_is_refused_in_awss_own_sentence() {
         );
     }
 
-    for name in names_outside_the_rule(MAX_TENANT_NAME_CHARS) {
+    for name in names_outside_the_rule()
+        .into_iter()
+        .chain([format!("n{}", "a".repeat(MAX_TENANT_NAME_CHARS))])
+    {
         let created = ses.create_tenant(&name).await;
         refused(
             &format!("CreateTenant {name:?}"),
@@ -265,6 +270,67 @@ async fn a_name_outside_the_character_rule_is_refused_in_awss_own_sentence() {
             "case {name:?}: expected a name inside the rule to be created, got {} ({})",
             created.status,
             created.message()
+        );
+    }
+}
+
+/// The sentence AWS answers a configuration-set name past the documented ceiling with: fixed
+/// text naming the ceiling, with no value of the request in it.
+fn name_too_long() -> String {
+    format!("Configuration set name cannot exceed {MAX_CONFIGURATION_SET_NAME_LEN} characters.")
+}
+
+#[tokio::test]
+async fn a_configuration_set_name_past_the_length_ceiling_is_refused_for_its_length() {
+    let ses = Ses::new();
+
+    // Every row is built only from characters the rule admits, so the length is the only
+    // requirement it breaks: one character past the ceiling, a long name of each allowed
+    // character class, and one far past it.
+    let past_the_ceiling = [
+        "n".repeat(MAX_CONFIGURATION_SET_NAME_LEN + 1),
+        format!("{}-{}", "a".repeat(MAX_CONFIGURATION_SET_NAME_LEN), 7),
+        "Ab_9-".repeat(MAX_CONFIGURATION_SET_NAME_LEN),
+    ];
+
+    // The same sentence from every operation that takes the name, whichever carries it: the
+    // two that take it in the body, the read path, and the sub-resource surface.
+    for name in past_the_ceiling {
+        let created = ses.create_set(json!({"ConfigurationSetName": name})).await;
+        refused(
+            &format!("CreateConfigurationSet {name:?}"),
+            &created,
+            400,
+            "BadRequestException",
+            &name_too_long(),
+        );
+        let updated = ses
+            .update_set(json!({"ConfigurationSetName": name, "TrackingOptions": null}))
+            .await;
+        refused(
+            &format!("UpdateConfigurationSet {name:?}"),
+            &updated,
+            400,
+            "BadRequestException",
+            &name_too_long(),
+        );
+        let read = ses.get_set(&name).await;
+        refused(
+            &format!("GetConfigurationSet {name:?}"),
+            &read,
+            400,
+            "BadRequestException",
+            &name_too_long(),
+        );
+        let delivery = ses
+            .put_delivery_options(&name, json!({"TlsPolicy": "REQUIRE"}))
+            .await;
+        refused(
+            &format!("PutConfigurationSetDeliveryOptions {name:?}"),
+            &delivery,
+            400,
+            "BadRequestException",
+            &name_too_long(),
         );
     }
 }

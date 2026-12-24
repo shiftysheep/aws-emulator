@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetRestoreWindow
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetRestoreWindow`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetRestoreWindow::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the point-in-time restore window of the branch the request's
+//! `BranchArn` names, resolving that ARN through the stored app, that app's environment and
+//! that environment's branches, refusing with the modelled `ResourceNotFoundException` for
+//! whichever of the three this service holds none of, and with `ValidationException` for a
+//! branch outside the app's Production environment, which no restore reaches.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +151,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetRestoreWindow` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetRestoreWindowErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // A READ: it reports the window as it stands and writes nothing, so two reads at one
+        // instant agree and nothing is moved by having been read.
+        let now = crate::state::now();
+        let store = state.lock();
+
+        // The request names the branch by ARN and a branch is addressed by three names, so
+        // the ARN is read back into them (`crate::state::branches`) and each is resolved in
+        // turn: the app, the environment within it, and the branch within that environment.
+        // A value this service cannot read as a branch ARN of its own names no branch either —
+        // `BranchArn`'s `@pattern` is applied at the request boundary, so a value reaching
+        // here is of that form.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetRestoreWindow"))
+        // Recorded behaviour: all four answer the SAME refusal, because every one of them says
+        // the branch the request named does not exist.
+        let resolved = crate::state::parse_branch_arn(&input.branch_arn).and_then(|addressed| {
+            let environment = store
+                .app(addressed.app_name)?
+                .environment(addressed.environment_name)?;
+            let branch = environment.branch(addressed.branch_name)?;
+            Some((environment, branch))
+        });
+        let Some((environment, branch)) = resolved else {
+            return Err(branch_does_not_exist());
+        };
+
+        // The window reported is the window of the PRODUCTION branch — "the ARN of the
+        // production branch of the Production environment. Other branches can't be restored" —
+        // so a branch of any other environment of the app is one no restore reaches, and the
+        // request is refused rather than answered with a window nothing can be restored to.
+        if !environment.is_production() {
+            return Err(not_restorable());
+        }
+
+        // "The window is the range of times that you can specify in a RestoreBranch request",
+        // derived in the one place this service states it from the branch's own data and the
+        // environment's backup retention — and absent at both ends while the branch has no
+        // window, which is what "the response omits both times" states.
+        let window = environment.restore_window(branch, now);
+        Ok(GetRestoreWindowOutput {
+            earliest_restorable_time: window
+                .map(|window| crate::state::wire_timestamp(window.earliest)),
+            latest_restorable_time: window
+                .map(|window| crate::state::wire_timestamp(window.latest)),
+        })
     }
+}
+
+/// The 404 for a `BranchArn` that names no branch this service holds: the app, the environment
+/// within it, or the branch within that environment is one this store does not have.
+fn branch_does_not_exist() -> GetRestoreWindowError {
+    GetRestoreWindowErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: crate::state::BRANCH_DOES_NOT_EXIST.to_string(),
+    })
+    .into()
+}
+
+/// The 400 for a `BranchArn` that names a branch outside the app's Production environment,
+/// which no restore reaches.
+fn not_restorable() -> GetRestoreWindowError {
+    GetRestoreWindowErrorModeled::ValidationException(ValidationException {
+        message: crate::state::BRANCH_NOT_RESTORABLE.to_string(),
+    })
+    .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> GetRestoreWindowError {
+    GetRestoreWindowErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

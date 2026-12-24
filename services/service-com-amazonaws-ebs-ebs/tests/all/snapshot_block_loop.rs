@@ -486,17 +486,17 @@ pub(crate) async fn write_snapshot(
         completed.status,
         String::from_utf8_lossy(&completed.body)
     );
-    // The 202 ACKNOWLEDGES the snapshot the seal was applied to, so it reports the
-    // status the record was in when the request arrived; the sealed `completed` is what
-    // every later call reads back (asserted in
-    // `sealed_status_and_fixed_refusal_text.rs`).
+    // The 202 ACKNOWLEDGES the sealing request, so it reports the snapshot with that
+    // sealing outstanding; the status the seal finalised the record to is what the calls
+    // that REPORT the record then show (asserted in
+    // `changed_blocks_count_decides_the_terminal_status.rs`).
     assert_eq!(
         completed
             .json()
             .get("Status")
             .and_then(serde_json::Value::as_str),
         Some("pending"),
-        "case {case:?}: CompleteSnapshot must acknowledge the status it sealed, got {}",
+        "case {case:?}: CompleteSnapshot must acknowledge the sealing request, got {}",
         completed.json()
     );
 
@@ -1231,14 +1231,15 @@ async fn a_child_snapshot_starts_from_a_copy_of_the_parent_blocks() {
     assert_eq!(
         sealed.json().get("Status").and_then(serde_json::Value::as_str),
         Some("pending"),
-        "case \"child\": the acknowledgement must report the status the seal was applied to, got {}",
+        "case \"child\": the acknowledgement must report the sealing request, got {}",
         sealed.json()
     );
-    assert_eq!(
-        member(&complete_snapshot(&router, &child, 1).await, "Status"),
-        "completed",
-        "case \"child\": a later call must read the sealed status back off the record"
-    );
+    // And the record the seal finalised, read through the calls that report it: only a
+    // snapshot whose content is final is listed, which the listing below is.
+    crate::changed_blocks_count_decides_the_terminal_status::assert_finalised_completed(
+        &router, "child", &child,
+    )
+    .await;
 
     let child_blocks = listed_blocks(&list_blocks(&router, &child, "").await);
     let child_indexes: Vec<i32> = child_blocks.iter().map(|(index, _)| *index).collect();

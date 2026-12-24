@@ -1998,6 +1998,41 @@ fn only_a_published_expression_loses_its_opening_anchor() {
     }
 }
 
+/// RULE: [`super::unanchored_where_published`] drops the whole-value PAIR for the
+/// expressions a service names and quotes every other as the model declares it.
+///
+/// The rows span a named expression, an expression the list does not name, a named one
+/// anchored at one end only (which the drop declines), and the empty list.
+#[test]
+fn only_a_published_expression_loses_its_anchor_pair() {
+    let published = [r"^\d+$", "^abc", "^a$|^b$"];
+    // (case, the model's pattern, the list, what is stated)
+    let rows: [(&str, &str, &[&str], &str); 4] = [
+        ("a published expression", r"^\d+$", &published, r"\d+"),
+        (
+            "an expression the list does not name",
+            r"^[a-f0-9\-]+$",
+            &published,
+            r"^[a-f0-9\-]+$",
+        ),
+        (
+            "a published expression anchored at one end only",
+            "^abc",
+            &published,
+            "^abc",
+        ),
+        ("nothing published at all", r"^\d+$", &[], r"^\d+$"),
+    ];
+
+    for (case, pattern, published, stated) in rows {
+        let actual = super::unanchored_where_published(pattern, published);
+        assert_eq!(
+            actual, stated,
+            "case {case:?}: expected {stated:?}, got {actual:?}"
+        );
+    }
+}
+
 /// RULE: [`super::anchors_its_own_ends`] reports whether EVERY alternative an expression
 /// offers at its top level — read through a group that wraps the whole expression —
 /// pins both of its own ends with a `^` and an unescaped `$`.

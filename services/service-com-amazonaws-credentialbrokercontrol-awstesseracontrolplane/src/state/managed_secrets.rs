@@ -19,6 +19,12 @@
 //!   caller's. The read is `GetSecretValue`, which decrypts, because material the
 //!   provider cannot read is of no use to it.
 //!
+//! What this service created it also disposes of: deleting a provider deletes the
+//! `MANAGED` secrets of that provider ([`delete_managed_secret`], over the ARNs
+//! [`managed_secret_arns`] reads out of the provider's stored configuration), while
+//! an `EXTERNAL` secret is left exactly as it stands, because it was never this
+//! service's.
+//!
 //! Secrets Manager is reached the way an emulated service reaches another — through
 //! the in-process callback ([`smithy_server_runtime::OperationContext::callback`]) —
 //! so this crate names no other service crate. A secret this service OWNS is written
@@ -225,6 +231,180 @@ pub async fn store_managed_secret(
         }
         Err(error) => Err(unavailable(&error)),
     }
+}
+
+/// Delete the secret `secret_arn` names, which is one this service created for a
+/// provider and owns.
+///
+/// Made as this service's OWN principal, for the same reason the write is: the
+/// secret stands in the namespace Secrets Manager reserves for this service, and
+/// only its owner may change what becomes of it.
+///
+/// A secret Secrets Manager no longer holds is already gone, so that answer is a
+/// success here: there is nothing left to delete, which is what lets a repeated
+/// delete of the provider be served the same way as the first.
+///
+/// Call it with NO state guard held: it awaits.
+pub async fn delete_managed_secret(
+    engine: &(dyn ::std::any::Any + Send + Sync),
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    pool_arn: &str,
+    secret_arn: &str,
+) -> Result<(), SecretProblem> {
+    let own_call = super::service_principal_call::ServicePrincipalCall::begin(engine, ctx, pool_arn);
+    let client = secrets_manager_client_signed_by(
+        ctx,
+        region,
+        own_call
+            .as_ref()
+            .map(super::service_principal_call::ServicePrincipalCall::credentials),
+    );
+    // No recovery window is stated and the deletion is not forced: the secret is
+    // deleted the way `secretsmanager:DeleteSecret` deletes one, so Secrets
+    // Manager's own recovery window applies to it as it does to any other secret.
+    match client.delete_secret().secret_id(secret_arn).send().await {
+        Ok(_) => Ok(()),
+        Err(error)
+            if error.as_service_error().is_some_and(
+                ::aws_sdk_secretsmanager::operation::delete_secret::DeleteSecretError::is_resource_not_found_exception,
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(unavailable(&error)),
+    }
+}
+
+/// The ARNs of the secrets THIS SERVICE created for a provider, read out of the
+/// configuration the provider is stored with: every secret whose source is
+/// [`SECRET_SOURCE_MANAGED`], and no secret the caller owns.
+///
+/// The configuration records, per secret, both the ARN of the secret holding the
+/// material and whether this service or the caller owns it, so which secrets are
+/// this service's to dispose of is answered from the provider's own record rather
+/// than from the request that is disposing of it.
+pub fn managed_secret_arns(
+    configuration: &crate::ops::types::CredentialProviderConfigurationOutput,
+) -> Vec<String> {
+    use crate::ops::types::CredentialProviderConfigurationOutput as Configuration;
+
+    let mut arns: Vec<String> = Vec::new();
+    match configuration {
+        Configuration::apiKeyConfiguration(api_key) => {
+            if let Some(secret) = api_key.api_key_secret_output.as_ref() {
+                if secret.api_key_secret_source == SECRET_SOURCE_MANAGED {
+                    arns.push(secret.api_key_secret_arn.clone());
+                }
+            }
+        }
+        Configuration::oauthConfiguration(oauth) => {
+            let Some(vendor) = oauth.vendor_configuration_output.as_ref() else {
+                return arns;
+            };
+            let (client, exchange) = vendor_secret_holders(vendor);
+            // The provider's own client secret, and the one the on-behalf-of
+            // exchange authenticates its own requests with: a different client of
+            // the same provider, held in a secret of its own.
+            arns.extend(client.and_then(managed_client_secret_arn).map(str::to_string));
+            arns.extend(
+                exchange
+                    .and_then(exchange_client_authentication)
+                    .and_then(managed_client_secret_arn)
+                    .map(str::to_string),
+            );
+        }
+    }
+    arns
+}
+
+/// The client a provider authenticates to its vendor's authorization server AS, as that
+/// vendor's own configuration records it: every vendor models one
+/// `clientAuthenticationConfiguration`, and that is where the provider's `clientId` is.
+///
+/// Read out of the stored configuration, so whatever names the provider's client — this
+/// service's own reads, or the data plane obtaining a token from it — names the one the
+/// create or the update stored.
+pub fn vendor_client_authentication(
+    vendor: &crate::ops::types::OAuthVendorConfigurationOutput,
+) -> Option<&crate::ops::types::ClientAuthenticationConfigurationOutput> {
+    vendor_secret_holders(vendor).0
+}
+
+/// Where one OAuth vendor's configuration keeps its client secrets: the client the
+/// provider authenticates as, and the on-behalf-of exchange, which a vendor has
+/// only when its own configuration models one.
+fn vendor_secret_holders(
+    vendor: &crate::ops::types::OAuthVendorConfigurationOutput,
+) -> (
+    Option<&crate::ops::types::ClientAuthenticationConfigurationOutput>,
+    Option<&crate::ops::types::OnBehalfOfTokenExchangeConfigurationOutput>,
+) {
+    use crate::ops::types::OAuthVendorConfigurationOutput as Vendor;
+
+    match vendor {
+        Vendor::githubConfiguration(vendor) => {
+            (vendor.client_authentication_configuration.as_ref(), None)
+        }
+        Vendor::googleConfiguration(vendor) => {
+            (vendor.client_authentication_configuration.as_ref(), None)
+        }
+        Vendor::atlassianConfiguration(vendor) => {
+            (vendor.client_authentication_configuration.as_ref(), None)
+        }
+        Vendor::slackConfiguration(vendor) => {
+            (vendor.client_authentication_configuration.as_ref(), None)
+        }
+        Vendor::linkedinConfiguration(vendor) => {
+            (vendor.client_authentication_configuration.as_ref(), None)
+        }
+        Vendor::cognitoConfiguration(vendor) => (
+            vendor.client_authentication_configuration.as_ref(),
+            vendor.on_behalf_of_token_exchange_configuration.as_ref(),
+        ),
+        Vendor::microsoftConfiguration(vendor) => (
+            vendor.client_authentication_configuration.as_ref(),
+            vendor.on_behalf_of_token_exchange_configuration.as_ref(),
+        ),
+        Vendor::oktaConfiguration(vendor) => (
+            vendor.client_authentication_configuration.as_ref(),
+            vendor.on_behalf_of_token_exchange_configuration.as_ref(),
+        ),
+        Vendor::salesforceConfiguration(vendor) => (
+            vendor.client_authentication_configuration.as_ref(),
+            vendor.on_behalf_of_token_exchange_configuration.as_ref(),
+        ),
+        Vendor::customConfiguration(vendor) => (
+            vendor.client_authentication_configuration.as_ref(),
+            vendor.on_behalf_of_token_exchange_configuration.as_ref(),
+        ),
+    }
+}
+
+/// The client an on-behalf-of exchange authenticates its own requests as, when it
+/// sends client credentials at all: an exchange configured to send none holds no
+/// secret.
+fn exchange_client_authentication(
+    exchange: &crate::ops::types::OnBehalfOfTokenExchangeConfigurationOutput,
+) -> Option<&crate::ops::types::ClientAuthenticationConfigurationOutput> {
+    use crate::ops::types::TokenExchangeRequesterConfigurationOutput as Requester;
+
+    match exchange.token_exchange_requester_configuration.as_ref()? {
+        Requester::RequesterClientAuthenticationConfiguration(client) => Some(client),
+        Requester::NoClient(_) => None,
+    }
+}
+
+/// The ARN of the secret holding `client`'s secret, when that secret is one this
+/// service created; `None` for a secret the caller owns and for a client that
+/// authenticates with no secret at all.
+fn managed_client_secret_arn(
+    client: &crate::ops::types::ClientAuthenticationConfigurationOutput,
+) -> Option<&str> {
+    if client.client_secret_source.as_deref() != Some(SECRET_SOURCE_MANAGED) {
+        return None;
+    }
+    client.client_secret_arn.as_deref()
 }
 
 /// The ARN of the secret the caller's reference names, as Secrets Manager reports

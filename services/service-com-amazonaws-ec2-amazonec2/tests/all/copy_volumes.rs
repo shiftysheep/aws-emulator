@@ -342,15 +342,18 @@ async fn every_copy_type_accepts_its_published_size_bounds_and_refuses_one_past_
     }
 }
 
-/// RULE 1: `SourceVolumeId` must name a volume of the account, and the copy reads the id the
-/// way every operation that RESOLVES a volume of this Region reads it: a value outside the
-/// published volume-id forms is the volume id kind's malformed class, while a `vol-` id OF
-/// those forms that the account holds no volume for is the not-found class — whether or not
-/// this process's own mint ever handed that identifier out.
+/// RULE 1: `SourceVolumeId` must name a volume of the account, and the copy reads the id in
+/// two steps: a value outside the published volume-id forms is the volume id kind's malformed
+/// class, and so is a LONG-form value whose identifier is above every one this account's mint
+/// has issued — EC2's long form is an obfuscated identifier, and one the service cannot decode
+/// names no volume that could ever have existed, which is the class this operation's own
+/// recorded refusal of a fabricated long id carries. A readable id at or below that mint,
+/// including the retired short form, is answered about the VOLUME it names: the not-found
+/// class.
 ///
 /// The rows differ along WHAT makes the id unresolvable — its width, its alphabet, its case,
 /// its prefix, the leading digit of its long form, and, for the ids inside the printed form,
-/// whether the account ever held a volume under it — so no row is the specification.
+/// whether any mint of this account could have issued it — so no row is the specification.
 #[tokio::test]
 async fn the_source_volume_must_be_one_the_account_holds() {
     /// What a row expects: the code, and the sentence built from the id the request sent.
@@ -365,17 +368,16 @@ async fn the_source_volume_must_be_one_the_account_holds() {
     let rows: [(&str, &str, Refusal); 8] = [
         (
             // The `vol-0123456789abcdef0` shape documentation examples reach for: inside the
-            // printed long form, and above every identifier this account's mint has issued —
-            // which the copy reads as the volume the account does not hold, the printed form
-            // being the whole of what it asks of the value.
+            // printed long form, and above every identifier this account's mint has issued, so
+            // there is no volume for it to decode back to.
             "a long id whose identifier no mint of this account allotted",
             "vol-0123456789abcdef0",
-            Refusal::NotFound,
+            Refusal::Malformed,
         ),
         (
             "another long id above the mint",
             "vol-0b40dcc22096bb199",
-            Refusal::NotFound,
+            Refusal::Malformed,
         ),
         (
             "a long form whose leading digit no issued id carries",

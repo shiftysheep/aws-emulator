@@ -292,12 +292,13 @@ const LIST_ENCODING_SIZE_IS_MODIFIABLE: bool = false;
 /// it.
 ///
 /// The allowed-values column follows [`ParameterRow`]: each numeric parameter a
-/// customer may modify carries the range the ENGINE constrains it to, as the
-/// Redis OSS / Valkey configuration reference bounds it (for example active
-/// defragmentation's effort is a percentage, `maxmemory-samples` is 1 to 64, a
-/// replication backlog is at least 16 KiB, and a protocol element is 1 MiB to
-/// 512 MiB), so a client scanning the catalog for what it may tune finds both
-/// bounds wherever the engine publishes both.
+/// customer may modify carries the published set of that row — the range the
+/// catalog states, with BOTH bounds only where the catalog states both (active
+/// defragmentation's effort is a percentage and a protocol element is 1 MiB to
+/// 512 MiB) and the open `<lo>-` form where the catalog states the bottom alone
+/// (the eviction sample count and the replication backlog), so a client
+/// scanning the catalog for what it may tune finds the bounds the catalog
+/// publishes and not a tighter pair this crate inferred from the engine.
 pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "acllog-max-len",
@@ -1029,7 +1030,11 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         // rows as a short noun phrase closed with a stop.
         "Max memory samples.",
         "integer",
-        "1-64",
+        // The published set of the row: the eviction sample count is published
+        // with its BOTTOM bound alone, so the open `<lo>-` form is what the
+        // catalog carries for it rather than a ceiling this crate read off the
+        // engine's own configuration reference.
+        "1-",
         true,
         "2.6.13",
         CHANGE_TYPE_IMMEDIATE,
@@ -1038,8 +1043,9 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "min-replicas-max-lag",
         "10",
-        "How long, in seconds, a replica may lag before it stops counting towards \
-         min-replicas-to-write.",
+        // The published description of the parameter, verbatim.
+        "The maximum amount of replica lag in seconds beyond which the master would stop taking \
+         writes. A value of 0 means the master always takes writes.",
         "integer",
         "0-",
         true,
@@ -1050,7 +1056,10 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "min-replicas-to-write",
         "0",
-        "How many connected replicas the primary needs before it accepts writes.",
+        // The published description of the parameter, verbatim.
+        "The minimum number of replicas that must be present with lag no greater than \
+         min-replicas-max-lag for master to take writes. A value of 0 means the master always \
+         takes writes.",
         "integer",
         "0-",
         true,
@@ -1065,8 +1074,11 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "min-slaves-max-lag",
         "10",
-        "How long, in seconds, a slave may lag before it stops counting towards \
-         min-slaves-to-write.",
+        // The published description of the same row under the spelling the
+        // engine used before the rename, worded with the engine's own
+        // pre-rename term.
+        "The maximum amount of slave lag in seconds beyond which the master would stop taking \
+         writes. A value of 0 means the master always takes writes.",
         "integer",
         "0-",
         true,
@@ -1077,7 +1089,10 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
     ParameterRow(
         "min-slaves-to-write",
         "0",
-        "How many connected slaves the primary needs before it accepts writes.",
+        // See `min-slaves-max-lag` above.
+        "The minimum number of slaves that must be present with lag no greater than \
+         min-slaves-max-lag for master to take writes. A value of 0 means the master always \
+         takes writes.",
         "integer",
         "0-",
         true,
@@ -1097,21 +1112,15 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         CHANGE_TYPE_IMMEDIATE,
         false,
     ),
-    ParameterRow(
-        "propagation-error-behavior",
-        "ignore",
-        "What a replica does when it cannot apply a command the primary propagated.",
-        "string",
-        "ignore,panic",
-        true,
-        "7.0.0",
-        CHANGE_TYPE_IMMEDIATE,
-        false,
-    ),
+    // The engine's handling of a command a replica cannot apply
+    // (`propagation-error-behavior`) is NOT published by this service for any
+    // line: it is one of the engine's own settings the published catalog of
+    // every family leaves out, so no family reports a row for it.
     ParameterRow(
         "proto-max-bulk-len",
         "536870912",
-        "The largest single protocol element, in bytes, a request may carry.",
+        // The published description of the parameter, verbatim.
+        "Max size of a single element request",
         "integer",
         "1048576-536870912",
         true,

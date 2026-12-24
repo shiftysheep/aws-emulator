@@ -24,6 +24,12 @@ pub(crate) use msk_cluster_policy::*;
 // the one path to it.
 mod mq_configurations;
 pub(crate) use mq_configurations::*;
+// The lifecycle half of the Amazon MQ BROKER arm — whether that service reports the broker up,
+// and the values of the type only a running broker has — carried in a file of its own beside the
+// create, delete and drift read below; re-exported the same way, so this module is the one path
+// to it.
+pub(crate) mod mq_brokers;
+pub(crate) use mq_brokers::*;
 // The AWS CodePipeline PIPELINE arms — the create, the in-place update, the tag
 // reconciliation, the delete and the read back — carried in a file of their own so that
 // type's whole concern lives together; re-exported the same way, so this module is the one

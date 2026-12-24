@@ -20,6 +20,12 @@
 //! The rows differ along what the rule generalises over: which value of `AssignPublicIp` a
 //! target states, the ORDER the two values are delivered in, whether they arrive as twin
 //! targets of ONE rule or as a rule each, and how many tasks one target launches.
+//!
+//! The helpers that read the TWO views of a launched task's interface — the task's own
+//! attachment and Amazon EC2's record of the interface it names — are `pub(crate)` so the
+//! sibling suite [`crate::ecs_target_public_address_under_a_handed_task_role`], which drives the
+//! same addressing over a run that HANDS Amazon ECS the roles its revision declares, reads them
+//! through one implementation rather than a copy.
 
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
@@ -37,11 +43,16 @@ use crate::target_dispatch::{
 const RUN_TASK_ACTION: &str = "ecs:RunTask";
 
 /// The blocks the test network is built out of, well inside the private ranges RFC 1918
-/// reserves: one subnet for the gateway the tasks reach the registry through, one the tasks
-/// themselves are placed in.
+/// reserves: one subnet for the gateway the tasks reach the registry through, and one per
+/// subnet the tasks themselves may be placed in ([`task_subnet_cidr`]).
 const VPC_CIDR: &str = "10.45.0.0/16";
 const GATEWAY_SUBNET_CIDR: &str = "10.45.1.0/24";
-const TASK_SUBNET_CIDR: &str = "10.45.2.0/24";
+
+/// The block of the `index`-th subnet the tasks are placed in, taken out of [`VPC_CIDR`] beside
+/// the gateway's: one /24 each, so every such subnet holds addresses of its own.
+fn task_subnet_cidr(index: usize) -> String {
+    format!("10.45.{}.0/24", index + 2)
+}
 
 /// The destination of the route that carries traffic off a VPC.
 const DEFAULT_ROUTE_DESTINATION: &str = "0.0.0.0/0";
@@ -345,7 +356,11 @@ async fn assert_row(row: Row) {
 
 /// The `TaskOverride` document a target's `Input` carries: the marker that says which target a
 /// run was made from, as an environment pair of the revision's one container.
-fn marker_overrides(marker: &str) -> Value {
+///
+/// `pub(crate)` for the reason [`given_routed_network`] is: the sibling suite
+/// [`crate::ecs_target_public_address_under_a_handed_task_role`] tells one target's task from
+/// another's by exactly this marker, and one way of carrying it is enough.
+pub(crate) fn marker_overrides(marker: &str) -> Value {
     json!({
         "containerOverrides": [{
             "name": CONTAINER_NAME,
@@ -355,7 +370,7 @@ fn marker_overrides(marker: &str) -> Value {
 }
 
 /// The marker the overrides `task` runs under carry, which says which target launched it.
-fn marker_of(task: &Value) -> Option<String> {
+pub(crate) fn marker_of(task: &Value) -> Option<String> {
     task["overrides"]["containerOverrides"]
         .as_array()?
         .iter()
@@ -366,7 +381,11 @@ fn marker_of(task: &Value) -> Option<String> {
 
 /// The one `ElasticNetworkInterface` attachment a task carries, or `Value::Null` while it
 /// carries none.
-fn eni_attachment(task: &Value) -> Value {
+///
+/// `pub(crate)` because every suite that reads a launched task's interface back asks this one
+/// question of `Task$attachments` ([`crate::ecs_target_multi_subnet_launch_addressing`],
+/// [`crate::ecs_target_public_address_under_a_handed_task_role`]).
+pub(crate) fn eni_attachment(task: &Value) -> Value {
     task["attachments"]
         .as_array()
         .into_iter()
@@ -380,7 +399,12 @@ fn eni_attachment(task: &Value) -> Value {
 /// settled — `ATTACHED`, or one of the statuses of a RELEASE, which is where the wait ends with
 /// whatever it found: the attachment of a task that was placed has to pass through `ATTACHED`
 /// first, so a release observed instead is the answer the caller asserts on.
-async fn awaited_task(emulator: &Emulator, case: &str, cluster: &str, arn: &str) -> Value {
+pub(crate) async fn awaited_task(
+    emulator: &Emulator,
+    case: &str,
+    cluster: &str,
+    arn: &str,
+) -> Value {
     let deadline = Instant::now() + ATTACHMENT_BUDGET;
     loop {
         let task = described(emulator, case, cluster, &[arn.to_string()])
@@ -402,7 +426,7 @@ async fn awaited_task(emulator: &Emulator, case: &str, cluster: &str, arn: &str)
 }
 
 /// The value of the `Attachment$details` entry called `name`, where the attachment reports one.
-fn detail(attachment: &Value, name: &str) -> Option<String> {
+pub(crate) fn detail(attachment: &Value, name: &str) -> Option<String> {
     attachment["details"]
         .as_array()?
         .iter()
@@ -418,7 +442,7 @@ fn detail(attachment: &Value, name: &str) -> Option<String> {
 /// That question is the OWNING service's, which already answers it for a range brought to AWS
 /// (`ProvisionByoipCidr`, whose `Cidr` is "The public IPv4 or IPv6 address range"), so it is
 /// asked of Amazon EC2 rather than of a catalogue restated here.
-fn assert_globally_routable(case: &str, marker: &str, published: &str) {
+pub(crate) fn assert_globally_routable(case: &str, marker: &str, published: &str) {
     let address: Ipv4Addr = published.parse().unwrap_or_else(|error| {
         panic!(
             "case {case:?}: expected the public address of the {marker:?} target's task to be an \
@@ -438,7 +462,7 @@ fn assert_globally_routable(case: &str, marker: &str, published: &str) {
 /// under (`NetworkInterface$Association.PublicIp`), and `None` for an interface holding no
 /// association at all — so a public address of some other resource in the same answer is not
 /// read as this interface's.
-fn association_public_ip(interface: &str) -> Option<String> {
+pub(crate) fn association_public_ip(interface: &str) -> Option<String> {
     let open = "<association>";
     let start = interface.find(open)? + open.len();
     let end = interface[start..].find("</association>")? + start;
@@ -447,7 +471,7 @@ fn association_public_ip(interface: &str) -> Option<String> {
 
 /// The interface Amazon EC2 holds under `interface_id`, as a client reads it: the id the task's
 /// attachment reported has to resolve there.
-async fn ec2_interface(emulator: &Emulator, case: &str, interface_id: &str) -> String {
+pub(crate) async fn ec2_interface(emulator: &Emulator, case: &str, interface_id: &str) -> String {
     let (status, body) = ec2(
         emulator,
         "DescribeNetworkInterfaces",
@@ -475,6 +499,22 @@ async fn ec2_interface(emulator: &Emulator, case: &str, interface_id: &str) -> S
 /// placement, for the reason above: with it, nothing but the configuration in force decides the
 /// address of a launched task's interface.
 pub(crate) async fn given_routed_network(emulator: &Emulator, case: &str) -> String {
+    given_routed_subnets(emulator, case, 1)
+        .await
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("case {case:?}: the one task subnet was created"))
+}
+
+/// The same placement with `count` task subnets rather than one, answered in the order they were
+/// created: `AwsVpcConfiguration$subnets` is "the subnets associated with the task or service" —
+/// a LIST — so a target may name several, and each of them has to be a subnet the launch could
+/// really place its interface in.
+pub(crate) async fn given_routed_subnets(
+    emulator: &Emulator,
+    case: &str,
+    count: usize,
+) -> Vec<String> {
     let vpc = ec2_element(emulator, case, "CreateVpc", &[("CidrBlock", VPC_CIDR)], "vpcId").await;
     let gateway_subnet = ec2_element(
         emulator,
@@ -484,14 +524,19 @@ pub(crate) async fn given_routed_network(emulator: &Emulator, case: &str) -> Str
         "subnetId",
     )
     .await;
-    let task_subnet = ec2_element(
-        emulator,
-        case,
-        "CreateSubnet",
-        &[("VpcId", &vpc), ("CidrBlock", TASK_SUBNET_CIDR)],
-        "subnetId",
-    )
-    .await;
+    let mut task_subnets: Vec<String> = Vec::new();
+    for index in 0..count {
+        task_subnets.push(
+            ec2_element(
+                emulator,
+                case,
+                "CreateSubnet",
+                &[("VpcId", &vpc), ("CidrBlock", &task_subnet_cidr(index))],
+                "subnetId",
+            )
+            .await,
+        );
+    }
 
     // "To use an internet gateway, your subnet's route table must contain a route that directs
     // internet-bound traffic to the internet gateway" (Amazon VPC User Guide).
@@ -531,7 +576,23 @@ pub(crate) async fn given_routed_network(emulator: &Emulator, case: &str) -> Str
         "natGatewayId",
     )
     .await;
-    let task_table = given_route_table(emulator, case, &vpc, &task_subnet).await;
+    let task_table = ec2_element(
+        emulator,
+        case,
+        "CreateRouteTable",
+        &[("VpcId", &vpc)],
+        "routeTableId",
+    )
+    .await;
+    for subnet in &task_subnets {
+        ec2_ok(
+            emulator,
+            case,
+            "AssociateRouteTable",
+            &[("RouteTableId", &task_table), ("SubnetId", subnet)],
+        )
+        .await;
+    }
     given_default_route(
         emulator,
         case,
@@ -540,7 +601,7 @@ pub(crate) async fn given_routed_network(emulator: &Emulator, case: &str) -> Str
     )
     .await;
 
-    task_subnet
+    task_subnets
 }
 
 /// A route table of `vpc` associated with `subnet` — the table that then decides where that

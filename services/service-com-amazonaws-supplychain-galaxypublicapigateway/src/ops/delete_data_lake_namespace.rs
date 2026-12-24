@@ -222,6 +222,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The instance's STATE MACHINE, asked once the address has resolved and every value
+        // the request carries has been judged: an accepted deletion leaves the instance, and
+        // everything addressed by it, on its way out of the store, so a removal addressed to
+        // an instance whose deletion was accepted is refused (`ValidationException`, HTTP
+        // 400) rather than served against a store the clock is about to empty.
+        if let Some(message) = crate::service::instance_authorization::instance_mutation_refusal(
+            &store,
+            &input.instance_id,
+        ) {
+            return Err(DeleteDataLakeNamespaceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A name this instance's data lake holds no namespace under names no namespace at
         // all — including the name of one an earlier delete already removed, which is why
         // the `@idempotent` trait does not make a repeat delete succeed.

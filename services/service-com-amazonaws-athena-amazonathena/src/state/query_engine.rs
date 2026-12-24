@@ -1065,10 +1065,13 @@ pub fn run_over(
     let sql = counted.as_deref().unwrap_or(sql);
     // A statement that asks for the PLAN of another one asks this engine for the plan rather
     // than for the instructions its own `EXPLAIN` answers with, and what comes back is
-    // rendered as the one column Athena answers a plan in (see [`query_plan`]).
+    // rendered as the one column Athena answers a plan in (see [`query_plan`]). The form that
+    // asks for the plan of a RUN runs the statement it plans first, so its plan is the plan
+    // of that run and the data that run read is data this statement queried.
     let planned = query_plan::as_plan_query(sql);
-    let explains_a_statement = planned.is_some();
-    let sql = planned.as_deref().unwrap_or(sql);
+    let plans_a_statement = planned.is_some();
+    let runs_what_it_plans = planned.as_ref().is_some_and(|plan| plan.runs);
+    let sql = planned.as_ref().map_or(sql, |plan| plan.request.as_str());
     let mut database = handle.lock().unwrap_or_else(PoisonError::into_inner);
     let guard = Arc::new(RunGuard::default());
     let handler = Arc::clone(&guard);
@@ -1097,19 +1100,29 @@ pub fn run_over(
     // so every reading of it inside the statement answers the same value.
     database.clock.start();
     database.reads_stored_data.store(false, Ordering::SeqCst);
-    let produced = materialise(&database.connection, objects)
-        .and_then(|()| execute_once(&database.connection, sql, parameters, &source_types));
+    let produced = run_statement(
+        &database.connection,
+        objects,
+        sql,
+        planned.as_ref().filter(|plan| plan.runs),
+        parameters,
+        &source_types,
+    );
     guard.disarm();
     let engine_time = started.elapsed();
     let read_stored_data = database.reads_stored_data.load(Ordering::SeqCst);
+    // What a RUN of the planned statement produced, which is what the plan of that run
+    // reports beside its nodes; nothing for a statement that ran nothing.
+    let produced_rows = produced.as_ref().ok().and_then(|(_, rows)| *rows);
+    let produced = produced.map(|(produced, _)| produced);
 
     let outcome = match produced {
         Ok(Produced::Rows {
             result,
             data_scanned_bytes,
         }) => Outcome::Succeeded {
-            result: if explains_a_statement {
-                query_plan::as_query_plan(&result)
+            result: if plans_a_statement {
+                query_plan::as_query_plan(&result, produced_rows)
             } else {
                 result
             },
@@ -1121,8 +1134,12 @@ pub fn run_over(
             // read scanned at their locations, and for one over nothing but this engine's
             // own tables it is what the engine read — so a statement that read no stored
             // data at all scanned nothing, however many values it computed from literals
-            // and functions.
-            data_scanned_bytes: if objects.is_empty() {
+            // and functions. A statement that only PLANS another one queried none of the
+            // data that statement reads, so it scanned nothing whatever the planned
+            // statement would have read (see [`query_plan`]).
+            data_scanned_bytes: if plans_a_statement && !runs_what_it_plans {
+                0
+            } else if objects.is_empty() {
                 if read_stored_data {
                     data_scanned_bytes
                 } else {
@@ -1131,7 +1148,13 @@ pub fn run_over(
             } else {
                 scanned_bytes
             },
-            input_rows,
+            // And it read none of their ROWS either: what the run processed is the plan it
+            // computed, not the rows the planned statement would have gone through.
+            input_rows: if plans_a_statement && !runs_what_it_plans {
+                0
+            } else {
+                input_rows
+            },
             // The engine answers with ROWS: an object of the object store is written by the
             // statement layer over this run, never by the engine itself.
             written_objects: None,
@@ -1514,6 +1537,52 @@ fn quoted_name(name: &str) -> String {
 /// regard to case.
 pub fn hive_string_column(name: &str) -> ColumnInfo {
     column_info(name, TYPE_STRING, false)
+}
+
+/// Materialise what one run reads and run what the engine was handed: the statement itself,
+/// or — for a statement that asks for the plan of a RUN — the statement it plans and then the
+/// plan of it.
+///
+/// The second half of the answer is how many rows a RUN of the planned statement produced,
+/// which is what the plan of that run reports; `None` for a run that planned without running.
+fn run_statement(
+    connection: &rusqlite::Connection,
+    objects: &[LocalObject],
+    sql: &str,
+    runs: Option<&query_plan::PlanRequest>,
+    parameters: &[String],
+    source_types: &SourceColumnTypes,
+) -> Result<(Produced, Option<i64>), RunFailure> {
+    materialise(connection, objects)?;
+    let Some(plan) = runs else {
+        return execute_once(connection, sql, parameters, source_types).map(|produced| (produced, None));
+    };
+    // `EXPLAIN ANALYZE` RUNS the statement it plans: the statement is executed over the data
+    // exactly as a submission of it would be, and the plan is asked for after it — so the
+    // plan is the plan of a run that really happened, and what that run produced is measured
+    // rather than estimated.
+    let ran = execute_once(connection, &plan.statement, parameters, source_types)?;
+    let (produced_rows, scanned_bytes) = match &ran {
+        Produced::Rows {
+            result,
+            data_scanned_bytes,
+        } => (
+            i64::try_from(result.rows.len()).unwrap_or(i64::MAX),
+            *data_scanned_bytes,
+        ),
+        // A statement that returns no columns produced the rows it changed, and the engine
+        // measures no values read for it.
+        Produced::Affected(rows) => (*rows, 0),
+    };
+    let planned = match execute_once(connection, sql, parameters, source_types)? {
+        // The plan is the answer, and what the RUN read is what this statement scanned.
+        Produced::Rows { result, .. } => Produced::Rows {
+            result,
+            data_scanned_bytes: scanned_bytes,
+        },
+        affected => affected,
+    };
+    Ok((planned, Some(produced_rows)))
 }
 
 /// Prepare and run one statement, keeping no more of its result than the bounds above

@@ -57,7 +57,9 @@
 //!   whatever is stored and a caller controls the length;
 //! - the LIST a clause is stated at when one of its ELEMENTS broke a constraint: the walk
 //!   reports such a violation at the element, where AWS reports it at the list and quotes the
-//!   whole list, which no violation carries.
+//!   whole list, which no violation carries — and the same one collection over, the MAP a
+//!   clause is stated at when one of its VALUES broke a constraint, which the walk reports at
+//!   the offending ENTRY.
 //!
 //! Neither is recoverable from the violations alone, which is all
 //! [`Service::override_refusal`] is ever handed.
@@ -269,7 +271,12 @@ fn stated_refusal<O: Operation>(
         crate::state::unapplied_source_violations::<O>(protocol, req),
     );
     let violations = clause_order::in_recorded_clause_order(O::NAME, collected);
-    let stated = validation::refusal(&violations, Some(O::INPUT_SCHEMA), &lists)?;
+    // The clause a constraint one of a MAP's VALUES broke earns: the walk reports such a
+    // violation at the ENTRY, where this service states it at the map member, quoting the map
+    // the request carried — which only this layer, holding the request, can answer
+    // ([`validation::stated_map_value_clauses`]).
+    let map_values = validation::stated_map_value_clauses(&violations, req);
+    let stated = validation::refusal(&violations, Some(O::INPUT_SCHEMA), &lists, &map_values)?;
     Some((violations, stated))
 }
 
@@ -374,7 +381,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                         service_common::validation_message::quoting_an_empty_submitted_collection,
                     )
                     .collect();
-                validation::refusal(&violations, None, &std::collections::HashMap::new())
+                validation::refusal(
+                    &violations,
+                    None,
+                    &std::collections::HashMap::new(),
+                    &std::collections::HashMap::new(),
+                )
             }
             _ => None,
         }

@@ -34,10 +34,13 @@
 //!   talking to, and a WHIP publisher POSTs its offer to the same address;
 //! * the two CONTRIBUTION endpoints are dialed by an ENCODER speaking RTMP, which the front
 //!   door does not serve, so both carry the `host:port` this deployment's own contribution
-//!   plane answers that protocol on ([`super::ingest_plane`], whose socket the core binds and
-//!   whose address the core reports). A deployment that could open no such plane announces
-//!   neither member, because an address nothing answers on is the one thing a member whose
-//!   whole purpose is to be dialed may not carry.
+//!   plane is PUBLISHED at for the caller being answered ([`super::ingest_plane`], whose
+//!   socket the core binds and whose published address is the workspace's one reading of
+//!   which of this machine's addresses that socket is dialable at — the address it was bound
+//!   on, or, where the core took every address of the machine, the address this caller
+//!   reached this emulator at). A deployment that could open no such plane announces neither
+//!   member, because an address nothing answers on is the one thing a member whose whole
+//!   purpose is to be dialed may not carry.
 //!
 //! The three members a client OTHER THAN the caller dials — the WHIP publisher's and the
 //! encoder's — carry that same socket spelled with the NAME RFC 6761 reserves for the
@@ -85,9 +88,10 @@ const CONTRIBUTE_APPLICATION_PATH: &str = "/app/";
 /// Each value is `<scheme>://<authority><path>`, with the authority the one the socket
 /// answering that member accepts connections at (the module's RULE).
 ///
-/// `contribute` is the `host:port` this deployment's contribution plane answers RTMP and
-/// RTMPS on ([`super::contribute_authority`]), or `None` for a deployment that could open
-/// none — and then the stage announces no contribution address at all, for either member.
+/// `contribute` is the `host:port` this deployment's contribution plane is PUBLISHED at for
+/// this caller, which is what it answers RTMP and RTMPS on
+/// ([`super::contribute_authority`]), or `None` for a deployment that could open none — and
+/// then the stage announces no contribution address at all, for either member.
 #[must_use]
 pub fn announced_stage_endpoints(
     ctx: &::smithy_server_runtime::OperationContext<'_>,

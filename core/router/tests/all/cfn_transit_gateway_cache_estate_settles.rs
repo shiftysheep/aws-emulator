@@ -25,7 +25,8 @@
 //! The rows differ along what the rule generalises over: how many transit gateway route tables
 //! the estate declares and so whether the cache attachment is associated with a table of its
 //! own or with the one the client side uses, how many nodes the cluster is asked for, how many
-//! subnets each side of the estate declares, and whether a static transit gateway route stands
+//! subnets each side of the estate declares and whether those subnets sit behind one private
+//! route table or a private route table each, and whether a static transit gateway route stands
 //! in the table the diagnosis searches.
 
 use std::collections::BTreeMap;
@@ -81,6 +82,10 @@ const GATEWAY_AVAILABLE: &str = "available";
 const ATTACHMENT_AVAILABLE: &str = "available";
 const ASSOCIATION_ASSOCIATED: &str = "associated";
 const SERVICE_ACTIVE: &str = "ACTIVE";
+
+/// What a VPC route table's own route to the VPC's CIDR targets: `Route$GatewayId` carries
+/// `local` for the route every route table of a VPC starts with.
+const LOCAL_ROUTE_TARGET: &str = "local";
 
 /// The terminal statuses this suite holds the two stack operations to.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
@@ -228,6 +233,10 @@ struct Row {
     /// Whether the cache attachment is associated with a transit gateway route table OF ITS
     /// OWN, or with the one the client side's attachment uses.
     cache_table_of_its_own: bool,
+    /// Whether each side declares a PRIVATE ROUTE TABLE PER SUBNET — so the subnets of one
+    /// side resolve to as many tables as there are subnets — or one table every subnet of that
+    /// side is associated with.
+    route_table_per_subnet: bool,
     /// Whether a static transit gateway route for the cache CIDR stands in the table the
     /// cache attachment is associated with.
     static_route: bool,
@@ -244,6 +253,7 @@ const ROWS: &[Row] = &[
         cache_nodes: 2,
         subnets_per_side: 2,
         cache_table_of_its_own: true,
+        route_table_per_subnet: false,
         static_route: false,
     },
     Row {
@@ -253,7 +263,18 @@ const ROWS: &[Row] = &[
         cache_nodes: 1,
         subnets_per_side: 1,
         cache_table_of_its_own: false,
+        route_table_per_subnet: false,
         static_route: true,
+    },
+    Row {
+        case: "two subnets a side, a private route table per subnet, a single-node cluster",
+        stack: "tgwc-cache-estate-split",
+        cluster_name: "tgwc-estate-split",
+        cache_nodes: 1,
+        subnets_per_side: 2,
+        cache_table_of_its_own: true,
+        route_table_per_subnet: true,
+        static_route: false,
     },
 ];
 
@@ -264,6 +285,27 @@ fn cache_route_table_logical_id(row: &Row) -> &'static str {
         "CacheTgwRouteTable"
     } else {
         "ClientTgwRouteTable"
+    }
+}
+
+/// How many private route tables one side of the estate declares: one per subnet where the row
+/// splits them, otherwise the single table every subnet of that side sits behind.
+fn route_tables_per_side(row: &Row) -> usize {
+    if row.route_table_per_subnet {
+        row.subnets_per_side
+    } else {
+        1
+    }
+}
+
+/// The logical ids of one side's private route tables, in declaration order.
+fn side_route_table_logical_ids(row: &Row, side: &str) -> Vec<String> {
+    if row.route_table_per_subnet {
+        (0..row.subnets_per_side)
+            .map(|index| format!("{side}RouteTable{index}"))
+            .collect()
+    } else {
+        vec![format!("{side}RouteTable")]
     }
 }
 
@@ -297,18 +339,22 @@ fn template_of(row: &Row) -> String {
         "CacheVpc".to_string(),
         json!({"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": CACHE_VPC_CIDR}}),
     );
-    for (side, vpc, subnets) in [
-        ("Ecs", "EcsVpc", &ecs_subnets),
-        ("Cache", "CacheVpc", &cache_subnets),
+    let ecs_route_tables = side_route_table_logical_ids(row, "Ecs");
+    let cache_route_tables = side_route_table_logical_ids(row, "Cache");
+    for (vpc, subnets, tables) in [
+        ("EcsVpc", &ecs_subnets, &ecs_route_tables),
+        ("CacheVpc", &cache_subnets, &cache_route_tables),
     ] {
-        resources.insert(
-            format!("{side}RouteTable"),
-            json!({
-                "Type": "AWS::EC2::RouteTable",
-                "Properties": {"VpcId": {"Ref": vpc}}
-            }),
-        );
-        for (logical_id, cidr, zone) in subnets.iter() {
+        for table in tables.iter() {
+            resources.insert(
+                table.clone(),
+                json!({
+                    "Type": "AWS::EC2::RouteTable",
+                    "Properties": {"VpcId": {"Ref": vpc}}
+                }),
+            );
+        }
+        for (index, (logical_id, cidr, zone)) in subnets.iter().enumerate() {
             resources.insert(
                 logical_id.clone(),
                 json!({
@@ -326,7 +372,7 @@ fn template_of(row: &Row) -> String {
                     "Type": "AWS::EC2::SubnetRouteTableAssociation",
                     "Properties": {
                         "SubnetId": {"Ref": logical_id},
-                        "RouteTableId": {"Ref": format!("{side}RouteTable")}
+                        "RouteTableId": {"Ref": tables[index % tables.len()]}
                     }
                 }),
             );
@@ -524,28 +570,66 @@ fn template_of(row: &Row) -> String {
         }),
     );
 
-    let outputs = json!({
-        "EcsServiceArn": {"Value": {"Ref": "EcsService"}},
-        "EcsServiceName": {"Value": {"Fn::GetAtt": ["EcsService", "Name"]}},
-        "EcsClusterName": {"Value": {"Ref": "EcsCluster"}},
-        "ElastiCacheClusterId": {"Value": {"Ref": "Cache"}},
-        "CacheSubnetGroupName": {"Value": {"Ref": "CacheSubnetGroup"}},
-        "ElastiCacheSecurityGroupId": {
-            "Value": {"Fn::GetAtt": ["CacheSecurityGroup", "GroupId"]}
-        },
-        "TransitGatewayId": {"Value": {"Ref": "Gateway"}},
-        "EcsVpcId": {"Value": {"Ref": "EcsVpc"}},
-        "CacheVpcId": {"Value": {"Ref": "CacheVpc"}},
-        "EcsSubnetId": {"Value": {"Ref": ecs_subnets[0].0.clone()}},
-        "EcsPrivateRouteTableId": {"Value": {"Ref": "EcsRouteTable"}},
-        "CachePrivateRouteTableId": {"Value": {"Ref": "CacheRouteTable"}},
-        "EcsVpcTgwAttachmentId": {"Value": {"Ref": "EcsAttachment"}},
-        "CacheVpcTgwAttachmentId": {"Value": {"Ref": "CacheAttachment"}},
-        "EcsClientTgwRouteTableId": {"Value": {"Ref": "ClientTgwRouteTable"}},
-        "CacheTgwRouteTableId": {"Value": {"Ref": cache_route_table_logical_id(row)}}
-    });
+    let mut outputs = serde_json::Map::new();
+    for (name, value) in [
+        ("EcsServiceArn", json!({"Value": {"Ref": "EcsService"}})),
+        (
+            "EcsServiceName",
+            json!({"Value": {"Fn::GetAtt": ["EcsService", "Name"]}}),
+        ),
+        ("EcsClusterName", json!({"Value": {"Ref": "EcsCluster"}})),
+        ("ElastiCacheClusterId", json!({"Value": {"Ref": "Cache"}})),
+        (
+            "CacheSubnetGroupName",
+            json!({"Value": {"Ref": "CacheSubnetGroup"}}),
+        ),
+        (
+            "ElastiCacheSecurityGroupId",
+            json!({"Value": {"Fn::GetAtt": ["CacheSecurityGroup", "GroupId"]}}),
+        ),
+        ("TransitGatewayId", json!({"Value": {"Ref": "Gateway"}})),
+        ("EcsVpcId", json!({"Value": {"Ref": "EcsVpc"}})),
+        ("CacheVpcId", json!({"Value": {"Ref": "CacheVpc"}})),
+        (
+            "EcsVpcTgwAttachmentId",
+            json!({"Value": {"Ref": "EcsAttachment"}}),
+        ),
+        (
+            "CacheVpcTgwAttachmentId",
+            json!({"Value": {"Ref": "CacheAttachment"}}),
+        ),
+        (
+            "EcsClientTgwRouteTableId",
+            json!({"Value": {"Ref": "ClientTgwRouteTable"}}),
+        ),
+        (
+            "CacheTgwRouteTableId",
+            json!({"Value": {"Ref": cache_route_table_logical_id(row)}}),
+        ),
+    ] {
+        outputs.insert(name.to_string(), value);
+    }
+    // One output per subnet and per private route table the estate declares, so a diagnosis
+    // reads back every one of them however many the template stands up.
+    for (index, (logical_id, _, _)) in ecs_subnets.iter().enumerate() {
+        outputs.insert(
+            format!("EcsSubnetId{index}"),
+            json!({"Value": {"Ref": logical_id}}),
+        );
+    }
+    for (prefix, tables) in [
+        ("EcsPrivateRouteTable", &ecs_route_tables),
+        ("CachePrivateRouteTable", &cache_route_tables),
+    ] {
+        for (index, logical_id) in tables.iter().enumerate() {
+            outputs.insert(
+                format!("{prefix}{index}Id"),
+                json!({"Value": {"Ref": logical_id}}),
+            );
+        }
+    }
 
-    json!({"Resources": Value::Object(resources), "Outputs": outputs}).to_string()
+    json!({"Resources": Value::Object(resources), "Outputs": Value::Object(outputs)}).to_string()
 }
 
 /// What a stack's resources failed with, as CloudFormation records it on the stack's own
@@ -624,9 +708,6 @@ const PUBLISHED_IDENTIFIER_PREFIXES: &[(&str, &str)] = &[
     ("TransitGatewayId", "tgw-"),
     ("EcsVpcId", "vpc-"),
     ("CacheVpcId", "vpc-"),
-    ("EcsSubnetId", "subnet-"),
-    ("EcsPrivateRouteTableId", "rtb-"),
-    ("CachePrivateRouteTableId", "rtb-"),
     ("EcsVpcTgwAttachmentId", "tgw-attach-"),
     ("CacheVpcTgwAttachmentId", "tgw-attach-"),
     ("EcsClientTgwRouteTableId", "tgw-rtb-"),
@@ -634,6 +715,20 @@ const PUBLISHED_IDENTIFIER_PREFIXES: &[(&str, &str)] = &[
     ("ElastiCacheSecurityGroupId", "sg-"),
     ("EcsServiceArn", "arn:aws:ecs:"),
 ];
+
+/// The same requirement for the outputs whose names carry an INDEX, one per subnet and one per
+/// private route table the row declares: however many of each the estate stands up, every one
+/// of them publishes the owning service's own identifier.
+fn indexed_identifier_prefixes(row: &Row) -> Vec<(String, &'static str)> {
+    let mut required: Vec<(String, &'static str)> = (0..row.subnets_per_side)
+        .map(|index| (format!("EcsSubnetId{index}"), "subnet-"))
+        .collect();
+    for index in 0..route_tables_per_side(row) {
+        required.push((format!("EcsPrivateRouteTable{index}Id"), "rtb-"));
+        required.push((format!("CachePrivateRouteTable{index}Id"), "rtb-"));
+    }
+    required
+}
 
 /// Read one output the settled stack published.
 fn published(case: &str, outputs: &BTreeMap<String, String>, key: &str) -> String {
@@ -779,6 +874,14 @@ async fn the_estate_settles_and_reads_back(row: &Row) {
              ({prefix}…), got {value:?}"
         );
     }
+    for (key, prefix) in indexed_identifier_prefixes(row) {
+        let value = published(case, &outputs, &key);
+        assert!(
+            value.starts_with(prefix),
+            "case {case:?}: expected {key} to publish the owning service's identifier \
+             ({prefix}…), got {value:?}"
+        );
+    }
 
     let service_arn = published(case, &outputs, "EcsServiceArn");
     let service_name = published(case, &outputs, "EcsServiceName");
@@ -789,8 +892,15 @@ async fn the_estate_settles_and_reads_back(row: &Row) {
     let gateway_id = published(case, &outputs, "TransitGatewayId");
     let ecs_vpc = published(case, &outputs, "EcsVpcId");
     let cache_vpc = published(case, &outputs, "CacheVpcId");
-    let ecs_subnet = published(case, &outputs, "EcsSubnetId");
-    let ecs_route_table = published(case, &outputs, "EcsPrivateRouteTableId");
+    let ecs_subnet_ids: Vec<String> = (0..row.subnets_per_side)
+        .map(|index| published(case, &outputs, &format!("EcsSubnetId{index}")))
+        .collect();
+    let ecs_route_tables: Vec<String> = (0..route_tables_per_side(row))
+        .map(|index| published(case, &outputs, &format!("EcsPrivateRouteTable{index}Id")))
+        .collect();
+    let cache_route_tables: Vec<String> = (0..route_tables_per_side(row))
+        .map(|index| published(case, &outputs, &format!("CachePrivateRouteTable{index}Id")))
+        .collect();
     let cache_attachment = published(case, &outputs, "CacheVpcTgwAttachmentId");
     let cache_tgw_route_table = published(case, &outputs, "CacheTgwRouteTableId");
 
@@ -825,7 +935,12 @@ async fn the_estate_settles_and_reads_back(row: &Row) {
 
     // READ 2, Amazon EC2: the subnet the service places its interface in belongs to the client
     // side's own VPC.
-    let (status, subnets) = ec2(&router, "DescribeSubnets", &[("SubnetId.1", &ecs_subnet)]).await;
+    let (status, subnets) = ec2(
+        &router,
+        "DescribeSubnets",
+        &[("SubnetId.1", &ecs_subnet_ids[0])],
+    )
+    .await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected DescribeSubnets to answer 200, got {status} with {subnets}"
@@ -836,45 +951,75 @@ async fn the_estate_settles_and_reads_back(row: &Row) {
         "case {case:?}: expected the service's subnet in the client VPC, got {subnets}"
     );
 
-    // READ 3, Amazon EC2: the route table the client side's subnets are associated with is the
-    // one the stack created, and it routes its own CIDR locally and nothing through the gateway
-    // — which is what makes a diagnosis of this estate report the cache CIDR unrouted.
-    let (status, route_tables) = ec2(
-        &router,
-        "DescribeRouteTables",
-        &[
-            ("Filter.1.Name", "association.subnet-id"),
-            ("Filter.1.Value.1", &ecs_subnet),
-        ],
-    )
-    .await;
+    // READ 3, Amazon EC2: the route tables the client side's subnets are associated with are
+    // the ones the stack created — all of them, however many it declared — and they route the
+    // client side's own CIDR locally and nothing through the gateway, which is what makes a
+    // diagnosis of this estate report the cache CIDR unrouted.
+    let mut by_subnet: Vec<(String, String)> = vec![(
+        "Filter.1.Name".to_string(),
+        "association.subnet-id".to_string(),
+    )];
+    for (index, subnet) in ecs_subnet_ids.iter().enumerate() {
+        by_subnet.push((format!("Filter.1.Value.{}", index + 1), subnet.clone()));
+    }
+    let members: Vec<(&str, &str)> = by_subnet
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let (status, route_tables) = ec2(&router, "DescribeRouteTables", &members).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected DescribeRouteTables to answer 200, got {status} with \
          {route_tables}"
     );
-    // The table is reported once as the association's and once as its own, so the reading is
+    // A table is reported once as the association's and once as its own, so the reading is
     // of the DISTINCT tables the filter matched.
     let mut reported_tables: Vec<String> = elements(&route_tables, "routeTableId");
     reported_tables.sort();
     reported_tables.dedup();
+    let mut declared_tables = ecs_route_tables.clone();
+    declared_tables.sort();
     assert_eq!(
-        reported_tables,
-        vec![ecs_route_table.clone()],
-        "case {case:?}: expected the stack's own route table for the service's subnet, got \
+        reported_tables, declared_tables,
+        "case {case:?}: expected the stack's own route tables for the service's subnets, got \
          {route_tables}"
     );
     assert_eq!(
         elements(&route_tables, "destinationCidrBlock"),
-        vec![ECS_VPC_CIDR.to_string()],
-        "case {case:?}: expected the client route table to carry only its local route, got \
+        vec![ECS_VPC_CIDR.to_string(); ecs_route_tables.len()],
+        "case {case:?}: expected each client route table to carry only its local route, got \
          {route_tables}"
     );
     assert!(
         !route_tables.contains(&gateway_id),
-        "case {case:?}: expected no route through the gateway in the client route table, got \
+        "case {case:?}: expected no route through the gateway in the client route tables, got \
          {route_tables}"
     );
+
+    // The same read on the CACHE side: every private route table there is LOCAL-ONLY — the
+    // cache VPC's own CIDR, targeted locally — so nothing routes the client side's CIDR back
+    // through the gateway either.
+    for table in cache_route_tables.iter() {
+        let (status, described) =
+            ec2(&router, "DescribeRouteTables", &[("RouteTableId.1", table)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DescribeRouteTables to answer 200 for {table}, got {status} \
+             with {described}"
+        );
+        assert_eq!(
+            (
+                elements(&described, "destinationCidrBlock"),
+                elements(&described, "gatewayId"),
+            ),
+            (
+                vec![CACHE_VPC_CIDR.to_string()],
+                vec![LOCAL_ROUTE_TARGET.to_string()],
+            ),
+            "case {case:?}: expected the cache route table {table} to be local-only, got \
+             {described}"
+        );
+    }
 
     // READ 4, Amazon ElastiCache: the cluster the estate created is AVAILABLE — the status the
     // whole deploy was held open for — on the port and with the node count declared.
@@ -1192,6 +1337,22 @@ async fn the_estate_settles_and_reads_back(row: &Row) {
         "case {case:?}: expected the modelled refusal of a stack that does not exist, got \
          {refused}"
     );
+
+    // And the teardown is IDEMPOTENT: deleting a stack the service no longer holds is the
+    // clean no-op CloudFormation answers it with, leaving the stack just as gone.
+    let (status, repeated) = cloudformation(&router, "DeleteStack", &[("StackName", row.stack)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected a repeated DeleteStack to be the no-op success, got {status} \
+         with {repeated}"
+    );
+    let (status, gone) = cloudformation(&router, "DescribeStacks", &[("StackName", row.stack)]).await;
+    assert_eq!(
+        (status, element(&gone, "Code")),
+        (400, VALIDATION_ERROR.to_string()),
+        "case {case:?}: expected the stack to stay gone after a repeated delete, got {status} \
+         with {gone}"
+    );
 }
 
 /// RULE: the wider estate — two subnets a side, a transit gateway route table a side and a
@@ -1208,4 +1369,12 @@ async fn the_wide_transit_gateway_cache_estate_settles_and_reads_back() {
 #[tokio::test]
 async fn the_narrow_transit_gateway_cache_estate_settles_and_reads_back() {
     the_estate_settles_and_reads_back(&ROWS[1]).await;
+}
+
+/// RULE (the same rule over an estate whose subnets sit behind a PRIVATE ROUTE TABLE EACH):
+/// two subnets a side, a route table per subnet and a single-node cluster settle the same way,
+/// and the diagnosis resolves the service's subnets to every one of those tables.
+#[tokio::test]
+async fn the_split_route_table_transit_gateway_cache_estate_settles_and_reads_back() {
+    the_estate_settles_and_reads_back(&ROWS[2]).await;
 }

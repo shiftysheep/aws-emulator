@@ -330,6 +330,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         slot.obfuscation_setting = input.obfuscation_setting;
         slot.multiple_values_setting = input.multiple_values_setting;
         slot.sub_slot_setting = sub_slot_setting;
+        // This call IS the slot's update, so it is the write that moves the instant the
+        // definition last changed at.
         slot.last_updated_date_time = ::std::time::SystemTime::now();
 
         // The response is read back off the record that was just stored, so what this

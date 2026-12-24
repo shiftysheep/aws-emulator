@@ -12,16 +12,17 @@ use super::*;
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connectcampaignsv2-amazonconnectcampaignservicev2.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#ChannelSubtypeConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct ChannelSubtypeConfig {
     pub telephony: Option<TelephonyChannelSubtypeConfig>,
     pub sms: Option<SmsChannelSubtypeConfig>,
     pub email: Option<EmailChannelSubtypeConfig>,
     pub whats_app: Option<WhatsAppChannelSubtypeConfig>,
+    pub task: Option<TaskChannelSubtypeConfig>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#TelephonyChannelSubtypeConfig")]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct TelephonyChannelSubtypeConfig {
     pub capacity: Option<f64>,
     pub connect_queue_id: Option<String>,
@@ -31,7 +32,7 @@ pub struct TelephonyChannelSubtypeConfig {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#TelephonyOutboundMode")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum TelephonyOutboundMode {
     Progressive(ProgressiveConfig),
     Predictive(PredictiveConfig),
@@ -40,13 +41,13 @@ pub enum TelephonyOutboundMode {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#ProgressiveConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct ProgressiveConfig {
     pub bandwidth_allocation: f64,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#PredictiveConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct PredictiveConfig {
     pub bandwidth_allocation: f64,
     pub pacing_strategies: Option<Vec<PacingStrategy>>,
@@ -54,13 +55,13 @@ pub struct PredictiveConfig {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#PacingStrategy")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum PacingStrategy {
     abandonmentRate(AbandonmentRatePacingConfig),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#AbandonmentRatePacingConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct AbandonmentRatePacingConfig {
     pub target_rate: f64,
     pub connection_start_point: String,
@@ -69,12 +70,12 @@ pub struct AbandonmentRatePacingConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#AgentlessConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct AgentlessConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#PreviewConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct PreviewConfig {
     pub bandwidth_allocation: f64,
     pub timeout_config: TimeoutConfig,
@@ -82,13 +83,13 @@ pub struct PreviewConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#TimeoutConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct TimeoutConfig {
     pub duration_in_seconds: i32,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#TelephonyOutboundConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct TelephonyOutboundConfig {
     pub connect_contact_flow_id: String,
     pub connect_source_phone_number: Option<String>,
@@ -97,14 +98,14 @@ pub struct TelephonyOutboundConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#AnswerMachineDetectionConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct AnswerMachineDetectionConfig {
     pub enable_answer_machine_detection: bool,
     pub await_answer_machine_prompt: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#SmsChannelSubtypeConfig")]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SmsChannelSubtypeConfig {
     pub capacity: Option<f64>,
     pub outbound_mode: SmsOutboundMode,
@@ -113,20 +114,20 @@ pub struct SmsChannelSubtypeConfig {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#SmsOutboundMode")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum SmsOutboundMode {
     Agentless(AgentlessConfig),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#SmsOutboundConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct SmsOutboundConfig {
     pub connect_source_phone_number_arn: String,
     pub wisdom_template_arn: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#EmailChannelSubtypeConfig")]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct EmailChannelSubtypeConfig {
     pub capacity: Option<f64>,
     pub outbound_mode: EmailOutboundMode,
@@ -135,13 +136,13 @@ pub struct EmailChannelSubtypeConfig {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#EmailOutboundMode")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum EmailOutboundMode {
     Agentless(AgentlessConfig),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#EmailOutboundConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct EmailOutboundConfig {
     pub connect_source_email_address: String,
     pub source_email_address_display_name: Option<String>,
@@ -149,7 +150,7 @@ pub struct EmailOutboundConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#WhatsAppChannelSubtypeConfig")]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct WhatsAppChannelSubtypeConfig {
     pub capacity: Option<f64>,
     pub outbound_mode: WhatsAppOutboundMode,
@@ -158,41 +159,57 @@ pub struct WhatsAppChannelSubtypeConfig {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#WhatsAppOutboundMode")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum WhatsAppOutboundMode {
     Agentless(AgentlessConfig),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#WhatsAppOutboundConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct WhatsAppOutboundConfig {
     pub connect_source_phone_number_arn: String,
     pub wisdom_template_arn: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#TaskChannelSubtypeConfig")]
+#[derive(Debug, Clone)]
+pub struct TaskChannelSubtypeConfig {
+    pub capacity: Option<f64>,
+    pub connect_queue_id: Option<String>,
+    pub outbound_mode: TaskOutboundMode,
+    pub default_outbound_config: TaskOutboundConfig,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#TaskOutboundMode")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum TaskOutboundMode {
+    Agentless(AgentlessConfig),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#TaskOutboundConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct TaskOutboundConfig {
+    pub contact_flow_id: Option<String>,
+    pub task_template_id: Option<String>,
+}
+
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#Source")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Source {
     customerProfilesSegmentArn(String),
     eventTrigger(EventTrigger),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#EventTrigger")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct EventTrigger {
     pub customer_profiles_domain_arn: Option<String>,
 }
 
-/// `Schedule`: a campaign's window, whose `startTime` and `endTime` travel as the RFC
-/// 3339 strings the model's `date-time` format declares.
-///
-/// That form is supplied for every format-less timestamp member of this model at the one
-/// place this service installs it, its protocol seam (`crate::service`'s
-/// `override_protocol`), so this shape's schema and codec are the model's own, read
-/// straight out of it by the attribute below like every shape beside it.
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#Schedule")]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Schedule {
     pub start_time: ::aws_smithy_types::DateTime,
     pub end_time: ::aws_smithy_types::DateTime,
@@ -200,14 +217,14 @@ pub struct Schedule {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#EntryLimitsConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct EntryLimitsConfig {
     pub max_entry_count: i32,
     pub min_entry_interval: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#CommunicationTimeConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct CommunicationTimeConfig {
     pub local_time_zone_config: LocalTimeZoneConfig,
     pub telephony: Option<TimeWindow>,
@@ -217,7 +234,7 @@ pub struct CommunicationTimeConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#LocalTimeZoneConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct LocalTimeZoneConfig {
     pub default_time_zone: Option<String>,
     pub local_time_zone_detection: Option<Vec<String>>,
@@ -225,7 +242,7 @@ pub struct LocalTimeZoneConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#TimeWindow")]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct TimeWindow {
     pub open_hours: OpenHours,
     pub restricted_periods: Option<RestrictedPeriods>,
@@ -233,13 +250,13 @@ pub struct TimeWindow {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#OpenHours")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum OpenHours {
     dailyHours(std::collections::HashMap<String, Vec<TimeRange>>),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#TimeRange")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct TimeRange {
     pub start_time: String,
     pub end_time: String,
@@ -247,13 +264,13 @@ pub struct TimeRange {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#RestrictedPeriods")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum RestrictedPeriods {
     restrictedPeriodList(Vec<RestrictedPeriod>),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#RestrictedPeriod")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct RestrictedPeriod {
     pub name: Option<String>,
     pub start_date: String,
@@ -261,7 +278,7 @@ pub struct RestrictedPeriod {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#CommunicationLimitsConfig")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct CommunicationLimitsConfig {
     pub all_channel_subtypes: Option<CommunicationLimits>,
     pub instance_limits_handling: Option<String>,
@@ -269,13 +286,13 @@ pub struct CommunicationLimitsConfig {
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#CommunicationLimits")]
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum CommunicationLimits {
     communicationLimitsList(Vec<CommunicationLimit>),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#CommunicationLimit")]
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct CommunicationLimit {
     pub max_count_per_recipient: i32,
     pub frequency: i32,
@@ -402,7 +419,7 @@ pub const ENCRYPTION_TYPE_VALUES: &[&str] = &["KMS"];
 
 
 /// The values `EventType` accepts on the wire.
-pub const EVENT_TYPE_VALUES: &[&str] = &["Campaign-Email", "Campaign-Orchestration", "Campaign-SMS", "Campaign-Telephony", "Campaign-WebNotification", "Campaign-WhatsApp"];
+pub const EVENT_TYPE_VALUES: &[&str] = &["Campaign-Email", "Campaign-Orchestration", "Campaign-SMS", "Campaign-Task", "Campaign-Telephony", "Campaign-WebNotification", "Campaign-WhatsApp"];
 
 
 /// The values `ExternalCampaignType` accepts on the wire.
@@ -443,5 +460,9 @@ pub const LOCAL_TIME_ZONE_DETECTION_TYPE_VALUES: &[&str] = &["AREA_CODE", "ZIP_C
 
 /// The values `ProfileOutboundRequestFailureCode` accepts on the wire.
 pub const PROFILE_OUTBOUND_REQUEST_FAILURE_CODE_VALUES: &[&str] = &["Conflict", "InvalidInput", "RequestThrottled", "ResourceNotFound", "UnknownError"];
+
+
+/// The values `ReferenceType` accepts on the wire.
+pub const REFERENCE_TYPE_VALUES: &[&str] = &["DATE", "EMAIL", "NUMBER", "STRING", "URL"];
 
 

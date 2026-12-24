@@ -40,13 +40,13 @@ use service_com_amazonaws_comprehend_comprehend_20171127::ops::types::{
     CreateDocumentClassifierOutput, DescribeDocumentClassifierInput,
     DescribeDocumentClassifierOutput, DetectDominantLanguageInput, DetectDominantLanguageOutput,
     DetectSentimentInput, DetectSentimentOutput, DetectTargetedSentimentInput,
-    DocumentClassifierInputDataConfig, ListDatasetsInput, ListEndpointsInput, ListEndpointsOutput,
-    ListTagsForResourceInput, ListTagsForResourceOutput, Tag, TagResourceInput,
-    BATCH_DETECT_SENTIMENT_INPUT_SCHEMA, CREATE_DOCUMENT_CLASSIFIER_INPUT_SCHEMA,
+    DocumentClassifierInputDataConfig, ListEndpointsInput, ListEndpointsOutput,
+    ListEntityRecognizersInput, ListTagsForResourceInput, ListTagsForResourceOutput, Tag,
+    TagResourceInput, BATCH_DETECT_SENTIMENT_INPUT_SCHEMA, CREATE_DOCUMENT_CLASSIFIER_INPUT_SCHEMA,
     DESCRIBE_DOCUMENT_CLASSIFIER_INPUT_SCHEMA, DETECT_DOMINANT_LANGUAGE_INPUT_SCHEMA,
     DETECT_SENTIMENT_INPUT_SCHEMA, DETECT_TARGETED_SENTIMENT_INPUT_SCHEMA,
-    LIST_DATASETS_INPUT_SCHEMA, LIST_ENDPOINTS_INPUT_SCHEMA, LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
-    TAG_RESOURCE_INPUT_SCHEMA,
+    LIST_ENDPOINTS_INPUT_SCHEMA, LIST_ENTITY_RECOGNIZERS_INPUT_SCHEMA,
+    LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA, TAG_RESOURCE_INPUT_SCHEMA,
 };
 
 use crate::comprehend_client::{
@@ -766,8 +766,11 @@ fn failures() -> Vec<Failure> {
         },
         Failure {
             case: "an operation of this service that is still a scaffold",
-            operation: "ListDatasets",
-            cbor: cbor_body(LIST_DATASETS_INPUT_SCHEMA, &ListDatasetsInput::default()),
+            operation: "ListEntityRecognizers",
+            cbor: cbor_body(
+                LIST_ENTITY_RECOGNIZERS_INPUT_SCHEMA,
+                &ListEntityRecognizersInput::default(),
+            ),
             json: json!({}),
             code: "NotImplemented",
             status: 501,

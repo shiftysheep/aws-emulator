@@ -39,17 +39,25 @@
 //! `application-autoscaling:TagResource` action", so both are required and either one
 //! withheld refuses the call.
 //!
-//! The RESOURCE is the scalable target the request addresses: its own ARN where this service
-//! holds that target, and otherwise every scalable target of the Region
-//! ([`every_scalable_target`]) — a registration names a target that does not exist yet, and
-//! the ARN its create will mint is no value a policy could have been written against.
+//! The RESOURCE is the scalable target the request addresses, named the way THAT request names
+//! it. An operation of the tagging family addresses it by its ARN (`ResourceARN`), so that ARN
+//! is the resource the decision is made against, whichever target of this Region it belongs to
+//! and whether or not one answers to it — IAM decides a grant from the ARN the request carries,
+//! not from the store. An operation that names the target by its identity members instead is
+//! judged against the stored ARN of that target where this service holds it, and otherwise
+//! against every scalable target of the Region ([`every_scalable_target`]) — a registration
+//! names a target that does not exist yet, and the ARN its create will mint is no value a policy
+//! could have been written against. Because each `ScalableDimension` of one resource is its own
+//! scalable target with its own ARN, a grant scoped to one of those ARNs covers that target's
+//! calls and no sibling's.
 //!
 //! The CONDITION CONTEXT is what the request carries that this service publishes keys for:
 //! `application-autoscaling:service-namespace` and
 //! `application-autoscaling:scalable-dimension`, the two condition keys this service
-//! publishes, plus the global tag keys — `aws:RequestTag/<key>` and `aws:TagKeys` for the
-//! tags the request carries, and `aws:ResourceTag/<key>` for the tags the addressed target
-//! holds. That is what lets a grant scoped to one dimension, or to a tagged target, be
+//! publishes, plus the global tag keys — `aws:RequestTag/<key>` for the tags the request
+//! carries, `aws:TagKeys` for every tag key it names (the keys of the tags it attaches, or the
+//! keys an untagging request removes), and `aws:ResourceTag/<key>` for the tags the addressed
+//! target holds. That is what lets a grant scoped to one dimension, or to a tagged target, be
 //! decided here exactly as IAM decides it.
 //!
 //! ## The callers this gate does not bound
@@ -152,8 +160,9 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     // Every action the call needs: the operation's own, and — for a registration that
     // carries tags — the tagging permission such a call also requires.
     let mut actions = vec![format!("{ACTION_PREFIX}:{operation}")];
-    if carries_tags(request) {
-        actions.push(format!("{ACTION_PREFIX}:{TAG_RESOURCE_ACTION}"));
+    let tagging = format!("{ACTION_PREFIX}:{TAG_RESOURCE_ACTION}");
+    if carries_tags(request) && !actions.contains(&tagging) {
+        actions.push(tagging);
     }
     for action in actions {
         decide(&caller, &action, &addressed.resource, &context)?;
@@ -232,30 +241,22 @@ fn every_scalable_target(region: &str) -> String {
     ::emulator_server::emulator_arn(ACTION_PREFIX, region, "scalable-target/*")
 }
 
-/// The target the request addresses: its stored ARN and tags where this service holds that
-/// target, and the Region's whole collection otherwise.
+/// The target the request addresses: the ARN the request itself names where it names one, else
+/// the stored ARN of the target its identity members name, and the Region's whole collection
+/// otherwise — with the tags that target holds wherever this service holds it.
 fn addressed<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     request: &Value,
 ) -> Addressed {
     let region = crate::state::request_region(ctx.parts());
+    // A request of the tagging family addresses the target BY ITS ARN, and IAM judges such a
+    // request against the ARN it carries — so the decision is scoped to that one target, whether
+    // or not this Region holds a target answering to it.
+    let named_arn = member(request, "ResourceARN");
     let mut addressed = Addressed {
-        resource: every_scalable_target(&region),
+        resource: named_arn.map_or_else(|| every_scalable_target(&region), str::to_string),
         resource_tags: Vec::new(),
-    };
-    let (Some(service_namespace), Some(resource_id), Some(scalable_dimension)) = (
-        member(request, "ServiceNamespace"),
-        member(request, "ResourceId"),
-        member(request, "ScalableDimension"),
-    ) else {
-        return addressed;
-    };
-    let key = crate::state::TargetKey {
-        region,
-        service_namespace: service_namespace.to_string(),
-        resource_id: resource_id.to_string(),
-        scalable_dimension: scalable_dimension.to_string(),
     };
     let Some(state) = crate::state::service_state(engine) else {
         return addressed;
@@ -263,7 +264,16 @@ fn addressed<Eng: Send + Sync + 'static>(
     // A READ of this service's own store, taken and released before the operation runs: it
     // changes nothing a later caller sees.
     let state = state.lock();
-    if let Some(record) = state.targets.get(&key) {
+    // Which target of the store the request addresses: the one the named ARN resolves to, under
+    // the one resolution the tagging family shares, else the one its identity members name.
+    let key = match named_arn {
+        Some(arn) => match state.resolve_tagged_target_arn(arn, &region) {
+            crate::state::tag_target_arns::TaggedTargetArn::Registered(key) => Some(key),
+            _ => None,
+        },
+        None => identity_key(request, &region),
+    };
+    if let Some(record) = key.and_then(|key| state.targets.get(&key)) {
         addressed.resource = record.arn.clone();
         addressed.resource_tags = record
             .tags
@@ -272,6 +282,22 @@ fn addressed<Eng: Send + Sync + 'static>(
             .collect();
     }
     addressed
+}
+
+/// The target a request names by its IDENTITY members — the three a scalable target is
+/// addressed by — or `None` for a request that does not name all three.
+fn identity_key(request: &Value, region: &str) -> Option<crate::state::TargetKey> {
+    let (service_namespace, resource_id, scalable_dimension) = (
+        member(request, "ServiceNamespace")?,
+        member(request, "ResourceId")?,
+        member(request, "ScalableDimension")?,
+    );
+    Some(crate::state::TargetKey {
+        region: region.to_string(),
+        service_namespace: service_namespace.to_string(),
+        resource_id: resource_id.to_string(),
+        scalable_dimension: scalable_dimension.to_string(),
+    })
 }
 
 /// The condition keys this request carries values for: the two this service publishes, read
@@ -297,6 +323,11 @@ fn condition_context(request: &Value, addressed: &Addressed) -> Vec<(String, Str
         // qualifiers compare against.
         context.push(("aws:TagKeys".to_string(), tag));
     }
+    // An untagging request names its keys as a LIST rather than as a tag map, and those keys are
+    // the ones `aws:TagKeys` carries for it.
+    for tag in request_tag_keys(request) {
+        context.push(("aws:TagKeys".to_string(), tag));
+    }
     for (tag, value) in &addressed.resource_tags {
         context.push((format!("aws:ResourceTag/{tag}"), value.clone()));
     }
@@ -318,6 +349,21 @@ fn request_tags(request: &Value) -> Vec<(String, String)> {
                         value.as_str().unwrap_or_default().to_string(),
                     )
                 })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The tag KEYS a request names without a value of its own: `TagKeys`, the list an untagging
+/// request names the tags it removes by. They are tag keys the request carries, so
+/// `aws:TagKeys` carries them, but no `aws:RequestTag/<key>` value follows from them.
+fn request_tag_keys(request: &Value) -> Vec<String> {
+    request
+        .get("TagKeys")
+        .and_then(Value::as_array)
+        .map(|keys| {
+            keys.iter()
+                .filter_map(|key| key.as_str().map(str::to_string))
                 .collect()
         })
         .unwrap_or_default()

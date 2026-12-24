@@ -52,7 +52,7 @@ const SESSION_NAME: &str = "resolve-probe";
 /// The emulator these rows drive: this service, the identity service whose documents the decision
 /// is read from, and the service that OWNS the authorization details of a refused request, on ONE
 /// engine.
-fn emulator_with_authorization_details() -> MultiServiceRouter {
+pub(crate) fn emulator_with_authorization_details() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -73,7 +73,7 @@ fn emulator_with_authorization_details() -> MultiServiceRouter {
 }
 
 /// `GET /authorization-details/{id}`: the read IAM Toolbox serves, signed as the account.
-async fn authorization_details(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
+pub(crate) async fn authorization_details(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     let authorization = format!(
         "AWS4-HMAC-SHA256 Credential={ACCOUNT_KEY}/20260101/us-east-1/{IAM_SIGNING_NAME}/\
          aws4_request, SignedHeaders=host, Signature=0"

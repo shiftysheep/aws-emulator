@@ -242,9 +242,10 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 message: SESSION_ID_INVALID.to_string(),
             },
             // The other side of the rule: the REPORT of a job run echoes an identifier of
-            // no form this service's ids take, while a job-run route whose APPLICATION label
-            // resolves to nothing is still the run the route's two labels name together —
-            // which on both the grant path and the report is the run's own not-found class.
+            // no form this service's ids take and states the run's own not-found class for a
+            // reference it cannot resolve, while the GRANT path resolves the run the route's
+            // two labels name together and refuses every unresolvable reference as input
+            // validation.
             Refusal {
                 case: format!("GetJobRun(malformed job run {unknown})"),
                 method: "GET",
@@ -257,9 +258,9 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 case: format!("GetDashboardForJobRun(unknown application {unknown})"),
                 method: "GET",
                 uri: format!("/applications/{unknown}/jobruns/{job_run_id}/dashboard"),
-                status: 404,
-                shape: "ResourceNotFoundException",
-                message: JOB_RUN_NOT_FOUND.to_string(),
+                status: 400,
+                shape: "ValidationException",
+                message: JOB_RUN_ID_INVALID.to_string(),
             },
             Refusal {
                 case: format!("GetJobRun(unknown application {unknown})"),
@@ -275,15 +276,15 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
         }
     }
 
-    // An id that IS of this service's form and names no run: the grant path and the REPORT of
-    // the same run both state the run's own not-found class.
+    // An id that IS of this service's form and names no run: the grant path refuses it as
+    // input validation, the REPORT of the same run states the run's own not-found class.
     for (case, uri, status, shape, message) in [
         (
             "GetDashboardForJobRun(absent run of this service's id form)",
             format!("/applications/{job_application}/jobruns/{ABSENT_RUN_OF_ID_FORM}/dashboard"),
-            404,
-            "ResourceNotFoundException",
-            JOB_RUN_NOT_FOUND,
+            400,
+            "ValidationException",
+            JOB_RUN_ID_INVALID,
         ),
         (
             "GetJobRun(absent run of this service's id form)",
@@ -372,11 +373,11 @@ async fn a_refused_access_grant_read_leaves_the_stored_resources_alone() {
         );
     }
     // The same for an id of this service's own form that names no run, which the grant path
-    // answers as the run that is not there: neither refusal writes anything.
+    // answers as input validation too: neither refusal writes anything.
     let absent = get_dashboard(&router, &application_id, ABSENT_RUN_OF_ID_FORM, "").await;
     assert_eq!(
-        absent.status, 404,
-        "case {ABSENT_RUN_OF_ID_FORM:?}: expected 404, got {} with {:?}",
+        absent.status, 400,
+        "case {ABSENT_RUN_OF_ID_FORM:?}: expected 400, got {} with {:?}",
         absent.status, absent.body
     );
     let after = get_job_run(&router, &application_id, &job_run_id).await;

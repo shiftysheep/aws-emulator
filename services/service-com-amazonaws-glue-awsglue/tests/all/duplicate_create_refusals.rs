@@ -8,8 +8,7 @@
 //! error class with for THAT operation and resource — its fixed text exactly, with only
 //! the variable parts the service names (read off the request, or the account this
 //! emulator serves) and composed ONCE, never a per-resource sentence concatenated with a
-//! generic one; and where the service's surface puts its refusals inside a JSON document
-//! (the business catalog), the `Message` carries that document. A create for a name
+//! generic one. A create for a name
 //! already taken on an operation that models `IdempotentParameterMismatchException`
 //! ("the same unique identifier was associated with two different records") answers THAT
 //! error when the definition submitted is not the stored one, and — the name being that
@@ -142,9 +141,7 @@ fn collisions() -> Vec<Collision> {
             operation: "CreateGlossary",
             body: glossary_body,
             code: "AlreadyExistsException",
-            message: |name| {
-                format!("{{\"Message\":\"A glossary with name '{name}' already exists.\"}}")
-            },
+            message: |name| format!("A glossary with name '{name}' already exists."),
         },
         Collision {
             case: "connection",
@@ -215,11 +212,11 @@ async fn a_duplicate_create_answers_the_service_wording_for_that_resource() {
     }
 }
 
-/// The business catalog's refusal is a JSON DOCUMENT in `Message`, so a client that
-/// parses the nested envelope — which is what that surface's refusals require — reads the
-/// sentence out of it and finds the glossary it asked for named there.
+/// The business catalog's refusal carries its SENTENCE in `Message`, so a client reads the
+/// collision it asked about directly and finds the glossary it asked for named there — not a
+/// nested envelope it would have to parse a second time.
 #[tokio::test]
-async fn a_duplicate_glossary_create_carries_a_json_document_as_its_message() {
+async fn a_duplicate_glossary_create_carries_its_sentence_as_the_message() {
     let router = emulator();
 
     for (case, name) in names("glossary") {
@@ -231,13 +228,17 @@ async fn a_duplicate_glossary_create_carries_a_json_document_as_its_message() {
              with {body}"
         );
         let message = error_message(&body);
-        let nested: Value = serde_json::from_str(&message).unwrap_or_else(|error| {
-            panic!("case {case}: Message must be a JSON document, got {message:?} ({error})")
-        });
         assert_eq!(
-            nested.get("Message").and_then(Value::as_str),
-            Some(format!("A glossary with name '{name}' already exists.").as_str()),
-            "case {case}: the nested envelope must carry the sentence, got {nested}"
+            message,
+            format!("A glossary with name '{name}' already exists."),
+            "case {case}: the refusal must name the glossary it asked for, got {body}"
+        );
+        let nested = serde_json::from_str::<Value>(&message)
+            .ok()
+            .and_then(|parsed| parsed.get("Message").cloned());
+        assert!(
+            nested.is_none(),
+            "case {case}: Message must not carry a nested refusal body, got {nested:?}"
         );
     }
 }

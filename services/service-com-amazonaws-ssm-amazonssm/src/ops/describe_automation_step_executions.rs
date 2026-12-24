@@ -77,6 +77,21 @@
 //! * `InvalidFilterValue` (HTTP 400) — The filter value isn't valid. Verify the value and try
 //!   again.
 //! * `InvalidNextToken` (HTTP 400) — The specified token isn't valid.
+//!
+//! ## How a filter is read
+//!
+//! A filter's KEY has to name a property of a step execution and may be named once: a key
+//! outside the modelled `StepExecutionFilterKey` enum names none (`InvalidFilterKey`), and a
+//! key named twice asks the same question twice (`InvalidFilterKey`), as does a second value
+//! for a key that bounds ONE instant (`InvalidFilterValue`).
+//!
+//! A filter's VALUES are MATCHED against the steps this execution holds rather than validated
+//! against the member the key narrows by. A key that names a VALUE of that member selects the
+//! steps holding it, so a value no step holds — a status, a name, an action, an id, or an
+//! iteration no parent step reached — selects no step and the report is served an empty
+//! `StepExecutions` list. A key that BOUNDS the start time states a bound, and a value that is
+//! no timestamp states none at all, so such a filter narrows nothing rather than refusing the
+//! read or emptying it.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -154,9 +169,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::automation::{
-            duplicate_step_execution_filter_key, duplicate_filter_values_rejection,
-            is_step_execution_filter_key,
-            step_execution_filter_value_rejection, step_execution_page_size, StepExecutionRecord,
+            duplicate_filter_values_rejection, duplicate_step_execution_filter_key,
+            is_step_execution_filter_key, step_execution_page_size, StepExecutionRecord,
         };
         use crate::state::{
             invalid_filter_key_message, is_activation_id, request_region, UNISSUED_NEXT_TOKEN,
@@ -214,21 +228,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
-            // A value outside what the key may carry is not a value of the property that
-            // key filters, so the filter cannot be served: "The filter value isn't valid.
-            // Verify the value and try again" (`InvalidFilterValue`).
-            if let Some(why) = filter
-                .values
-                .iter()
-                .find_map(|value| step_execution_filter_value_rejection(&filter.key, value))
-            {
-                return Err(
-                    DescribeAutomationStepExecutionsErrorModeled::InvalidFilterValue(
-                        InvalidFilterValue { message: Some(why) },
-                    )
-                    .into(),
-                );
-            }
+            // The filter's VALUES are not held to the form of the member the key narrows by:
+            // a step-execution filter is MATCHED against the steps this execution holds
+            // (`crate::state::automation::StepExecutionRecord::matches_filter`), so a value no
+            // step holds selects no step, and an instant BOUND that is no timestamp states no
+            // bound at all and narrows nothing — neither is refused. RECORDED BEHAVIOUR
+            // (corpus `simparity-wire-aws-v1`, fixture
+            // `ssm-automation-step-filter-values-and-parent-iteration-key`): a step report
+            // whose `StartTime…` bound is no instant is answered HTTP 200 with the step
+            // executions the report holds, and one whose `ParentStepIteration` is no iteration
+            // any parent step reached with an empty `StepExecutions` list.
         }
 
         let page_size = step_execution_page_size(input.max_results)

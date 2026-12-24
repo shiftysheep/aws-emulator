@@ -53,6 +53,10 @@ pub(super) const SURFACE: Surface = Surface {
     // The modelled refusal of all three operations, which is what says there is no tag set left
     // to reconcile.
     not_found: "NotFoundException",
+    // AWS AppSync tells an in-process provisioning call from a client's request, so the three
+    // records CloudFormation keeps about a resource it provisioned are part of the set this
+    // reconciliation is the source of — the same set the resource's own create submitted.
+    provenance_tags_travel: true,
 };
 
 /// Bring the tags of the AppSync resource `resource_arn` names to the set this deployment gives

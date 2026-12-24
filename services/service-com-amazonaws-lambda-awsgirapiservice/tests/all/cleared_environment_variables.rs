@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! CLEARING a function's environment variables, end to end over HTTP: what the write that
-//! clears them answers, and what every later read of the function reports.
+//! The environment a function HOLDS against the one it holds none of, end to end over HTTP:
+//! what each write answers, and what every later read of the function reports.
 //!
 //! RULE: `FunctionConfiguration$Environment` reports "the function's environment variables",
-//! so the member is part of an answer exactly when the function HOLDS at least one variable:
-//! a write that leaves the set empty leaves the function holding no environment variable, and
-//! every projection of it — the write's own answer and every later read — reports no
-//! `Environment` member at all rather than a present structure over an empty map.
+//! and the member is part of an answer for exactly a function that HOLDS an environment,
+//! carrying `Variables` as the map that environment holds — empty for one naming no variable.
+//! A create states the whole configuration of the function it makes, so an `Environment` it
+//! states is one the function holds whatever its map names; an update REPLACES the variables
+//! a function holds, so one naming no variable clears the environment and leaves the function
+//! holding none, which is what a create naming no `Environment` leaves too. Every projection
+//! of such a function — the write's own answer and every later read — reports no `Environment`
+//! member at all.
 //!
 //! The rows differ along what the rule generalises over: how MANY variables the write names
 //! (none, one, two, three), how a set of none is stated (an `Environment` whose `Variables`
@@ -229,23 +233,38 @@ async fn an_update_reports_the_environment_only_while_the_function_holds_a_varia
 }
 
 #[tokio::test]
-async fn a_create_naming_no_variable_holds_none_and_the_clear_outlives_later_writes() {
-    // A create that states the member with no variable in it holds no environment variable,
-    // exactly as a create that states no member does: both are reported with no `Environment`
-    // member. The holding is what is stored, so it survives a write that names the member not
-    // at all and is what a version published from it freezes.
+async fn a_create_holds_the_environment_it_states_and_it_outlives_later_writes() {
+    // A create that states the member with no variable in it leaves the function holding a
+    // configured environment over an empty map, where a create that states no member at all
+    // leaves it holding none: the two are different holdings and are reported differently.
+    // The holding is what is stored, so it survives a write that names the member not at all
+    // and is what a version published from it freezes.
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
-    for (index, (case, stated)) in [
-        ("a create stating an empty Variables map", json!({ VARIABLES: {} })),
-        ("a create stating no Variables member", json!({})),
+    for (index, (case, stated, expected)) in [
+        (
+            "a create stating an empty Variables map",
+            Some(json!({ VARIABLES: {} })),
+            Some(json!({ VARIABLES: {} })),
+        ),
+        (
+            "a create stating no Variables member",
+            Some(json!({})),
+            Some(json!({ VARIABLES: {} })),
+        ),
+        (
+            "a create stating one variable",
+            Some(json!({ VARIABLES: { "ALPHA": "1" } })),
+            Some(json!({ VARIABLES: { "ALPHA": "1" } })),
+        ),
+        ("a create stating no Environment at all", None, None),
     ]
     .into_iter()
     .enumerate()
     {
         let name = format!("cleared-env-created-{index}");
-        let created = create_with(&router, &name, Some(stated)).await;
+        let created = create_with(&router, &name, stated).await;
         assert_eq!(
             created.status,
             201,
@@ -254,10 +273,10 @@ async fn a_create_naming_no_variable_holds_none_and_the_clear_outlives_later_wri
             text(&created)
         );
         make_update_due(&engine);
-        assert_reported(&router, case, &name, &created, None).await;
+        assert_reported(&router, case, &name, &created, expected.as_ref()).await;
 
-        // A write that names the member not at all changes nothing about the variables, so
-        // the function still holds none.
+        // A write that names the member not at all changes nothing about the environment, so
+        // the function still holds what its create stated.
         let unrelated = update(&router, &name, &json!({ "Description": "unrelated" })).await;
         assert_eq!(
             unrelated.status,
@@ -267,7 +286,7 @@ async fn a_create_naming_no_variable_holds_none_and_the_clear_outlives_later_wri
             text(&unrelated)
         );
         make_update_due(&engine);
-        assert_reported(&router, case, &name, &unrelated, None).await;
+        assert_reported(&router, case, &name, &unrelated, expected.as_ref()).await;
 
         // And a version published from that configuration freezes the same holding.
         let published = json_call(
@@ -286,9 +305,10 @@ async fn a_create_naming_no_variable_holds_none_and_the_clear_outlives_later_wri
         );
         let body = published.json();
         assert_eq!(
-            body.get(ENVIRONMENT).cloned(),
-            None,
-            "case {case:?}: expected PublishVersion to report no {ENVIRONMENT}, got {body}"
+            body.get(ENVIRONMENT),
+            expected.as_ref(),
+            "case {case:?}: expected PublishVersion to report {ENVIRONMENT} as {expected:?}, \
+             got {body}"
         );
         let version = body
             .get("Version")
@@ -313,9 +333,10 @@ async fn a_create_naming_no_variable_holds_none_and_the_clear_outlives_later_wri
         );
         let frozen = at_version.json();
         assert_eq!(
-            frozen.get(ENVIRONMENT).cloned(),
-            None,
-            "case {case:?}: expected version {version} to report no {ENVIRONMENT}, got {frozen}"
+            frozen.get(ENVIRONMENT),
+            expected.as_ref(),
+            "case {case:?}: expected version {version} to report {ENVIRONMENT} as \
+             {expected:?}, got {frozen}"
         );
     }
 }

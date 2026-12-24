@@ -117,7 +117,14 @@ fn rows() -> Vec<Row> {
 }
 
 /// The `brokerNodeInfo` entries `ListNodes` reports for `arn`, by broker id.
-async fn listed_nodes(emulator: &Emulator, arn: &str, case: &str) -> BTreeMap<i64, Vec<String>> {
+///
+/// `pub(crate)` because the suites that ask where a node's own name is answered share this one
+/// reading of what `ListNodes` reports rather than each keeping a copy.
+pub(crate) async fn listed_nodes(
+    emulator: &Emulator,
+    arn: &str,
+    case: &str,
+) -> BTreeMap<i64, Vec<String>> {
     let reply: Reply = emulator
         .call("GET", &format!("/v1/clusters/{}/nodes", pct(arn)), None)
         .await;

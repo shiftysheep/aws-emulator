@@ -450,8 +450,9 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
                     multiple_values_setting: slot.shape("multipleValuesSetting"),
                     sub_slot_setting,
                     creation_date_time: now,
-                    // The instant the imported definition was written, which it reports as
-                    // its last update the way a created slot does.
+                    // An imported slot is a slot the import CREATED, so the instant it was
+                    // written at is the last one its definition changed, the way a created
+                    // slot's is.
                     last_updated_date_time: now,
                 });
             }

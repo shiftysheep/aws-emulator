@@ -249,16 +249,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The store is bounded: a routing profile is kept until it is deleted, so a create
-        // that would grow this instance's map past the quota is refused.
+        // that would grow this instance's map past the quota is refused, in this service's one
+        // sentence for an exceeded limit.
         if instance.routing_profiles.len() >= crate::state::ROUTING_PROFILES_PER_INSTANCE_QUOTA {
             return Err(CreateRoutingProfileErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "The maximum number of routing profiles ({}) for this instance has \
-                         been reached; delete a routing profile before creating another",
-                        crate::state::ROUTING_PROFILES_PER_INSTANCE_QUOTA
-                    )),
-                },
+                crate::state::limit_exceeded(),
             )
             .into());
         }

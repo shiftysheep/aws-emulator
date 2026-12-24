@@ -44,7 +44,10 @@ const SUBNET_CIDR: &str = "10.42.1.0/24";
 
 /// A VPC with one subnet in it, which is where an `awsvpc` task's interface is created;
 /// answers the subnet id.
-async fn given_subnet(emulator: &Emulator, case: &str) -> String {
+///
+/// `pub(crate)` because a target's network configuration names a subnet whichever rule a sibling
+/// suite reads about it, and one placement helper serves them all.
+pub(crate) async fn given_subnet(emulator: &Emulator, case: &str) -> String {
     given_network(emulator, case, false).await
 }
 

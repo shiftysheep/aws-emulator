@@ -46,7 +46,8 @@
 //! * `tools/list` — the tools of the gateway's `READY` targets, aggregated under the
 //!   qualified name a gateway reports them as, `<targetName>___<toolName>`
 //!   ([`crate::state::qualified_tool_name`]). A target's tools are the ones it DECLARES —
-//!   the inline tool schema of a Lambda MCP target — and, for a target configured over an
+//!   the inline tool schema of a Lambda MCP target, and the operations of the OpenAPI schema
+//!   a target carries ([`open_api_schema`]) — and, for a target configured over an
 //!   API Gateway REST API stage, the operations of that api its configuration exposes,
 //!   projected from the api itself ([`rest_api_stage`]), and, for a target backed by a
 //!   built-in connector, the operations of the service that connector integrates which its
@@ -59,13 +60,16 @@
 //!   TARGET is reached by, through the in-process callback into this same emulator: an
 //!   invocation of a Lambda target's own `lambdaArn`
 //!   ([`crate::state::invoke_lambda_tool`]), the request the method describes at the
-//!   stage of a REST-API-stage target ([`rest_api_stage::invoke`]), and the operation a
+//!   stage of a REST-API-stage target ([`rest_api_stage::invoke`]), the request the
+//!   operation describes at the server an OpenAPI-schema target's schema declares
+//!   ([`open_api_schema::invoke`]), and the operation a
 //!   connector target's connector names ([`connector::invoke`]). The tool's result is
 //!   what the target answered, in the JSON envelope a tool result carries
 //!   ([`payload_text`]); an invocation that did not produce one is reported as a tool
 //!   error, never as a result nothing produced, and carries nothing of the target's own
 //!   failure detail ([`TOOL_INVOCATION_FAILED`]). A target that ANSWERED and did not serve
-//!   the call is reported as the tool error that answer calls for: for a STAGE, the fixed
+//!   the call is reported as the tool error that answer calls for: for a STAGE and for the api
+//!   an OPENAPI-schema target describes, the fixed
 //!   text an upstream HTTP failure is relayed by, carrying the status it answered and the
 //!   body it carried ([`relayed_answer`]), because that answer — the authorization it
 //!   refused the gateway's role among it — is what the caller has to act on, and, for the
@@ -113,8 +117,8 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
 use crate::ops::types::{
-    ApiGatewayTargetConfiguration, HttpTargetConfiguration, McpTargetConfiguration,
-    SchemaDefinition, TargetConfiguration, ToolDefinition,
+    ApiGatewayTargetConfiguration, ApiSchemaConfiguration, HttpTargetConfiguration,
+    McpTargetConfiguration, SchemaDefinition, TargetConfiguration, ToolDefinition,
 };
 use crate::state;
 
@@ -125,6 +129,10 @@ mod rest_api_stage;
 /// The tools a target backed by a BUILT-IN CONNECTOR contributes, and the AWS call a call of
 /// one of them makes; in a file of its own.
 mod connector;
+
+/// The tools a target carrying an OPENAPI SCHEMA contributes, and the request a call of one of
+/// them makes at the api that schema describes; in a file of its own.
+mod open_api_schema;
 
 /// What a write of a connector-backed target is REFUSED for, reached where the handlers
 /// reach the rest of this service's refusals: the catalogue of what each built-in connector
@@ -373,13 +381,15 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
 
         // A request on a TARGET's own path is forwarded to the endpoint that target names,
         // and the answer to it is what the caller reads: there is no JSON-RPC exchange on
-        // that path to read, intercept or decide a tool call over.
+        // that path to read or to decide a tool call over, but the gateway's interceptors
+        // run around that forward exactly as they run around a call of the MCP surface,
+        // under the HTTP flavour of their contract ([`interceptors::Flavour::Http`]).
         if forwarded {
             return passthrough::serve(
                 &*self.engine,
                 ctx,
                 req,
-                &gateway.passthrough_targets,
+                &gateway,
                 addressed.transport_path,
                 state::GATEWAY_MCP_PATH,
             )
@@ -421,25 +431,58 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             raw_body: String::from_utf8_lossy(body).to_string(),
             body: message,
             headers: request_headers(req),
+            interceptor_headers: Map::new(),
         };
+        // Every interceptor of THIS call is told the same thing about it, the id of the
+        // gateway's own request included, so the context is built once for the call rather
+        // than once per invocation.
+        let context = gateway.interceptor_client_context();
         for interceptor in gateway
             .interceptors
             .iter()
             .filter(|interceptor| interceptor.runs_at(interceptors::POINT_REQUEST))
         {
-            match interceptors::apply(ctx, interceptor, &intercepted, None).await {
+            match interceptors::apply(
+                ctx,
+                interceptors::Flavour::Mcp,
+                interceptor,
+                &intercepted,
+                None,
+                Some(context.clone()),
+            )
+            .await
+            {
                 interceptors::Intercepted::Unchanged => {}
-                interceptors::Intercepted::TransformedRequest(body) => {
-                    intercepted.raw_body = body.to_string();
-                    intercepted.body = body;
+                interceptors::Intercepted::TransformedRequest(transformed) => {
+                    if let Err(detail) = intercepted.apply(transformed) {
+                        return interception_failure(&message_id, &detail);
+                    }
                 }
                 // The interceptor answered the call itself, which is how it denies one:
-                // the target is never reached.
-                interceptors::Intercepted::TransformedResponse(answer) => {
-                    return interception_answer(transport, answer)
+                // the target is never reached. Nothing has been served, so the answer the
+                // caller reads is what the interceptor stated over an empty one — and it is
+                // an answer of this gateway like any other, so the RESPONSE point runs over
+                // it.
+                interceptors::Intercepted::TransformedResponse(transformed) => {
+                    let mut answer = interceptors::InterceptedResponse {
+                        status: ANSWERED_STATUS,
+                        body: Value::Null,
+                        streaming: transport == Transport::EventStream,
+                    };
+                    answer.apply(transformed);
+                    return response_point(
+                        ctx,
+                        &gateway,
+                        &intercepted,
+                        answer,
+                        transport,
+                        &message_id,
+                        &context,
+                    )
+                    .await;
                 }
                 interceptors::Intercepted::Failed { detail } => {
-                    return interception_failure(transport, &message_id, &detail)
+                    return interception_failure(&message_id, &detail)
                 }
             }
         }
@@ -467,10 +510,12 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             METHOD_PING => jsonrpc_result_body(id, json!({})),
             METHOD_TOOLS_LIST => {
                 let projected = gateway.projected_tools(ctx).await;
-                jsonrpc_result_body(id, gateway.tools_list_result(&projected))
+                let open_api = gateway.open_api_tools();
+                jsonrpc_result_body(id, gateway.tools_list_result(&projected, &open_api))
             }
             METHOD_TOOLS_CALL => {
                 let projected = gateway.projected_tools(ctx).await;
+                let open_api = gateway.open_api_tools();
                 // The call the gateway's policy engine decides, and its decision: taken
                 // BEFORE any target is reached, because it is the authorization boundary
                 // the call passes through, not a reading of what the target answered. WHO
@@ -479,7 +524,16 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                 let principal = super::authorization::request_principal(&*self.engine, ctx);
                 let called = policy_engine::CalledTool::of(request.params, &principal);
                 let denial = gateway.denied_by_policy(&called);
-                match (gateway.tool_call(request.params, &projected, &id), denial) {
+                match (
+                    gateway.tool_call(
+                        request.params,
+                        &projected,
+                        &open_api,
+                        &id,
+                        &intercepted.interceptor_headers,
+                    ),
+                    denial,
+                ) {
                     // A call the TOOL's own contract refuses is a tool failure, which MCP
                     // reports inside the result; one the JSON-RPC exchange cannot read at
                     // all is a protocol failure.
@@ -518,6 +572,11 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                                 )
                                 .await;
                                 stage_call_result(answer)
+                            }
+                            ResolvedCall::OpenApi(call) => {
+                                let answer =
+                                    open_api_schema::invoke(&*self.engine, ctx, &call).await;
+                                api_call_result(answer)
                             }
                             ResolvedCall::Connector(call) => {
                                 let answer = connector::invoke(
@@ -564,34 +623,69 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         // Every interceptor attached at the RESPONSE point then runs over the answer the
         // gateway has buffered for the caller, in the same order, and the answer each one
         // transforms is what the next one — and the caller — reads.
-        let mut answer = interceptors::InterceptedResponse {
+        let answer = interceptors::InterceptedResponse {
             status: served_status,
             body: served,
             streaming: transport == Transport::EventStream,
         };
-        for interceptor in gateway
-            .interceptors
-            .iter()
-            .filter(|interceptor| interceptor.runs_at(interceptors::POINT_RESPONSE))
+        response_point(
+            ctx,
+            &gateway,
+            &intercepted,
+            answer,
+            transport,
+            &message_id,
+            &context,
+        )
+        .await
+    }
+}
+
+/// Run every interceptor attached at the RESPONSE point over the answer `answer` the gateway
+/// has buffered for the caller, in the order the gateway holds them, and answer what they
+/// left: the answer each one transforms is what the next one — and the caller — reads.
+///
+/// Every answer of this surface passes this point, including one a REQUEST interceptor
+/// produced in place of serving the call: what the point runs over is the answer the gateway
+/// is about to give, whoever produced it.
+async fn response_point(
+    ctx: &OperationContext<'_>,
+    gateway: &ServingGateway,
+    intercepted: &interceptors::InterceptedRequest,
+    answer: interceptors::InterceptedResponse,
+    transport: Transport,
+    message_id: &Value,
+    client_context: &str,
+) -> RtResponse {
+    let mut answer = answer;
+    for interceptor in gateway
+        .interceptors
+        .iter()
+        .filter(|interceptor| interceptor.runs_at(interceptors::POINT_RESPONSE))
+    {
+        match interceptors::apply(
+            ctx,
+            interceptors::Flavour::Mcp,
+            interceptor,
+            intercepted,
+            Some(&answer),
+            Some(client_context.to_string()),
+        )
+        .await
         {
-            match interceptors::apply(ctx, interceptor, &intercepted, Some(&answer)).await {
-                // At this point the call has been served, so a request the interceptor
-                // transforms has nothing left to transform.
-                interceptors::Intercepted::Unchanged
-                | interceptors::Intercepted::TransformedRequest(_) => {}
-                interceptors::Intercepted::TransformedResponse(transformed) => {
-                    answer = interceptors::InterceptedResponse {
-                        streaming: answer.streaming,
-                        ..transformed
-                    };
-                }
-                interceptors::Intercepted::Failed { detail } => {
-                    return interception_failure(transport, &message_id, &detail)
-                }
+            // At this point the call has been served, so a request the interceptor
+            // transforms has nothing left to transform.
+            interceptors::Intercepted::Unchanged
+            | interceptors::Intercepted::TransformedRequest(_) => {}
+            interceptors::Intercepted::TransformedResponse(transformed) => {
+                answer.apply(transformed);
+            }
+            interceptors::Intercepted::Failed { detail } => {
+                return interception_failure(message_id, &detail)
             }
         }
-        interception_answer(transport, answer)
     }
+    interception_answer(transport, answer)
 }
 
 /// The status a JSON-RPC exchange this surface SERVED is answered under: the exchange
@@ -614,16 +708,30 @@ fn interception_answer(
 /// with — reporting the tool error an interception that could not be applied is, at the
 /// status a failure inside the gateway carries. The detail is logged rather than handed to
 /// the caller: it is the interceptor's own, not the caller's.
-fn interception_failure(transport: Transport, id: &Value, detail: &str) -> RtResponse {
+fn interception_failure(id: &Value, detail: &str) -> RtResponse {
+    // The failure is the gateway's own answer to the request rather than a message of the
+    // JSON-RPC exchange — nothing was served to report — so it is answered as the document it
+    // is, whatever transport the caller negotiated for the exchange's own messages.
     ::tracing::warn!(detail, "a gateway interceptor's output could not be applied");
-    jsonrpc_response(
-        transport,
+    json_response(
         INTERCEPTION_FAILED_STATUS,
         &jsonrpc_result_body(
             id.clone(),
             tool_error_result(INTERCEPTION_FAILED.to_string()),
         ),
     )
+}
+
+/// What a caller is told when an interceptor's output could not be applied to a call the
+/// gateway FORWARDS ([`passthrough`]).
+///
+/// The same failure as [`interception_failure`], at the same status, in the envelope that
+/// path answers in: a forwarded call carries no JSON-RPC exchange, so there is no message to
+/// report it inside and the endpoint's own error envelope says it. The detail is logged
+/// rather than handed to the caller: it is the interceptor's own, not the caller's.
+fn interception_failed(detail: &str) -> RtResponse {
+    ::tracing::warn!(detail, "a gateway interceptor's output could not be applied");
+    aws_error(INTERCEPTION_FAILED_STATUS, INTERNAL_SERVER, INTERCEPTION_FAILED)
 }
 
 /// The status an interception that could not be applied is answered under: the failure is
@@ -735,6 +843,10 @@ struct ServingGateway {
     /// service each connector integrates that the target's configuration selects
     /// ([`connector::projected_tools`]).
     connector_tools: Vec<connector::ConnectorTool>,
+    /// Every `READY` target carrying an OPENAPI SCHEMA, whose tools are the operations that
+    /// schema declares, read from it when the gateway is asked
+    /// ([`ServingGateway::open_api_tools`]).
+    open_api_targets: Vec<OpenApiTarget>,
     /// Every `READY` HTTP PASSTHROUGH target, each of which publishes a path of its own on
     /// the gateway's endpoint and forwards what arrives there ([`passthrough`]).
     passthrough_targets: Vec<passthrough::PassthroughTarget>,
@@ -754,6 +866,18 @@ struct ServingGateway {
     /// The policy engine the gateway names, where it names one this account holds: the
     /// authorization decision every `tools/call` on this surface is taken under.
     policy_engine: Option<policy_engine::AttachedPolicyEngine>,
+}
+
+/// One `READY` target carrying an OPENAPI SCHEMA, as the surface serving it reads it: the
+/// configuration itself, owned, so the caller's document is read with no store guard held.
+#[derive(Debug)]
+struct OpenApiTarget {
+    /// The target's own name, which its tools are aggregated under.
+    name: String,
+    /// The schema the target carries, which is what declares its operations.
+    schema: ApiSchemaConfiguration,
+    /// What the gateway presents when it reaches the api that schema describes.
+    credential: state::FetchCredential,
 }
 
 /// One tool of one target, as the gateway aggregates it.
@@ -793,6 +917,7 @@ impl ServingGateway {
         let mut tools = Vec::new();
         let mut rest_api_stage_targets = Vec::new();
         let mut connector_tools = Vec::new();
+        let mut open_api_targets = Vec::new();
         let mut passthrough_targets = Vec::new();
         for target in gateway.targets.values() {
             // A target that is not READY is not serving: its tools are not aggregated
@@ -836,6 +961,24 @@ impl ServingGateway {
                 connector_tools.extend(connector::projected_tools(&target.name, wired));
                 continue;
             }
+            // A target carrying an OPENAPI SCHEMA declares its tools in that schema: one per
+            // operation the document declares. The schema is a caller's document, so it is
+            // READ once the store's guard is released rather than parsed under it
+            // ([`ServingGateway::open_api_tools`]); what the snapshot carries is the
+            // configuration itself.
+            if let TargetConfiguration::Mcp(McpTargetConfiguration::openApiSchema(schema)) =
+                configuration
+            {
+                open_api_targets.push(OpenApiTarget {
+                    name: target.name.clone(),
+                    schema: schema.clone(),
+                    credential: state::FetchCredential::of(
+                        gateway,
+                        &target.credential_provider_configurations,
+                    ),
+                });
+                continue;
+            }
             let Some(lambda_arn) = state::mcp_lambda_arn(configuration) else {
                 continue;
             };
@@ -859,6 +1002,7 @@ impl ServingGateway {
             tools,
             rest_api_stage_targets,
             connector_tools,
+            open_api_targets,
             passthrough_targets,
             region: gateway
                 .region()
@@ -936,7 +1080,16 @@ impl ServingGateway {
     /// qualified name the gateway reports it as — the ones its targets DECLARE, then the
     /// ones projected from the apis its REST-API-stage targets expose, then the ones its
     /// connector targets contribute.
-    fn tools_list_result(&self, projected: &[rest_api_stage::RestStageTool]) -> Value {
+    /// `tools/list`'s result: every tool of the gateway's `READY` targets, under the
+    /// qualified name the gateway reports it as — the ones its targets DECLARE, then the
+    /// ones projected from the apis its REST-API-stage targets expose, then the ones its
+    /// connector targets contribute, then the operations the schema each of its
+    /// OpenAPI-schema targets carries declares.
+    fn tools_list_result(
+        &self,
+        projected: &[rest_api_stage::RestStageTool],
+        open_api: &[open_api_schema::OpenApiTool],
+    ) -> Value {
         let mut tools: Vec<Value> = self
             .tools
             .iter()
@@ -981,6 +1134,17 @@ impl ServingGateway {
             entry.insert("inputSchema".to_string(), tool.input_schema());
             tools.push(Value::Object(entry));
         }
+        for tool in open_api {
+            let mut entry = Map::new();
+            entry.insert("name".to_string(), json!(tool.qualified_name));
+            // Carried only for an operation the schema describes, as MCP leaves a tool's
+            // description optional.
+            if let Some(description) = &tool.description {
+                entry.insert("description".to_string(), json!(description));
+            }
+            entry.insert("inputSchema".to_string(), tool.input_schema());
+            tools.push(Value::Object(entry));
+        }
         json!({"tools": tools})
     }
 
@@ -1003,6 +1167,25 @@ impl ServingGateway {
         projected
     }
 
+    /// The tools the gateway's OPENAPI-SCHEMA targets contribute at this instant, read from
+    /// the schema each of them carries.
+    ///
+    /// A READ: it writes nothing, so listing and calling a tool leave what a later caller
+    /// sees unchanged. It runs with NO STORE GUARD HELD — the schema is a caller's document,
+    /// and reading one is bounded work this surface does on its own snapshot rather than work
+    /// every other request waits behind ([`open_api_schema`]).
+    fn open_api_tools(&self) -> Vec<open_api_schema::OpenApiTool> {
+        let mut projected = Vec::new();
+        for target in &self.open_api_targets {
+            projected.extend(open_api_schema::projected_tools(
+                &target.name,
+                &target.schema,
+                &target.credential,
+            ));
+        }
+        projected
+    }
+
     /// Resolve a `tools/call` against this gateway's tools, or say why it names none.
     ///
     /// `message_id` is the JSON-RPC id of the `tools/call`, which the client context of a
@@ -1012,7 +1195,9 @@ impl ServingGateway {
         &self,
         params: Option<&Value>,
         projected: &[rest_api_stage::RestStageTool],
+        open_api: &[open_api_schema::OpenApiTool],
         message_id: &Value,
+        interceptor_headers: &Map<String, Value>,
     ) -> Result<ResolvedCall, ToolCallRefusal> {
         let name = params
             .and_then(|params| params.get("name"))
@@ -1028,7 +1213,12 @@ impl ServingGateway {
             .connector_tools
             .iter()
             .find(|tool| tool.qualified_name == name);
-        if declared.is_none() && stage_tool.is_none() && connector_tool.is_none() {
+        let open_api_tool = open_api.iter().find(|tool| tool.qualified_name == name);
+        if declared.is_none()
+            && stage_tool.is_none()
+            && connector_tool.is_none()
+            && open_api_tool.is_none()
+        {
             return Err(ToolCallRefusal::Protocol(unknown_tool(name)));
         }
         // "arguments" is the tool's input object, which is what the target's handler is
@@ -1053,6 +1243,15 @@ impl ServingGateway {
                 )));
             }
             return Ok(ResolvedCall::RestStage(tool.call(&arguments)));
+        }
+        if let Some(tool) = open_api_tool {
+            let missing = tool.missing_required(&arguments);
+            if !missing.is_empty() {
+                return Err(ToolCallRefusal::Tool(missing_required_fields_message(
+                    &missing,
+                )));
+            }
+            return Ok(ResolvedCall::OpenApi(tool.call(&arguments)));
         }
         if let Some(tool) = connector_tool {
             // A pinned parameter is the target's: the tool advertises no property for it, so
@@ -1089,8 +1288,32 @@ impl ServingGateway {
         Ok(ResolvedCall::Lambda(ToolCall {
             lambda_arn: tool.lambda_arn.clone(),
             payload: arguments.to_string().into_bytes(),
-            client_context: tool_client_context(self, tool, message_id),
+            client_context: tool_client_context(self, tool, message_id, interceptor_headers),
         }))
+    }
+
+    /// The `ClientContext` an INTERCEPTOR invocation of this gateway carries: which gateway
+    /// is running it, the account that gateway belongs to, and the id of the gateway's own
+    /// request.
+    ///
+    /// An interceptor is invoked on a call the gateway is serving, so it is told which gateway
+    /// it is running for — a function attached to several gateways tells them apart by these
+    /// values, and one that reports or audits a call names the gateway and the request by
+    /// them. What a TARGET is told is its own contract ([`tool_client_context`]): a target is
+    /// told which TOOL of which target it is serving, which an interceptor \u2014 running before
+    /// any tool has been resolved \u2014 has nothing to be told about.
+    fn interceptor_client_context(&self) -> String {
+        let account = ::service_common::arn::parse(&self.gateway_arn)
+            .map(|parsed| parsed.account.to_string())
+            .unwrap_or_default();
+        client_context(Map::from_iter([
+            (GATEWAY_ARN_CONTEXT_KEY.to_string(), json!(self.gateway_arn)),
+            (GATEWAY_ACCOUNT_CONTEXT_KEY.to_string(), json!(account)),
+            (
+                REQUEST_ID_CONTEXT_KEY.to_string(),
+                json!(::service_common::query_error_envelope::new_request_id()),
+            ),
+        ]))
     }
 
     /// Why this gateway's policy engine denies `called`, or `None` where the call is
@@ -1128,6 +1351,8 @@ enum ResolvedCall {
     RestStage(rest_api_stage::StageCall),
     /// An operation of the service a connector target's connector integrates.
     Connector(connector::ConnectorCall),
+    /// The request an operation of an OpenAPI-schema target's own schema describes.
+    OpenApi(open_api_schema::OpenApiCall),
 }
 
 /// Why a `tools/call` naming a tool this gateway does not serve is refused: the sentence a
@@ -1252,20 +1477,45 @@ fn cannot_set_parameters(parameters: &[String]) -> String {
 /// A function serving several tools, or several targets' identically named tools, tells
 /// them apart by exactly these values, and code that splits the qualified name on the
 /// separator needs the qualified name rather than the schema's bare one.
+///
+/// `interceptor_headers` are the headers a REQUEST interceptor SET on the transformed
+/// gateway request ([`interceptors::InterceptedRequest::apply`]), which the target the call
+/// reaches observes: an invocation carries no HTTP request of its own, so what the gateway
+/// hands the function beside the event is where they travel. The metadata above is the
+/// gateway's own statement about the call, so a header named like one of its members does
+/// not displace it.
 fn tool_client_context(
     gateway: &ServingGateway,
     tool: &GatewayTool,
     message_id: &Value,
+    interceptor_headers: &Map<String, Value>,
 ) -> String {
-    let context = json!({"custom": {
-        GATEWAY_ID_CONTEXT_KEY: gateway.gateway_id,
-        TARGET_ID_CONTEXT_KEY: tool.target_id,
-        TOOL_NAME_CONTEXT_KEY: tool.qualified_name,
-        MCP_MESSAGE_ID_CONTEXT_KEY: message_id_text(message_id),
-        AWS_REQUEST_ID_CONTEXT_KEY: ::service_common::query_error_envelope::new_request_id(),
-        MESSAGE_VERSION_CONTEXT_KEY: CLIENT_CONTEXT_MESSAGE_VERSION,
-    }});
-    ::aws_smithy_types::base64::encode(context.to_string())
+    let mut custom = interceptor_headers.clone();
+    custom.insert(GATEWAY_ID_CONTEXT_KEY.to_string(), json!(gateway.gateway_id));
+    custom.insert(TARGET_ID_CONTEXT_KEY.to_string(), json!(tool.target_id));
+    custom.insert(
+        TOOL_NAME_CONTEXT_KEY.to_string(),
+        json!(tool.qualified_name),
+    );
+    custom.insert(
+        MCP_MESSAGE_ID_CONTEXT_KEY.to_string(),
+        json!(message_id_text(message_id)),
+    );
+    custom.insert(
+        AWS_REQUEST_ID_CONTEXT_KEY.to_string(),
+        json!(::service_common::query_error_envelope::new_request_id()),
+    );
+    custom.insert(
+        MESSAGE_VERSION_CONTEXT_KEY.to_string(),
+        json!(CLIENT_CONTEXT_MESSAGE_VERSION),
+    );
+    client_context(custom)
+}
+
+/// One `ClientContext` as Lambda carries it: the base64 of a JSON object whose `custom`
+/// member holds `custom`.
+fn client_context(custom: Map<String, Value>) -> String {
+    ::aws_smithy_types::base64::encode(json!({"custom": custom}).to_string())
 }
 
 /// How the client context spells the id of the MCP message: a string id as itself and a
@@ -1297,6 +1547,14 @@ const MESSAGE_VERSION_CONTEXT_KEY: &str = "bedrockAgentCoreMessageVersion";
 /// The revision of the client-context metadata contract a gateway states beside the call
 /// it routed.
 const CLIENT_CONTEXT_MESSAGE_VERSION: &str = "1.0";
+
+/// The `clientContext.custom` keys a gateway names an INTERCEPTOR invocation by: the gateway
+/// the interceptor is running for, the account it belongs to, and the gateway's own request.
+const GATEWAY_ARN_CONTEXT_KEY: &str = "GATEWAY_ARN";
+/// See [`GATEWAY_ARN_CONTEXT_KEY`].
+const GATEWAY_ACCOUNT_CONTEXT_KEY: &str = "GATEWAY_ACCOUNT_ID";
+/// See [`GATEWAY_ARN_CONTEXT_KEY`].
+const REQUEST_ID_CONTEXT_KEY: &str = "REQUEST_ID";
 
 /// A `tools/call` result built from what Lambda answered.
 ///
@@ -1366,6 +1624,35 @@ fn stage_call_result(answer: rest_api_stage::StageAnswer) -> Value {
             ::tracing::warn!(
                 detail = %detail,
                 "the request behind a gateway tool was not answered by the stage"
+            );
+            tool_error_result(TOOL_INVOCATION_FAILED.to_string())
+        }
+    }
+}
+
+/// A `tools/call` result built from what the API behind an OPENAPI-SCHEMA tool answered.
+///
+/// Read exactly as a stage's answer is ([`stage_call_result`]): an api that SERVED the call
+/// is reported as the response it served, one that ANSWERED WITHOUT SERVING it is a TOOL
+/// failure relaying that answer ([`relayed_answer`]), because what a caller has to act on is
+/// what the api said, and a call NOTHING answered produced no response at all and is the one
+/// sentence every failed invocation of this surface reports ([`TOOL_INVOCATION_FAILED`]).
+fn api_call_result(answer: role_signed_call::Answer) -> Value {
+    match answer {
+        role_signed_call::Answer::Answered { status, body, .. } => {
+            if served(status) {
+                return served_result(payload_text(&body));
+            }
+            ::tracing::warn!(
+                status,
+                "the api behind a gateway tool did not serve the call"
+            );
+            tool_error_result(relayed_answer(status, &body))
+        }
+        role_signed_call::Answer::Unreached(detail) => {
+            ::tracing::warn!(
+                detail = %detail,
+                "the request behind a gateway tool was not answered by the api"
             );
             tool_error_result(TOOL_INVOCATION_FAILED.to_string())
         }

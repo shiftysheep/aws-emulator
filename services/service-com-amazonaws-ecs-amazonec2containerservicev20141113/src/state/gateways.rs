@@ -154,6 +154,36 @@ pub fn gateway_status_filter_violation<'a>(
         .find(|value| !published.contains(value))
 }
 
+/// The `status` the gateway-cluster association listing will not filter its results by: the
+/// FIRST value `requested` names that is not one that listing's enum publishes, and `None`
+/// unless the filter names NO published status at all.
+///
+/// That listing reads its filter as the SET of statuses to report, and an entry naming no
+/// status an association is ever in puts nothing in that set — so a filter carrying such an
+/// entry BESIDE statuses the listing does report still names a set of them, and is served and
+/// filtered by the ones it names. RECORDED behaviour of this listing, which serves a filter
+/// that carries a value its enum does not publish beside ones it does, and refuses one that
+/// names nothing else: a filter naming no reportable status at all selects nothing it could
+/// report, which this surface answers as the client action it is
+/// ([`gateway_status_filter_message`], naming the first value that is no status of the
+/// resource).
+///
+/// Its sibling listings hold EVERY entry of their own filters to their own enums
+/// ([`gateway_status_filter_violation`]) — each listing of this surface answers this condition
+/// as that listing is recorded answering it.
+pub fn association_status_filter_violation<'a>(
+    requested: &'a [String],
+    published: &[&str],
+) -> Option<&'a str> {
+    let names_a_reportable_status = requested
+        .iter()
+        .any(|value| published.contains(&value.as_str()));
+    if names_a_reportable_status {
+        return None;
+    }
+    gateway_status_filter_violation(requested, published)
+}
+
 /// `ClientException$message` for a gateway listing's `status` filter carrying a value its own
 /// enum does not publish.
 ///

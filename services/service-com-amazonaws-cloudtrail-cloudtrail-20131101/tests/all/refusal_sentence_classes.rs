@@ -22,14 +22,15 @@
 //! * `ListPublicKeys` names the bound the window actually crossed: the END TIME when the
 //!   request stated one, the CURRENT TIME when it did not, since "if not specified, the
 //!   current time is used";
-//! * a lookup attribute's value is measured with '_', ' ', ',' and '\n' weighing two, and a
-//!   value past the limit is refused in a sentence stating the LIMIT — with the weighing rule
-//!   appended exactly when the weighing is what carried it past;
+//! * a lookup attribute's value is held to the published 2000-character bound under the
+//!   weighing the member documents for it, so a value whose MEASURE is at that bound or
+//!   under it is a filter like any other (what a value PAST it is refused with is
+//!   `tests/all/lookup_attribute_value_measure.rs`);
 //! * a pagination token sealed for another request is refused in CloudTrail's documented
 //!   sentence for that class;
-//! * a LIST or MAP outside its modelled `@length` is refused with the value slot left EMPTY,
-//!   while a scalar's length failure keeps the value — the two are different renderings and
-//!   the rows assert both.
+//! * a value outside its modelled `@length` is refused with the value slot left EMPTY,
+//!   whether that value is a LIST, a MAP or a SCALAR — one rendering, which the rows assert
+//!   over all three.
 
 use serde_json::{json, Value};
 
@@ -375,77 +376,55 @@ async fn a_window_refusal_names_the_bound_the_start_passed() {
 // How long a lookup attribute's value is allowed to be
 // ---------------------------------------------------------------------------
 
-/// The longest `AttributeValue` a lookup reads, as `LookupAttributeValue`'s modelled
-/// `@length` maximum states it and the member's own doc repeats.
+/// The longest `AttributeValue` the member PUBLISHES, as `LookupAttributeValue`'s modelled
+/// `@length` maximum states it and the member's own doc repeats ("the maximum length for the
+/// AttributeValue is 2000 characters").
 const ATTRIBUTE_VALUE_LIMIT: usize = 2_000;
 
-/// CloudTrail's fixed sentence for a value past that limit.
-fn over_long_value_sentence(weighed: bool) -> String {
-    let mut sentence =
-        format!("The maximum attribute value length is {ATTRIBUTE_VALUE_LIMIT} characters.");
-    if weighed {
-        sentence.push_str(
-            " The following characters ('_', ' ', ',', '\\n') count as two characters \
-             towards this limit.",
-        );
-    }
-    sentence
-}
-
-/// RULE: a lookup attribute's value is measured with '_', ' ', ',' and '\n' each weighing
-/// TWO towards the 2000-character limit, and a value whose measure passes the limit is
-/// refused with `InvalidLookupAttributesException` and a sentence stating the LIMIT — with
-/// the weighing rule appended exactly when the weighing is what carried the value past it.
+/// RULE: a lookup whose attribute value measures AT the published limit or under it is
+/// served — the limit refuses what is past it, so the bound itself is a filter like any
+/// other, answering HTTP 200 whose `Events` list is present and empty when nothing satisfies
+/// it. What the refusal of a value PAST that measure states is asserted in
+/// `tests/all/lookup_attribute_value_measure.rs`.
 ///
-/// The rows span how a value reaches the limit: plain characters alone, each weighed
-/// character on its own, a value inside the raw bound that the weighing carries past, and a
-/// single weighed character pushing an otherwise exact value over. Each boundary is also
-/// exercised AT its measure, where the lookup is served.
+/// The rows span how a value reaches that measure: plain characters alone, each of the
+/// characters the member documents as weighing two on its own, and a value of plain
+/// characters ending in a weighed one.
 #[tokio::test]
-async fn an_over_long_lookup_attribute_value_states_the_limit() {
+async fn a_lookup_attribute_value_at_the_published_measure_is_served() {
     let emulator = Emulator::new();
     let plain = 'q';
 
-    // (case, the value, the sentence the refusal must carry)
-    let mut refused: Vec<(String, String, String)> = vec![
+    // (case, the value the attribute carries)
+    let mut served: Vec<(String, String)> = vec![
         (
-            "one plain character past the limit".to_string(),
-            plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT + 1),
-            over_long_value_sentence(false),
+            "the published limit in plain characters".to_string(),
+            plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT),
         ),
         (
-            "far past the limit in plain characters".to_string(),
-            plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT * 2),
-            over_long_value_sentence(false),
+            "one plain character".to_string(),
+            plain.to_string(),
         ),
     ];
     for weighed in ['_', ' ', ',', '\n'] {
-        // Half the limit plus one of a character that weighs two: inside the raw bound,
-        // past the measured one.
-        refused.push((
-            format!("{} weighed {weighed:?} characters", ATTRIBUTE_VALUE_LIMIT / 2 + 1),
-            weighed.to_string().repeat(ATTRIBUTE_VALUE_LIMIT / 2 + 1),
-            over_long_value_sentence(true),
+        // Half the published bound in a character the member documents as weighing two:
+        // exactly the weighed measure.
+        served.push((
+            format!("{} weighed {weighed:?} characters", ATTRIBUTE_VALUE_LIMIT / 2),
+            weighed.to_string().repeat(ATTRIBUTE_VALUE_LIMIT / 2),
         ));
-        // Exactly the raw bound, one character of which weighs two.
-        refused.push((
-            format!("the raw bound ending in {weighed:?}"),
+        // Two short of the raw bound, one character of which weighs two: the measure is the
+        // bound exactly.
+        served.push((
+            format!("the weighed bound ending in {weighed:?}"),
             format!(
                 "{}{weighed}",
-                plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT - 1)
+                plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT - 2)
             ),
-            over_long_value_sentence(true),
-        ));
-        // Past the raw bound AND carrying a weighed character: the raw count alone is
-        // already over, so the weighing is not what carried it past.
-        refused.push((
-            format!("past the raw bound, carrying a {weighed:?}"),
-            format!("{}{weighed}", plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT)),
-            over_long_value_sentence(false),
         ));
     }
 
-    for (case, value, expected) in &refused {
+    for (case, value) in &served {
         let reply = emulator
             .call(
                 "LookupEvents",
@@ -454,43 +433,54 @@ async fn an_over_long_lookup_attribute_value_states_the_limit() {
                 ]}),
             )
             .await;
-        reply.expect_error(case, REFUSED_STATUS, "InvalidLookupAttributesException");
-        assert_eq!(
-            reply.message(),
-            expected,
-            "case {case:?} ({} raw characters): expected {expected:?}, got {:?}",
-            value.chars().count(),
-            reply.message()
+        let answered = reply.expect_ok(case);
+        let events = answered
+            .get("Events")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?} ({} raw characters): expected an Events list in the answer, \
+                     got {answered:?}",
+                    value.chars().count()
+                )
+            });
+        assert!(
+            events.is_empty(),
+            "case {case:?} ({} raw characters): expected an empty page for a value nothing \
+             carries, got {events:?}",
+            value.chars().count()
         );
     }
 
-    // The other half of the rule: a value AT the measured limit is served, whichever mix of
-    // weights reaches it.
-    let served: Vec<(String, String)> = vec![
-        (
-            "the limit in plain characters".to_string(),
-            plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT),
-        ),
-        (
-            "half the limit in weighed characters".to_string(),
-            "_".repeat(ATTRIBUTE_VALUE_LIMIT / 2),
-        ),
-        (
-            "the limit reached by a mix of weights".to_string(),
-            format!("{} ", plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT - 2)),
-        ),
-    ];
-    for (case, value) in &served {
-        emulator
-            .call(
-                "LookupEvents",
-                &json!({"LookupAttributes": [
-                    {"AttributeKey": "ResourceName", "AttributeValue": value},
-                ]}),
-            )
-            .await
-            .expect_ok(case);
-    }
+    // The control: the same lookup with a value a recorded call DOES carry selects it, so the
+    // rows above report an empty page because nothing matched and not because every lookup
+    // answers empty.
+    emulator
+        .call(
+            "CreateTrail",
+            &json!({"Name": "attribute-value-length-trail",
+                    "S3BucketName": "attribute-value-length-bucket"}),
+        )
+        .await
+        .expect_ok("CreateTrail");
+    let matched = emulator
+        .call(
+            "LookupEvents",
+            &json!({"LookupAttributes": [
+                {"AttributeKey": "EventName", "AttributeValue": "CreateTrail"},
+            ]}),
+        )
+        .await
+        .expect_ok("the recorded call")
+        .get("Events")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        !matched.is_empty(),
+        "case \"the recorded call\": expected the served CreateTrail to be reported, got \
+         {matched:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -575,16 +565,15 @@ fn context_key_selector(key: &str) -> Value {
     json!({ "Type": "RequestContext", "Equals": [key] })
 }
 
-/// RULE: a LIST outside its modelled `@length` is stated in the AWS validation envelope with
+/// RULE: a value outside its modelled `@length` is stated in the AWS validation envelope with
 /// the value slot left EMPTY — `Value at '<member>' failed to satisfy constraint: Member must
-/// have length less than or equal to <max>` — because a collection has no value rendering to
-/// echo; a SCALAR's length failure keeps the value the request sent.
+/// have length less than or equal to <max>` — whether the value is a LIST or a SCALAR.
 ///
 /// The rows span the two list members `PutEventConfiguration` carries, each with several
-/// counts past its own bound, and close with the scalar contrast, so what is asserted is the
-/// SPLIT between the two renderings and not one member's wording.
+/// counts past its own bound, and close with a scalar on another operation, so what is
+/// asserted is the one rendering over both kinds of value and not one member's wording.
 #[tokio::test]
-async fn a_collection_length_violation_echoes_no_value() {
+async fn a_length_violation_echoes_no_value() {
     let emulator = Emulator::new();
     emulator
         .call(
@@ -648,8 +637,9 @@ async fn a_collection_length_violation_echoes_no_value() {
         );
     }
 
-    // The contrast: a SCALAR outside its own `@length` keeps the value in the slot, which is
-    // what makes the rule above a rule about collections and not about `@length`.
+    // The same rendering holds for a SCALAR outside its own `@length`: every CloudTrail
+    // refusal the corpus records states the member and the bound and quotes nothing of the
+    // value, so the rule above is about `@length` and not about collections alone.
     let reply = emulator
         .call(
             "ListInsightsData",
@@ -663,9 +653,9 @@ async fn a_collection_length_violation_echoes_no_value() {
     );
     assert_eq!(
         reply.message(),
-        "1 validation error detected: Value 'ab' at 'insightSource' failed to satisfy \
+        "1 validation error detected: Value at 'insightSource' failed to satisfy \
          constraint: Member must have length greater than or equal to 3",
-        "case a scalar below its modelled minimum length: expected the value in the slot, \
+        "case a scalar below its modelled minimum length: expected an empty value slot, \
          got {:?}",
         reply.message()
     );

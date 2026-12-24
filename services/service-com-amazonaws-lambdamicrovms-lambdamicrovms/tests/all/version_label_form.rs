@@ -1,32 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a call addressed AT a MicroVM image version answers for the `imageVersion` LABEL
-//! itself, before anything is looked up under it.
+//! itself.
 //!
-//! RULE: a version of a MicroVM image is NAMED `major.minor` — two decimal generation
-//! counters either side of one `.`, the form every version this service mints carries —
-//! so a call addressed at a version (`GetMicrovmImageVersion`,
-//! `UpdateMicrovmImageVersion`) refuses a label in any other form as a bad REQUEST: HTTP
-//! 400 `ValidationException` carrying `Invalid microVMImageVersion '<label>'`, quoting the
-//! label exactly as the request sent it. The verdict is taken on the label alone, so it
-//! does not depend on what the address resolves to, and nothing is written for it. A label
-//! that IS in that form is addressed and answered about the RECORDS instead — the modelled
-//! 404 for a generation no image holds, the record for one it does — whatever width its
-//! components run to: nothing bounds them beyond `NonBlankString`'s own `@length(1..2048)`
-//! and `@pattern ^[^\s]+$` (`smithy_query(query="operation",
-//! operation="GetMicrovmImageVersion,UpdateMicrovmImageVersion")`), which the request
-//! boundary already enforces.
+//! RULE: the `imageVersion` label is an ADDRESS, not a form this service judges. Every value
+//! the member's own modelled constraints admit — `NonBlankString`, `@length(1..2048)` and
+//! `@pattern ^[^\s]+$` (`smithy_query(query="operation",
+//! operation="GetMicrovmImageVersion,UpdateMicrovmImageVersion")`), which the request boundary
+//! already enforces — is looked up under, so a call addressed at a version
+//! (`GetMicrovmImageVersion`, `UpdateMicrovmImageVersion`) answers about the RECORDS: the
+//! record for a generation the image holds, and the modelled 404 for every other label,
+//! whatever shape that label is written in and whatever width it runs to. The IMAGE half of
+//! the address is answered for FIRST, so a value that is no identifier of this API and one
+//! outside this account's namespace each keep their own verdict whatever the label beside them
+//! says.
 //!
-//! Each test states that rule and exercises it over a SET of labels — every way a label
-//! fails to name a generation, and well-formed labels at both ends of the width the member
-//! admits — rather than the one value any row happens to carry. The wire harness
-//! (`emulator`, `call`, …) is the one `microvm_lifecycle` owns.
+//! Each test states that rule and exercises it over a SET of labels — the `major.minor` form
+//! every version this service mints carries, and every way a label departs from it — rather
+//! than the one value any row happens to carry. The wire harness (`emulator`, `call`, …) is the
+//! one `microvm_lifecycle` owns.
 
 use serde_json::Value;
 use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
     image_not_found_message, image_version_not_found_message, invalid_arn_format_message,
-    invalid_image_version_message, version_address_image_not_found_message, FIRST_IMAGE_VERSION,
-    VERSION_STATUS_INACTIVE,
+    version_address_image_not_found_message, FIRST_IMAGE_VERSION, VERSION_STATUS_INACTIVE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -73,10 +70,11 @@ async fn version_addressed(
     ]
 }
 
-/// Every way a label fails to name a `major.minor` generation: no minor at all (a bare
-/// counter, and the long run of digits a client sends when it means a counter), a word
-/// that is no version, more than two components, an empty component either side, and a
-/// component that is not decimal.
+/// Every way a label departs from the `major.minor` generation this service mints: no minor at
+/// all (a bare counter, and the long run of digits a client sends when it means a counter), a
+/// word that is no version, more than two components, an empty component either side, and a
+/// component that is not decimal. None of them is a bad REQUEST — each is an address nothing is
+/// held under.
 fn labels_in_no_version_form() -> Vec<(&'static str, String)> {
     vec![
         ("a bare generation counter", "9".to_string()),
@@ -94,9 +92,9 @@ fn labels_in_no_version_form() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Well-formed labels, differing in the width and the spelling of their components: the one
-/// this service mints, a generation nothing built, the same generation written another way,
-/// one below the first, and components run out to the width the member admits.
+/// Labels of the minted form, differing in the width and the spelling of their components: the
+/// one this service mints, a generation nothing built, the same generation written another
+/// way, one below the first, and components run out to the width the member admits.
 fn labels_in_version_form() -> Vec<(&'static str, String)> {
     let widest_minor = MAX_LABEL_LENGTH - "1.".len();
     vec![
@@ -112,59 +110,68 @@ fn labels_in_version_form() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Assert `answer` is the bad request this rule gives for `image_version`.
-fn assert_label_refusal(case: &str, answer: &(u16, Value), image_version: &str) {
+/// Every label a row drives the rule over: the minted form and every departure from it, which
+/// the rule treats alike.
+fn every_label() -> Vec<(&'static str, String)> {
+    let mut labels = labels_in_version_form();
+    labels.extend(labels_in_no_version_form());
+    labels
+}
+
+/// Assert `answer` is this read's own not-found for the address `identifier`/`image_version`.
+fn assert_version_address_not_found(case: &str, answer: &(u16, Value), expected: &str) {
     let (status, body) = answer;
     assert_eq!(
-        *status, 400,
-        "case {case:?}: a label in no version form is a bad request, got {status} {body}"
+        *status, 404,
+        "case {case:?}: a label nothing is held under is the modelled not-found, got {status} \
+         {body}"
     );
     assert_eq!(
         body["__type"].as_str(),
-        Some("ValidationException"),
-        "case {case:?}: expected ValidationException, got {body}"
+        Some("ResourceNotFoundException"),
+        "case {case:?}: expected ResourceNotFoundException, got {body}"
     );
-    let expected = invalid_image_version_message(image_version);
     let actual = body["message"].as_str().unwrap_or_default();
     assert_eq!(
         actual, expected,
-        "case {case:?}: expected the refusal built from the label the request carried, got \
-         {actual:?}"
+        "case {case:?}: expected the not-found sentence naming the address, got {actual:?}"
     );
 }
 
-/// RULE: a label in no `major.minor` form is refused HTTP 400 `ValidationException` naming
-/// it, by both calls addressed at a version and whether or not the address resolves to
-/// anything — the verdict is on the label alone.
+/// RULE: a label in NO `major.minor` form is still an address — both calls answer about the
+/// records under it, never a bad request about its shape, whether or not the image half
+/// resolves to anything.
 #[tokio::test]
-async fn a_label_in_no_version_form_is_refused_as_a_bad_request() {
+async fn a_label_in_no_version_form_is_answered_about_the_records() {
     let router = emulator();
     let case = "the labels in no version form";
 
     let held = image_with_versions(&router, case, "held", 1).await;
+    let absent = expected_image_arn("never-created");
 
-    // Rows differ in what the IMAGE half of the address resolves to as well, because the
-    // label's verdict does not depend on it: an image this account holds, and an
-    // own-account identifier nothing was created under.
-    let identifiers: Vec<(&str, String)> = vec![
-        ("an image this account holds", held.clone()),
-        (
-            "an own-account identifier nothing was created under",
-            expected_image_arn("never-created"),
-        ),
-    ];
+    // Rows differ in what the IMAGE half of the address resolves to as well: an image this
+    // account holds, and an own-account identifier nothing was created under.
+    for (form, image_version) in labels_in_no_version_form() {
+        for (operation, answer) in version_addressed(&router, &held, &image_version).await {
+            let row = format!("{operation} on an image this account holds with {form}");
+            let expected = match operation == "GetMicrovmImageVersion" {
+                true => version_address_image_not_found_message(&held, &image_version),
+                false => image_version_not_found_message(&held, &image_version),
+            };
+            assert_version_address_not_found(&row, &answer, &expected);
+        }
 
-    for (address, identifier) in &identifiers {
-        for (form, image_version) in labels_in_no_version_form() {
-            for (operation, answer) in version_addressed(&router, identifier, &image_version).await
-            {
-                let row = format!("{operation} on {address} with {form}");
-                assert_label_refusal(&row, &answer, &image_version);
-            }
+        for (operation, answer) in version_addressed(&router, &absent, &image_version).await {
+            let row = format!("{operation} on an absent own-account image with {form}");
+            let expected = match operation == "GetMicrovmImageVersion" {
+                true => version_address_image_not_found_message(&absent, &image_version),
+                false => image_not_found_message(&absent),
+            };
+            assert_version_address_not_found(&row, &answer, &expected);
         }
     }
 
-    // The refusal quotes the label WHOLE — a long one is echoed byte for byte, with none
+    // The not-found quotes the label WHOLE — a long one is echoed byte for byte, with none
     // of the framework's own elision of a long value in it.
     let long = "1".repeat(MAX_LABEL_LENGTH);
     let (_, body) = get_version(&router, &held, &long).await;
@@ -184,7 +191,7 @@ async fn a_label_in_no_version_form_is_refused_as_a_bad_request() {
     }
 
     // The positive control: the version the held image carries is still served and still
-    // publishable through the same two paths, so the rows above are refused by the label
+    // publishable through the same two paths, so the rows above are answered by the lookup
     // and not by a dead path.
     for (operation, (status, body)) in version_addressed(&router, &held, FIRST_IMAGE_VERSION).await
     {
@@ -195,13 +202,12 @@ async fn a_label_in_no_version_form_is_refused_as_a_bad_request() {
     }
 }
 
-/// RULE: a label IN `major.minor` form is addressed and answered about the records —
-/// whatever width its components run to — so a generation no image holds is the modelled
-/// 404 and never the bad request the label-form refusal gives.
+/// RULE: a label OF the minted form is addressed and answered about the records the same way —
+/// whatever width its components run to — so the two halves of the table are one rule.
 #[tokio::test]
 async fn a_major_minor_label_is_answered_about_the_records() {
     let router = emulator();
-    let case = "the well-formed labels";
+    let case = "the labels of the minted form";
 
     let held = image_with_versions(&router, case, "held", 1).await;
     let absent = expected_image_arn("never-created");
@@ -217,18 +223,8 @@ async fn a_major_minor_label_is_answered_about_the_records() {
                 "case {row:?}: the generation the image carries is served, got {status} {body}"
             ),
             false => {
-                assert_eq!(
-                    status, 404,
-                    "case {row:?}: a generation the image does not hold is the modelled \
-                     not-found, got {status} {body}"
-                );
                 let expected = version_address_image_not_found_message(&held, &image_version);
-                assert_eq!(
-                    body["message"].as_str(),
-                    Some(expected.as_str()),
-                    "case {row:?}: expected this read's own not-found sentence, got {:?}",
-                    body["message"]
-                );
+                assert_version_address_not_found(&row, &(status, body), &expected);
             }
         }
 
@@ -242,48 +238,27 @@ async fn a_major_minor_label_is_answered_about_the_records() {
                 "case {row:?}: the generation the image carries is published, got {status} {body}"
             ),
             false => {
-                assert_eq!(
-                    status, 404,
-                    "case {row:?}: a generation the image does not hold is the modelled \
-                     not-found, got {status} {body}"
-                );
                 let expected = image_version_not_found_message(&held, &image_version);
-                assert_eq!(
-                    body["message"].as_str(),
-                    Some(expected.as_str()),
-                    "case {row:?}: expected the version-absence sentence, got {:?}",
-                    body["message"]
-                );
+                assert_version_address_not_found(&row, &(status, body), &expected);
             }
         }
 
         // And on an own-account identifier nothing was created under, the answer is about
-        // the IMAGE half — still not the label-form refusal.
-        for (operation, (status, body)) in version_addressed(&router, &absent, &image_version).await
-        {
+        // the IMAGE half.
+        for (operation, answer) in version_addressed(&router, &absent, &image_version).await {
             let row = format!("{operation} on an absent image with {form}");
-            assert_eq!(
-                status, 404,
-                "case {row:?}: an own-account identifier holding no record is the modelled \
-                 not-found, got {status} {body}"
-            );
             let expected = match operation == "GetMicrovmImageVersion" {
                 true => version_address_image_not_found_message(&absent, &image_version),
                 false => image_not_found_message(&absent),
             };
-            assert_eq!(
-                body["message"].as_str(),
-                Some(expected.as_str()),
-                "case {row:?}: expected the image-absence sentence, got {:?}",
-                body["message"]
-            );
+            assert_version_address_not_found(&row, &answer, &expected);
         }
     }
 }
 
 /// RULE: the IMAGE half of the address is answered for first, so a value that is no
-/// identifier of this API, and one this account has no record of at all, each keep their
-/// own verdict even when the label beside them names no generation.
+/// identifier of this API, and one outside this account's namespace, each keep their own
+/// verdict whatever label stands beside them.
 #[tokio::test]
 async fn the_identifier_verdict_comes_before_the_label() {
     let router = emulator();
@@ -309,7 +284,7 @@ async fn the_identifier_verdict_comes_before_the_label() {
     ];
 
     for (form, identifier, expected_status, expected_message) in &rows {
-        for (label_form, image_version) in labels_in_no_version_form() {
+        for (label_form, image_version) in every_label() {
             for (operation, (status, body)) in
                 version_addressed(&router, identifier, &image_version).await
             {
@@ -328,7 +303,7 @@ async fn the_identifier_verdict_comes_before_the_label() {
                 }
                 assert!(
                     !message.contains("Invalid microVMImageVersion"),
-                    "case {row:?}: the label's refusal must not displace the identifier's, got \
+                    "case {row:?}: no label of the member's own is refused for its shape, got \
                      {message:?}"
                 );
             }
@@ -336,13 +311,16 @@ async fn the_identifier_verdict_comes_before_the_label() {
     }
 
     // The control: the same labels on an identifier of this account's OWN namespace are
-    // the label-form refusal, so the rows above are answered by the identifier and the
-    // label check is not gone.
+    // answered about the records, so the rows above are answered by the identifier.
     let own = format!("arn:aws:lambda:{REGION}:{ACCOUNT}:microvm-image:never-created");
-    for (label_form, image_version) in labels_in_no_version_form() {
+    for (label_form, image_version) in every_label() {
         for (operation, answer) in version_addressed(&router, &own, &image_version).await {
             let row = format!("{case}: {operation} on an own-account ARN with {label_form}");
-            assert_label_refusal(&row, &answer, &image_version);
+            let expected = match operation == "GetMicrovmImageVersion" {
+                true => version_address_image_not_found_message(&own, &image_version),
+                false => image_not_found_message(&own),
+            };
+            assert_version_address_not_found(&row, &answer, &expected);
         }
     }
 }

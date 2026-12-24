@@ -2118,6 +2118,31 @@ pub fn security_group_id_is_in_id_space(value: &str) -> bool {
         .is_some_and(|prefix| value_is_in_id_space(prefix, value))
 }
 
+/// Whether `id` is a security group id value in EC2's own id ALPHABET at a width this service
+/// never PRINTS: the kind's prefix and a non-empty run of lowercase hexadecimal digits, in
+/// neither of the two widths [`security_group_id_is_well_formed`] reads
+/// ([`value_is_abbreviated`], the ONE statement of that question).
+///
+/// Such a value carries no long-form identifier to decode, so EC2 LOOKS IT UP and reports the
+/// group that does not exist rather than refusing a value that is no id at all. The width is
+/// not what decides the class for this kind, exactly as it is not for a pool id
+/// ([`public_ipv4_pool_id_reads_as_one`]).
+///
+/// Asked PER OPERATION, never of the kind as a whole: an operation reads a group id through the
+/// screen its OWN recorded refusals carry, which is why this sits beside
+/// [`security_group_id_is_well_formed`] rather than replacing it. The two surfaces that ask it
+/// today are the reads recorded answering `InvalidGroup.NotFound` for an abbreviated id —
+/// [`crate::ops::describe_security_groups`] (through
+/// [`ComAmazonawsEc2Amazonec2State::security_group_id_is_readable`]) and
+/// [`crate::ops::describe_security_group_references`] (through the wider
+/// [`security_group_id_is_in_id_space`]); every other reader of a `GroupId` in this crate keeps
+/// the two printed widths.
+pub fn security_group_id_is_abbreviated(id: &str) -> bool {
+    SECURITY_GROUP_ID_PREFIX
+        .strip_suffix('-')
+        .is_some_and(|prefix| value_is_abbreviated(prefix, id))
+}
+
 /// Whether `text` is within the alphabet a security group name and description are
 /// documented to accept (see [`SECURITY_GROUP_PUNCTUATION`]).
 pub fn is_security_group_text(text: &str) -> bool {
@@ -3725,21 +3750,25 @@ pub fn invalid_vpc_id_malformed<E>(vpc_id: &str) -> Scaffolded<E> {
 impl ComAmazonawsEc2Amazonec2State {
     /// Whether this service can READ `group_id` as a security group id at all.
     ///
-    /// [`security_group_id_is_well_formed`]'s printed form PLUS the decode EC2 makes of a
-    /// long-form id before it resolves anything: a long-form value whose obfuscated
-    /// identifier this service never issued names no group it could ever have held
+    /// The id ALPHABET at every width — the two widths EC2 prints
+    /// ([`security_group_id_is_well_formed`]) and the abbreviated ones it does not
+    /// ([`security_group_id_is_abbreviated`]) — PLUS the decode EC2 makes of a long-form id
+    /// before it resolves anything: a long-form value whose obfuscated identifier this service
+    /// never issued names no group it could ever have held
     /// ([`Self::long_form_id_was_never_issued`], where that clause and its reasoning live) —
     /// the `sg-0123456789abcdef0` shape documentation examples and hand-written probes reach
-    /// for. The retired SHORT form carries no identifier to decode, so a short-form id the
-    /// account holds no group for is reported absent instead.
+    /// for. A value at any OTHER width carries no identifier to decode, so a group the account
+    /// holds none of under it is reported absent instead, and so is a short-form id.
     ///
-    /// Which of the two readings an operation takes is a fact of that operation, the way it
-    /// is for an instance id ([`instance_id_reads_as_one`]): this is the reading of one
-    /// recorded telling a value it cannot read apart from a group that is not there, while
-    /// an operation recorded reporting every unresolvable id absent keeps
-    /// [`security_group_id_is_well_formed`].
+    /// Which of the readings an operation takes is a fact of THAT OPERATION rather than of the
+    /// id kind, the way it is for an instance id ([`instance_id_reads_as_one`]): this one is
+    /// read by [`crate::ops::describe_security_groups`] alone, on the recorded read that tells
+    /// a value it cannot decode apart from a group that is not there, while every other reader
+    /// of a `GroupId` in this crate keeps [`security_group_id_is_well_formed`], the screen its
+    /// own recorded refusals carry.
     pub fn security_group_id_is_readable(&self, group_id: &str) -> bool {
-        security_group_id_is_well_formed(group_id) && !self.long_form_id_was_never_issued(group_id)
+        (security_group_id_is_well_formed(group_id) || security_group_id_is_abbreviated(group_id))
+            && !self.long_form_id_was_never_issued(group_id)
     }
 
     /// Whether this service can READ `vpc_id` as a VPC id at all.

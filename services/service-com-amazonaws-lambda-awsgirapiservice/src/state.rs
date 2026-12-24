@@ -108,9 +108,10 @@
 //! qualifier, and `GetFunctionScalingConfig` reports exactly that record. The bounds the
 //! call asked for are the REQUESTED configuration at once, and become the APPLIED one —
 //! "the actual scaling settings in effect" — when the CLOCK makes that due (see
-//! [`FunctionScalingConfigRecord::materialize`]); nothing sleeps for it. Once they are
-//! applied there is no outstanding request left to report, so the requested configuration
-//! is reported only while one is (see [`FunctionScalingConfigRecord::reported`]). A
+//! [`FunctionScalingConfigRecord::materialize`]); nothing sleeps for it. A read reports BOTH
+//! at every instant — the bounds asked for stay the ones that were requested once they are
+//! in effect, and the service-managed ones are what is in effect until then (see
+//! [`FunctionScalingConfigRecord::reported`]). A
 //! qualifier nobody has configured already has the bounds the SERVICE scales it by in
 //! effect, because a Managed Instances function is scaled from the moment it exists (see
 //! [`FunctionRecord::reported_function_scaling_config`]), and a qualifier that runs on no
@@ -2144,8 +2145,11 @@ pub struct FunctionScalingConfigRecord {
     /// call stated it; a later call REPLACES it, because the operation sets the
     /// configuration rather than adding to one.
     pub requested: FunctionScalingConfig,
-    /// The configuration in effect, absent until the first requested one has been
-    /// applied — nothing here reports settings as in effect before the clock owes them.
+    /// The configuration in effect, absent while the service-managed one still is
+    /// ([`service_managed_function_scaling_config`]): a qualifier is scaled by the service
+    /// from the moment it exists, so what a request replaces is that configuration and not
+    /// nothing at all, and nothing here reports bounds a caller asked for as in effect before
+    /// the clock owes them.
     pub applied: Option<FunctionScalingConfig>,
     /// When [`Self::requested`] becomes the applied configuration, while it is still
     /// being applied; see [`FUNCTION_SCALING_APPLY_DELAY`].
@@ -2174,23 +2178,26 @@ impl FunctionScalingConfigRecord {
     /// What a reader of one configuration reports, built entirely out of what is stored;
     /// `function_arn` is the ARN of the qualifier the configuration was set on.
     ///
+    /// BOTH members are reported, because both are facts about the qualifier at every
+    /// instant: "the scaling configuration that was requested for the function" is the one
+    /// the most recent call asked for, which stays what was requested once it is in effect,
+    /// and "the scaling configuration that is currently applied to the function", which
+    /// "represents the actual scaling settings in effect", is the service-managed one until
+    /// the clock has applied a request. What tells a caller its request landed is therefore
+    /// the two agreeing, never a member going missing.
+    ///
     /// Read it only after [`Self::materialize`], so bounds the clock has already applied
     /// are not reported as still only requested.
     #[must_use]
     pub fn reported(&self, function_arn: String) -> GetFunctionScalingConfigOutput {
         GetFunctionScalingConfigOutput {
             function_arn: Some(function_arn),
-            applied_function_scaling_config: self.applied.clone(),
-            // "The scaling configuration that was requested for the function" is the one
-            // still waiting to become the one in effect: a request is reported while it is
-            // outstanding, and stops being reported once it IS
-            // "the scaling configuration that is currently applied to the function", which
-            // from then on is the only configuration there is to report. Its absence is
-            // therefore what tells a caller its request landed.
-            requested_function_scaling_config: self
-                .applied_due
-                .is_some()
-                .then(|| self.requested.clone()),
+            applied_function_scaling_config: Some(
+                self.applied
+                    .clone()
+                    .unwrap_or_else(service_managed_function_scaling_config),
+            ),
+            requested_function_scaling_config: Some(self.requested.clone()),
         }
     }
 }
@@ -2669,9 +2676,11 @@ pub use function_record::{FunctionRecord, FunctionTeardown, ServingDeployment};
 
 /// The REGION a function belongs to: which functions a request can reach and how a
 /// `FunctionName` is resolved against them; see the module's own header. It states the
-/// readings of [`ComAmazonawsLambdaAwsgirapiserviceState::functions`] themselves, so there
-/// is nothing to re-export here.
+/// readings of [`ComAmazonawsLambdaAwsgirapiserviceState::functions`] themselves, so the one
+/// thing re-exported here is the name-only resolution an operation asks before it states a
+/// refusal about the KIND of qualifier a request named.
 pub mod function_store;
+pub use function_store::names_a_held_function;
 
 /// Whether the regional endpoint a request reached serves this account AT ALL: the Region
 /// opt-in the Account API owns, and the code and sentence a Region the account has not turned

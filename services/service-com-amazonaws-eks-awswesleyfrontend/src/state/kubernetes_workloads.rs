@@ -1986,10 +1986,14 @@ pub(super) const ADDON_REGISTRY_ACCOUNT: &str = "602401143452";
 ///
 /// An add-on owns its workloads from the instant its install is applied in the
 /// cluster — the instant the clock owes it its terminal status
-/// ([`super::AddonRecord::active_at`]) — while that status is one in which its
-/// resources ARE applied: `ACTIVE`, and `DEGRADED`, which is the add-on whose
-/// resources were applied but which is not healthy. An install that never came up
-/// applied nothing, and an add-on whose removal is under way no longer owns them.
+/// ([`super::AddonRecord::active_at`]) — until the instant a removal takes them off,
+/// which is every instant its resources ARE applied
+/// ([`super::AddonRecord::software_applied_at`]). An install that never came up
+/// applied nothing, and an add-on whose removal is under way no longer owns them;
+/// an add-on being CHANGED still does, because a change reconciles the workloads an
+/// applied install already put in the cluster rather than withdrawing them — what it
+/// runs while that change is in flight is what the install that IS applied asked
+/// for, and the change moves it when the clock completes it.
 #[must_use]
 pub fn managed_workloads(
     store: &ServiceStore,
@@ -2002,21 +2006,14 @@ pub fn managed_workloads(
         if addon_region != region || addon_cluster != cluster_name {
             continue;
         }
-        if addon.removed_at.is_some() {
-            continue;
-        }
-        // The status the add-on has reached at `now`: the one it carries, or the
-        // one its install settles in once the clock has reached the instant that
-        // install was owed.
-        let status = match addon.active_at {
-            Some(due) if now < due => continue,
-            Some(_) => addon.install_outcome.status.as_str(),
-            None => addon.status.as_str(),
-        };
-        if !matches!(
-            status,
-            super::ADDON_STATUS_ACTIVE | super::ADDON_STATUS_DEGRADED
-        ) {
+        // Whether the resources this add-on's install applied are on the cluster at
+        // `now` ([`super::AddonRecord::software_applied_at`]): an install that has
+        // not been applied yet owns nothing, while a CHANGE to an add-on that has
+        // been applied reconciles resources that are already there — so the span an
+        // update runs in is a span in which the cluster still runs what the install
+        // put there, rather than one in which the workload is not on the cluster at
+        // all.
+        if !addon.software_applied_at(now) {
             continue;
         }
         let Some((_, rows)) = MANAGED_ADDON_WORKLOADS

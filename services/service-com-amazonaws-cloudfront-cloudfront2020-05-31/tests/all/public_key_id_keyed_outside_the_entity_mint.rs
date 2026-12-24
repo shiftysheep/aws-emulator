@@ -15,13 +15,15 @@
 //! the identifier the route
 //! reports it cannot READ is the answer to a value written exactly as another kind of this service
 //! has an ENTITY identifier ISSUED — that kind's namespace letter over a body of the issued width
-//! — to a value written in the UUID form the kinds keyed OUTSIDE that mint have their identifiers
-//! issued in, and to a value this account really HOLDS another ENTITY-mint record under, because
-//! an identifier of either mint names exactly one resource and no public key was ever issued one
+//! — and to a value this account really HOLDS another ENTITY-mint record under, because
+//! an identifier of that mint names exactly one resource and no public key was ever issued one
 //! of those. EVERY other value is resolved against the public key store, where the key the account
-//! holds none under is the key reported ABSENT. A value of the UUID form earns the unreadable
+//! holds none under is the key reported ABSENT — a value written in the UUID form the kinds keyed
+//! OUTSIDE that mint have their identifiers issued in among them, since it claims no namespace of
+//! the entity mint for these routes to read. A value of the UUID form earns the absent-key
 //! sentence whether or not this account really holds a record of one of those kinds under it: what
-//! rules a public key out is the form the value is written in, which no record can change.
+//! the store settles for these routes is whether a KEY answers to the value, never which resource
+//! of another mint does.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -35,7 +37,7 @@
 //!   nobody was ever issued;
 //! * the CONTROLS that pin the boundary either side: a live distribution id, written exactly as
 //!   the entity mint issues one for another kind and therefore the identifier this route cannot
-//!   read for a second reason, and a value written as a public key's own identifier that was never
+//!   read, and a value written as a public key's own identifier that was never
 //!   minted, which is the key that is absent.
 //!
 //! Every row is driven through all four operations addressed by a public key `Id`. Both sentences
@@ -123,15 +125,15 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
 
 /// RULE: an identifier of a kind keyed OUTSIDE this service's entity mint is written in the UUID
 /// form those kinds have their identifiers issued in, and a public key is issued its own
-/// identifier under a namespace letter of the ENTITY mint — so a value of that other form was
-/// written as an identifier of one of those kinds and no key could ever have answered to it. Such
-/// a value is the identifier the route reports it cannot READ whatever record it names: for an
+/// identifier under a namespace letter of the ENTITY mint — so a value of that other form claims
+/// no namespace of the mint a key is issued from, nothing about it says a key could not have
+/// answered to it, and it is the KEY STORE's to answer for: the key the account holds none under
+/// is the key that is ABSENT, for an
 /// identifier this account's own create minted, for one AWS publishes to every account, and for
-/// one nobody was ever issued alike — while a value written as a public key's own identifier is
-/// the key store's to answer for, and the key the account holds none under is the key that is
-/// ABSENT.
+/// one nobody was ever issued alike — while a value written as another kind of the ENTITY mint has
+/// its identifier issued is the identifier the route reports it cannot READ.
 #[tokio::test]
-async fn an_identifier_keyed_outside_the_entity_mint_is_the_identifier_the_route_cannot_read() {
+async fn an_identifier_keyed_outside_the_entity_mint_is_the_key_stores_to_answer_for() {
     let router = emulator();
 
     // The one key the account holds: the positive control, and the record every refusal below
@@ -238,22 +240,22 @@ async fn an_identifier_keyed_outside_the_entity_mint_is_the_identifier_the_route
         (
             "a key group id this account really holds".to_string(),
             group_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a response headers policy id this account really holds".to_string(),
             headers_policy_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the id of a cache policy AWS publishes to every account".to_string(),
             published_policy_id.to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a UUID of that same form nobody was ever issued".to_string(),
             "9e1a7c30-6b2f-4f55-8c1d-3a0b5d7e9f24".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a distribution id this account really holds, of the entity mint".to_string(),

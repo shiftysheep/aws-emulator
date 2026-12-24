@@ -314,22 +314,21 @@ impl Selection {
     /// A command declares a parameter when its `mandatoryParameters` carry one of that
     /// name — `CommandParameter$name` is "The name of a specific parameter used in a
     /// command and command execution" — so that is the set a `commandParameterName`
-    /// names. A command created in no namespace is in the base one, for the reason
+    /// names. The namespace compared against is the one the create PUT the command in
+    /// (`crate::state::RegisteredCommand::namespace`), which for a request that named
+    /// none is the base one, for the reason
     /// [`crate::state::BASE_COMMAND_NAMESPACE`] documents.
     fn selects(&self, command: &crate::state::RegisteredCommand) -> bool {
-        self.namespace.as_deref().is_none_or(|wanted| {
-            command
-                .namespace
-                .as_deref()
-                .unwrap_or(crate::state::BASE_COMMAND_NAMESPACE)
-                == wanted
-        }) && self.command_parameter_name.as_deref().is_none_or(|wanted| {
-            command
-                .mandatory_parameters
-                .iter()
-                .flatten()
-                .any(|parameter| parameter.name == wanted)
-        })
+        self.namespace
+            .as_deref()
+            .is_none_or(|wanted| command.namespace == wanted)
+            && self.command_parameter_name.as_deref().is_none_or(|wanted| {
+                command
+                    .mandatory_parameters
+                    .iter()
+                    .flatten()
+                    .any(|parameter| parameter.name == wanted)
+            })
     }
 
     /// Whether `key` comes after `cursor` in THIS selection's order, i.e. whether the

@@ -473,9 +473,18 @@ fn aco_automation_rate_sentence(quota_name: &str) -> Option<String> {
 /// Two rows of the class publish a further CLAUSE after the class's own sentence, carving
 /// out the KEYWORD searches the registry counts against a quota of their own: the clause
 /// follows the class's sentence rather than replacing it, so the class rule still holds for
-/// the row's opening sentence.
+/// the row's opening sentence. The row those searches are counted against states the search
+/// in its own NAME, so its sentence names the operation alone and then the tool the counted
+/// searches are run with.
 fn agent_registry_rate_sentence(quota_name: &str) -> Option<String> {
     let api = quota_name.strip_suffix(" requests per second")?;
+    if let Some(searched_api) = api.strip_suffix(" KEYWORD search") {
+        return Some(format!(
+            "The maximum number of {searched_api} requests per second per account per Region \
+             that run a KEYWORD search with the \
+             search_discoverable_registry_records_paginated tool"
+        ));
+    }
     let opening =
         format!("The maximum number of {api} API requests per second per account per Region");
     let carved_out = match api {

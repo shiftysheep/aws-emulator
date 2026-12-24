@@ -161,8 +161,8 @@ impl<Eng: Send + Sync + 'static> Service for ServedInCbor<Eng> {
                 super::validation::refusal(
                     None,
                     violations,
-                    ::std::collections::HashMap::new,
-                    ::std::collections::HashMap::new,
+                    &::std::collections::HashMap::new,
+                    &::std::collections::HashMap::new,
                 )
             }
             _ => None,

@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator};
+use crate::cluster_lifecycle::{all_text, invalid_marker_message, Answer, Emulator};
 
 /// An IAM Identity Center instance ARN the ACCOUNT holds, read from the shared
 /// harness: the instance is a global IAM Identity Center resource, so its ARN
@@ -971,8 +971,8 @@ async fn the_read_pages_under_the_services_maxrecords_window() {
         "case the walked pages: expected the unpaged sequence in order, got {walked:?}"
     );
 
-    // A cursor no page handed out resumes nothing: it names a position past the
-    // end of the sequence, so the read is served with that empty last page.
+    // A cursor no page handed out resumes nothing: it names no position in the
+    // sequence at all, so the read is REFUSED with the invalid-marker sentence.
     for (case, cursor) in [
         ("an invented cursor", "nonsense"),
         ("a bare offset", "20"),
@@ -982,9 +982,9 @@ async fn the_read_pages_under_the_services_maxrecords_window() {
             .call("DescribeRedshiftIdcApplications", &[("Marker", cursor)])
             .await;
         assert_eq!(
-            (bogus.status, bogus.text("Marker")),
-            (200, None),
-            "case {case}: expected the cursor {cursor:?} served with an empty last page, got {} \
+            (bogus.status, bogus.text("Message")),
+            (400, Some(invalid_marker_message(cursor))),
+            "case {case}: expected the cursor {cursor:?} refused as an invalid marker, got {} \
              / {:?} with body {}",
             bogus.status,
             bogus.error_code(),

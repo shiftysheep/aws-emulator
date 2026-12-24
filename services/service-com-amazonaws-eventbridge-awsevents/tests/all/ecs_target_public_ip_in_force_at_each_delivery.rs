@@ -257,7 +257,16 @@ fn detail(attachment: &Value, name: &str) -> Option<String> {
 /// reports the interface in place: an `awsvpc` task that was placed is allocated one ("if the
 /// network mode is `awsvpc`, the task is allocated an elastic network interface"), and the
 /// addressing asserted here is that interface's.
-async fn attached_interface(emulator: &Emulator, case: &str, cluster: &str, task: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite that reaches the same launched tasks through the rule's
+/// own `startedBy` stamp (`ecs_target_launched_tasks_are_found_by_the_rules_stamp`) resolves each
+/// task's interface exactly this way.
+pub(crate) async fn attached_interface(
+    emulator: &Emulator,
+    case: &str,
+    cluster: &str,
+    task: &str,
+) -> String {
     let deadline = Instant::now() + LAUNCH_BUDGET;
     loop {
         let described = described(emulator, case, cluster, &[task.to_string()])
@@ -290,7 +299,10 @@ async fn attached_interface(emulator: &Emulator, case: &str, cluster: &str, task
 /// the association that interface is reported under (`NetworkInterface$Association.PublicIp`), and
 /// `None` for an interface holding no association at all — so a public address of some other
 /// resource in the same answer is not read as this interface's.
-async fn public_ip_of(emulator: &Emulator, case: &str, interface: &str) -> Option<String> {
+///
+/// `pub(crate)` for the sibling suite named on [`attached_interface`], which asks Amazon EC2 the
+/// same question about the interfaces it resolved.
+pub(crate) async fn public_ip_of(emulator: &Emulator, case: &str, interface: &str) -> Option<String> {
     let (status, body) = ec2(
         emulator,
         "DescribeNetworkInterfaces",
@@ -320,7 +332,10 @@ async fn public_ip_of(emulator: &Emulator, case: &str, interface: &str) -> Optio
 /// That question is the OWNING service's, which already answers it for a range brought to AWS
 /// (`ProvisionByoipCidr`, whose `Cidr` is "The public IPv4 or IPv6 address range"), so it is asked
 /// of Amazon EC2 rather than of a catalogue restated here.
-fn assert_globally_routable(case: &str, published: &str) {
+///
+/// `pub(crate)` for the sibling suite named on [`attached_interface`], which asserts the same class
+/// of every address it found.
+pub(crate) fn assert_globally_routable(case: &str, published: &str) {
     let address: Ipv4Addr = published.parse().unwrap_or_else(|error| {
         panic!(
             "case {case:?}: expected the public address of the launched task to be an IPv4 \

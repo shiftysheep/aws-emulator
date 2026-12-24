@@ -24,7 +24,7 @@
 //! documented `FunctionName` form, and how many calls have been made (none, one,
 //! several).
 //!
-//! The reporting side has rules of its own, pinned by the last three suites below:
+//! The reporting side has rules of its own, pinned by the last four suites below:
 //! `GetRuntimeManagementConfig` resolves the `FunctionName`/`Qualifier` pair to ONE
 //! version of one stored function, so every documented way of naming that version reads
 //! the same stored value and reports the same canonical `FunctionArn`; a pair whose two
@@ -34,6 +34,14 @@
 //! a version rather than a version itself — is refused `InvalidParameterValueException`
 //! (HTTP 400) by the read and the write alike, with AWS's sentence over the alias-qualified
 //! function ARN the request resolves to, whether or not the function holds that alias.
+//!
+//! That alias sentence NAMES the function reference this endpoint resolved, so it is one
+//! these operations state about a function that STANDS: a `FunctionName` this Region holds no
+//! function under names nothing to refuse a qualifier on, and is answered with
+//! `ResourceNotFoundException` (HTTP 404) over the reference as addressed — the qualifier the
+//! pair named included — whatever kind of qualifier that is. The suite below tables that over
+//! both ends of the length `Qualifier` and `Alias` publish and every documented way of naming
+//! an alias.
 //!
 //! Storing a configuration is an update of the function, and Lambda refuses a second
 //! modification while that update is still being applied (`function_update_window_conflict.rs`
@@ -1236,6 +1244,153 @@ fn aliases_not_allowed(function: &str, alias: &str) -> String {
         "The provided function name {}:{alias} is invalid. Aliases are not allowed.",
         function_arn(function)
     )
+}
+
+/// An alias name at a given LENGTH, built from the characters `Alias`'s own pattern admits
+/// (`smithy_query(query="shape", shape="Alias")` -> `@length` 1..128,
+/// `^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$`), so a row names a length rather than one recorded value.
+fn alias_of_length(length: usize) -> String {
+    "q".repeat(length)
+}
+
+#[tokio::test]
+async fn a_function_this_region_holds_none_of_is_reported_absent_however_it_is_qualified() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+
+    // One function that DOES exist, so every row is about the function the request names and
+    // not about an empty store, and one alias on it for the contrast at the end.
+    let held = "runtime-held";
+    create_function(&router, held).await;
+    let published = publish_version(&router, held).await;
+    create_alias(&router, held, "live", &published).await;
+
+    // The published bounds of the two members a qualifier arrives in: `Qualifier` is
+    // `@length` 1..128 and `Alias` is too, so a qualifier at either end of that range is a
+    // value AWS admits and resolves — which is what makes the rows below about the function
+    // being absent rather than about the qualifier's form.
+    let longest = alias_of_length(128);
+    let absent = "runtime-never-created";
+    // (case, the FunctionName, the Qualifier parameter, the qualifier the pair NAMES)
+    let rows: Vec<(String, String, Option<&str>, String)> = vec![
+        (
+            "an alias of one character, the shortest the member admits".to_string(),
+            absent.to_string(),
+            Some("q"),
+            "q".to_string(),
+        ),
+        (
+            "an alias of 128 characters, the longest the member admits".to_string(),
+            absent.to_string(),
+            Some(longest.as_str()),
+            longest.clone(),
+        ),
+        (
+            "an alias named with the other characters the member admits".to_string(),
+            absent.to_string(),
+            Some("Edge-2_release"),
+            "Edge-2_release".to_string(),
+        ),
+        (
+            "an alias carried in a bare name".to_string(),
+            format!("{absent}:live"),
+            None,
+            "live".to_string(),
+        ),
+        (
+            "an alias carried in a partial ARN".to_string(),
+            format!("{ACCOUNT}:function:{absent}:live"),
+            None,
+            "live".to_string(),
+        ),
+        (
+            "an alias carried in a function ARN".to_string(),
+            format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{absent}:live"),
+            None,
+            "live".to_string(),
+        ),
+        (
+            "a published version number, which names no alias".to_string(),
+            absent.to_string(),
+            Some("7"),
+            "7".to_string(),
+        ),
+        (
+            "the unpublished version spelled out".to_string(),
+            format!("{absent}:$LATEST"),
+            None,
+            "$LATEST".to_string(),
+        ),
+    ];
+
+    for (case, reference, qualifier, named) in &rows {
+        // The resource the pair ADDRESSED: this Region's ARN for the name, carrying exactly
+        // the qualifier the pair named.
+        let expected = format!("Function not found: {}:{named}", function_arn(absent));
+        for (operation, answer) in [
+            (
+                "GetRuntimeManagementConfig",
+                get_runtime_management_config(&router, reference, *qualifier).await,
+            ),
+            (
+                "PutRuntimeManagementConfig",
+                put_runtime_management_config(&router, reference, *qualifier, "Auto", None).await,
+            ),
+        ] {
+            assert_eq!(
+                answer.status,
+                404,
+                "case {case:?}: expected 404 from {operation} for a function this Region holds \
+                 none of, got {} {}",
+                answer.status,
+                answer.text()
+            );
+            assert!(
+                answer.error_code().contains("ResourceNotFoundException"),
+                "case {case:?}: expected ResourceNotFoundException from {operation}, got {:?}",
+                answer.error_code()
+            );
+            assert_eq!(
+                answer.string("Message").or_else(|| answer.string("message")),
+                Some(expected.clone()),
+                "case {case:?}: expected {expected:?} from {operation}, got {}",
+                answer.text()
+            );
+        }
+    }
+
+    // The contrast the rule turns on: the SAME alias qualifiers against the function that
+    // DOES exist are refused as the qualifier kind this operation does not serve, whether or
+    // not the function holds an alias of that name.
+    for qualifier in ["live", "q", longest.as_str(), "Edge-2_release"] {
+        let expected = aliases_not_allowed(held, qualifier);
+        for (operation, answer) in [
+            (
+                "GetRuntimeManagementConfig",
+                get_runtime_management_config(&router, held, Some(qualifier)).await,
+            ),
+            (
+                "PutRuntimeManagementConfig",
+                put_runtime_management_config(&router, held, Some(qualifier), "Auto", None).await,
+            ),
+        ] {
+            assert_eq!(
+                answer.status,
+                400,
+                "case {qualifier:?} on a function that exists: expected 400 from {operation}, \
+                 got {} {}",
+                answer.status,
+                answer.text()
+            );
+            assert_eq!(
+                answer.string("message").as_deref(),
+                Some(expected.as_str()),
+                "case {qualifier:?} on a function that exists: expected {expected:?} from \
+                 {operation}, got {}",
+                answer.text()
+            );
+        }
+    }
 }
 
 #[tokio::test]

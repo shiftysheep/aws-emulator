@@ -260,17 +260,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The IDs of the security groups" (`DescribeSecurityGroupsRequest$GroupIds`): a
-        // value outside the id form EC2 mints names no group of ANY account, so it is
-        // refused as malformed rather than reported absent from this one — the ordering
-        // every other operation that takes a group id keeps
-        // ([`crate::state::invalid_group_id_malformed`]), so one malformed id earns one
-        // refusal wherever it is named. The PRINTED form is settled from the request alone,
-        // here; the DECODE that tells an id this service never issued apart from a group
-        // that is gone needs the store, and is asked below.
-        if let Some(malformed) = requested_ids
-            .iter()
-            .find(|id| !crate::state::security_group_id_is_well_formed(id))
-        {
+        // value outside EC2's id ALPHABET for this kind is no group id at all — it names no
+        // group of ANY account — so it is refused as malformed rather than reported absent
+        // from this one ([`crate::state::invalid_group_id_malformed`]), and one malformed id
+        // earns one refusal wherever it is named. A value INSIDE that alphabet is resolved
+        // whatever its WIDTH: an ABBREVIATED id carries no long-form identifier to decode, so
+        // EC2 looks it up and answers the group's `InvalidGroup.NotFound` for it
+        // ([`crate::state::security_group_id_is_abbreviated`], the reading this kind's own
+        // recorded refusals show — the same one `DescribeSecurityGroupReferences` takes), and
+        // a client's not-found branch runs. The PRINTED form is settled from the request
+        // alone, here; the DECODE that tells an id this service never issued apart from a
+        // group that is gone needs the store, and is asked below.
+        if let Some(malformed) = requested_ids.iter().find(|id| {
+            !crate::state::security_group_id_is_well_formed(id)
+                && !crate::state::security_group_id_is_abbreviated(id)
+        }) {
             return Err(crate::state::invalid_group_id_malformed(malformed));
         }
 
@@ -335,7 +339,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .get(id.as_str())
                 .is_none_or(|group| !store.vpc_is_in_region(group.vpc_id.as_deref(), &region))
         }) {
-            return Err(crate::state::invalid_group_not_found(unknown));
+            // The id is repeated back under the ceiling this crate echoes every
+            // caller-chosen id back under ([`crate::state::echoed_resource_id`]), far above
+            // the longest id EC2 issues: the member carries no `@length` on the wire, and the
+            // reading above resolves a value at every width, so a value no group could ever
+            // hold cannot grow the refusal it earned.
+            return Err(crate::state::invalid_group_not_found(
+                &crate::state::echoed_resource_id(unknown),
+            ));
         }
         let wanted_names: HashSet<&str> = requested_names.iter().map(String::as_str).collect();
         if !wanted_names.is_empty() {

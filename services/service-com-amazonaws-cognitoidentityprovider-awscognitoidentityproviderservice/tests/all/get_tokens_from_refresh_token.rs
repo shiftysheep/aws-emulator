@@ -731,6 +731,7 @@ async fn only_a_live_refresh_token_of_the_app_client_refreshes() {
                 origin: "planted-sign-in".to_string(),
                 // The authentication that sign-in proved; this rule is about its lifetime.
                 authentication: vec!["pwd".to_string()],
+                authenticated_at: now - Duration::from_secs(7_200),
                 issued_at: now - Duration::from_secs(7_200),
                 expires_at: now - Duration::from_secs(60),
                 revoked: false,

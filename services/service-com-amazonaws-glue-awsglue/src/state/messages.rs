@@ -127,19 +127,23 @@ pub const CRAWLER_ALREADY_RUNNING: &str = "Crawler is already running.";
 /// running, stops the crawl", so a crawler sitting in the state with no run in it
 /// ([`super::CRAWLER_STATE_READY`]) has no crawl for the call to stop.
 ///
-/// RECORDED constant, and the whole message: like the start's refusal above, the stop states
-/// the run state it found — no crawl under way — in fixed words, with a terminal period and
-/// nothing of the request in it.
-pub const CRAWLER_NOT_RUNNING: &str = "Crawler is not running.";
+/// RECORDED wording: the stop states
+/// the run state it found — no crawl under way — naming the crawler by the `Name` the request
+/// carried, with no terminal period.
+pub fn crawler_not_running(name: &str) -> String {
+    format!("Crawler with name {name} is not running")
+}
 
 /// `StopCrawler` for a crawler whose crawl has ALREADY been asked to stop and has not
 /// finished ([`super::CRAWLER_STATE_STOPPING`]): the stop it asks for is already under way,
 /// which is the operation's own modelled `CrawlerStoppingException`.
 ///
 /// NOT recorded itself; worded as the SAME operation's recorded refusal above words this
-/// family ([`CRAWLER_NOT_RUNNING`]) — the run state the call found the crawler in, stated in
-/// fixed words with nothing of the request in it.
-pub const CRAWLER_STOPPING: &str = "Crawler is stopping.";
+/// family ([`crawler_not_running`]) — the run state the call found the crawler in, naming the
+/// crawler by the `Name` the request carried, with no terminal period.
+pub fn crawler_stopping(name: &str) -> String {
+    format!("Crawler with name {name} is stopping")
+}
 
 
 /// A request to suspend the schedule of a crawler that has NO schedule at all — one
@@ -330,25 +334,11 @@ pub const IDENTITY_CENTER_INSTANCE_NOT_IN_ACCOUNT: &str =
     "Provided identityCenterInstanceArn is invalid. Please check IdentityCenter instance \
      Arn in your account.";
 
-/// Any operation refusing a request member whose value spells no NUMBER where the member
-/// admits only numbers — the `Versions` of `DeleteSchemaVersions`, which is "a version range
-/// … of the format: a single version number, 5 a range, 5-8" and so carries numbers alone
-/// ([`super::parse_version_span`]).
-///
-/// RECORDED template: fixed text plus ONE variable part, the MEMBER's name as the model
-/// spells it. The value the caller sent is withheld, so the refusal discloses nothing of the
-/// request back to it. It is NOT the character-set sentence below
-/// ([`parameter_value_not_valid`]): a member that has to spell a number is refused as an
-/// invalid NUMBER, where one that has to stay inside a character set is refused for the
-/// characters it carries — so the two are two sentences and neither answers the other's
-/// check.
-pub fn invalid_number_parameter(parameter: &str) -> String {
-    format!("Invalid Number. Parameter Name: {parameter}")
-}
-
 /// Any operation refusing a request member whose value is outside the CHARACTER SET that
 /// member admits — a registry or schema reference that is no ARN, a `Description` carrying a
-/// character its modelled pattern does not admit.
+/// character its modelled pattern does not admit, and the `Versions` of `DeleteSchemaVersions`,
+/// which is "a version range … of the format: a single version number, 5 a range, 5-8" and so
+/// carries numbers and the range separator alone ([`super::parse_version_span`]).
 ///
 /// RECORDED template: fixed text plus ONE variable part, the MEMBER's name as the model
 /// spells it. The value the caller sent is withheld, so the refusal discloses nothing of
@@ -1156,17 +1146,23 @@ pub fn unsupported_table_type() -> String {
 /// [`super::MIN_OPTIMIZER_RUN_RATE_IN_HOURS`]/[`super::MAX_OPTIMIZER_RUN_RATE_IN_HOURS`]
 /// carry.
 ///
-/// NOT recorded as a sentence: what is pinned is the behaviour — 400 with the operation's
-/// modelled `InvalidInputException` — so it is worded by the SAME rule as the recorded
-/// validation refusal it sits beside ([`unsupported_table_type`]): the fixed validation
-/// statement, here naming the member it is about and the range it has to be inside, plus
-/// the diagnostic clause ([`with_diagnostic`]). It restates no value of the request.
+/// RECORDED template: the fixed validation preamble `Request Validation Failed with error:`
+/// — the longer of the two preambles this surface uses, the one it states for a refusal of a
+/// value rather than of the addressed table ([`unsupported_table_type`]) — followed by the
+/// rule sentence, which names the TABLE FORMAT whose configuration block carries the interval
+/// ([`super::ICEBERG_TABLE_TYPE`], the only format an optimizer block is stated in) and the
+/// range the interval has to be inside, plus the diagnostic clause ([`with_diagnostic`]). It
+/// restates no value of the request, so the refusal of every optimizer type's interval is this
+/// one sentence.
 pub fn optimizer_run_rate_out_of_range() -> String {
-    let member = super::OPTIMIZER_RUN_RATE_MEMBER;
+    let format = super::ICEBERG_TABLE_TYPE;
     let low = super::MIN_OPTIMIZER_RUN_RATE_IN_HOURS;
     let high = super::MAX_OPTIMIZER_RUN_RATE_IN_HOURS;
     with_diagnostic(
-        &format!("Request Validation Failed: {member} must be between {low} and {high} hours"),
+        &format!(
+            "Request Validation Failed with error: Run rate for {format} tables must be \
+             between {low} and {high} hours"
+        ),
         DIAGNOSTIC_SERVICE_GLUE,
         DIAGNOSTIC_STATUS_VALIDATION,
         DIAGNOSTIC_CODE_INVALID_INPUT,
@@ -1248,22 +1244,32 @@ const DIAGNOSTIC_STATUS_VALIDATION: u16 = 400;
 /// framework raised:
 /// ` (Service: <component>; Status Code: <status>; Error Code: <code>; Request ID: <id>; Proxy: null)`.
 ///
-/// The request id is the clause's only per-run field: nothing in the request carries
-/// one, so it is minted per call from the emulator's one request-id mint
-/// (`service_common::query_error_envelope::new_request_id`, a fresh v4 UUID) and is
-/// indistinguishable from the one the framework's own renderers report. A clause
-/// wrapping another's text states its own component, status and code, so one refusal
-/// can carry the inner component's clause and this service's both.
+/// The request id is the clause's only per-run field, and it is the id of the RESPONSE that
+/// carries the clause, not a second one: a client reading the id out of such a message and one
+/// reading it off the call's response metadata must see one value. So a clause naming THIS
+/// service as the component states the id this answer names its request by
+/// (`service_common::query_error_envelope::served_request_id`, decided before the request was
+/// served by [`crate::service::served_request_id`] and reported on the way out). A clause
+/// naming ANOTHER component — one this service surfaces the refusal of — states that
+/// component's own answer's id, which is a different response and therefore a different id,
+/// minted from the emulator's one request-id mint
+/// (`service_common::query_error_envelope::new_request_id`, a fresh v4 UUID) and
+/// indistinguishable from the one the framework's own renderers report. That mint is the
+/// fallback for this service's own clause too, for a refusal worded outside a served request
+/// (a unit test of the wording), where nothing has decided an id.
 fn with_diagnostic(
     sentence: &str,
     service: &str,
     status_code: u16,
     error_code: &str,
 ) -> String {
+    let answered = (service == DIAGNOSTIC_SERVICE_GLUE)
+        .then(::service_common::query_error_envelope::served_request_id)
+        .flatten()
+        .unwrap_or_else(::service_common::query_error_envelope::new_request_id);
     format!(
         "{sentence} (Service: {service}; Status Code: {status_code}; Error Code: \
-             {error_code}; Request ID: {}; Proxy: null)",
-        ::service_common::query_error_envelope::new_request_id()
+             {error_code}; Request ID: {answered}; Proxy: null)"
     )
 }
 
@@ -1970,18 +1976,18 @@ pub const CONNECTION_ALREADY_EXISTS: &str = "Connection already exists.";
 /// the type arrived on an INLINE `TestConnectionInput` or was read off the STORED connection
 /// a `ConnectionName` addresses.
 ///
-/// RECORDED template: the fixed text names the operation the restriction is a restriction on,
-/// as the API names it, states that it does not serve that kind, and ends with its ONE
-/// variable part — the connection type the call was asked to test, exactly as the request
-/// sent it or as the stored definition holds it. No trailing period, as recorded. The refusal
-/// is the operation's modelled `InvalidInputException`: the type is an input this operation
-/// will not act on, not a constraint of the model.
+/// RECORDED constant, and the whole message: the fixed text names the operation the
+/// restriction is a restriction on, as the API names it, and the KIND of connection it does
+/// serve. It echoes back nothing of the request — not the connection type it was asked to test
+/// — so a client reads one sentence whichever unsupported kind it named. No trailing period,
+/// as recorded. The refusal is the request-validation class (`ValidationException`, HTTP 400)
+/// and not one of the operation's modelled errors: the restriction is on the INPUT the request
+/// carried.
 ///
 /// ONE sentence for both request forms: the restriction is the CONNECTION's kind rather than
 /// the way the request named it, so a client reads the same refusal whichever form it sent.
-pub fn test_connection_type_not_supported(connection_type: &str) -> String {
-    format!("TestConnection is not supported for the ConnectionType: {connection_type}")
-}
+pub const TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS: &str =
+    "TestConnection is only supported for the Unified Connections";
 
 /// `TestConnection` whose inline `TestConnectionInput` states an `AuthenticationType`
 /// without the member its credentials live in
@@ -2098,6 +2104,41 @@ pub fn members_must_not_be_null(member_paths: &[&str]) -> String {
         .collect();
     // `envelope_over` answers `None` only for NO clause at all, and every caller states at
     // least one; the clauses alone still state the requirement if one ever did not.
+    ::service_common::validation_message::envelope_over(&clauses)
+        .unwrap_or_else(|| clauses.concat())
+}
+
+/// [`members_must_not_be_null`] for a surface whose clauses WITHHOLD the value: the same
+/// report with the `Value null ` half of every clause dropped, which is how an operation in
+/// [`crate::service`]'s withholding set states a constraint its request broke.
+///
+/// Reached by the SERVICE rather than by the layer in front of it — an operation that judges
+/// a member the model declares no `@required` trait for, so the validating walk lets a
+/// request carrying none of it through — and carried by that operation's own modelled
+/// `InvalidInputException`, which is the class this service judges a value it was given in.
+/// Everything else is [`members_must_not_be_null`]'s: the clause is the framework's own
+/// rendering of an absent member with its value half dropped by the shared renderer
+/// (`::service_common::validation_message::valueless_clause`), and the counting envelope
+/// around the clauses is the cross-service one, so the two spellings of a null-member clause
+/// cannot drift apart.
+pub fn members_must_not_be_null_withholding(member_paths: &[&str]) -> String {
+    let clauses: Vec<String> = member_paths
+        .iter()
+        .map(|path| {
+            let absent = ::aws_smithy_schema_server::Violation {
+                path: (*path).to_string(),
+                kind: ::aws_smithy_schema_server::ViolationKind::MissingRequiredMember,
+                // A member supplied no value has none for the clause to quote.
+                value: None,
+                sensitive: false,
+            };
+            // The drop is the shared renderer's; a clause it cannot take that half from is
+            // stated whole, which states the same requirement.
+            ::service_common::validation_message::valueless_clause(&absent)
+                .unwrap_or_else(|| absent.message())
+        })
+        .collect();
+    // See [`members_must_not_be_null`] on the envelope's one `None`.
     ::service_common::validation_message::envelope_over(&clauses)
         .unwrap_or_else(|| clauses.concat())
 }
@@ -2852,6 +2893,17 @@ pub fn column_statistics_limit_exceeded(limit: usize) -> String {
     format!("the table already holds the maximum of {limit} column statistics")
 }
 
+/// The same for a write of ONE PARTITION's column statistics
+/// (`UpdateColumnStatisticsForPartition`) past the number of columns this store keeps
+/// statistics for per partition ([`super::MAX_COLUMN_STATISTICS_PER_PARTITION`]).
+///
+/// NOT recorded either, and worded like the table's above with the container it is about
+/// named: the statistics of a partition's columns are records OF that partition, so the
+/// ceiling that was reached is the partition's.
+pub fn partition_column_statistics_limit_exceeded(limit: usize) -> String {
+    format!("the partition already holds the maximum of {limit} column statistics")
+}
+
 /// A column statistics task settings read (`GetColumnStatisticsTaskSettings`) for a
 /// table no create has written settings for. RECORDED constant: the whole sentence is
 /// fixed — it names the MEMBERS the request addressed the entry by rather than the
@@ -3164,6 +3216,25 @@ fn data_quality_not_found(resource: &str, id: &str) -> String {
     format!(
         "Cannot find {resource} in account {} with id {id}",
         ::engine::emulator_account_id()
+    )
+}
+
+/// A `RunId` that is no data quality run id at all — one without the grammar every run id this
+/// service mints has ([`super::is_data_quality_run_id`]) — on any operation that addresses a
+/// data quality RUN by id, a rule recommendation run's and a ruleset evaluation run's alike.
+///
+/// A value outside that grammar names no run that could ever exist, so it is a malformed
+/// request rather than a miss: RECORDED behaviour is the operations' modelled
+/// `InvalidInputException`, where a well-formed id nothing minted is the
+/// `EntityNotFoundException` above. RECORDED template: fixed text naming the member and
+/// quoting the one prefix the store MINTS a run id with
+/// ([`crate::state::DATA_QUALITY_RUN_ID_PREFIX`]) rather than a second spelling of it, so the
+/// stated grammar and the minted one cannot disagree. It echoes nothing of the request, so one
+/// wording answers every value outside the grammar.
+pub fn invalid_data_quality_run_id() -> String {
+    format!(
+        "Invalid RunId: must start with '{}'",
+        crate::state::DATA_QUALITY_RUN_ID_PREFIX
     )
 }
 
@@ -4142,16 +4213,21 @@ pub const MAPPING_DESTINATION_MISSING: &str = "Either Sinks or Location must be 
 /// than stored.
 ///
 /// RECORDED template: the refusal text is itself a JSON document carrying the sentence under
-/// a `Message` key, the way this surface's other documents are
-/// ([`super::glossary_already_exists_message`]), and the sentence names the bucket the export
+/// a `Message` key, the way EVERY refusal of this operation's input travels
+/// (`crate::service::export_setting_required_refusal` renders the same object for the
+/// requirement this write states itself), and the sentence names the bucket the export
 /// writes into — which is the service's own bucket for it
 /// ([`super::EXPORT_TABLE_BUCKET_NAME`]) and the one variable part, since no request names a
-/// bucket.
+/// bucket. `serde_json` renders the object, so a bucket name carrying a quote or a backslash
+/// still yields a well-formed document.
 pub fn export_table_bucket_encryption_conflict(table_bucket_name: &str) -> String {
-    super::catalog_refusal_document(&format!(
-        "The existing table bucket {table_bucket_name} uses a different encryption \
+    ::serde_json::json!({
+        "Message": format!(
+            "The existing table bucket {table_bucket_name} uses a different encryption \
              configuration than the request."
-    ))
+        ),
+    })
+    .to_string()
 }
 
 /// A `PutDataCatalogExportConfiguration` whose `ExportEncryptionConfiguration` names an

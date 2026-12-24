@@ -7,8 +7,10 @@
 //! `ValidationException` (400), an ARN of ANOTHER account is `AccessDeniedException`
 //! (403), and a WELL-FORMED ARN of the caller's own account holding no rule is
 //! `ResourceNotFoundException` (404)
-//! ([`crate::state::read_resource_arn_naming`]). The kind of the stored rule decides which
-//! of `AssertionRule` and `GatingRule` the response carries.
+//! ([`crate::state::read_resource_arn_naming`]). An engine carrying no store for this
+//! service is a fault on the SERVER side, so it is `InternalServerException` (500) here as
+//! in every sibling operation. The kind of the stored rule decides which of
+//! `AssertionRule` and `GatingRule` the response carries.
 //!
 //! ## Shape of an operation
 //!
@@ -68,6 +70,8 @@
 //!   might have used parameters together incorrectly.
 //! * `AccessDeniedException` (HTTP 403) — widened in through `extra_errors` (see below):
 //!   403 response - You do not have sufficient access to perform this action.
+//! * `InternalServerException` (HTTP 500) — widened in through `extra_errors` (see below):
+//!   500 response - InternalServiceError. Temporary service error. Retry the request.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -85,7 +89,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-route53recoverycontrolc
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error(
     "com.amazonaws.route53recoverycontrolconfig#DescribeSafetyRule",
-    extra_errors = ["AccessDeniedException"]
+    extra_errors = ["AccessDeniedException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum DescribeSafetyRuleErrorModeled {
@@ -95,6 +99,12 @@ pub enum DescribeSafetyRuleErrorModeled {
     // omits it, so it is widened in here rather than letting this ARN-addressed read answer
     // that class differently from the rest of the surface.
     AccessDeniedException(AccessDeniedException),
+    // Widened in for the same reason: this SERVICE models the shape as its server-fault
+    // class, and a failure on the SERVER side — this engine carrying no store for the
+    // service — belongs to it on every operation. This operation's own error list omits it,
+    // so it is widened in here rather than letting one read restate a server fault as a
+    // refusal of the caller's request.
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
 }
@@ -167,12 +177,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 DescribeSafetyRuleErrorModeled::AccessDeniedException,
             )
         })?;
-        // This operation models no server error, so the only way it can report an engine
-        // that carries no store for this service — unreachable through the router, which
-        // mounts the service on the shared in-memory engine — is as a refusal.
+        // An engine that carries no store for this service — unreachable through the router,
+        // which mounts the service on the shared in-memory engine — is a fault on the SERVER
+        // side, not anything the request got wrong, so it is stated in this service's
+        // server-fault class, exactly as every sibling operation states it.
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(DescribeSafetyRuleErrorModeled::ValidationException(
-                ValidationException {
+            return Err(DescribeSafetyRuleErrorModeled::InternalServerException(
+                InternalServerException {
                     message: "the route53-recovery-control-config store is unavailable on this \
                               engine"
                         .to_string(),

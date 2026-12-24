@@ -7,6 +7,10 @@
 //! page-size resolution, the comparison operators and the wording of a refusal live
 //! here once rather than once per operation. Each operation keeps only the filter
 //! NAMES its own model declares and the attribute each one compares.
+//!
+//! What a `NextToken` this codec cannot read is refused with is NOT one of those
+//! refusals: it is the page-token decoder's own exception, which lives beside this module
+//! in [`super::pagination_token`].
 
 use crate::ops::types::InvalidRequestException;
 
@@ -60,13 +64,21 @@ pub fn next_token(page_len: usize, page_size: usize, ended_after: Option<u64>) -
     ended_after.map(encode_cursor)
 }
 
-/// The creation sequence a request's `NextToken` resumes after: 0 for a first page,
-/// and a refusal for a token this service did not issue.
-pub fn resume_after(next_token: Option<&str>) -> Result<u64, FilterRefusal> {
-    match next_token.map(decode_cursor) {
+/// The creation sequence a request's `NextToken` resumes after: 0 for a first page, and a
+/// refusal for a token this service's page-token decoder cannot read.
+///
+/// `operation` is the operation the token was presented to, which the refusal names
+/// ([`super::pagination_token`], where that refusal's wording and its reading of the
+/// presented payload live).
+pub fn resume_after(
+    operation: &str,
+    next_token: Option<&str>,
+) -> Result<u64, super::pagination_token::UnreadablePageToken> {
+    match next_token {
         None => Ok(0),
-        Some(Some(seq)) => Ok(seq),
-        Some(None) => Err(FilterRefusal::unissued_token()),
+        Some(token) => decode_cursor(token).ok_or_else(|| {
+            super::pagination_token::UnreadablePageToken::presented_to(operation, token)
+        }),
     }
 }
 
@@ -89,13 +101,6 @@ pub struct FilterRefusal {
 }
 
 impl FilterRefusal {
-    /// The refusal a `NextToken` this service never issued earns.
-    pub fn unissued_token() -> Self {
-        Self {
-            message: "NextToken is not a token this service issued.".to_string(),
-        }
-    }
-
     /// The refusal a filter name the asking operation does not declare earns.
     pub fn unsupported_filter_name(name: &str, operation: &str) -> Self {
         Self {

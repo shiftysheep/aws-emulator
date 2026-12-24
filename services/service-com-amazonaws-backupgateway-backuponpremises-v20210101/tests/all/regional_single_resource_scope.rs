@@ -862,7 +862,7 @@ const ARN_SHAPES: [&str; 3] = ["GatewayArn", "ResourceArn", "ServerArn"];
 
 /// The Smithy model this crate ships, found by extension rather than by name so renaming the
 /// model does not quietly leave the census unchecked.
-fn model_path() -> PathBuf {
+pub(crate) fn model_path() -> PathBuf {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("smithy-model");
     std::fs::read_dir(&directory)
         .unwrap_or_else(|error| panic!("the model directory {directory:?} must be read: {error}"))

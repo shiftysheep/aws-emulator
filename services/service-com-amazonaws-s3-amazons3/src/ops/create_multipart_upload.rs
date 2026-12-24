@@ -675,7 +675,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 kms_encryption_context: input.ssekms_encryption_context.clone(),
                 bucket_key_enabled: input.bucket_key_enabled,
                 ..crate::state::ObjectEncryption::default()
-            },
+            }
+            // An S3 Bucket Key asked for beside no algorithm at all qualifies nothing this
+            // request named, so it is not part of what this initiation asked for
+            // ([`crate::state::ObjectEncryption::ignoring_an_unqualified_bucket_key`]) and the
+            // upload inherits the bucket's default encryption as one naming no member does.
+            .ignoring_an_unqualified_bucket_key(),
         };
         // "This parameter is allowed if and only if SSEAlgorithm is set to aws:kms or
         // aws:kms:dsse" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`): each of the

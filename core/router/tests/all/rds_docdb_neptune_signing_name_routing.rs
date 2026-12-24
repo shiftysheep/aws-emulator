@@ -345,9 +345,9 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                 },
                 Call {
                     // The identifier is an ARN the CALLER composes for the resource the
-                    // action is applied to. RDS judges it as a parameter VALUE, so an ARN
-                    // naming a DB instance the account does not hold is refused at HTTP 400
-                    // with `InvalidParameterValue` echoing the value the member carried.
+                    // action is applied to. An ARN of this service naming a resource the
+                    // account does not hold is reported as that absent resource, at HTTP 404
+                    // with `ResourceNotFoundFault` naming the identifier the ARN carries.
                     // (What this row pins is that the answer came from RDS; the class
                     // and the wording are that front door's own, asserted in its crate's
                     // suites.)
@@ -362,12 +362,12 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                         ("ApplyAction", "system-update"),
                         ("OptInType", "immediate"),
                     ],
-                    expected_status: Some(400),
-                    expected_code: Some("InvalidParameterValue"),
+                    expected_status: Some(404),
+                    expected_code: Some("ResourceNotFoundFault"),
                     expected_body_contains: &[
                         "<ErrorResponse",
                         "<RequestId>",
-                        "Unknown resource: arn:aws:rds:us-east-1:000000000000:db:no-such-instance",
+                        "Resource not found: no-such-instance",
                     ],
                     expected_body_excludes: &[],
                 },

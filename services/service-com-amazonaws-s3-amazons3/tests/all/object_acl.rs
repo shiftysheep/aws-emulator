@@ -137,6 +137,17 @@ async fn put_bucket_acl(
 /// ACL write itself could be observed. The tests that are about THAT guardrail turn the
 /// switches back on themselves.
 async fn bucket_holding(router: &MultiServiceRouter, bucket: &str, key: &str) {
+    bucket_holding_shared(router, bucket, key).await;
+}
+
+/// [`bucket_holding`] for the sibling suites of this target: the grant-header order suite
+/// ([`super::object_acl_grant_header_order`]) drives its table through the same setup rather
+/// than standing up a second one.
+pub(crate) async fn bucket_holding_shared(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    key: &str,
+) {
     let created = create_bucket(router, bucket, None, None).await;
     assert_eq!(
         created.status, 200,
@@ -261,15 +272,20 @@ fn round_trip_rows() -> Vec<AclRow> {
             vec![group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ_ACP)],
         ),
         (
-            "two grant headers, reported in the model's member order",
+            // The grants the headers name are applied in the order S3 lists those headers,
+            // which puts the full-control grant LAST ("the x-amz-grant-read,
+            // x-amz-grant-read-acp, x-amz-grant-write-acp, and x-amz-grant-full-control
+            // headers", `PutObjectAcl`'s own documentation), whichever order they were sent
+            // in — here the full-control header is sent FIRST and reported last.
+            "two grant headers, reported in the order S3 lists the headers",
             vec![
                 ("x-amz-grant-full-control", format!("id=\"{owner}\"")),
                 ("x-amz-grant-read", format!("uri={ALL_USERS_GROUP_URI}")),
             ],
             String::new(),
             vec![
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
@@ -1425,8 +1441,11 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
     // PUT requests that specify bucket owner full control ACLs, such as the
     // bucket-owner-full-control canned ACL or an equivalent form of this ACL expressed in the
     // XML format … PUT requests that contain other ACLs … fail and return a 400 error with the
-    // error code AccessControlListNotSupported" (`PutObjectRequest$ACL`) — so what such a
-    // bucket judges is the ACL the request DESCRIBES, whichever of the member's forms named it.
+    // error code AccessControlListNotSupported" (`PutObjectRequest$ACL`) — so such a bucket
+    // admits a write naming NO ACL and one naming a canned value whose ACL leaves the bucket
+    // owner in full control. The sentence's third form is a DOCUMENT, which an object write
+    // carries none of — its payload is the object's bytes — so an ACL named through the
+    // explicit grant headers is refused whatever it grants.
     let enforced = "object-acl-write-enforced";
     bucket_holding(&router, enforced, key).await;
     let disabled = put_ownership_controls(&router, enforced, &["BucketOwnerEnforced"]).await;
@@ -1445,14 +1464,14 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
             true,
         ),
         (
-            "a write naming the owner's FULL_CONTROL in an explicit grant header, which is that \
-             same ACL spelled out",
+            "a write naming the owner's FULL_CONTROL in an explicit grant header, a form such a \
+             bucket takes no ACL in",
             vec![("x-amz-grant-full-control", format!("id={owner}"))],
-            true,
+            false,
         ),
         (
-            "a write naming the owner's READ in an explicit grant header, which leaves it less \
-             than full control",
+            "a write naming the owner's READ in an explicit grant header, the same form and \
+             less than full control",
             vec![("x-amz-grant-read", format!("id={owner}"))],
             false,
         ),

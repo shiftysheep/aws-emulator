@@ -17,8 +17,53 @@
 //! WHETHER a meeting may be minted at all is stated here for the same reason
 //! ([`meeting_capacity_refusal`]): the store's ceiling is one verdict both creates read, so
 //! neither can admit a meeting the other would refuse.
+//!
+//! # Before anything is resolved: the REQUEST
+//!
+//! What a create reads about its own REQUEST — before anything is resolved, minted or
+//! stored — is stated here as one sequence too ([`meeting_create_refusal`]): which facts a
+//! create reads about the members it was sent, and in which ORDER. Each individual rule is
+//! already stated in exactly one place; composing them per handler is what let one create
+//! gain a rule, lose one or swap two of them while the other's comment went on promising
+//! that both read the same three — the same drift the per-item attendee rule
+//! ([`super::attendee_admission`]) records having already happened in this crate. The
+//! handlers keep only what genuinely differs between them: which operation's error enum the
+//! one returned payload is lifted into.
 
 use super::*;
+
+/// `None` when a create may proceed as far as its REQUEST can say, or the modelled
+/// `BadRequestException` for the first documented rule its members break.
+///
+/// The three facts a create reads about its request, in this order:
+///
+/// 1. the documented rules on `ExternalMeetingId` — its character pattern and the reserved
+///    prefix ([`external_identifier_refusal`]);
+/// 2. the closed list of Regions a meeting is available in, documented on `MediaRegion`
+///    ([`media_region_refusal`]);
+/// 3. the co-requirement documented on the TOP value of each maximum-resolution axis of
+///    `MeetingFeatures` — asking for one is legal only beside the request's own
+///    `Attendee.MaxCount` ([`attendee_max_count_refusal`]).
+///
+/// The order follows the order the two creates declare the members in their input: the
+/// external identifier, then the Region, then the features. A request breaking more than one
+/// is answered about the first of them, so one request gets one answer whichever create it
+/// was sent through.
+///
+/// Reads nothing of this store and writes nothing: every one of the three is a fact about
+/// the REQUEST alone, so a create applies this before anything is resolved, minted or
+/// stored — a refused create leaves both stores exactly as they were. All three carry the
+/// same modelled exception, so the one payload is all a handler needs: it lifts it into its
+/// own operation's `BadRequestException` variant.
+pub fn meeting_create_refusal(
+    external_meeting_id: &str,
+    media_region: &str,
+    meeting_features: Option<&MeetingFeaturesConfiguration>,
+) -> Option<BadRequestException> {
+    external_identifier_refusal(EXTERNAL_MEETING_ID_MEMBER, external_meeting_id)
+        .or_else(|| media_region_refusal(MEDIA_REGION_MEMBER, media_region))
+        .or_else(|| attendee_max_count_refusal(meeting_features))
+}
 
 /// `None` when this store may admit another meeting, or the refusal when it already holds
 /// as many as it ever holds at once ([`MAX_MEETINGS`]).

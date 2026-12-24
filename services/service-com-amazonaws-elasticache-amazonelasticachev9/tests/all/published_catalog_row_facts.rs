@@ -59,16 +59,23 @@ const REFUSED_WRITES: [(&str, &str, &str); 10] = [
 /// Settings no published family of this service carries a row for, with the
 /// family a request names them on.
 ///
-/// Two kinds: an engine setting the published catalog states no row for at all
+/// Three kinds: an engine setting the published catalog states no row for at all
 /// (the eviction tenacity the engine gained in its 6.2 release, which the
 /// published tables do not carry — a row published here would sit between the
-/// client limit and the eviction policy and move every row after it), and a
-/// setting of the OTHER engine's catalog, named on a family of this one.
-const UNPUBLISHED_ROWS: [(&str, &str); 4] = [
+/// client limit and the eviction policy and move every row after it), a setting
+/// of the OTHER engine's catalog, named on a family of this one, and the
+/// engine's handling of a command a replica cannot apply, which the published
+/// tables carry no row for either — a row published for it would sit between the
+/// keyspace notifications and the protocol element bound (see
+/// [`crate::published_row_columns_and_order`]).
+const UNPUBLISHED_ROWS: [(&str, &str); 7] = [
     ("redis7", "maxmemory-eviction-tenacity"),
     ("redis6.x", "maxmemory-eviction-tenacity"),
     ("valkey9", "maxmemory-eviction-tenacity"),
     ("redis7", "max_item_size"),
+    ("redis7", "propagation-error-behavior"),
+    ("valkey7", "propagation-error-behavior"),
+    ("valkey9", "propagation-error-behavior"),
 ];
 
 /// The default group of `family`.

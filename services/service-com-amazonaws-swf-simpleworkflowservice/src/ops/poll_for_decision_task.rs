@@ -517,12 +517,12 @@ fn answer_poll(
     Ok(Some(PollForDecisionTaskOutput {
         // The handle on THIS task: derived from the run and the started event, so it
         // names the task the decider was just given and nothing else.
-        task_token: crate::state::decision_task_token(
+        task_token: Some(crate::state::decision_task_token(
             &input.domain,
             &execution.workflow_id,
             &execution.run_id,
             started_event_id,
-        ),
+        )),
         started_event_id,
         previous_started_event_id: execution.previous_started_event_id(started_event_id),
         workflow_execution: Some(execution.execution()),
@@ -530,7 +530,7 @@ fn answer_poll(
             name: execution.workflow_type.0.clone(),
             version: execution.workflow_type.1.clone(),
         }),
-        events: page.iter().map(|record| record.event()).collect(),
+        events: Some(page.iter().map(|record| record.event()).collect()),
         next_page_token: page.last().filter(|_| end < total).map(|last| {
             crate::state::encode_decision_task_page_token(
                 input.reverse_order,
@@ -548,21 +548,24 @@ fn answer_poll(
 /// The documented EMPTY result of a poll that found no waiting decision task: "a
 /// DecisionTask is returned, but ... the value of taskToken is an empty string".
 ///
-/// That empty `taskToken` is the one zero value the doc states; the two event ids take
-/// their own modelled default of `0`, the history the answer pages is empty, and there is
-/// no page token. The two members that IDENTIFY the task are left ABSENT rather than
-/// zero-filled: `workflowExecution` and `workflowType` are built from members that are
-/// `@length(min: 1)`, so a zero-length value is outside what they may carry and a decider
-/// testing for them would read an idle poll as a real task. Nothing here comes from the
-/// request — an empty answer identifies no run, because no run was polled out of the list.
+/// The answer hands no task over, so it carries NOTHING of one: the two event ids take
+/// their own modelled default of `0` — the only members a task-less answer puts on the
+/// wire — and every member that would say WHICH task this is, `taskToken` included, is
+/// left ABSENT rather than filled with a zero value. `taskToken` is `@length(min: 1)` and
+/// `workflowExecution`/`workflowType` are built from members that are, so a zero-length
+/// value is outside what each may carry, and a decider that distinguishes an idle poll
+/// from a handed-out task by the PRESENCE of `taskToken` would read every idle poll as a
+/// real task. The history this answer pages is not an empty page of a task but no history
+/// at all, so `events` is absent too. Nothing here comes from the request — an empty
+/// answer identifies no run, because no run was polled out of the list.
 fn empty_decision_task() -> PollForDecisionTaskOutput {
     PollForDecisionTaskOutput {
-        task_token: String::new(),
+        task_token: None,
         started_event_id: 0,
         previous_started_event_id: 0,
         workflow_execution: None,
         workflow_type: None,
-        events: Vec::new(),
+        events: None,
         next_page_token: None,
     }
 }

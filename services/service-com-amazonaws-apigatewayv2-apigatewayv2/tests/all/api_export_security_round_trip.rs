@@ -362,13 +362,15 @@ async fn re_importing_an_export_rebuilds_the_authorizers_and_the_route_wiring() 
     );
     let rebuilt = as_str(&imported, "apiId");
 
-    // The api's own CORS configuration, which travels in the document's own extension.
-    let cors = json!({
+    // The api's own CORS configuration, which travels in the document's own extension —
+    // including the credentials flag the source api is standing on, which the document
+    // states and a reader of it rebuilds (`crate::cors_credentials_flag`).
+    let cors = crate::api_lifecycle::carried_cors(&json!({
         "allowHeaders": ["authorization"],
         "allowMethods": ["GET", "POST"],
         "allowOrigins": ["https://app.example.com"],
         "maxAge": 600
-    });
+    }));
     assert_eq!(
         imported.get("corsConfiguration"),
         Some(&cors),

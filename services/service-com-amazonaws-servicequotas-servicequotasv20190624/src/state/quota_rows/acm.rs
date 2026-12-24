@@ -29,7 +29,8 @@ const ACM_USAGE_SERVICE: &str = "Certificate Manager";
 /// cited row of a sub-class is published at the SAME rate.
 ///
 /// SOURCE: the recorded default-quota listing of `acm`, which this catalog's
-/// `L-DD60D132` row is cited from — the row that recording matches member for member —
+/// `L-DD60D132` and `L-E8DE0414` rows are cited from — the rows that recording matches
+/// member for member —
 /// for the class's name form, its one-second window, its call-count metric, the sentence
 /// above and that row's own rate.
 fn acm_api_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
@@ -88,6 +89,23 @@ fn acm_ca_request_rate(
     ))
 }
 
+/// The `Description` ACM publishes for a row of its THROTTLE class — the row named
+/// `Throttle rate limit for <api>` rather than for the rate of an API's requests: the
+/// operation the throttle limits, and the per-second, per-account plane its requests are
+/// counted on, with the Region worded in lower case after a comma and no closing stop.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states exactly this sentence
+/// for the `CreateTimeStamp` row of that class (`L-274E3CDD`). It is a wording of this
+/// service's own, not the sentence its `Rate of <api> API requests` class carries
+/// ([`super::api_rate_description`]), so a row carries whichever its own name form is
+/// published with.
+fn acm_throttle_rate_description(api_name: &str) -> String {
+    format!(
+        "The maximum number of {api_name} requests you can make per second per account, in \
+         the current region"
+    )
+}
+
 /// The requests per second ACM publishes the rate of an ACME-endpoint READ at.
 ///
 /// SOURCE: the recorded default-quota listing of `acm`, which states this rate for the one
@@ -140,12 +158,15 @@ const ACME_ACCOUNT_KEY_REQUEST_RATE: f64 = ACME_WRITE_REQUEST_RATE;
 /// Every row is published under the `L-` code AWS mints for it, in code order, and at the
 /// rate published under that code: the domain-validation listing (`L-DD60D132`), the
 /// endpoint update (`L-8849A1A8`), the domain-validation create (`L-74BB4A99`), the
-/// certificate revocation an ACME endpoint serves for a public CA (`L-4C8B8B5F`) and the
-/// `CreateTimeStamp` throttle (`L-274E3CDD`) are the rows whose own figure the evidence
+/// certificate revocation an ACME endpoint serves for a public CA (`L-4C8B8B5F`), the
+/// endpoint's NEW-ORDER request for that same CA (`L-201D91CA`), the external-account-binding
+/// create (`L-E8DE0414`) and the `CreateTimeStamp` throttle (`L-274E3CDD`, whose own
+/// published sentence that evidence states too) are the rows whose own figure the evidence
 /// behind this catalog states, and each of the others carries the figure of its own
 /// sub-class, marked where it is built. The account-reading rate (`L-12943EEB`), the
 /// endpoint-listing rate (`L-EF1F514F`), the second rate of an operation served for a
-/// certificate authority (`L-67CE8F15`) and the three rates of the endpoint's EXTERNAL
+/// certificate authority (`L-67CE8F15`), the domain-validation read (`L-A7EF109F`) and the
+/// three rates of the endpoint's EXTERNAL
 /// ACCOUNT BINDING operations (`L-2F0B3882`, `L-A25FF1B0`, `L-C71B9553`) are rows that
 /// evidence states the operation, the one-second window and the call count of, and so are
 /// the two rates of the ACME ENDPOINT's own read and delete (`L-08DCE28B`, `L-62A479C6`)
@@ -178,21 +199,22 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         // that endpoint are published at.
         acm_api_request_rate("DescribeAcmeEndpoint", ACME_READ_REQUEST_RATE).code("L-08DCE28B"),
         acm_api_request_rate("DescribeAcmeAccount", ACME_READ_REQUEST_RATE).code("L-12943EEB"),
+        // The ACME endpoint's NEW-ORDER request, served on behalf of a public CA: published
+        // under the code the evidence behind this catalog states the operation, the CA kind
+        // the row's own name qualifies it with and its own rate of.
+        acm_ca_request_rate("NewOrder", "Public CA", 20.0).code("L-201D91CA"),
         // The TIMESTAMP create, the one rate row of this service the evidence behind this
         // catalog states under a name of the `Throttle rate limit for <api>` form rather
         // than of the class's — published under that name, at the rate, over the window,
-        // with the call count and as the hard limit that evidence states for the code. Its
-        // own published sentence is not among that evidence, so the row carries the sentence
-        // of its own CLASS as this service words that class — the per-second rate of one API
-        // operation ([`api_rate_description`]), with the `API` qualifier its own name does
-        // not carry left out, a choice of this catalog rather than a published fact — and is
-        // replaced the moment its own sentence can be sourced.
+        // with the call count, as the hard limit and with the sentence that evidence states
+        // for the code, which words the per-second, per-account plane of the throttle rather
+        // than the rate class's own ([`acm_throttle_rate_description`]).
         quota("Throttle rate limit for CreateTimeStamp", 1000.0)
             .code("L-274E3CDD")
             .fixed()
             .period(1, "SECOND")
             .metric(call_count_metric(ACM_USAGE_SERVICE, "CreateTimeStamp"))
-            .describe("The maximum number of CreateTimeStamp requests per second."),
+            .describe(&acm_throttle_rate_description("CreateTimeStamp")),
         // The credential read of an ACME endpoint's EXTERNAL ACCOUNT BINDINGS, published
         // under the code the evidence behind this catalog states the operation, the
         // one-second window, the call count and the sentence of member for member.
@@ -234,6 +256,11 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         acm_api_request_rate("DeleteAcmeExternalAccountBinding", ACME_WRITE_REQUEST_RATE)
             .code("L-A25FF1B0"),
         acm_api_request_rate("CreateAcmeEndpoint", ACME_WRITE_REQUEST_RATE).code("L-A7230D7D"),
+        // The DOMAIN-VALIDATION read, published under the code the evidence behind this
+        // catalog states the operation of, at the rate the reads of that endpoint are
+        // published at.
+        acm_api_request_rate("DescribeAcmeDomainValidation", ACME_READ_REQUEST_RATE)
+            .code("L-A7EF109F"),
         acm_api_request_rate("RevokeAcmeExternalAccountBinding", ACME_WRITE_REQUEST_RATE)
             .code("L-C71B9553"),
         // The domain-validation LISTING, the row of the read sub-class the recorded
@@ -241,6 +268,11 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         // published at.
         acm_api_request_rate("ListAcmeDomainValidations", ACME_READ_REQUEST_RATE)
             .code("L-DD60D132"),
+        // The external-account-binding CREATE, the row of the write sub-class whose name,
+        // window, call count, sentence, adjustability and own rate the evidence behind this
+        // catalog states member for member — the rate that sub-class is published at.
+        acm_api_request_rate("CreateAcmeExternalAccountBinding", ACME_WRITE_REQUEST_RATE)
+            .code("L-E8DE0414"),
         // The LISTING of an ACME endpoint's external account bindings, the row of the
         // sub-class whose window, call count, sentence and adjustability the evidence
         // behind this catalog states member for member.

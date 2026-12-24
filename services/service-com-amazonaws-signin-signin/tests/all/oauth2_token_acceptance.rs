@@ -85,6 +85,22 @@ const VALIDATION_ERROR_CODE: &str = "INVALID_REQUEST";
 /// `^client_credentials$`.
 const CLIENT_CREDENTIALS: &str = "client_credentials";
 
+/// The `error` code the BEARER form of `/v1/token` states for the `invalid_request` class:
+/// RFC 6749 §5.2's own lowercase code, which `OAuth2ErrorCode` declares beside the uppercase
+/// member of the same class. Spelled out here rather than imported, so a wrong value in `src`
+/// fails this test.
+const BEARER_INVALID_REQUEST_CODE: &str = "invalid_request";
+
+/// The shortest lifetime a token request may ask for: `TokenDuration` is `@range(min: 300)`,
+/// documented "Requested token lifetime in seconds, at least 300 (5 minutes)".
+const MIN_TOKEN_DURATION: i64 = 300;
+
+/// The longest lifetime the bearer grant mints a token for, and the one a request that states
+/// no lifetime gets: `CreateBearerTokenRequest$durationSeconds` is "from 300 (5 minutes) up to
+/// the maximum allowed for the service, currently 43200 (12 hours). If omitted, the token is
+/// valid for 12 hours".
+const BEARER_TOKEN_MAX_DURATION: i64 = 43_200;
+
 /// The two clients the anonymous endpoint knows: `ClientId` is
 /// `^arn:aws:signin:::devtools/(cross-device|same-device)$`.
 const DEVTOOLS_CLIENTS: [&str; 2] = [
@@ -117,6 +133,11 @@ async fn introspect_token(router: &MultiServiceRouter, request: Value) -> Answer
 
 async fn revoke_token(router: &MultiServiceRouter, request: Value) -> Answer {
     post(router, "/v1/revoke?x-amz-client-auth-method=iam", request).await
+}
+
+/// The bearer form of the same endpoint: `POST /v1/token?x-amz-token-request-type=bearer`.
+async fn create_bearer_token(router: &MultiServiceRouter, request: Value) -> Answer {
+    post(router, "/v1/token?x-amz-token-request-type=bearer", request).await
 }
 
 /// Mint one access token for `resource`, asserting the mint succeeded, and report it.
@@ -947,5 +968,218 @@ async fn the_iam_forms_grant_type_class_follows_whether_a_value_was_supplied() {
         answer.status,
         answer.body
     );
+}
+
+/// The BEARER form of `/v1/token` is judged by the same endpoint, so a request it refuses
+/// before any handler runs is answered as an OAuth 2.0 error object too — never as the shared
+/// AWS constraint envelope, which carries no `error` code and no `error_description` at all.
+///
+/// The rows span every parameter of `CreateBearerTokenRequest` the endpoint judges, along
+/// what the rule generalises over rather than the one value a recording carried:
+///
+/// * the LIFETIME, which only this form's request shape states: `durationSeconds` targets
+///   `TokenDuration`, `@range(min: 300)` ("at least 300 (5 minutes)"), so the rows take the
+///   published bound, one step below it, and values further below it down to zero and past it;
+/// * the GRANT TYPE, `@required` over `^client_credentials$` — a value the member does not
+///   admit is the invalid-value class, while a body that supplies none (absent, empty, or
+///   named under the ANONYMOUS form's binding key, which this form does not read) leaves the
+///   authorization server with no grant to act on and is the grant-type class;
+/// * the RESOURCE, `@length(min: 1, max: 2048)` — absent or empty is a parameter the request
+///   supplies no value for and is reported by the OAuth 2.0 name the endpoint publishes, one
+///   character past the ceiling is a value the parameter does not admit.
+#[tokio::test]
+async fn the_bearer_token_endpoint_judges_its_own_request() {
+    let resource = "ecr.amazonaws.com";
+    let invalid_value = (
+        BEARER_INVALID_REQUEST_CODE,
+        INVALID_REQUEST_MESSAGE.to_string(),
+        JSON,
+    );
+    let no_grant = (
+        UNSUPPORTED_GRANT_TYPE,
+        UNSUPPORTED_GRANT_TYPE_DESCRIPTION.to_string(),
+        JSON,
+    );
+    // (case, request, the error code, the sentence, the media type)
+    let mut refused: Vec<(String, Value, &str, String, &str)> = Vec::new();
+    for (case, duration) in [
+        ("one second below the 300-second floor", MIN_TOKEN_DURATION - 1),
+        ("a single second", 1),
+        ("no lifetime at all", 0),
+        ("a negative lifetime", -1),
+        ("half the floor", MIN_TOKEN_DURATION / 2),
+        ("one second below half a minute", 29),
+    ] {
+        refused.push((
+            format!("a lifetime of {duration} seconds: {case}"),
+            json!({"grant_type": CLIENT_CREDENTIALS, "resource": resource,
+                   "duration": duration}),
+            invalid_value.0,
+            invalid_value.1.clone(),
+            invalid_value.2,
+        ));
+    }
+    for (case, grant) in [
+        ("the authorization-code grant", "authorization_code"),
+        ("the refresh-token grant", "refresh_token"),
+        ("the admitted value in upper case", "CLIENT_CREDENTIALS"),
+        ("the admitted value hyphenated", "client-credentials"),
+        ("the admitted value with a trailing space", "client_credentials "),
+        (
+            "the token-exchange grant",
+            "urn:ietf:params:oauth:grant-type:token-exchange",
+        ),
+    ] {
+        refused.push((
+            format!("a grant type this form does not admit: {case}"),
+            json!({"grant_type": grant, "resource": resource, "duration": 3600}),
+            invalid_value.0,
+            invalid_value.1.clone(),
+            invalid_value.2,
+        ));
+    }
+    for (case, request) in [
+        (
+            "a body that binds no parameter at all",
+            json!({}),
+        ),
+        (
+            "a body that states the resource and no grant type",
+            json!({"resource": resource}),
+        ),
+        (
+            "a grant type present with the empty value, which RFC 6749 §3.1 reads as omitted",
+            json!({"grant_type": "", "resource": resource}),
+        ),
+        (
+            "the grant named under the anonymous form's binding key, which this form does \
+             not read",
+            json!({"grantType": CLIENT_CREDENTIALS, "resource": resource}),
+        ),
+    ] {
+        refused.push((
+            format!("no grant to act on: {case}"),
+            request,
+            no_grant.0,
+            no_grant.1.clone(),
+            no_grant.2,
+        ));
+    }
+    refused.push((
+        "a resource one character past the modelled 2048-character ceiling".to_string(),
+        json!({"grant_type": CLIENT_CREDENTIALS, "resource": "r".repeat(2049)}),
+        invalid_value.0,
+        invalid_value.1.clone(),
+        invalid_value.2,
+    ));
+    for (case, request) in [
+        ("no resource at all", json!({"grant_type": CLIENT_CREDENTIALS})),
+        (
+            "an empty resource, below the modelled length floor",
+            json!({"grant_type": CLIENT_CREDENTIALS, "resource": ""}),
+        ),
+    ] {
+        refused.push((
+            format!("a parameter the request supplies no value for: {case}"),
+            request,
+            VALIDATION_ERROR_CODE,
+            format!("{MISSING_PARAMETER}client_id"),
+            JSON_WITH_CHARSET,
+        ));
+    }
+
+    // (case, the lifetime the request states, the lifetime the answer must promise)
+    let accepted: Vec<(&str, Option<i64>, i64)> = vec![
+        (
+            "no lifetime at all: the documented 12 hours",
+            None,
+            BEARER_TOKEN_MAX_DURATION,
+        ),
+        (
+            "the 300-second floor itself",
+            Some(MIN_TOKEN_DURATION),
+            MIN_TOKEN_DURATION,
+        ),
+        ("one second above the floor", Some(301), 301),
+        ("an interior hour", Some(3600), 3600),
+        (
+            "the documented 12-hour ceiling",
+            Some(BEARER_TOKEN_MAX_DURATION),
+            BEARER_TOKEN_MAX_DURATION,
+        ),
+    ];
+
+    let router = emulator();
+    for (case, request, code, description, media_type) in refused {
+        let answer = create_bearer_token(&router, request).await;
+        assert_oauth2_error(
+            &case,
+            &answer,
+            (code, description.as_str(), description.as_str()),
+            media_type,
+        );
+        assert!(
+            O_AUTH2_ERROR_CODE_VALUES.contains(&answer.error_member()),
+            "case {case:?}: the error code must be one of the {:?} the model declares, got \
+             {:?}",
+            O_AUTH2_ERROR_CODE_VALUES,
+            answer.error_member()
+        );
+    }
+
+    for (case, duration, lifetime) in accepted {
+        let mut request = json!({"grant_type": CLIENT_CREDENTIALS, "resource": resource});
+        if let Some(duration) = duration {
+            request["duration"] = json!(duration);
+        }
+        let answer = create_bearer_token(&router, request).await;
+        assert_eq!(
+            (answer.status, answer.body["expires_in"].as_i64()),
+            (200, Some(lifetime)),
+            "case {case:?}: the grant must be served for the lifetime it admits, got {} \
+             with {:?}",
+            answer.status,
+            answer.body
+        );
+        // The token a served request reports is one this service's own introspection
+        // reports active, so the acceptance is backed by the record the grant wrote.
+        let token = answer.body["access_token"].as_str().unwrap_or_default();
+        let claims = introspect_token(&router, json!({"token": token})).await;
+        assert_eq!(
+            (claims.status, claims.body["active"].as_bool()),
+            (200, Some(true)),
+            "case {case:?}: the minted token must introspect as active, got {} with {:?}",
+            claims.status,
+            claims.body
+        );
+    }
+
+    // A lifetime past the documented ceiling is not the endpoint's to judge — the model
+    // states no maximum — so it stays the operation's own modelled refusal, which names the
+    // ceiling the service grants rather than the endpoint's fixed sentence.
+    for (case, duration) in [
+        ("one second past the ceiling", BEARER_TOKEN_MAX_DURATION + 1),
+        ("a whole day", 86_400),
+    ] {
+        let answer = create_bearer_token(
+            &router,
+            json!({"grant_type": CLIENT_CREDENTIALS, "resource": resource,
+                   "duration": duration}),
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.error_code(), answer.error_member()),
+            (400, "ValidationException", VALIDATION_ERROR_CODE),
+            "case {case:?}: expected the operation's own modelled refusal, got {} with {:?}",
+            answer.status,
+            answer.body
+        );
+        assert!(
+            !answer.message().contains(FRAMEWORK_CONSTRAINT_REPORT),
+            "case {case:?}: the message must come from the operation, not the generic \
+             constraint reporter, got {:?}",
+            answer.message()
+        );
+    }
 }
 

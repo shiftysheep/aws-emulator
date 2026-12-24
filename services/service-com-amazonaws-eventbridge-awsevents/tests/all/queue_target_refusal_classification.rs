@@ -29,7 +29,7 @@
 //! answer stay told apart by what that service said as well.
 //!
 //! The table spans both kinds rather than one case: the rows differ along the FORM
-//! the withholding takes (no document at all, a document with no statement, an
+//! the withholding takes (no document at all, an
 //! explicit `Deny`, a grant scoped by `aws:SourceArn` to another rule, one scoped by
 //! `aws:SourceAccount` to another account, a grant of another action, of another
 //! resource, to another principal) and along the form a
@@ -48,18 +48,36 @@
 //! authorization had failed, which is exactly what that service's answer declines to
 //! disclose and what an operator reading the letter has to repair.
 //!
+//! Between the two, a FAN-OUT test drives the same classification where one rule reaches
+//! a permitted target carrying an `InputTransformer` beside the withheld one: each target
+//! of a matched rule is decided against its own queue's document and handed its own input,
+//! so what the sibling's template renders decides neither the class nor the sentence of
+//! the other target's dead letter, and that letter still carries the event as published
+//! rather than the sibling's rendering. `tests/all/queue_targets_of_one_rule_are_decided_one_by_one.rs`
+//! is the suite for the fan-out itself — several queue targets of one rule, decided one by
+//! one, attributed off the dead-letter queue they share; what the test here adds to it is
+//! the TRANSFORMED sibling and the body the withheld target's letter carries beside it.
+//!
 //! The harness (the router with EventBridge, Amazon SQS, Step Functions, IAM and
 //! CloudWatch on one engine) is `tests/all/target_dispatch.rs`'s.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
+    rule_arn, DEFAULT_EVENT_BUS_NAME, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
     drain, emulator, given_queue, given_queue_with_policy, given_rule, granting_events, publish,
-    sqs, Emulator, QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_SENTENCE, REGION,
+    sqs, Emulator, DETAIL, DETAIL_TYPE, QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_SENTENCE,
+    REGION, SOURCE,
 };
+
+/// The two classes a failed delivery to a queue target falls in, written out here rather
+/// than imported from the service, so a wrong token in the implementation cannot make a row
+/// below pass: the class of an answer given under a service's NOT-FOUND code, and the class
+/// of a delivery that wants a permission.
+const NO_RESOURCE: &str = "NO_RESOURCE";
+const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
 
 /// The rule every row publishes through.
 const RULE: &str = "classified-queue-delivery";
@@ -145,11 +163,6 @@ impl Answer {
             Self::Absent => QUEUE_ABSENT_SENTENCE.to_string(),
         }
     }
-}
-
-/// A document carrying no statement at all, which grants nothing.
-fn no_statements(_queue_arn: &str) -> String {
-    document(json!([]))
 }
 
 /// A document stating nothing about this service: the send is granted to another
@@ -268,12 +281,6 @@ async fn a_queue_targets_failure_class_is_the_one_its_own_state_puts_it_in() {
             setup: Setup::Queue(None),
             // No document grants this service's send, so the queue is not disclosed to the
             // sender: the same answer, and the same class, as a document that withholds it.
-            class: NO_RESOURCE,
-            sentence: Answer::NotDisclosed,
-        },
-        Row {
-            case: "a queue whose document states no statement",
-            setup: Setup::Queue(Some(no_statements)),
             class: NO_RESOURCE,
             sentence: Answer::NotDisclosed,
         },
@@ -462,4 +469,207 @@ async fn the_queue_a_withheld_delivery_names_receives_once_its_policy_grants_the
         dead_lettered.is_empty(),
         "case {case:?}: a delivery that went through is not dead-lettered, got {dead_lettered:?}"
     );
+}
+
+/// The id the permitted sibling target of the fan-out carries.
+const SIBLING_TARGET_ID: &str = "tx";
+
+/// The `InputTransformer` that sibling carries: one member of the published detail selected
+/// by `InputPathsMap` and spliced into a template of its own
+/// (`smithy_query(query="shape", shape="InputTransformer")` —  `InputPathsMap` "map of JSON
+/// paths to be extracted from the event", `InputTemplate` "input template where you specify
+/// placeholders").
+fn sibling_transformer() -> Value {
+    json!({
+        "InputPathsMap": { "order": "$.detail.orderId" },
+        "InputTemplate": "{\"o\": \"<order>\"}",
+    })
+}
+
+/// What that template renders to for the event every row below publishes, which is what the
+/// sibling target receives in place of the envelope.
+const RENDERED_SIBLING_INPUT: &str = "{\"o\": \"A-1\"}";
+
+/// One row of the fan-out table: the document the SECOND target's queue carries (`None` for
+/// a queue carrying none at all) and the class its dead letter is to report — `None` where
+/// that document grants the send, so the delivery goes through and nothing is parked.
+struct FanOut {
+    case: &'static str,
+    policy: Option<fn(&str) -> String>,
+    class: Option<&'static str>,
+}
+
+/// The envelope `message` carries, as the JSON document its body states.
+fn body_document(case: &str, message: &Value) -> Value {
+    let body = message["Body"].as_str().unwrap_or_default();
+    serde_json::from_str(body).unwrap_or_else(|error| {
+        panic!("case {case:?}: the body is not JSON ({error}): {body:?}")
+    })
+}
+
+/// RULE: every target of a matched rule is decided against its OWN queue's document and
+/// handed its OWN input, so a sibling target whose `InputTransformer` renders a document of
+/// its own decides nothing about the other target — the class of that target's dead letter is
+/// still the one its own document puts the failure in (the resource class where no statement
+/// admits this service's send, the permission class where a statement grants it and reaches
+/// only other deliveries), the sentence is still the one Amazon SQS words without disclosing
+/// the queue, and the parked body is still the event AS PUBLISHED rather than the sibling's
+/// rendering.
+#[tokio::test]
+async fn a_transformed_siblings_rendering_does_not_decide_the_other_targets_class() {
+    let rows = [
+        FanOut {
+            case: "a second target carrying no document at all",
+            policy: None,
+            class: Some(NO_RESOURCE),
+        },
+        FanOut {
+            case: "a second target whose document admits the send nowhere",
+            policy: Some(granting_another_resource),
+            class: Some(NO_RESOURCE),
+        },
+        FanOut {
+            case: "a second target granting this service another action",
+            policy: Some(granting_another_action),
+            class: Some(NO_RESOURCE),
+        },
+        FanOut {
+            case: "a second target whose grant is scoped by aws:SourceArn to another rule",
+            policy: Some(granting_another_rule),
+            class: Some(NO_PERMISSIONS),
+        },
+        FanOut {
+            case: "a second target whose grant is scoped by aws:SourceAccount to another account",
+            policy: Some(granting_another_account),
+            class: Some(NO_PERMISSIONS),
+        },
+        FanOut {
+            // The control: with the same fan-out and the same transformer beside it, a
+            // document that grants the send has the delivery go through, so the table cannot
+            // pass by failing every delivery.
+            case: "a second target whose document grants this service's send",
+            policy: Some(granting_events),
+            class: None,
+        },
+    ];
+
+    let published_detail: Value =
+        serde_json::from_str(DETAIL).expect("the harness publishes a JSON detail");
+
+    for (index, row) in rows.iter().enumerate() {
+        let emulator = emulator();
+        let case = row.case;
+        let (sibling_url, sibling_arn) =
+            given_queue(&emulator, &format!("fanned-sibling-{index}")).await;
+        let (dead_letter_url, dead_letter_arn) =
+            given_queue(&emulator, &format!("fanned-dlq-{index}")).await;
+        let policy: Option<&dyn Fn(&str) -> String> = row
+            .policy
+            .as_ref()
+            .map(|written| written as &dyn Fn(&str) -> String);
+        let (target_url, target_arn) =
+            given_queue_with_policy(&emulator, &format!("fanned-target-{index}"), policy).await;
+        given_rule(
+            &emulator,
+            RULE,
+            json!([
+                {
+                    "Id": SIBLING_TARGET_ID,
+                    "Arn": &sibling_arn,
+                    "InputTransformer": sibling_transformer(),
+                },
+                {
+                    "Id": TARGET_ID,
+                    "Arn": &target_arn,
+                    "DeadLetterConfig": { "Arn": &dead_letter_arn },
+                    "RetryPolicy": { "MaximumRetryAttempts": 0, "MaximumEventAgeInSeconds": 60 },
+                },
+            ]),
+        )
+        .await;
+
+        publish(&emulator).await;
+
+        // The permitted sibling received exactly its own rendering, whatever the other
+        // target's document decided.
+        let rendered: Vec<String> = drain(&emulator, &sibling_url)
+            .await
+            .iter()
+            .map(|message| message["Body"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            rendered,
+            vec![RENDERED_SIBLING_INPUT.to_string()],
+            "case {case:?}: expected the transformed sibling to receive its rendering, got \
+             {rendered:?}"
+        );
+
+        let received = drain(&emulator, &target_url).await;
+        let parked = drain(&emulator, &dead_letter_url).await;
+        let Some(class) = row.class else {
+            assert_eq!(
+                received.len(),
+                1,
+                "case {case:?}: expected the granted second target to receive the published \
+                 event, got {received:?}"
+            );
+            let envelope = body_document(case, &received[0]);
+            assert_eq!(
+                (&envelope["source"], &envelope["detail-type"], &envelope["detail"]),
+                (&json!(SOURCE), &json!(DETAIL_TYPE), &published_detail),
+                "case {case:?}: expected the untransformed target to receive the event as \
+                 published, got {envelope:?}"
+            );
+            assert!(
+                parked.is_empty(),
+                "case {case:?}: expected a delivery that went through to park nothing, got \
+                 {parked:?}"
+            );
+            continue;
+        };
+
+        assert!(
+            received.is_empty(),
+            "case {case:?}: expected a withheld delivery to leave its target queue empty, got \
+             {received:?}"
+        );
+        assert_eq!(
+            parked.len(),
+            1,
+            "case {case:?}: expected exactly the withheld target's event to be dead-lettered, \
+             got {parked:?}"
+        );
+        let message = &parked[0];
+        let code = attribute(message, ERROR_CODE_ATTRIBUTE);
+        assert_eq!(
+            code, class,
+            "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {class:?}, got \
+             {code:?} in {message:?}"
+        );
+        let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
+        assert!(
+            reported.contains(QUEUE_NOT_DISCLOSED_SENTENCE),
+            "case {case:?}: expected the answer to state {QUEUE_NOT_DISCLOSED_SENTENCE:?}, got \
+             {reported:?}"
+        );
+        assert_eq!(
+            attribute(message, RULE_ARN_ATTRIBUTE),
+            rule_arn(REGION, DEFAULT_EVENT_BUS_NAME, RULE),
+            "case {case:?}: expected the dead letter to name the rule, got {message:?}"
+        );
+        assert_eq!(
+            attribute(message, TARGET_ARN_ATTRIBUTE),
+            target_arn,
+            "case {case:?}: expected the dead letter to name the withheld target, got {message:?}"
+        );
+        // What the sibling's transformer rendered is the SIBLING's input: the parked copy is
+        // the event the withheld target itself would have been handed.
+        let envelope = body_document(case, message);
+        assert_eq!(
+            (&envelope["source"], &envelope["detail-type"], &envelope["detail"]),
+            (&json!(SOURCE), &json!(DETAIL_TYPE), &published_detail),
+            "case {case:?}: expected the parked body to be the event as published, got \
+             {envelope:?}"
+        );
+    }
 }

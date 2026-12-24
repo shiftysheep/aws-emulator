@@ -652,13 +652,11 @@ pub struct ActionNotFoundException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.codepipeline#FailureDetails")]
-#[derive(Debug, Clone, Default)]
-pub struct FailureDetails {
-    pub r#type: String,
-    pub message: String,
-    pub external_execution_id: Option<String>,
-}
+// `FailureDetails` is declared in `failure_details_types` instead, from this crate's
+// overlay model: the service admits five failure types the snapshot does not declare, so
+// the structure that carries one is generated from the overlay rather than from the
+// snapshot (see `smithy-model/LOCAL-ADDITIONS.md`). It is re-exported from `types/mod.rs`
+// beside every other shape, so `use super::types::*` still resolves it here.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.codepipeline#InvalidJobStateException")]
 #[derive(Debug, Clone, Default)]
@@ -743,7 +741,13 @@ pub const EXECUTION_TYPE_VALUES: &[&str] = &["ROLLBACK", "STANDARD"];
 pub const EXECUTOR_TYPE_VALUES: &[&str] = &["JobWorker", "Lambda"];
 
 
-/// The values `FailureType` accepts on the wire.
+/// The values the published model SNAPSHOT declares for `FailureType`.
+///
+/// Not the set a worker's report is admitted from: the service admits five further failure
+/// types, declared from this crate's overlay model, and the catalogue of what it admits is
+/// [`ADMITTED_FAILURE_TYPES`](super::failure_details_types::ADMITTED_FAILURE_TYPES) (see
+/// `smithy-model/LOCAL-ADDITIONS.md`). This list stays as the snapshot's own, so a suite can
+/// read the snapshot's declaration from it.
 pub const FAILURE_TYPE_VALUES: &[&str] = &["ConfigurationError", "JobFailed", "PermissionError", "RevisionOutOfSync", "RevisionUnavailable", "SystemUnavailable"];
 
 

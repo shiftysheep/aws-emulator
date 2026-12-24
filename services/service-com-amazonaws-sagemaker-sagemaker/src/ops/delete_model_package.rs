@@ -158,7 +158,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ModelPackageName` is a `VersionedArnOrName`: a bare name, a `<group>/<version>`
         // pair or the package's ARN. All three name one stored package, so they resolve to
-        // one key — the same resolution `DescribeModelPackage` performs.
+        // one key — the same resolution `DescribeModelPackage` performs, the ARN FORM's own
+        // grammar included (`crate::state::arn_or_name`).
+        if let Some(refusal) = crate::state::model_package_arn_form_refusal(&input.model_package_name)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let key = crate::state::model_package_lookup_key(&input.model_package_name);
 
         let mut store = state.lock();

@@ -363,10 +363,11 @@ pub const SERVICE_JOB_TOKEN_CONFLICT: &str =
 /// Whether `token` fits [`super::limits::MAX_CLIENT_TOKEN_BYTES`], the refusal detail naming
 /// its size and the maximum otherwise.
 ///
-/// The service-job plane does not hold its `clientToken` to the model's published maximum
+/// No operation of this service holds its `clientToken` to the model's published maximum
 /// ([`crate::service::frontend_values`]), so what it stores is held to this service's own
-/// ceiling: the token is kept on the record the submit mints and compared against every stored
-/// job's, and nothing else bounds a value the caller chooses.
+/// ceiling: the token is kept on the record the request minted or on the replay index of the
+/// update it applied, and compared against every stored one, and nothing else bounds a value
+/// the caller chooses.
 pub fn validate_client_token(token: &str) -> Result<(), String> {
     if token.len() > super::limits::MAX_CLIENT_TOKEN_BYTES {
         return Err(format!(

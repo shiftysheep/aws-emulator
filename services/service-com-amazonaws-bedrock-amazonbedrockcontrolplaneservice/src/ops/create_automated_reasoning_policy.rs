@@ -18,7 +18,12 @@
 //! may hold is refused with `TooManyTagsException`. The `kmsKeyId` a request names is
 //! resolved against the service that OWNS keys before anything is minted, and one AWS KMS
 //! holds no key for is refused with the modelled `ValidationException` (HTTP 400)
-//! ([`crate::state::unresolvable_kms_key_id`]).
+//! ([`crate::state::unresolvable_kms_key_id`]). A key that IS there has to admit the
+//! authorization this service needs to encrypt the policy under it: the grant is taken on the
+//! caller's behalf before anything is written ([`crate::state::kms_grant`]), so a caller whose
+//! permissions do not reach the key earns the modelled `AccessDeniedException` (HTTP 403) with
+//! this service's own sentence for such a key, everything else AWS KMS says about the key is
+//! relayed as that same `ValidationException`, and nothing is minted either way.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -258,26 +263,128 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let mut store = state.lock();
-
-        // `@idempotencyToken`: a replay answers with what the first request minted.
-        if let Some(minted) = input
-            .client_request_token
-            .as_ref()
-            .and_then(|token| {
-                store
-                    .automated_reasoning_policy_create_tokens
-                    .get(&(region.clone(), token.clone()))
-            })
-            .cloned()
-        {
-            if let Some(existing) = store.automated_reasoning_policy(&minted) {
-                return Ok(created(existing));
-            }
-        }
-
         let name_key = (region.clone(), input.name.clone());
-        if store.automated_reasoning_policy_names.contains_key(&name_key) {
+
+        // Everything this create would refuse on its OWN state, settled under one guard that is
+        // then given up: what it hands back is the id the policy will carry, which the grant
+        // below is confined to and which no later request mints again. A create any later step
+        // refuses leaves that id unused and writes nothing.
+        let id = {
+            let mut store = state.lock();
+
+            // `@idempotencyToken`: a replay answers with what the first request minted.
+            if let Some(minted) = input
+                .client_request_token
+                .as_ref()
+                .and_then(|token| {
+                    store
+                        .automated_reasoning_policy_create_tokens
+                        .get(&(region.clone(), token.clone()))
+                })
+                .cloned()
+            {
+                if let Some(existing) = store.automated_reasoning_policy(&minted) {
+                    return Ok(created(existing));
+                }
+            }
+
+            if store.automated_reasoning_policy_names.contains_key(&name_key) {
+                return Err(
+                    CreateAutomatedReasoningPolicyErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(format!(
+                                "an automated reasoning policy named {} already exists in this \
+                                 account in {region}",
+                                input.name
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            // The account's policy quota. Enforcing it here is also what bounds this part of
+            // the store: without a server-side cap a caller could grow it with nothing but
+            // fresh names.
+            if store.automated_reasoning_policies.len()
+                >= crate::state::MAX_AUTOMATED_REASONING_POLICIES_PER_ACCOUNT
+            {
+                return Err(
+                    CreateAutomatedReasoningPolicyErrorModeled::ServiceQuotaExceededException(
+                        ServiceQuotaExceededException {
+                            message: Some(format!(
+                                "this account already holds the maximum of {} automated \
+                                 reasoning policies; delete one or request a quota increase",
+                                crate::state::MAX_AUTOMATED_REASONING_POLICIES_PER_ACCOUNT
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            store.mint_automated_reasoning_policy_id(now)
+        };
+        let arn = crate::state::automated_reasoning_policy_arn(&region, &id);
+
+        // The AUTHORIZATION a policy encrypted under a customer managed key needs on that key,
+        // taken on the caller's behalf with no store of this service held: a key AWS KMS will
+        // not let this service take that grant on is a key the policy could never be encrypted
+        // under, so the create is refused and nothing is written
+        // ([`crate::state::kms_grant`]). The grant is confined to THIS policy by the ARN it acts
+        // on behalf of.
+        let kms_grants = match crate::state::kms_grant::take(
+            &*self.engine,
+            ctx,
+            &region,
+            input.kms_key_id.as_deref(),
+            &arn,
+            // No encryption context: this emulator records one for a guardrail's key use
+            // ([`crate::state::kms_grant::GUARDRAIL_ENCRYPTION_CONTEXT_KEY`]) and none for a
+            // policy's, and a constraint nothing states is not invented — the grant is confined
+            // to this one policy by its `SourceArn` either way.
+            None,
+        )
+        .await
+        {
+            Ok(grants) => grants,
+            Err(refusal) => {
+                // Which of the two modelled errors words it is what AWS KMS answered, the same
+                // way the guardrail create words it: a caller whose permissions do not reach the
+                // key is an authorization refusal, stated in this service's OWN fixed sentence
+                // for such a key ([`crate::state::kms_grant::INSUFFICIENT_KMS_PERMISSIONS`]),
+                // and everything else KMS said about the key — the lifecycle state it is in, the
+                // kind of key it is — is reported against the request in KMS's own words.
+                return Err(if refusal.unauthorized() {
+                    CreateAutomatedReasoningPolicyErrorModeled::AccessDeniedException(
+                        AccessDeniedException {
+                            message: Some(
+                                crate::state::kms_grant::INSUFFICIENT_KMS_PERMISSIONS.to_string(),
+                            ),
+                        },
+                    )
+                } else {
+                    CreateAutomatedReasoningPolicyErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(refusal.stated),
+                        },
+                    )
+                }
+                .into());
+            }
+        };
+
+        // The name was free when the id above was minted, and a create that lost it in between
+        // writes no policy — so the authorization just taken is given back rather than left on
+        // the key for a policy that does not exist. Read under a guard of its own, which is
+        // released before the retirement below: no store of this service is held across a call
+        // into another.
+        let lost_the_name = state
+            .lock()
+            .automated_reasoning_policy_names
+            .contains_key(&name_key);
+        if lost_the_name {
+            crate::state::kms_grant::retire(ctx, &region, &kms_grants).await;
             return Err(
                 CreateAutomatedReasoningPolicyErrorModeled::ConflictException(ConflictException {
                     message: Some(format!(
@@ -290,28 +397,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The account's policy quota. Enforcing it here is also what bounds this part of
-        // the store: without a server-side cap a caller could grow it with nothing but
-        // fresh names.
-        if store.automated_reasoning_policies.len()
-            >= crate::state::MAX_AUTOMATED_REASONING_POLICIES_PER_ACCOUNT
-        {
-            return Err(
-                CreateAutomatedReasoningPolicyErrorModeled::ServiceQuotaExceededException(
-                    ServiceQuotaExceededException {
-                        message: Some(format!(
-                            "this account already holds the maximum of {} automated reasoning \
-                             policies; delete one or request a quota increase",
-                            crate::state::MAX_AUTOMATED_REASONING_POLICIES_PER_ACCOUNT
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
+        let mut store = state.lock();
 
-        let id = store.mint_automated_reasoning_policy_id(now);
-        let arn = crate::state::automated_reasoning_policy_arn(&region, &id);
         let record = crate::state::AutomatedReasoningPolicyRecord {
             arn: arn.clone(),
             id,
@@ -321,6 +408,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             definition: input.policy_definition,
             description: input.description,
             kms_key_arn,
+            kms_grants,
             tags: input.tags.unwrap_or_default(),
             created_at: now,
             updated_at: now,

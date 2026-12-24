@@ -18,7 +18,8 @@
 //!   `initiatedBy` of the API that started it.
 //! * Every `sourceServerID` a start names must be a source server the account holds: a
 //!   request naming ids that resolve to nothing is the modelled `ConflictException`,
-//!   carrying one `errors` entry per unresolved id, and NOTHING is recorded for the
+//!   worded with the one fixed batch sentence that operation refuses a batch with and
+//!   carrying one `errors` entry per offending id, and NOTHING is recorded for the
 //!   request.
 //! * `StartTest` and `StartCutover` put every participating server into the life cycle
 //!   state they document, beside the job that caused it, and
@@ -387,9 +388,9 @@ async fn a_start_naming_unresolved_source_servers_records_nothing() {
             );
             assert_eq!(
                 body["message"].as_str(),
-                Some(not_found_sentence(&missing[0]).as_str()),
-                "case {case:?}: the refusal is worded as this service words a missing source \
-                 server, got {body:?}"
+                Some(batch_sentence(operation)),
+                "case {case:?}: the refusal is worded with this operation's fixed batch \
+                 sentence, got {body:?}"
             );
             let reported = body["errors"].as_array().cloned().unwrap_or_default();
             assert_eq!(
@@ -433,6 +434,191 @@ async fn a_start_naming_unresolved_source_servers_records_nothing() {
 /// The sentence this service words a missing source server with, for `source_server_id`.
 fn not_found_sentence(source_server_id: &str) -> String {
     format!("Source server with Id: '{source_server_id}' was not found")
+}
+
+/// The ONE fixed sentence each bulk source-server job operation words a batch it could not
+/// act on with: entirely fixed text, naming the work that operation was asked for and no
+/// id, state or count. Recorded API behaviour — the model documents the `ConflictException`
+/// shape, not its wording.
+const BATCH_SENTENCES: [(&str, &str); 3] = [
+    (
+        "StartTest",
+        "Could not launch any test instance - some or all of the specified source servers \
+         do not exist, or have the wrong lifecycle state, or other issue encountered.",
+    ),
+    (
+        "StartCutover",
+        "Could not launch any cutover instance - some or all of the specified source \
+         servers do not exist, or have the wrong lifecycle state, or other issue \
+         encountered.",
+    ),
+    (
+        "TerminateTargetInstances",
+        "Could not terminate any launched instance - some or all of the specified source \
+         servers do not exist, or have the wrong lifecycle state, or other issue \
+         encountered.",
+    ),
+];
+
+/// The batch sentence of `operation`.
+fn batch_sentence(operation: &str) -> &'static str {
+    BATCH_SENTENCES
+        .iter()
+        .find(|(name, _)| *name == operation)
+        .map(|(_, sentence)| *sentence)
+        .unwrap_or_else(|| panic!("{operation} words no batch refusal"))
+}
+
+/// RULE: a bulk source-server job operation refuses a request it cannot act on WHOLE, with
+/// the modelled `ConflictException` (HTTP 409) whose top-level `message` is the one fixed
+/// sentence that operation words such a batch with — never a per-server sentence promoted
+/// to the top — while the per-server reasons travel in `errors`, one entry per offending
+/// server, whatever else the batch carried.
+///
+/// The rows vary what the rule generalises over: which of the three operations refused, how
+/// many of the batch's ids offend (1, 2, 3 and 8), and where in the batch the one id the
+/// account DOES hold sits.
+#[tokio::test]
+async fn a_refused_bulk_start_answers_the_operations_fixed_batch_sentence() {
+    for (operation, sentence) in BATCH_SENTENCES {
+        for unresolved_count in [1usize, 2, 3, 8] {
+            let (mgn, known) = prepared(1).await;
+            let unowned: Vec<String> = (0..unresolved_count)
+                .map(|ordinal| server_id(900 + ordinal))
+                .collect();
+            // The batch also names a server the account holds, so the refusal is about the
+            // ids that offend rather than about the whole list being unknown.
+            let mut requested = unowned.clone();
+            requested.insert(unresolved_count / 2, known[0].clone());
+            let case =
+                format!("{operation}: {unresolved_count} of {} ids unresolved", requested.len());
+            let (status, body) = mgn
+                .call(operation, &json!({"sourceServerIDs": requested}))
+                .await;
+            assert_eq!(
+                status, 409,
+                "case {case:?}: expected 409, got {status} with {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ConflictException",
+                "case {case:?}: expected ConflictException, got {body:?}"
+            );
+            assert_eq!(
+                body["message"].as_str(),
+                Some(sentence),
+                "case {case:?}: expected the fixed batch sentence, got {body:?}"
+            );
+            let reported = body["errors"].as_array().cloned().unwrap_or_default();
+            assert_eq!(
+                reported.len(),
+                unresolved_count,
+                "case {case:?}: expected one errors entry per offending id, got {body:?}"
+            );
+            for (entry, unresolved) in reported.iter().zip(&unowned) {
+                assert_eq!(
+                    entry["resourceId"].as_str(),
+                    Some(unresolved.as_str()),
+                    "case {case:?}: the entry names the id it is about, got {entry:?}"
+                );
+                assert_eq!(
+                    entry["code"].as_str(),
+                    Some("ResourceNotFoundException"),
+                    "case {case:?}: the entry names the condition, got {entry:?}"
+                );
+                assert_eq!(
+                    entry["message"].as_str(),
+                    Some(not_found_sentence(unresolved).as_str()),
+                    "case {case:?}: the entry carries the per-server sentence, got {entry:?}"
+                );
+            }
+            let listed = describe(&mgn, &case, &json!({})).await;
+            assert_eq!(
+                reported_job_ids(&listed),
+                Vec::<String>::new(),
+                "case {case:?}: a refused start records no job, got {listed:?}"
+            );
+        }
+    }
+}
+
+/// RULE, on the OTHER reason the same batch refusal names ("or have the wrong lifecycle
+/// state"): a `TerminateTargetInstances` request naming servers in a life cycle state that
+/// command does not act on is refused with the SAME fixed batch sentence, carrying one
+/// `errors` entry per blocked server — not only the first one met — and records nothing.
+///
+/// The rows vary the launch that put the servers in that state and how many of them the
+/// terminate named.
+#[tokio::test]
+async fn a_terminate_blocked_by_life_cycle_state_reports_every_blocked_server() {
+    for (launch, life_cycle_state) in [("StartTest", "TESTING"), ("StartCutover", "CUTTING_OVER")] {
+        for blocked in [1usize, 3] {
+            let case = format!("{launch}: {blocked} blocked server(s)");
+            let (mgn, server_ids) = prepared(blocked).await;
+            let (status, answer) = mgn
+                .call(launch, &json!({"sourceServerIDs": server_ids.clone()}))
+                .await;
+            assert_eq!(
+                status, 202,
+                "case {case:?}: {launch} expected 202, got {status} with {answer:?}"
+            );
+            let (status, refusal) = mgn
+                .call(
+                    "TerminateTargetInstances",
+                    &json!({"sourceServerIDs": server_ids.clone()}),
+                )
+                .await;
+            assert_eq!(
+                status, 409,
+                "case {case:?}: expected 409, got {status} with {refusal:?}"
+            );
+            assert_eq!(
+                error_code(&refusal),
+                "ConflictException",
+                "case {case:?}: expected ConflictException, got {refusal:?}"
+            );
+            assert_eq!(
+                refusal["message"].as_str(),
+                Some(batch_sentence("TerminateTargetInstances")),
+                "case {case:?}: expected the fixed batch sentence, got {refusal:?}"
+            );
+            let reported = refusal["errors"].as_array().cloned().unwrap_or_default();
+            assert_eq!(
+                reported.len(),
+                blocked,
+                "case {case:?}: expected one errors entry per blocked server, got {refusal:?}"
+            );
+            for (entry, blocked_server) in reported.iter().zip(&server_ids) {
+                assert_eq!(
+                    entry["resourceId"].as_str(),
+                    Some(blocked_server.as_str()),
+                    "case {case:?}: the entry names the server it is about, got {entry:?}"
+                );
+                assert_eq!(
+                    entry["resourceType"].as_str(),
+                    Some("Source server"),
+                    "case {case:?}: the entry names the resource kind, got {entry:?}"
+                );
+                assert_eq!(
+                    entry["message"].as_str(),
+                    Some(
+                        format!(
+                            "Cannot terminate the target instances of a source server with a \
+                             lifeCycle.state of {life_cycle_state}"
+                        )
+                        .as_str()
+                    ),
+                    "case {case:?}: the entry names the state it conflicts with, got {entry:?}"
+                );
+            }
+            let listed = describe(&mgn, &case, &json!({})).await;
+            assert_eq!(
+                reported_job_ids(&listed).len(),
+                1,
+                "case {case:?}: the refused terminate records no second job, got {listed:?}"
+            );
+        }
+    }
 }
 
 /// RULE: `StartTest` and `StartCutover` put every participating server into the life
@@ -494,9 +680,15 @@ async fn a_launch_moves_its_servers_life_cycle_and_blocks_a_terminate() {
             "case {case:?}: expected ConflictException, got {refusal:?}"
         );
         assert_eq!(
-            refusal["resourceId"].as_str(),
+            refusal["message"].as_str(),
+            Some(batch_sentence("TerminateTargetInstances")),
+            "case {case:?}: the refusal is worded with the terminate batch sentence, got \
+             {refusal:?}"
+        );
+        assert_eq!(
+            refusal["errors"][0]["resourceId"].as_str(),
             Some(server_ids[0].as_str()),
-            "case {case:?}: the refusal names the server it is about, got {refusal:?}"
+            "case {case:?}: the entry names the server it is about, got {refusal:?}"
         );
         let listed = describe(&mgn, case, &json!({})).await;
         assert_eq!(

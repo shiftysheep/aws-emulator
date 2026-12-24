@@ -156,8 +156,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this report is computed from state.
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
@@ -201,6 +199,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             },
         };
+
+        // The verdicts this read reports for a rule whose evaluator DELIVERS them are the
+        // verdicts an invocation Config OWES delivers, so that invocation is made before the
+        // answer is built, the way a read that reports the resources of a recorded type
+        // observes that type first (`crate::state::materialise_delivered_evaluations`). It
+        // happens before the store's guard is taken, because the function it runs calls back
+        // into this same emulator.
+        let region = crate::state::request_region(ctx);
+        crate::state::materialise_delivered_evaluations(ctx.callback(), &*self.engine, &region)
+            .await;
+        crate::state::drive_recorder_clock(ctx, &self.engine, &region);
 
         let store = state.lock();
 

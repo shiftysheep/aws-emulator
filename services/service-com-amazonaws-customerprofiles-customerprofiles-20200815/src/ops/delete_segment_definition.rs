@@ -6,6 +6,9 @@
 //! listing of the domain's definitions, a second delete — reports it as absent and the name
 //! is free to be created again.
 //!
+//! The success is the 200 itself: the response's `Message` is optional and this operation
+//! leaves it unset, so the body carries no member.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -176,12 +179,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             snapshot.segment_definition_name != input.segment_definition_name
         });
 
-        // The acknowledgement is the whole payload of this operation and the service's
-        // fixed word for a completed delete, so the definition the request named is not
-        // interpolated into it ([`crate::state::DELETE_ACKNOWLEDGEMENT`]).
-        Ok(DeleteSegmentDefinitionOutput {
-            message: Some(crate::state::DELETE_ACKNOWLEDGEMENT.to_string()),
-        })
+        // The removal is reported by the 200 alone: `Message` is an OPTIONAL member of this
+        // response ("A message that indicates the delete request is done"), and this
+        // operation sets none, so the success body carries no member at all rather than an
+        // acknowledgement the service does not word here. The deletes whose `Message` is
+        // REQUIRED of their response — the domain's and an object type's — answer the
+        // service's fixed acknowledgement instead ([`crate::state::DELETE_ACKNOWLEDGEMENT`]).
+        Ok(DeleteSegmentDefinitionOutput { message: None })
     }
 }
 

@@ -663,6 +663,7 @@ async fn a_deleted_share_keeps_its_record_and_a_repeat_delete_is_the_same_succes
         )
         .await;
         let arn = arn_of(case, &created);
+        let name = format!("deleted-{}", case.replace([' ', ','], "-"));
 
         for attempt in 0..repeats {
             let client_token = token.map(|base| match base {
@@ -683,14 +684,16 @@ async fn a_deleted_share_keeps_its_record_and_a_repeat_delete_is_the_same_succes
             );
         }
 
-        // The record survives, in the terminal state, with everything it carried.
+        // The record survives, in the terminal state, with everything it carried. A status
+        // filter is not taken beside the shares a read is about, so the filtered read names
+        // this share by its own name instead.
         for (selector, request) in [
             ("no status", json!({ "resourceOwner": "SELF", "resourceShareArns": [arn] })),
             (
                 "status DELETED",
                 json!({
                     "resourceOwner": "SELF",
-                    "resourceShareArns": [arn],
+                    "name": name,
                     "resourceShareStatus": "DELETED",
                 }),
             ),
@@ -739,7 +742,7 @@ async fn a_deleted_share_keeps_its_record_and_a_repeat_delete_is_the_same_succes
             &router,
             &json!({
                 "resourceOwner": "SELF",
-                "resourceShareArns": [arn],
+                "name": name,
                 "resourceShareStatus": "ACTIVE",
             }),
         )

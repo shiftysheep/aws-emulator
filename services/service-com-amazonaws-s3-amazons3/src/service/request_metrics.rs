@@ -769,8 +769,12 @@ pub fn serve_metered<Eng: Send + Sync + 'static>(
     );
     // The read of ONE PART of a multipart upload: an HTTP `GET` whose response carries the
     // part's bytes, so it counts where every other object read does — "the number of HTTP GET
-    // requests made for objects in an Amazon S3 bucket" and the bytes it downloads.
-    meter(
+    // requests made for objects in an Amazon S3 bucket" and the bytes it downloads. Served
+    // behind the door because the part it addresses is named by a REQUIRED query parameter
+    // whose text the boundary may withhold, and S3's refusal of such a value names the
+    // parameter and echoes the text in members only this service's own renderer can write
+    // ([`meter_behind_door`]).
+    meter_behind_door(
         table,
         engine,
         data_events,
@@ -810,7 +814,9 @@ pub fn serve_metered<Eng: Send + Sync + 'static>(
         RequestKind::Delete,
         deleted_keys,
     );
-    meter(
+    // The part WRITE, served behind the door for the reason the part read is: the part it
+    // writes is named by a REQUIRED query parameter whose text the boundary may withhold.
+    meter_behind_door(
         table,
         engine,
         data_events,

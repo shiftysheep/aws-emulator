@@ -907,6 +907,26 @@ async fn gated_run(
     pipeline: &str,
     rules: Vec<Value>,
 ) -> (String, BTreeMap<String, String>, bool) {
+    let (status, recorded, delivered) = gated_run_records(pipeline, rules).await;
+    let statuses = recorded
+        .into_iter()
+        .map(|(name, record)| {
+            (
+                name,
+                record["status"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    (status, statuses, delivered)
+}
+
+/// The same run as [`gated_run`], answering the whole `RuleExecutionDetail` recorded per
+/// rule name rather than only its status, for the assertions that read the result the
+/// evaluation published.
+async fn gated_run_records(
+    pipeline: &str,
+    rules: Vec<Value>,
+) -> (String, BTreeMap<String, Value>, bool) {
     let emulator = Emulator::new();
     let deploy_bucket = format!("{pipeline}-delivery");
     seed_buckets(&emulator, pipeline, &[deploy_bucket.as_str()]).await;
@@ -944,12 +964,12 @@ async fn gated_run(
         json!({"filter": {"pipelineExecutionId": execution}}),
     )
     .await;
-    let recorded: BTreeMap<String, String> = records(&page)
+    let recorded: BTreeMap<String, Value> = records(&page)
         .iter()
         .map(|record| {
             (
                 record["ruleName"].as_str().unwrap_or_default().to_string(),
-                record["status"].as_str().unwrap_or_default().to_string(),
+                record.clone(),
             )
         })
         .collect();
@@ -1104,6 +1124,157 @@ async fn every_published_variable_check_operator_decides_its_own_rule() {
     );
 }
 
+/// One row of [`a_variable_check_rule_publishes_the_providers_sentence_for_its_verdict`]:
+/// the rule's name, the `Variable` and `Value` it compares, the `Operator` it compares
+/// them with, and the sentence its evaluation must publish verbatim.
+type SentenceRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+/// RULE: the summary a `VariableCheck` rule execution publishes
+/// (`RuleExecutionResult$externalExecutionSummary`, "the external provider summary for
+/// the rule execution") is the PROVIDER's own sentence for the verdict it reached — the
+/// fixed sentence saying the rule succeeded when the comparison holds, and otherwise the
+/// failure sentence naming the operator and then the value the rule expected before the
+/// value its variable resolved to — so the variable parts are the rule's configured
+/// `Operator` and `Value` and the value the execution resolved its `Variable` to, and
+/// nothing else of either sentence varies.
+///
+/// The rows differ along what the sentence generalises over: which operator compared,
+/// whether the sides are numbers or text, whether the variable is a reference or literal
+/// text, and whether the comparison held.
+#[tokio::test]
+async fn a_variable_check_rule_publishes_the_providers_sentence_for_its_verdict() {
+    /// The one sentence every comparison that HOLDS publishes, whichever operator
+    /// reached it.
+    const SUCCEEDED: &str = "VariableCheck rule succeeded.";
+
+    // (group, the status the execution reaches, the rows of its one condition)
+    let groups: Vec<(&str, &str, Vec<SentenceRow>)> = vec![
+        (
+            "comparisons that do not hold",
+            "Failed",
+            vec![
+                (
+                    "Equality",
+                    "#{variables.Release}",
+                    "5",
+                    "EQ",
+                    "VariableCheck rule failed for the operator EQ. Expected the value 5 \
+                     but instead got 4",
+                ),
+                (
+                    "Inequality",
+                    "#{variables.Release}",
+                    "4",
+                    "NE",
+                    "VariableCheck rule failed for the operator NE. Expected the value 4 \
+                     but instead got 4",
+                ),
+                (
+                    "Ordering",
+                    "#{variables.Channel}",
+                    "zeta",
+                    "GT",
+                    "VariableCheck rule failed for the operator GT. Expected the value \
+                     zeta but instead got release-candidate",
+                ),
+                (
+                    "Substring",
+                    "#{variables.Channel}",
+                    "beta",
+                    "CONTAINS",
+                    "VariableCheck rule failed for the operator CONTAINS. Expected the \
+                     value beta but instead got release-candidate",
+                ),
+                (
+                    "Expression",
+                    "#{variables.Channel}",
+                    "^beta-",
+                    "MATCHES",
+                    "VariableCheck rule failed for the operator MATCHES. Expected the \
+                     value ^beta- but instead got release-candidate",
+                ),
+            ],
+        ),
+        (
+            "comparisons that hold",
+            "Succeeded",
+            vec![
+                ("Equality", "#{variables.Release}", "4", "EQ", SUCCEEDED),
+                ("AtMost", "#{variables.Release}", "4", "LE", SUCCEEDED),
+                (
+                    "LiteralSides",
+                    "release-candidate",
+                    "release-candidate",
+                    "EQ",
+                    SUCCEEDED,
+                ),
+                (
+                    "Substring",
+                    "#{variables.Channel}",
+                    "candidate",
+                    "CONTAINS",
+                    SUCCEEDED,
+                ),
+                (
+                    "Expression",
+                    "#{variables.Channel}",
+                    "^release-[a-z]+$",
+                    "MATCHES",
+                    SUCCEEDED,
+                ),
+            ],
+        ),
+    ];
+
+    for (index, (group, execution_status, rows)) in groups.iter().enumerate() {
+        let rules: Vec<Value> = rows
+            .iter()
+            .map(|(name, variable, value, operator, _)| {
+                configured_rule(
+                    name,
+                    "VariableCheck",
+                    json!({"Variable": variable, "Value": value, "Operator": operator}),
+                )
+            })
+            .collect();
+        let (status, recorded, _) = gated_run_records(&format!("sentence-{index}"), rules).await;
+        assert_eq!(
+            status, *execution_status,
+            "case {group:?}: expected the execution to reach {execution_status}, got \
+             {status}"
+        );
+
+        for (name, variable, value, operator, sentence) in rows {
+            let case = format!("{group}: {name} ({variable} {operator} {value})");
+            let record = recorded
+                .get(*name)
+                .unwrap_or_else(|| panic!("case {case:?}: the evaluation is recorded"));
+            // Every rule of a group reached the same verdict, so the group's status is
+            // each rule's: the sentence belongs to the verdict it was published for.
+            assert_eq!(
+                record["status"],
+                json!(*execution_status),
+                "case {case:?}: expected the evaluation recorded {execution_status}, got \
+                 {record}"
+            );
+            let result = &record["output"]["executionResult"];
+            let published = result["externalExecutionSummary"].as_str();
+            assert_eq!(
+                published,
+                Some(*sentence),
+                "case {case:?}: expected the provider's sentence {sentence:?}, got \
+                 {published:?}"
+            );
+        }
+    }
+}
+
 /// RULE: compiling the expression a `MATCHES` comparison states is work sized by the
 /// declaration, so it is bounded: an expression within the bound is applied and decides
 /// the rule, and one past it is not compiled at all — the evaluation reaches no verdict
@@ -1179,10 +1350,13 @@ struct ResultRow {
     status: &'static str,
     /// The `ErrorDetails$code` the result carries.
     code: Option<&'static str>,
-    /// The values the published summary must name — the value the variable RESOLVED to
-    /// and the value the rule checked it against — for a row whose evaluation reached a
-    /// verdict by comparing.
-    named: Option<(&'static str, &'static str)>,
+    /// The sentence the provider publishes for the verdict
+    /// (`RuleExecutionResult$externalExecutionSummary`), for a row whose evaluation
+    /// reached a verdict by comparing: the fixed success sentence, or the failure
+    /// sentence naming the operator, the value expected and the value the variable
+    /// resolved to. `None` where no verdict was reached, so there is no run to
+    /// summarise.
+    summary: Option<&'static str>,
 }
 
 /// The `FailureType` a rule that RAN and reached a negative verdict is reported under,
@@ -1217,7 +1391,7 @@ async fn a_rules_result_reports_the_comparison_and_classifies_its_failure() {
             configuration: Some(("#{variables.Release}", "4", "EQ")),
             status: "Succeeded",
             code: None,
-            named: Some(("4", "4")),
+            summary: Some("VariableCheck rule succeeded."),
         },
         ResultRow {
             case: "a comparison that does not hold",
@@ -1225,7 +1399,10 @@ async fn a_rules_result_reports_the_comparison_and_classifies_its_failure() {
             configuration: Some(("#{variables.Release}", "5", "EQ")),
             status: "Failed",
             code: Some(JOB_FAILED),
-            named: Some(("4", "5")),
+            summary: Some(
+                "VariableCheck rule failed for the operator EQ. Expected the value 5 but \
+                 instead got 4",
+            ),
         },
         ResultRow {
             case: "an ordering over two numbers that does not hold",
@@ -1233,7 +1410,10 @@ async fn a_rules_result_reports_the_comparison_and_classifies_its_failure() {
             configuration: Some(("#{variables.Release}", "9", "GT")),
             status: "Failed",
             code: Some(JOB_FAILED),
-            named: Some(("4", "9")),
+            summary: Some(
+                "VariableCheck rule failed for the operator GT. Expected the value 9 but \
+                 instead got 4",
+            ),
         },
         ResultRow {
             case: "a text predicate that holds",
@@ -1241,7 +1421,7 @@ async fn a_rules_result_reports_the_comparison_and_classifies_its_failure() {
             configuration: Some(("#{variables.Channel}", "candidate", "CONTAINS")),
             status: "Succeeded",
             code: None,
-            named: Some(("release-candidate", "candidate")),
+            summary: Some("VariableCheck rule succeeded."),
         },
         ResultRow {
             case: "an operator this plane does not apply",
@@ -1249,7 +1429,7 @@ async fn a_rules_result_reports_the_comparison_and_classifies_its_failure() {
             configuration: Some(("#{variables.Release}", "4", "EQUALS")),
             status: ABANDONED,
             code: Some(CONFIGURATION_ERROR),
-            named: None,
+            summary: None,
         },
         ResultRow {
             case: "a provider whose verdict is decided outside this service",
@@ -1257,7 +1437,7 @@ async fn a_rules_result_reports_the_comparison_and_classifies_its_failure() {
             configuration: None,
             status: ABANDONED,
             code: Some(CONFIGURATION_ERROR),
-            named: None,
+            summary: None,
         },
     ];
 
@@ -1348,18 +1528,17 @@ async fn a_rules_result_reports_the_comparison_and_classifies_its_failure() {
         }
 
         let summary = result["externalExecutionSummary"].as_str();
-        match row.named {
-            Some((resolved, expected)) => {
-                let summary = summary.unwrap_or_else(|| {
-                    panic!("case {case:?}: an evaluation that compared says what it \
-                            compared, got {result}")
-                });
-                assert!(
-                    summary.contains(resolved) && summary.contains(expected),
-                    "case {case:?}: expected the summary to name {resolved:?} and \
-                     {expected:?}, got {summary:?}"
+        match row.summary {
+            Some(published) => {
+                assert_eq!(
+                    summary,
+                    Some(published),
+                    "case {case:?}: expected the provider's sentence {published:?}, got \
+                     {summary:?}"
                 );
-                summaries.insert(row.status, summary.to_string());
+                // The OBSERVED sentence is what the comparison below reads, so that check
+                // stays anchored to what the evaluation published rather than to this table.
+                summaries.insert(row.status, summary.unwrap_or_default().to_string());
             }
             // No provider's verdict was obtained, so there is no run of one to summarise.
             None => assert_eq!(

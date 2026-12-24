@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! RULE: a tag removal DELETES exactly the keys its `tagKeys` names from the tag set the
+//! store holds for the resource its `resourceArn` addresses — a key the resource does not
+//! hold removes nothing — so every later read of that resource reports only the keys that
+//! survive. An ARN that addresses no resource of this account is refused with
+//! `ResourceNotFoundException`, worded for the kind the ARN names.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +137,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        // The ARN alone addresses the resource, so no part of this write depends on the
+        // request's region; `ctx` carries request metadata only.
+        let _ = ctx;
+
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "UntagResource",
+            ));
+        };
+
+        let mut state = state.lock();
+        let Some(held) = crate::state::tagging::tags_mut(&mut state, &input.resource_arn) else {
+            // That ARN addresses nothing this account holds. The not-found class carries
+            // the wording Personalize uses for the KIND of resource the ARN names, with
+            // the ARN the caller asked about as its one variable part
+            // ([`crate::state::tagging::not_found_message`]).
+            return Err(UntagResourceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::tagging::not_found_message(
+                        &input.resource_arn,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "The request contains more tag keys than can be associated with a resource (50
+        // tag keys per resource)": a request naming more keys than a resource can hold at
+        // all is refused, and removes nothing. The model admits up to 200 keys in one
+        // request, so this bound is the service's own and not the member's. It is checked
+        // AFTER the ARN is resolved, so an ARN that addresses nothing reads the not-found
+        // refusal whatever the request names.
+        if input.tag_keys.len() > crate::state::tagging::MAX_TAGS_PER_RESOURCE {
+            return Err(UntagResourceErrorModeled::TooManyTagKeysException(
+                TooManyTagKeysException {
+                    message: Some(TOO_MANY_TAG_KEYS_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // "Removes the specified tags that are attached to a resource": exactly the named
+        // keys go, the rest stay as they were held.
+        *held = crate::state::tagging::without_keys(held, &input.tag_keys);
+
+        Ok(UntagResourceOutput {})
     }
 }
+
+/// What a removal naming more keys than a resource can hold answers: the sentence Amazon
+/// Personalize words this class with, which varies nothing.
+const TOO_MANY_TAG_KEYS_MESSAGE: &str =
+    "The request contains more tag keys than can be associated with a resource (50 tag keys \
+     per resource).";

@@ -32,6 +32,17 @@
 //! the way `mount` fails, rather than succeeding against a file system the client has no
 //! network path to.
 //!
+//! The endpoints a MOUNT SESSION reports ([`super::mount_sessions`]) are the OTHER way a
+//! client reaches the same files, and they are not a VPC's: Amazon EFS serves them itself, to
+//! a client connecting "from within the Amazon Web Services Cloud"
+//! (`CreateMountSessionRequest$NetworkOrigin`), so every client this emulator can place in the
+//! account's network reaches the address a session handed it — and a client it can place
+//! nowhere reaches that one no more than it reaches a mount target's. What such an endpoint
+//! SERVES a mount against is the mount token the session issued for it, which the client
+//! presents in the mount's own options ([`super::mount_sessions::MOUNT_TOKEN_OPTION`]): the
+//! address answers whoever reaches it, and the mount is refused unless the token it presents
+//! is one that endpoint admits.
+//!
 //! # How a client NAMES the server
 //!
 //! An address is one of two ways to name that server, and the documented one is the other:
@@ -106,30 +117,39 @@ pub const NFS_STATFS_TYPE: &str = "nfs";
 /// ([`::service_common::posix_shell_mounts::is_mount_program`]).
 const SERVED_MOUNT_TYPES: &[&str] = &[NFS4_FILE_SYSTEM_TYPE, NFS_FILE_SYSTEM_TYPE];
 
-/// ONE export this emulator's NFS server offers: the mount target serving it, every name that
-/// mount target is reached by, the file system behind it and the files that file system holds.
+/// ONE export this emulator's NFS server offers: what serves it, every name it is reached by,
+/// the file system behind it and the files that file system holds.
 #[derive(Debug, Clone)]
 struct NfsExport {
-    /// The mount target serving it, and the names it is reached by.
-    served: ServedMountTarget,
+    /// What serves it, and the names it is reached by.
+    served: ServedExport,
     /// The files the file system behind it holds, shared with every other client that mounted
     /// the same file system.
     files: MountedFileSystem,
 }
 
-/// ONE `available` mount target of the client's own VPC, as this store reports it: which file
-/// system it serves, and every name it is reached by from inside that VPC.
+/// ONE address this store serves a file system at and this client can reach: an `available`
+/// mount target of the client's own VPC, or an endpoint a MOUNT SESSION of the file system is
+/// served at ([`super::mount_sessions`]) — which file system it serves, and every name it is
+/// reached by from where the client stands.
 #[derive(Debug, Clone)]
-struct ServedMountTarget {
+struct ServedExport {
     /// Creation order of the mount target, which is the order the exports of one file system
     /// are offered in.
     ordinal: u64,
     /// The addresses a client mounts it by — `MountTargetDescription$IpAddress` and its
-    /// `$Ipv6Address`, which are the addresses the control plane told the client to use.
+    /// `$Ipv6Address`, which are the addresses the control plane told the client to use, or
+    /// the two addresses a mount session's endpoint reports.
     addresses: Vec<String>,
     /// The mount target itself, which is the record whose lifecycle state said the address is
-    /// serving.
-    mount_target_id: String,
+    /// serving — and `None` for a MOUNT SESSION's endpoint, which Amazon EFS serves itself and
+    /// which belongs to no mount target at all.
+    mount_target_id: Option<String>,
+    /// For a MOUNT SESSION's endpoint, the digests of the mount tokens it admits
+    /// ([`super::mount_sessions::SessionEndpoint::admits`]) — the credentials a mount of it is
+    /// served against. Empty for a mount target, which admits a client by where its machine
+    /// stands instead.
+    admitted: Vec<[u8; 32]>,
     /// The zone that mount target is in — `MountTargetDescription$AvailabilityZoneName`,
     /// which is the zone the file system's own name resolves to THIS export in.
     availability_zone_name: String,
@@ -141,6 +161,39 @@ struct ServedMountTarget {
     zone_name: Option<String>,
     /// The file system reached through it.
     file_system_id: String,
+}
+
+impl ServedExport {
+    /// Whether this export serves a mount that presents `token`.
+    ///
+    /// A MOUNT SESSION's endpoint serves one that presents a mount token one of its own
+    /// sessions issued and nothing else; a mount target serves the clients of its own VPC,
+    /// which is what reaching its address from inside that VPC already decided, so a token is
+    /// neither asked for nor read there.
+    fn admits_mount(&self, token: Option<&str>) -> bool {
+        if self.mount_target_id.is_some() {
+            return true;
+        }
+        let Some(token) = token else {
+            return false;
+        };
+        let presented = super::mount_sessions::token_digest(token);
+        self.admitted.contains(&presented)
+    }
+}
+
+/// The mount token a `mount` presents, read out of the comma-separated `-o` list it was
+/// invoked with ([`super::mount_sessions::MOUNT_TOKEN_OPTION`]), and `None` when the
+/// invocation named no such option or named it with no value.
+///
+/// THE one place this service reads an option's value out of that list, so the option a client
+/// presents its token in cannot be spelled two ways.
+fn presented_mount_token(options: Option<&str>) -> Option<&str> {
+    options?.split(',').find_map(|option| {
+        let (name, value) = option.split_once('=')?;
+        (name.trim() == super::mount_sessions::MOUNT_TOKEN_OPTION && !value.is_empty())
+            .then_some(value)
+    })
 }
 
 /// Where the client that mounts a file system STANDS, which is what decides what it reaches:
@@ -206,7 +259,7 @@ pub fn nfs_client<Eng: Send + Sync + 'static>(
     // The move to `available` every mount target was already owed: owed at its own instant
     // whether or not anybody called, and it is what decides whether the address serves.
     store.materialize_due_transitions(now);
-    let mut serving: Vec<ServedMountTarget> = store
+    let mut serving: Vec<ServedExport> = store
         .mount_targets
         .values()
         .filter(|mount_target| mount_target.life_cycle_state == LIFE_CYCLE_AVAILABLE)
@@ -220,7 +273,7 @@ pub fn nfs_client<Eng: Send + Sync + 'static>(
                 .get(&mount_target.file_system_id)
                 .and_then(|file_system| super::arn_region(&file_system.file_system_arn))
                 .map(str::to_string);
-            ServedMountTarget {
+            ServedExport {
                 ordinal: mount_target.ordinal,
                 addresses: mount_target
                     .ip_address
@@ -228,7 +281,10 @@ pub fn nfs_client<Eng: Send + Sync + 'static>(
                     .chain(mount_target.ipv6_address.iter())
                     .cloned()
                     .collect(),
-                mount_target_id: mount_target.mount_target_id.clone(),
+                mount_target_id: Some(mount_target.mount_target_id.clone()),
+                // A mount target admits the clients of its own VPC, by the address they mount
+                // and nothing else; the token below is a mount SESSION's credential.
+                admitted: Vec::new(),
                 availability_zone_name: mount_target.availability_zone_name.clone(),
                 file_system_name: region
                     .as_deref()
@@ -247,6 +303,33 @@ pub fn nfs_client<Eng: Send + Sync + 'static>(
     // In the order the mount targets were created, so which export answers a name no zone of
     // this client's picks out is this store's own order and not a map's.
     serving.sort_by_key(|served| served.ordinal);
+    // The endpoints a MOUNT SESSION of a file system is served at answer too, after the mount
+    // targets: such an endpoint is served by Amazon EFS itself rather than out of one VPC's
+    // subnet, so every client this caller could place in the account's network reaches it at
+    // the address the session reported, whichever VPC that machine stands in. It answers at
+    // that ADDRESS alone — the DNS names Amazon EFS publishes for a file system resolve to a
+    // mount target of the client's zone, which is the other way to reach the same files.
+    if client.vpc_id.is_some() {
+        serving.extend(store.file_systems.values().flat_map(|file_system| {
+            file_system
+                .session_endpoints
+                .iter()
+                .map(|endpoint| ServedExport {
+                    ordinal: file_system.ordinal,
+                    addresses: vec![
+                        endpoint.ipv4_address.clone(),
+                        endpoint.ipv6_address.clone(),
+                    ],
+                    mount_target_id: None,
+                    admitted: endpoint.admitted_digests(),
+                    availability_zone_name: endpoint.availability_zone_name.clone(),
+                    file_system_name: None,
+                    zone_name: None,
+                    file_system_id: file_system.file_system_id.clone(),
+                })
+                .collect::<Vec<ServedExport>>()
+        }));
+    }
     let mut exports: Vec<NfsExport> = Vec::new();
     for served in serving {
         // The files are the FILE SYSTEM's own, handed out as the shared handle every client
@@ -363,6 +446,22 @@ impl NfsClient {
                 server: named,
             }));
         };
+        // A MOUNT SESSION's endpoint serves the file system against the CREDENTIAL that
+        // session issued for it: "an opaque token that the client presents when it connects to
+        // this endpoint to mount the file system". So a mount of such an address is admitted
+        // only while it presents a token one of that endpoint's sessions issued, and a mount
+        // presenting none or another is refused the way a server refuses a client it will not
+        // serve. A mount target's address admits the clients of its own VPC instead, which is
+        // the other way to reach the same files.
+        if !export
+            .served
+            .admits_mount(presented_mount_token(invocation.options.as_deref()))
+        {
+            return Some(failed_mount(MountDiagnostic::AccessDenied {
+                helper,
+                source: invocation.source.clone(),
+            }));
+        }
         let facts = MountFacts {
             file_system_type: NFS4_FILE_SYSTEM_TYPE.to_string(),
             statfs_type: NFS_STATFS_TYPE.to_string(),
@@ -448,12 +547,21 @@ impl NfsClient {
 
     /// Which file system is reached through the export `named` names, and the mount target
     /// serving it — what a caller that has to report the mount it made reads.
+    ///
+    /// The mount target is `None` for an address a MOUNT SESSION's endpoint is served at: such
+    /// an endpoint is Amazon EFS's own and belongs to no mount target, so there is none to
+    /// report for it.
+    ///
+    /// This is the RESOLUTION of a name and grants nothing: it discloses which export answers
+    /// at a name, never the files behind it, which only
+    /// [`Self::exported_file_system`] hands over and only against the credential that export
+    /// admits.
     #[must_use]
-    pub fn export_named(&self, named: &str) -> Option<(&str, &str)> {
+    pub fn export_named(&self, named: &str) -> Option<(&str, Option<&str>)> {
         self.export_at(named).map(|export| {
             (
                 export.served.file_system_id.as_str(),
-                export.served.mount_target_id.as_str(),
+                export.served.mount_target_id.as_deref(),
             )
         })
     }
@@ -465,9 +573,25 @@ impl NfsClient {
     /// to reach the same files a second way — a program of that machine whose own filesystem
     /// calls are served by this process rather than by the session's tree. It is the SHARED
     /// handle, never a copy, so what one reader of it writes every other reader sees.
+    ///
+    /// `mount_options` are the options the mount was made with, as the mount table of that
+    /// machine holds them ([`::service_common::posix_shell_volume::MountFacts::options`]), and
+    /// they are judged by the SAME admission the mount itself was judged by: a MOUNT SESSION's
+    /// endpoint hands over its tree only against a mount token that endpoint admits, so this
+    /// second way to the files is no way around the credential the first one requires. A mount
+    /// target's export needs none, exactly as its mount did.
     #[must_use]
-    pub fn exported_file_system(&self, named: &str) -> Option<ExportedFileSystem> {
+    pub fn exported_file_system(
+        &self,
+        named: &str,
+        mount_options: Option<&str>,
+    ) -> Option<ExportedFileSystem> {
         self.export_at(named)
+            .filter(|export| {
+                export
+                    .served
+                    .admits_mount(presented_mount_token(mount_options))
+            })
             .map(|export| ExportedFileSystem {
                 file_system_id: export.served.file_system_id.clone(),
                 files: export.files.clone(),
@@ -521,6 +645,9 @@ enum MountDiagnostic {
     Unreachable { helper: &'static str, server: String },
     /// The server answers, and exports no such path.
     NotExported { helper: &'static str, source: String },
+    /// The server answers and will not serve THIS client: a mount of a mount session's
+    /// endpoint that presents no mount token of it, or another endpoint's.
+    AccessDenied { helper: &'static str, source: String },
     /// The machine has no directory to mount the filesystem over.
     NoMountPoint { target: String },
 }
@@ -542,6 +669,11 @@ impl MountDiagnostic {
                 "{helper}: mounting {source} failed, reason given by server: No such file or \
                  directory"
             ),
+            // What `mount.nfs`/`mount.nfs4` writes for a server that refused the client:
+            // "access denied by server while mounting <source>".
+            Self::AccessDenied { helper, source } => {
+                format!("{helper}: access denied by server while mounting {source}")
+            }
             Self::NoMountPoint { target } => {
                 format!("{MOUNT_PROGRAM}: {target}: mount point does not exist.")
             }

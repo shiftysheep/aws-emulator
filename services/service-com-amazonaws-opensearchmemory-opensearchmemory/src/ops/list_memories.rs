@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListMemories
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListMemories`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListMemories::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Answers a space's stored memories WITHOUT a query: the ones the request's strategy,
+//! actor and session filters admit, in the time order it asks for, one page at a time. The
+//! records, the strategy selectors and the cursor machinery are the store's own
+//! ([`crate::state::memories`] and [`crate::state::search`]), shared with the search side.
 //!
 //! ## Shape of an operation
 //!
@@ -113,6 +109,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{memories, search};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -148,6 +145,13 @@ impl From<ListMemoriesErrorModeled> for ListMemoriesError {
     fn from(modeled: ListMemoriesErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
+}
+
+/// Lift a refusal about what a request asked to list into this operation's error channel:
+/// every one of them is the `ValidationException` the operation models, carrying the
+/// `reason` and the `fieldList` a client reads.
+fn refused(refusal: ValidationException) -> ListMemoriesError {
+    ListMemoriesErrorModeled::ValidationException(refusal).into()
 }
 
 /// The `ListMemories` operation.
@@ -186,18 +190,151 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListMemories` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListMemoriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListMemories"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListMemoriesErrorModeled::InternalServerException(
+                crate::state::store_unreachable("ListMemories"),
+            )
+            .into());
+        };
+
+        // "The timestamp to sort by, as returned in systemMetadata: CREATED_AT (the
+        // default) or UPDATED_AT", and "The sort order: ASC or DESC. The default is DESC,
+        // most recent first."
+        let sort_by = input
+            .sort_by
+            .clone()
+            .unwrap_or_else(|| "CREATED_AT".to_string());
+        let by_updated_at = sort_by == "UPDATED_AT";
+        let sort_order = input
+            .sort_order
+            .clone()
+            .unwrap_or_else(|| "DESC".to_string());
+        let descending = sort_order != "ASC";
+        // "The maximum number of memories to return, from 1 to 100. The default is 20."
+        let page_size = usize::try_from(
+            input
+                .max_results
+                .unwrap_or(crate::state::DEFAULT_PAGE_SIZE)
+                .clamp(crate::state::MIN_PAGE_SIZE, crate::state::MAX_PAGE_SIZE),
+        )
+        .unwrap_or(1);
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.settle_due(now);
+
+        let Some(space) = store
+            .spaces
+            .get(&input.space_id)
+            .filter(|space| space.serves_memories())
+        else {
+            return Err(ListMemoriesErrorModeled::ResourceNotFoundException(
+                crate::state::space_contents_not_found(),
+            )
+            .into());
+        };
+
+        // "The strategies to list, as selectors" — resolved against what the space declares
+        // before anything is read, so a selector naming a strategy of that type the space
+        // does not declare is refused rather than answered as no memories.
+        let selected = memories::selected_strategies(
+            space,
+            "memoryStrategies",
+            input.memory_strategies.as_deref(),
+        )
+        .map_err(refused)?;
+
+        // A cursor names a position in ONE listing: the space, the strategies selected, the
+        // actor and session filters and the sort together.
+        let scope = memories::list_memories_scope(
+            &input.space_id,
+            selected.as_ref(),
+            input.actor_ids.as_deref(),
+            input.session_ids.as_deref(),
+            &sort_by,
+            &sort_order,
+        );
+        let offset = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => match search::decode_offset_token(&scope, token) {
+                Some(offset) => offset,
+                None => {
+                    return Err(ListMemoriesErrorModeled::ValidationException(
+                        crate::state::invalid_next_token(),
+                    )
+                    .into())
+                }
+            },
+        };
+        // "You can page through only a limited number of results. A request past that limit
+        // fails with ValidationException (reason invalidNextToken), and the message gives
+        // the limit."
+        if offset.saturating_add(page_size) > search::MAX_RESULT_WINDOW {
+            return Err(ListMemoriesErrorModeled::ValidationException(
+                crate::state::invalid_field(
+                    "nextToken",
+                    format!(
+                        "You can page through at most {} results. Narrow the listing with \
+                         actorIds, sessionIds or memoryStrategies.",
+                        search::MAX_RESULT_WINDOW
+                    ),
+                    "invalidNextToken",
+                ),
+            )
+            .into());
+        }
+
+        // The filters are the members' own: a memory matches an actor or session filter when
+        // it belongs to ANY of the ids it names, and the two are "Combined ... by AND: a
+        // memory must match both filters when both are given". A memory past its expiry is
+        // left out, and so is one that is still being indexed: `settle_due` above has already
+        // purged the first, and the second is not readable yet. Nothing else is held back —
+        // "Unlike SearchMemories, this operation also returns memories that consolidation has
+        // superseded."
+        let mut matching: Vec<&memories::StoredMemory> = space
+            .memories
+            .values()
+            .filter(|memory| memory.is_indexed())
+            .filter(|memory| {
+                selected
+                    .as_ref()
+                    .is_none_or(|names| names.contains(&memory.strategy_name))
+            })
+            .filter(|memory| {
+                input
+                    .actor_ids
+                    .as_deref()
+                    .is_none_or(|ids| ids.contains(&memory.actor_id))
+            })
+            .filter(|memory| {
+                input
+                    .session_ids
+                    .as_deref()
+                    .is_none_or(|ids| ids.contains(&memory.session_id))
+            })
+            .collect();
+        matching.sort_by_key(|memory| memory.list_sort_key(by_updated_at));
+        if descending {
+            matching.reverse();
+        }
+
+        // Each entry is rendered from the stored record, "in the requested order. Empty when
+        // there are none."
+        let memories: Vec<MemoryListSummary> = matching
+            .iter()
+            .skip(offset)
+            .take(page_size)
+            .map(|memory| space.memory_list_summary(memory))
+            .collect();
+        // A cursor is issued only when a matching memory is left after this page, so an
+        // exhausted listing never hands one out.
+        let next_token = (matching.len() > offset.saturating_add(page_size))
+            .then(|| search::encode_offset_token(&scope, offset.saturating_add(page_size)));
+
+        Ok(ListMemoriesOutput {
+            memories,
+            next_token,
+        })
     }
 }

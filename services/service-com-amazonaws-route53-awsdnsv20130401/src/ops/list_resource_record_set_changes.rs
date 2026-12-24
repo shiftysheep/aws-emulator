@@ -121,9 +121,21 @@
 use super::types::*;
 
 use crate::state::{
-    change_history, dns_sort_key, invalid_pagination_token, no_such_hosted_zone,
+    change_history, dns_name_fault, dns_sort_key, invalid_next_token, no_such_hosted_zone,
     normalize_zone_id, served_page_size, DEFAULT_PAGE_SIZE,
 };
+
+/// The member this listing's name filter arrives in, as a refusal names it.
+const RECORD_NAME_MEMBER: &str = "RecordName";
+
+/// The refusal text a request naming ONE of the two record filters is answered with
+/// (`InvalidInput`, HTTP 400).
+///
+/// FIXED TEXT for the class: the sentence names the two members the rule is about and
+/// carries nothing of the request — neither the name nor the type that was sent, nor
+/// which of the two was missing — because the fault is the pair rather than either
+/// value.
+const RECORD_FILTER_PAIR_MESSAGE: &str = "RecordName and RecordType must be specified together.";
 
 /// The most record-set changes one page carries, however many the request asks for.
 ///
@@ -256,17 +268,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // A record name selects the changes to the record sets with THAT name, whatever
         // spelling the request used: every spelling of a name gives one key.
-        let record_name = input
+        let requested_name = input
             .record_name
             .as_deref()
             .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(dns_sort_key);
+            .filter(|name| !name.is_empty());
+        // The filter is a DNS NAME, and the modelled `@length` on it bounds the request
+        // FIELD rather than the names DNS admits: a value inside that bound whose labels
+        // or whole length break the domain-name format names no record set at all, so it
+        // is refused naming the member it arrived in rather than served as a filter that
+        // matches nothing.
+        if requested_name.is_some_and(|name| dns_name_fault(name).is_some()) {
+            let value = input.record_name.as_deref().unwrap_or_default();
+            return Err(ListResourceRecordSetChangesErrorModeled::InvalidInput(
+                InvalidInput {
+                    message: Some(change_history::not_a_valid_dns_name_message(
+                        RECORD_NAME_MEMBER,
+                        value,
+                    )),
+                },
+            )
+            .into());
+        }
+        let record_name = requested_name.map(dns_sort_key);
         let record_type = input
             .record_type
             .as_deref()
             .map(str::trim)
             .filter(|rr_type| !rr_type.is_empty());
+        // The two filters select ONE family of record sets together: "If you specify
+        // RecordName, you must also specify RecordType" and "If you specify RecordType,
+        // you must also specify RecordName. If you specify neither, the results include
+        // every change in the hosted zone" — so a request naming one of them alone asks
+        // for a selection the listing cannot make, and is refused rather than served by
+        // the half it did name.
+        if record_name.is_some() != record_type.is_some() {
+            return Err(ListResourceRecordSetChangesErrorModeled::InvalidInput(
+                InvalidInput {
+                    message: Some(RECORD_FILTER_PAIR_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
 
         let zone_id = normalize_zone_id(&input.hosted_zone_id);
         // A pure read: nothing below writes to the store.
@@ -359,12 +402,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         // A token that stands at no change of this listing identifies no page, which is
-        // what `InvalidPaginationToken` is about.
+        // what `InvalidPaginationToken` is about. The sentence is FIXED TEXT for the class
+        // ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]): a token is this service's own
+        // opaque cursor, so a token a caller made up is never reflected back into the
+        // error body.
         if !resumed {
-            let token = resume_at.unwrap_or_default();
             return Err(
                 ListResourceRecordSetChangesErrorModeled::InvalidPaginationToken(
-                    invalid_pagination_token(token),
+                    invalid_next_token(),
                 )
                 .into(),
             );

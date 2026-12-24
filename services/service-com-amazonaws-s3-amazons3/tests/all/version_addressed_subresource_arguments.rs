@@ -17,9 +17,9 @@
 //! rejected token in `<ArgumentValue>` — which is what leaves HTTP 404 `NoSuchVersion` for a
 //! well-formed id the bucket holds no version for. The shape is the published one: the
 //! literal `null`, or a token between `state::VERSION_ID_CHARS` and
-//! `state::MAX_VERSION_ID_CHARS` characters, each an ASCII alphanumeric or one of `-`, `_`,
-//! `.`, that is neither the one value no issuer mints (the zero token) nor the hexadecimal
-//! digest an entity tag is written in.
+//! `state::MAX_VERSION_ID_CHARS` characters, each an ASCII alphanumeric or one of `-`, `_` —
+//! the URL-safe Base64 alphabet an issued id is written in — that is neither the one value no
+//! issuer mints (the zero token) nor the hexadecimal digest an entity tag is written in.
 //!
 //! The parameter is the same one on every row:
 //! `smithy_query(query="operation",operation="GetObjectTagging,PutObjectTagging,DeleteObjectTagging,GetObjectAcl,PutObjectAcl,GetObjectRetention,PutObjectRetention,GetObjectLegalHold,PutObjectLegalHold,RestoreObject",model_path="services/service-com-amazonaws-s3-amazons3/smithy-model/com-amazonaws-s3-amazons3.json")`
@@ -201,8 +201,9 @@ fn altered(version_id: &str) -> String {
 /// The rows differ along what the rule generalises over: LENGTH inside the published range
 /// (its minimum, a width between the bounds, its maximum) and outside it at both ends (one
 /// character, one short of the minimum, one past the maximum), the ALPHABET at a width inside
-/// the range (the alphanumerics and the `-`, `_`, `.` the shape holds, against an ASCII
-/// punctuation mark it does not), the one token whose VALUE no issuer mints — the zero one,
+/// the range (the alphanumerics and the `-`, `_` the shape holds, against an ASCII
+/// punctuation mark and the `.` it does not), the one token whose VALUE no issuer mints — the
+/// zero one,
 /// written as nothing but the alphabet's zero digit — the tokens of another FORM this
 /// service publishes (an object's entity tag, as a hexadecimal digest and as the multipart
 /// digest with the part count appended), and a token of the ISSUER's own form carrying a
@@ -219,7 +220,7 @@ fn rows(minted: &str) -> Vec<Row> {
         ("at the maximum width", "x".repeat(max)),
         (
             "carrying each character the shape holds beside the alphanumerics",
-            format!("{}-_.", "w".repeat(min - 3)),
+            format!("{}-_", "w".repeat(min - 2)),
         ),
         (
             // The published example of a version id, which is what a client that stored one
@@ -248,6 +249,12 @@ fn rows(minted: &str) -> Vec<Row> {
         (
             "an exclamation mark, at a width the shape holds",
             format!("{}!", "z".repeat(min - 1)),
+        ),
+        (
+            // The one character of the UNRESERVED set the URL-safe Base64 alphabet an issued
+            // id is written in does not hold.
+            "a full stop, at a width the shape holds",
+            format!("{}.", "z".repeat(min - 1)),
         ),
         ("the zero token, at the minimum width", "A".repeat(min)),
         ("the zero token, wider", "A".repeat(between)),

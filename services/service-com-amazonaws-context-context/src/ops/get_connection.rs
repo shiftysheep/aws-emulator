@@ -180,7 +180,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
         let _ = ctx;
-        let store = state.lock();
+        let mut store = state.lock();
+
+        // A connection whose cleanup the clock has already finished is gone: this read
+        // materialises the removal the store was already owed, never a change the read
+        // itself caused.
+        store.purge_deleted_connections(::std::time::SystemTime::now());
 
         // `connectionId` accepts a bare id or the full ARN form (its pattern makes
         // the `arn:…:connection/` prefix optional), so both address the one stored

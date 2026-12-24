@@ -102,12 +102,12 @@ async fn an_entry_can_bind_everything_its_extension_declares() {
             extension: SECRETS_EXTENSION,
             request: json!({
                 "settings": { "cacheTtlSeconds": 30 },
-                "approve": ["awsAccess"],
+                "approve": ["secretsmanager"],
                 "interfaces": { "httpApi": { "http": {} } },
             }),
             effective: json!({ "cacheTtlSeconds": 30, "refreshOnStart": true }),
             approved: json!({
-                "awsAccess": {
+                "secretsmanager": {
                     "aws": {
                         "services": { "secretsmanager": ["GetSecretValue", "DescribeSecret"] },
                     },

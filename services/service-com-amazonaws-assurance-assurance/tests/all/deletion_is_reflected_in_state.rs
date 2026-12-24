@@ -502,7 +502,7 @@ async fn a_deleted_environment_releases_the_name_and_portal_domain_it_claimed() 
             .await,
         404,
         NOT_FOUND,
-        &state::environment_not_found_message("recycled-env"),
+        &state::environment_not_found_by_domain_message(),
     );
 
     // And a create asking for the same name and prefix is served rather than refused as a

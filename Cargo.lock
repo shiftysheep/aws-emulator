@@ -103,7 +103,6 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -1439,6 +1438,29 @@ dependencies = [
  "aws-types",
  "fastrand",
  "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-batch"
+version = "1.144.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6158b3b1cf9bc1650d09ea631a473b90df6cda08c556c8fbfe390d177d1fa041"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.2",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.3.1",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
  "regex-lite",
  "tracing",
 ]
@@ -8052,6 +8074,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "nom-derive"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ff943d68b88d0b87a6e0d58615e8fa07f9fd5a1319fa0a72efc1f62275c79a7"
+dependencies = [
+ "nom 7.1.3",
+ "nom-derive-impl",
+ "rustversion",
+]
+
+[[package]]
+name = "nom-derive-impl"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd0b9a93a84b0d3ec3e70e02d332dc33ac6dfac9cde63e17fcb77172dededa62"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
 name = "nom-language"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8260,6 +8304,7 @@ version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "680998035259dcfcafe653688bf2aa6d3e2dc05e98be6ab46afb089dc84f1df8"
 dependencies = [
+ "proc-macro-crate",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -9659,6 +9704,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "random_word"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d9299243acac3cb4f35c9f78d5ad29c87e70cd916a70f293d8526e54049c340"
+dependencies = [
+ "ahash",
+ "brotli",
+ "rand 0.10.5",
+ "unicase",
+]
+
+[[package]]
 name = "rangemap"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10126,6 +10183,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rusticata-macros"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
+dependencies = [
+ "nom 7.1.3",
 ]
 
 [[package]]
@@ -11402,6 +11468,7 @@ dependencies = [
  "serde",
  "serde_json",
  "service-com-amazonaws-acm-certificatemanager",
+ "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-route53-awsdnsv20130401",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-wafv2-awswaf-20190729",
@@ -11728,6 +11795,7 @@ dependencies = [
  "aws-sdk-eventbridge",
  "aws-sdk-kms",
  "aws-sdk-lambda",
+ "aws-sdk-secretsmanager",
  "aws-sdk-sns",
  "aws-sdk-sqs",
  "aws-smithy-runtime-api",
@@ -11851,6 +11919,7 @@ dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
+ "base64 0.22.1",
  "bytes",
  "csv",
  "http",
@@ -11868,6 +11937,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "zip",
 ]
 
 [[package]]
@@ -12243,6 +12313,7 @@ dependencies = [
  "hex",
  "http",
  "serde_json",
+ "service-com-amazonaws-cloudformation-cloudformation",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
@@ -12324,6 +12395,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-smithy-cbor 0.62.2",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
@@ -12828,6 +12900,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-kms",
  "aws-sdk-lambda",
  "aws-sdk-s3",
  "aws-smithy-runtime-api",
@@ -12899,6 +12972,7 @@ dependencies = [
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
  "aws-lc-rs",
+ "aws-sdk-kms",
  "aws-sdk-s3",
  "aws-sdk-secretsmanager",
  "aws-smithy-eventstream 0.60.21",
@@ -12924,6 +12998,7 @@ dependencies = [
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
+ "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-secretsmanager-secretsmanager",
@@ -12990,6 +13065,7 @@ dependencies = [
  "smithy-model-embed",
  "tokio",
  "tracing",
+ "yaml-rust2",
  "zip",
 ]
 
@@ -13554,6 +13630,7 @@ dependencies = [
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
  "aws-sdk-apigatewayv2",
+ "aws-sdk-appconfig",
  "aws-sdk-cloudformation",
  "aws-sdk-lambda",
  "aws-smithy-runtime-api",
@@ -13695,6 +13772,8 @@ dependencies = [
  "service-com-amazonaws-cloudfront-cloudfront2020-05-31",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
+ "service-com-amazonaws-codedeploy-codedeploy-20141006",
+ "service-com-amazonaws-codeguruprofiler-codeguruprofiler",
  "service-com-amazonaws-codepipeline-codepipeline-20150709",
  "service-com-amazonaws-cognitoidentity-awscognitoidentityservice",
  "service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",
@@ -13712,6 +13791,7 @@ dependencies = [
  "service-com-amazonaws-elasticloadbalancing-elasticloadbalancing-v7",
  "service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10",
  "service-com-amazonaws-emrcontainers-awschicagowebservice",
+ "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-firehose-firehose-20150804",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-inspector2-inspector2",
@@ -13725,6 +13805,7 @@ dependencies = [
  "service-com-amazonaws-lambda-awsgirapiservice",
  "service-com-amazonaws-location-locationservice",
  "service-com-amazonaws-memorydb-amazonmemorydb",
+ "service-com-amazonaws-mq-mq",
  "service-com-amazonaws-neptunegraph-amazonneptunegraph",
  "service-com-amazonaws-networkmanager-networkmanager",
  "service-com-amazonaws-networksecuritymanager-piccolocustomerapiservice",
@@ -14593,6 +14674,7 @@ dependencies = [
  "regex",
  "serde_json",
  "serde_json_path",
+ "service-com-amazonaws-cloudtrail-cloudtrail-20131101",
  "service-com-amazonaws-codebuild-codebuild-20161006",
  "service-com-amazonaws-codecommit-codecommit-20150413",
  "service-com-amazonaws-ecr-amazonec2containerregistry-v20150921",
@@ -14656,6 +14738,7 @@ dependencies = [
  "percent-encoding",
  "rand 0.9.5",
  "serde_json",
+ "service-common",
  "sha2 0.10.9",
  "tokio",
  "tracing",
@@ -15142,6 +15225,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "unicode-segmentation",
  "url",
 ]
 
@@ -15396,6 +15480,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-secretsmanager",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
@@ -15404,6 +15489,8 @@ dependencies = [
  "hex",
  "http",
  "serde_json",
+ "service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane",
+ "service-com-amazonaws-secretsmanager-secretsmanager",
  "service-common",
  "sha2 0.10.9",
  "tokio",
@@ -15620,6 +15707,7 @@ dependencies = [
  "hex",
  "http",
  "percent-encoding",
+ "regex",
  "serde_json",
  "service-com-amazonaws-efs-magnolioapiservice-v20150201",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
@@ -15650,6 +15738,7 @@ dependencies = [
  "hex",
  "html-escape",
  "http",
+ "quick-xml",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
@@ -15863,6 +15952,7 @@ dependencies = [
 name = "service-com-amazonaws-directoryservice-directoryservice-20150416"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -16395,6 +16485,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "percent-encoding",
+ "proptest",
  "rand 0.9.5",
  "regex",
  "rquickjs",
@@ -16707,6 +16798,7 @@ dependencies = [
  "service-com-amazonaws-acm-certificatemanager",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
+ "service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-elasticloadbalancing-elasticloadbalancing-v7",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
@@ -16723,6 +16815,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "url",
  "x509-cert",
  "zip",
 ]
@@ -16747,6 +16840,7 @@ dependencies = [
  "http",
  "regex",
  "serde_json",
+ "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-opensearch-amazonopensearchservice",
  "service-common",
  "sha2 0.10.9",
@@ -18870,7 +18964,10 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "reqwest",
  "serde_json",
+ "service-com-amazonaws-kinesisvideoarchivedmedia-awsacuityreader",
+ "service-com-amazonaws-kinesisvideomedia-awsacuityinletservice",
  "service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice",
  "service-common",
  "tokio",
@@ -20116,6 +20213,7 @@ dependencies = [
  "percent-encoding",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
+ "service-com-amazonaws-kms-trentservice",
  "service-common",
  "sha2 0.10.9",
  "tokio",
@@ -20355,6 +20453,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-cloudformation",
  "aws-sdk-iam",
  "aws-sdk-s3",
  "aws-smithy-runtime-api",
@@ -20366,6 +20465,8 @@ dependencies = [
  "http",
  "proptest",
  "serde_json",
+ "service-com-amazonaws-cloudformation-cloudformation",
+ "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
@@ -21863,6 +21964,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-batch",
  "aws-sdk-cloudwatchlogs",
  "aws-sdk-dynamodbstreams",
  "aws-sdk-eventbridge",
@@ -22513,7 +22615,11 @@ dependencies = [
  "http",
  "percent-encoding",
  "serde_json",
+ "service-com-amazonaws-cloudformation-cloudformation",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
+ "service-com-amazonaws-resiliencehub-awsresiliencehub",
+ "service-com-amazonaws-sns-amazonsimplenotificationservice",
+ "service-com-amazonaws-sqs-amazonsqs",
  "service-common",
  "sha2 0.10.9",
  "tokio",
@@ -22601,6 +22707,7 @@ dependencies = [
  "percent-encoding",
  "serde_json",
  "service-com-amazonaws-apigateway-backplanecontrolservice",
+ "service-com-amazonaws-apigatewayv2-apigatewayv2",
  "service-com-amazonaws-autoscaling-autoscaling-2011-01-01",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
@@ -22613,6 +22720,7 @@ dependencies = [
  "service-com-amazonaws-glue-awsglue",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
+ "service-com-amazonaws-mediaconvert-mediaconvert",
  "service-com-amazonaws-mq-mq",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-scheduler-awschronosservice",
@@ -23189,6 +23297,7 @@ dependencies = [
  "http",
  "pdf-writer",
  "percent-encoding",
+ "proptest",
  "regex",
  "serde_json",
  "service-com-amazonaws-cloudformation-cloudformation",
@@ -23201,6 +23310,7 @@ dependencies = [
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
  "service-com-amazonaws-s3-amazons3",
+ "service-com-amazonaws-sagemakerfeaturestoreruntime-amazonsagemakerfeaturestoreruntime",
  "service-com-amazonaws-sagemakerinferencerouterruntime-sagemakerinferencerouterruntime",
  "service-com-amazonaws-servicecatalog-aws242servicecatalogservice",
  "service-com-amazonaws-servicequotas-servicequotasv20190624",
@@ -24061,6 +24171,7 @@ dependencies = [
  "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-identitystore-awsidentitystore",
+ "service-com-amazonaws-kinesis-kinesis-20131202",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
  "service-com-amazonaws-s3-amazons3",
@@ -25150,6 +25261,7 @@ dependencies = [
  "hound",
  "http",
  "lofty",
+ "random_word",
  "serde_json",
  "service-com-amazonaws-s3-amazons3",
  "service-common",
@@ -25525,6 +25637,7 @@ dependencies = [
  "parquet",
  "pdf-writer",
  "serde_json",
+ "service-com-amazonaws-organizations-awsorganizationsv20161128",
  "service-common",
  "sha2 0.10.9",
  "textwrap",
@@ -25879,6 +25992,7 @@ dependencies = [
  "simple-dns",
  "sqlparser",
  "ssh-key 0.6.7",
+ "tls-parser",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -26793,7 +26907,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -26989,6 +27103,20 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
+name = "tls-parser"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22c36249c6082584b1f224e70f6bdadf5102197be6cfa92b353efe605d9ac741"
+dependencies = [
+ "nom 7.1.3",
+ "nom-derive",
+ "num_enum",
+ "phf 0.11.3",
+ "phf_codegen",
+ "rusticata-macros",
+]
 
 [[package]]
 name = "tls_codec"

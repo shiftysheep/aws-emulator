@@ -33,6 +33,10 @@
 //!    QUALIFIED form its wire names one in — the shape, a `:`, and the locator of the
 //!    namespace that declares it — whichever layer answered it, and carries the modelled
 //!    `ValidationException`'s `@required` `reason`.
+//! 7. `ValidatePolicy` reports a statement with no `Effect` as the service's FIXED guidance
+//!    for that check class, a sentence with NO variable part — so every statement lacking
+//!    the element draws the same text, whatever the policy type, the validation resource
+//!    type, the statement's position in the document or the rest of its elements.
 
 use std::time::{Duration, Instant};
 
@@ -1381,5 +1385,258 @@ async fn every_refusal_names_its_error_shape_in_the_qualified_form() {
             "case {case:?}: expected the header to resolve to {shape:?}, got {:?}",
             refused.code()
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RULE 7: the fixed sentence a statement with no `Effect` is reported with.
+// ---------------------------------------------------------------------------
+
+/// The issue code the missing-element check reports a statement without an `Effect` under,
+/// and the two codes the checks for a PRESENT but unusable `Effect` report instead.
+const MISSING_EFFECT: &str = "MISSING_EFFECT";
+const INVALID_EFFECT: &str = "INVALID_EFFECT";
+const DATA_TYPE_MISMATCH: &str = "DATA_TYPE_MISMATCH";
+
+/// The service's fixed guidance for the missing-effect check, written out here as a
+/// literal so no row can be satisfied by reading the handler's own wording back.
+const MISSING_EFFECT_DETAILS: &str =
+    "Add an Effect element to the policy statement with a value of Allow or Deny.";
+
+/// One row of the missing-effect table: a document with no `Effect` somewhere, how it is
+/// validated, and how many of its statements lack the element.
+#[derive(Debug)]
+struct MissingEffectCase {
+    case: &'static str,
+    policy_type: &'static str,
+    /// The `validatePolicyResourceType`, which only a resource policy may carry.
+    resource_type: Option<&'static str>,
+    document: &'static str,
+    /// How many statements have no `Effect`, and so how many findings must be reported.
+    findings: usize,
+    /// Values the REQUEST carries that cannot appear in a sentence with no variable part.
+    absent_from_details: &'static [&'static str],
+}
+
+/// `ValidatePolicy` for one missing-effect row.
+async fn validate_case(emulator: &Emulator, row: &MissingEffectCase) -> Reply {
+    let mut body = json!({
+        "policyDocument": row.document,
+        "policyType": row.policy_type,
+    });
+    if let Some(resource_type) = row.resource_type {
+        body["validatePolicyResourceType"] = json!(resource_type);
+    }
+    emulator.send("POST", "/policy/validation", Some(body)).await
+}
+
+/// The findings a reply reports under one issue code.
+fn findings_under(reply: &Reply, issue_code: &str) -> Vec<Value> {
+    reply
+        .member("findings")
+        .and_then(Value::as_array)
+        .map(|findings| {
+            findings
+                .iter()
+                .filter(|finding| {
+                    finding.get("issueCode").and_then(Value::as_str) == Some(issue_code)
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A required string member of a finding — the model declares every member of
+/// `ValidatePolicyFinding` required.
+fn finding_member(case: &str, finding: &Value, name: &str) -> String {
+    finding
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: {name} is required, but is missing from {finding:?}")
+        })
+        .to_string()
+}
+
+/// RULE 7: every statement with no `Effect` draws an `ERROR` `MISSING_EFFECT` finding whose
+/// `findingDetails` is the service's fixed sentence, identical across the whole class.
+///
+/// The rows span what the rule generalises over: all four `policyType` values, a document
+/// whose `Statement` is one object and one whose `Statement` is an array, the first and a
+/// later statement of a multi-statement document, two statements each missing the element,
+/// a statement carrying other defects beside it, and two validation resource types — the
+/// recorded case (a DynamoDB table resource policy) being one row among them.
+#[tokio::test]
+async fn a_statement_without_an_effect_reports_the_fixed_guidance_sentence() {
+    let cases = &[
+        MissingEffectCase {
+            // The recorded case: a DynamoDB table resource policy whose only statement
+            // names a principal, an action and a resource, but no effect.
+            case: "a DynamoDB table resource policy whose statement has no Effect",
+            policy_type: "RESOURCE_POLICY",
+            resource_type: Some("AWS::DynamoDB::Table"),
+            document: r#"{"Version":"2012-10-17","Statement":[{"Sid":"OwnAccountReads","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/orders"}]}"#,
+            findings: 1,
+            absent_from_details: &[
+                "OwnAccountReads",
+                "dynamodb:GetItem",
+                "table/orders",
+                "AWS::DynamoDB::Table",
+            ],
+        },
+        MissingEffectCase {
+            case: "an identity policy whose only statement has no Effect",
+            policy_type: "IDENTITY_POLICY",
+            resource_type: None,
+            document: r#"{"Version":"2012-10-17","Statement":[{"Action":"s3:GetObject","Resource":"arn:aws:s3:::reports/*"}]}"#,
+            findings: 1,
+            absent_from_details: &["s3:GetObject", "reports"],
+        },
+        MissingEffectCase {
+            case: "a Statement that is one object rather than an array",
+            policy_type: "IDENTITY_POLICY",
+            resource_type: None,
+            document: r#"{"Version":"2012-10-17","Statement":{"Action":"s3:GetObject","Resource":"*"}}"#,
+            findings: 1,
+            absent_from_details: &["s3:GetObject"],
+        },
+        MissingEffectCase {
+            case: "the SECOND statement of a document whose first one is complete",
+            policy_type: "IDENTITY_POLICY",
+            resource_type: None,
+            document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"},{"Action":"s3:PutObject","Resource":"*"}]}"#,
+            findings: 1,
+            absent_from_details: &["s3:PutObject"],
+        },
+        MissingEffectCase {
+            case: "both statements of a document, neither carrying an Effect",
+            policy_type: "IDENTITY_POLICY",
+            resource_type: None,
+            document: r#"{"Version":"2012-10-17","Statement":[{"Action":"s3:GetObject","Resource":"*"},{"Action":"s3:PutObject","Resource":"*"}]}"#,
+            findings: 2,
+            absent_from_details: &["s3:GetObject", "s3:PutObject"],
+        },
+        MissingEffectCase {
+            case: "a service control policy statement with no Effect",
+            policy_type: "SERVICE_CONTROL_POLICY",
+            resource_type: None,
+            document: r#"{"Version":"2012-10-17","Statement":[{"Action":"ec2:RunInstances","Resource":"*"}]}"#,
+            findings: 1,
+            absent_from_details: &["ec2:RunInstances", "SERVICE_CONTROL_POLICY"],
+        },
+        MissingEffectCase {
+            case: "a resource control policy statement with NotAction, a Condition and no Effect",
+            policy_type: "RESOURCE_CONTROL_POLICY",
+            resource_type: None,
+            document: r#"{"Version":"2012-10-17","Statement":[{"Principal":"*","NotAction":"s3:GetObject","Resource":"*","Condition":{"StringEquals":{"aws:PrincipalOrgID":"o-abc123"}}}]}"#,
+            findings: 1,
+            absent_from_details: &["o-abc123", "aws:PrincipalOrgID", "RESOURCE_CONTROL_POLICY"],
+        },
+        MissingEffectCase {
+            // Other checks hitting the same statement change nothing about this sentence.
+            case: "a statement with no Effect, an empty Sid and an element the grammar does \
+                   not define",
+            policy_type: "IDENTITY_POLICY",
+            resource_type: None,
+            document: r#"{"Statement":[{"Sid":"","Conditions":{},"Action":"s3:GetObject","Resource":"*"}]}"#,
+            findings: 1,
+            absent_from_details: &["Conditions", "Sid"],
+        },
+        MissingEffectCase {
+            case: "an S3 bucket resource policy whose statement has no Effect",
+            policy_type: "RESOURCE_POLICY",
+            resource_type: Some("AWS::S3::Bucket"),
+            document: r#"{"Version":"2012-10-17","Statement":[{"Principal":{"AWS":"arn:aws:iam::123456789012:user/reader"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::reports/*"}]}"#,
+            findings: 1,
+            absent_from_details: &["user/reader", "AWS::S3::Bucket"],
+        },
+    ];
+
+    let emulator = Emulator::new();
+    for row in cases {
+        let reply = validate_case(&emulator, row).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {:?}: a policy check is reported as a finding, got {reply:?}",
+            row.case
+        );
+        let reported = findings_under(&reply, MISSING_EFFECT);
+        assert_eq!(
+            reported.len(),
+            row.findings,
+            "case {:?}: expected {} {MISSING_EFFECT} finding(s), got {reported:?}",
+            row.case,
+            row.findings
+        );
+        for finding in &reported {
+            assert_eq!(
+                finding_member(row.case, finding, "findingType"),
+                ERROR,
+                "case {:?}: expected an {ERROR} finding, got {finding:?}",
+                row.case
+            );
+            let details = finding_member(row.case, finding, "findingDetails");
+            assert_eq!(
+                details, MISSING_EFFECT_DETAILS,
+                "case {:?}: expected {MISSING_EFFECT_DETAILS:?}, got {details:?}",
+                row.case
+            );
+            // The sentence has no variable part, so nothing of the request reaches it.
+            for value in row.absent_from_details {
+                assert!(
+                    !details.contains(value),
+                    "case {:?}: the sentence carries nothing of the request, but {details:?} \
+                     contains {value:?}",
+                    row.case
+                );
+            }
+        }
+    }
+}
+
+/// The BOUNDARY of rule 7: a statement that DOES carry an `Effect` draws no
+/// `MISSING_EFFECT` finding — whichever of the two values IAM defines it holds, and also
+/// when the value is one IAM does not define or is not a string at all, which the checks
+/// for those report instead.
+#[tokio::test]
+async fn a_statement_carrying_an_effect_draws_no_missing_effect_finding() {
+    // (the Effect element as written into the statement, the code reported instead)
+    let cases: &[(&str, Option<&str>)] = &[
+        (r#""Effect":"Allow","#, None),
+        (r#""Effect":"Deny","#, None),
+        (r#""Effect":"Permit","#, Some(INVALID_EFFECT)),
+        (r#""Effect":"allow","#, Some(INVALID_EFFECT)),
+        (r#""Effect":7,"#, Some(DATA_TYPE_MISMATCH)),
+        (r#""Effect":["Allow"],"#, Some(DATA_TYPE_MISMATCH)),
+    ];
+
+    let emulator = Emulator::new();
+    for (effect, instead) in cases {
+        for policy_type in ["IDENTITY_POLICY", "SERVICE_CONTROL_POLICY"] {
+            let document = format!(
+                r#"{{"Version":"2012-10-17","Statement":[{{{effect}"Action":"s3:GetObject","Resource":"*"}}]}}"#
+            );
+            let case = format!("{effect} ({policy_type})");
+            let reply = validate(&emulator, &document, policy_type).await;
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: a policy check is reported as a finding, got {reply:?}"
+            );
+            assert!(
+                findings_under(&reply, MISSING_EFFECT).is_empty(),
+                "case {case:?}: the statement carries an Effect, so no {MISSING_EFFECT} finding \
+                 is reported, got {:?}",
+                reply.member("findings")
+            );
+            if let Some(code) = instead {
+                assert_eq!(
+                    findings_under(&reply, code).len(),
+                    1,
+                    "case {case:?}: expected one {code} finding, got {:?}",
+                    reply.member("findings")
+                );
+            }
+        }
     }
 }

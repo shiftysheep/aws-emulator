@@ -166,10 +166,16 @@ async fn available_cluster(
         "case {:?}: the endpoint the create published must be the one the describe reports",
         row.case
     );
-    let (address, port) = published;
-    let port: u16 = port
-        .parse()
-        .unwrap_or_else(|_| panic!("case {:?}: expected a port, got {port:?}", row.case));
+    // The pair a client DIALS, read through the one reading of a published pair this test target
+    // shares: the member's own authority where it carries one — the WRITE path's socket is not
+    // the one the cluster's configured `Port` names — else that `Port` beside it.
+    let (address, port) = {
+        let (endpoint, reported) = published;
+        let reported: u16 = reported.parse().unwrap_or_else(|_| {
+            panic!("case {:?}: expected a port, got {reported:?}", row.case)
+        });
+        crate::db_clusters::dialable_endpoint(&endpoint, reported)
+    };
 
     // The password a session logs in with is the one RDS generated into the secret it
     // manages for this cluster, read through Secrets Manager's own operation.

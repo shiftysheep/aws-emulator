@@ -3,7 +3,8 @@
 //! @op ListPublisherAssociations
 //! IMPLEMENTED: pages through the publisher associations [`crate::state`] holds, in the
 //! order the associated records' ARNs sort in, narrowed to one publisher when the request
-//! names one.
+//! names one — and denies the read altogether when the publisher it names is not one this
+//! account holds.
 //!
 //! ## Shape of an operation
 //!
@@ -167,6 +168,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut state = state.lock();
         state.materialise_due_transitions();
+
+        // "Pass publisherArn to list only the associations for that publisher": a listing
+        // narrowed that way is a read OF the publisher the filter names, so it is authorized
+        // against that publisher before anything is listed. This operation models no
+        // `ResourceNotFoundException`, so a filter naming a publisher this account does not
+        // hold — one never created, one whose delete has already removed it, or one an ARN
+        // of another account names — is refused with the one client failure the model does
+        // declare for an unauthorized read: `AccessDeniedException`. The refusal is OPAQUE
+        // (no ARN, no reason), because an answer that distinguished "not yours" from "not
+        // there" would disclose, to a caller that may not read it, whether the publisher
+        // exists; and a page is not an answer here, since an empty one discloses the same
+        // thing.
+        if input
+            .publisher_arn
+            .as_deref()
+            .is_some_and(|publisher_arn| state.publisher_by_arn(publisher_arn).is_none())
+        {
+            return Err(ListPublisherAssociationsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(crate::state::ACCESS_DENIED.to_string()),
+                },
+            )
+            .into());
+        }
 
         // The token is opaque on the wire; it carries the collection it was issued for and
         // the last key the previous page returned, so this page resumes at the next one. A

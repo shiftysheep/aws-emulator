@@ -24,13 +24,13 @@
 //! RULE B — a value nesting past the documented attribute-depth quota ("DynamoDB supports nested
 //! attributes up to 32 levels deep" — "Service, Account, and Table Quotas") is refused with a 400
 //! `ValidationException` whose message states that quota, and WHICH sentence states it follows the
-//! surface: a call that runs ONE statement is refused with the quota lead-in alone, while every
-//! surface that refuses the quota about an ITEM's attributes — the item writers and the
-//! multi-statement surfaces — follows the lead-in with `: ` and the item-attributes detail clause,
-//! inside that surface's own validation envelope. Neither sentence depends on what the value is or
-//! how it arrived: a statement that spelled the value out and one that bound it to a `?` marker
-//! answer alike, whatever verb carried it. A value AT the documented depth is stored and reads
-//! back whole, so the rows are about the quota's boundary and not a blanket refusal.
+//! surface AND the statement: a call that runs ONE `INSERT` — the statement that carries the item it
+//! writes — is refused with the quota lead-in alone, while every other refusal of the quota about an
+//! ITEM's attributes — the item writers, the multi-statement surfaces, and a single statement that
+//! applies the value to a STORED item — follows the lead-in with `: ` and the item-attributes detail
+//! clause, inside that surface's own validation envelope. Whether the statement spelled the value
+//! out or bound it to a `?` marker never changes it. A value AT the documented depth is stored and
+//! reads back whole, so the rows are about the quota's boundary and not a blanket refusal.
 //!
 //! The rows differ along what each rule generalises over: for RULE A what the addressed key holds
 //! (a row carrying the projected attribute, a row carrying none of it, no row at all), what the
@@ -63,8 +63,8 @@ const MAX_ATTRIBUTE_DEPTH: usize =
 const NESTING_WITH_CLAUSE: &str = "Nesting Levels have exceeded supported limits: Attributes in \
                                    the item have nested levels beyond supported limit";
 
-/// AWS's sentence for the same quota on the surface that runs ONE statement: the lead-in, which
-/// is the whole message there — no separator and no detail clause after it.
+/// AWS's sentence for the same quota on a call that runs ONE `INSERT`: the lead-in, which is the
+/// whole message there — no separator and no detail clause after it.
 const NESTING_LEAD_IN: &str = "Nesting Levels have exceeded supported limits";
 
 /// The envelope AWS counts ONE violated member of an input in.
@@ -326,7 +326,7 @@ struct Surface {
 fn surfaces() -> Vec<Surface> {
     vec![
         Surface {
-            case: "a parameter of the single-statement surface",
+            case: "a parameter of the single-statement surface, in an INSERT",
             operation: "ExecuteStatement",
             request: |deep| {
                 json!({"Statement": format!(
@@ -336,7 +336,7 @@ fn surfaces() -> Vec<Surface> {
             expected: || NESTING_LEAD_IN.to_string(),
         },
         Surface {
-            case: "a value the single-statement surface spells out",
+            case: "a value a single UPDATE spells out",
             operation: "ExecuteStatement",
             request: |deep| {
                 json!({"Statement": format!(
@@ -344,16 +344,16 @@ fn surfaces() -> Vec<Surface> {
                     spelled(deep)
                 )})
             },
-            expected: || NESTING_LEAD_IN.to_string(),
+            expected: || NESTING_WITH_CLAUSE.to_string(),
         },
         Surface {
-            case: "a value a single statement compares a stored one against",
+            case: "a value a single SELECT compares a stored one against",
             operation: "ExecuteStatement",
             request: |deep| {
                 json!({"Statement": format!("SELECT * FROM \"{TABLE}\" WHERE doc = ?"),
                        "Parameters": [deep]})
             },
-            expected: || NESTING_LEAD_IN.to_string(),
+            expected: || NESTING_WITH_CLAUSE.to_string(),
         },
         Surface {
             case: "a parameter of the transactional statement surface",

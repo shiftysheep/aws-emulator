@@ -26,10 +26,21 @@
 //! **`Fn::GetAtt` on a resource the owning service created answers that service's OWN
 //! report of the attribute the type publishes, including an attribute whose published value
 //! is a MAP, whose entries are read one at a time through a dotted path — so every output of
-//! a completed stack over an address the service published carries an `OutputValue`.** A
+//! a completed stack over something the estate HOLDS carries an `OutputValue`.** A
 //! domain reached inside a VPC has no public `DomainStatus$Endpoint` at all and publishes
-//! its hosts in `DomainStatus$Endpoints` instead, so the outputs a client addresses such a
-//! domain through are exactly the entries of that map.
+//! its addresses in `DomainStatus$Endpoints` instead, so the outputs a client addresses such a
+//! domain through are exactly the entries of that map; a `dualstack` domain is provisioned a
+//! VERSION 2 endpoint beside the one it is reached on over IPv4, which is an address of its
+//! own, and an IPv4 domain is provisioned none, so the output over it resolves to nothing
+//! rather than to an invented address. The endpoint rows span what that rule generalises
+//! over: where the domain is reached and over which address family (public, public
+//! `dualstack`, inside a VPC, `dualstack` inside a VPC), the SPELLING a map entry is read
+//! through (one dotted attribute, or the attribute and its key as separate `Fn::GetAtt`
+//! arguments) and the spelling of the BODY (JSON with the long-form intrinsic functions, and
+//! YAML with the short-form tags). No expected value is a literal: each is read out of Amazon
+//! OpenSearch Service through `DescribeDomain` on its own wire. The consequence that rule is
+//! about: an output carrying a key and no value raises `KeyError: 'OutputValue'` in the
+//! standard `{o["OutputKey"]: o["OutputValue"]}` read of a deployed stack.
 //!
 //! This suite needs THREE services on one engine — CloudFormation reaches Amazon OpenSearch
 //! Service and Amazon SNS through the in-process callback — which is why it lives here
@@ -946,10 +957,36 @@ const VPC_OPTIONS: &str = r#""VPCOptions":{"SubnetIds":["subnet-0fff000000000000
 enum Reach {
     /// No `VPCOptions`: the domain has a public endpoint and no endpoint map.
     Public,
+    /// A public domain with `IPAddressType` `dualstack`, which is provisioned a version 2
+    /// endpoint beside the one it is reached on over IPv4.
+    PublicDualStack,
     /// Inside a VPC, over IPv4 only.
     Vpc,
-    /// Inside a VPC, with `IPAddressType` `dualstack`, which gives it a second host.
+    /// Inside a VPC, with `IPAddressType` `dualstack`, which gives it a second endpoint.
     VpcDualStack,
+}
+
+impl Reach {
+    /// Whether a domain of this reachability is provisioned a version 2 endpoint at all: "if
+    /// `IPAddressType` [is] set to `dualstack`, a version 2 domain endpoint is provisioned".
+    fn dual_stack(self) -> bool {
+        matches!(self, Self::PublicDualStack | Self::VpcDualStack)
+    }
+
+    /// Whether the domain is reached inside a VPC, which is what decides whether its addresses
+    /// are published as the public members or in the endpoint map.
+    fn in_a_vpc(self) -> bool {
+        matches!(self, Self::Vpc | Self::VpcDualStack)
+    }
+}
+
+/// How the body of a row is spelled: the spelling is no part of what an output resolves to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spelling {
+    /// JSON with the long-form intrinsic functions.
+    Json,
+    /// YAML with the short-form intrinsic tags.
+    Yaml,
 }
 
 /// Both keys the owning service publishes a VPC-access domain's hosts under, from its own
@@ -961,19 +998,35 @@ fn vpc_keys() -> [&'static str; 2] {
 /// The keys a domain of this reachability is published under.
 fn published_keys(reach: Reach) -> Vec<&'static str> {
     match reach {
-        Reach::Public => Vec::new(),
+        Reach::Public | Reach::PublicDualStack => Vec::new(),
         Reach::Vpc => vec![ENDPOINTS_KEY_VPC],
         Reach::VpcDualStack => vec![ENDPOINTS_KEY_VPC, ENDPOINTS_KEY_VPC_DUALSTACK],
     }
 }
+
+/// The output the VERSION 2 address of a `dualstack` domain is published under; declared only
+/// by the rows whose domain is provisioned one, since an output over an address the estate does
+/// not hold is one that legitimately resolves to nothing.
+const DUAL_STACK_OUTPUT: &str = "DomainEndpointV2";
+
+/// The outputs every endpoint row declares, whose value the rule holds to being resolved: the
+/// domain's identity, the address it is reached on, and one member of the service-software
+/// record the owning service reports for every domain it holds.
+const DECLARED_ENDPOINT_OUTPUTS: &[&str] = &[
+    "DomainRef",
+    "DomainArn",
+    "DomainIdOut",
+    "DomainEndpoint",
+    "SoftwareCurrentVersion",
+];
 
 /// The output key one entry of the endpoint map is published under.
 fn output_key(endpoints_key: &str) -> String {
     format!("Host{endpoints_key}")
 }
 
-/// One row: how the template declares the domain's reachability, and how its outputs spell
-/// the path into the endpoint map.
+/// One row: how the template declares the domain's reachability, how its outputs spell the
+/// path into the endpoint map, and how the body itself is spelled.
 struct EndpointRow {
     case: &'static str,
     stack: &'static str,
@@ -982,15 +1035,18 @@ struct EndpointRow {
     reach: Reach,
     /// Whether the outputs name the map entry as ONE dotted attribute
     /// (`["Domain","DomainEndpoints.vpc"]`) or as the attribute and its key in separate
-    /// `Fn::GetAtt` arguments — the two spellings of the same attribute path.
+    /// `Fn::GetAtt` arguments — the two spellings of the same attribute path. A YAML body
+    /// states the dotted one, which is the only one its short-form tag can write.
     dotted_path: bool,
+    spelling: Spelling,
 }
 
 /// The rows differ along what the rule generalises over: the reachability the declaration
-/// asks for (and so WHICH addresses that service publishes, from none through one to two),
-/// and the spelling the output reaches a map entry through. Every row declares an output for
+/// asks for (and so WHICH addresses that service publishes, from one through two to the one
+/// and the two it publishes in its VPC endpoint map), the spelling the output reaches a map
+/// entry through, and the spelling of the body itself. Every row declares an output for
 /// every key, so each also asserts the other half of the rule — an entry the service
-/// publishes NO host under resolves to nothing.
+/// publishes NO address under resolves to nothing.
 fn endpoint_rows() -> Vec<EndpointRow> {
     vec![
         EndpointRow {
@@ -999,6 +1055,15 @@ fn endpoint_rows() -> Vec<EndpointRow> {
             domain: "sim-osep-public",
             reach: Reach::Public,
             dotted_path: true,
+            spelling: Spelling::Json,
+        },
+        EndpointRow {
+            case: "a public dual-stack domain, YAML short-form body",
+            stack: "sim-osep-dual",
+            domain: "sim-osep-dual",
+            reach: Reach::PublicDualStack,
+            dotted_path: true,
+            spelling: Spelling::Yaml,
         },
         EndpointRow {
             case: "a domain reached inside a VPC over IPv4",
@@ -1006,6 +1071,7 @@ fn endpoint_rows() -> Vec<EndpointRow> {
             domain: "sim-osep-vpc",
             reach: Reach::Vpc,
             dotted_path: true,
+            spelling: Spelling::Json,
         },
         EndpointRow {
             case: "a dual-stack domain reached inside a VPC, read through separate arguments",
@@ -1013,29 +1079,53 @@ fn endpoint_rows() -> Vec<EndpointRow> {
             domain: "sim-osep-vpc-dual",
             reach: Reach::VpcDualStack,
             dotted_path: false,
+            spelling: Spelling::Json,
         },
     ]
 }
 
-/// The template one endpoint row deploys: the domain, and an output for `Ref`, for the
-/// public endpoint and for each key of the endpoint map.
-fn endpoint_template(row: &EndpointRow) -> String {
+/// The PROPERTIES one endpoint row declares its domain with, as the body of a JSON object:
+/// the name, the release and cluster every row shares, the `VPCOptions` that place it inside
+/// a VPC and the `IPAddressType` that gives it a version 2 endpoint.
+fn endpoint_properties(row: &EndpointRow) -> String {
     let mut properties = format!(
         r#""DomainName":"{domain}","EngineVersion":"{ENDPOINT_ENGINE}","ClusterConfig":{ENDPOINT_CLUSTER}"#,
         domain = row.domain
     );
-    if row.reach != Reach::Public {
+    if row.reach.in_a_vpc() {
         properties.push(',');
         properties.push_str(VPC_OPTIONS);
     }
-    if row.reach == Reach::VpcDualStack {
+    if row.reach.dual_stack() {
         properties.push_str(&format!(
             r#","IPAddressType":"{IP_ADDRESS_TYPE_DUALSTACK}""#
         ));
     }
+    properties
+}
+
+/// The template one endpoint row deploys, in its own spelling: the domain, and an output for
+/// `Ref`, for its identity attributes, for the endpoint it is reached on, for the version 2
+/// endpoint of a domain provisioned one, for one member of its service-software record and for
+/// each key of the endpoint map.
+fn endpoint_template(row: &EndpointRow) -> String {
+    match row.spelling {
+        Spelling::Json => endpoint_json_template(row),
+        Spelling::Yaml => endpoint_yaml_template(row),
+    }
+}
+
+/// The row's body as JSON with the long-form intrinsic functions.
+fn endpoint_json_template(row: &EndpointRow) -> String {
+    let properties = endpoint_properties(row);
     let mut outputs = String::from(
-        r#""DomainRef":{"Value":{"Ref":"Domain"}},"DomainEndpoint":{"Value":{"Fn::GetAtt":["Domain","DomainEndpoint"]}}"#,
+        r#""DomainRef":{"Value":{"Ref":"Domain"}},"DomainArn":{"Value":{"Fn::GetAtt":["Domain","Arn"]}},"DomainIdOut":{"Value":{"Fn::GetAtt":["Domain","Id"]}},"DomainEndpoint":{"Value":{"Fn::GetAtt":["Domain","DomainEndpoint"]}},"SoftwareCurrentVersion":{"Value":{"Fn::GetAtt":["Domain","ServiceSoftwareOptions.CurrentVersion"]}}"#,
     );
+    if row.reach.dual_stack() {
+        outputs.push_str(&format!(
+            r#","{DUAL_STACK_OUTPUT}":{{"Value":{{"Fn::GetAtt":["Domain","DomainEndpointV2"]}}}}"#
+        ));
+    }
     for key in vpc_keys() {
         let path = if row.dotted_path {
             format!(r#""{DOMAIN_ENDPOINTS}.{key}""#)
@@ -1049,6 +1139,48 @@ fn endpoint_template(row: &EndpointRow) -> String {
     }
     format!(
         r#"{{"Resources":{{"Domain":{{"Type":"{OPENSEARCH_DOMAIN_TYPE}","Properties":{{{properties}}}}}}},"Outputs":{{{outputs}}}}}"#
+    )
+}
+
+/// The SAME estate as YAML with the short-form intrinsic tags, so a row can assert that the
+/// spelling of the body is no part of what an output resolves to.
+///
+/// The domain's properties are spliced in as the JSON object that section also is: YAML 1.2 is
+/// a superset of JSON, so a nested flow mapping keeps the two spellings one estate rather than
+/// two — while every output is written with the short-form `!Ref` / `!GetAtt` tags, which is
+/// what the two spellings differ in.
+fn endpoint_yaml_template(row: &EndpointRow) -> String {
+    format!(
+        "AWSTemplateFormatVersion: '2010-09-09'\n\
+         Description: a search domain and the addresses it publishes\n\
+         Resources:\n\
+         \x20 Domain:\n\
+         \x20   Type: {OPENSEARCH_DOMAIN_TYPE}\n\
+         \x20   Properties: {{{properties}}}\n\
+         Outputs:\n\
+         \x20 DomainRef:\n\
+         \x20   Value: !Ref Domain\n\
+         \x20 DomainArn:\n\
+         \x20   Value: !GetAtt Domain.Arn\n\
+         \x20 DomainIdOut:\n\
+         \x20   Value: !GetAtt Domain.Id\n\
+         \x20 DomainEndpoint:\n\
+         \x20   Value: !GetAtt Domain.DomainEndpoint\n\
+         \x20 SoftwareCurrentVersion:\n\
+         \x20   Value: !GetAtt Domain.ServiceSoftwareOptions.CurrentVersion\n\
+         \x20 {vpc_output}:\n\
+         \x20   Value: !GetAtt Domain.{DOMAIN_ENDPOINTS}.{ENDPOINTS_KEY_VPC}\n\
+         \x20 {vpc_dual_output}:\n\
+         \x20   Value: !GetAtt Domain.{DOMAIN_ENDPOINTS}.{ENDPOINTS_KEY_VPC_DUALSTACK}\n\
+         {dual_stack}",
+        properties = endpoint_properties(row),
+        vpc_output = output_key(ENDPOINTS_KEY_VPC),
+        vpc_dual_output = output_key(ENDPOINTS_KEY_VPC_DUALSTACK),
+        dual_stack = if row.reach.dual_stack() {
+            format!("\x20 {DUAL_STACK_OUTPUT}:\n\x20   Value: !GetAtt Domain.DomainEndpointV2\n")
+        } else {
+            String::new()
+        },
     )
 }
 
@@ -1140,13 +1272,13 @@ async fn a_domains_published_addresses_resolve_in_its_stacks_outputs() {
                 ),
             }
         }
-        // The two hosts of a dual-stack domain are different addresses, so neither output
-        // can be the other's.
+        // The two entries of a dual-stack domain's map are different addresses, so neither
+        // output can be the other's.
         if row.reach == Reach::VpcDualStack {
             assert_ne!(
                 published.get(ENDPOINTS_KEY_VPC),
                 published.get(ENDPOINTS_KEY_VPC_DUALSTACK),
-                "case {case:?}: expected two distinct hosts, got {published:?}"
+                "case {case:?}: expected two distinct addresses, got {published:?}"
             );
         }
 
@@ -1155,7 +1287,7 @@ async fn a_domains_published_addresses_resolve_in_its_stacks_outputs() {
         let public = reported.get("Endpoint").and_then(Value::as_str);
         assert_eq!(
             public.is_some(),
-            row.reach == Reach::Public,
+            !row.reach.in_a_vpc(),
             "case {case:?}: expected a public endpoint only for a domain outside a VPC, got \
              {reported}"
         );
@@ -1173,27 +1305,81 @@ async fn a_domains_published_addresses_resolve_in_its_stacks_outputs() {
              publishes for the domain ({addressed_at:?}), got {outputs:?}"
         );
 
-        // "Ref returns the domain name", whatever the domain is reached on.
+        // "Ref returns the domain name", whatever the domain is reached on — and the identity
+        // attributes beside it are the owning service's own record, read off its answer rather
+        // than spelled here.
         assert_eq!(
             outputs.get("DomainRef").map(String::as_str),
             Some(row.domain),
             "case {case:?}: Ref returns the domain name, got {outputs:?}"
         );
+        for (name, member) in [("DomainArn", "ARN"), ("DomainIdOut", "DomainId")] {
+            let held = reported.get(member).and_then(Value::as_str);
+            assert_eq!(
+                outputs.get(name).map(String::as_str),
+                held,
+                "case {case:?}: expected the output {name:?} to be the owning service's own \
+                 DomainStatus${member} ({held:?}), got {outputs:?}"
+            );
+        }
 
-        // And the symptom itself, over the whole answer: the stack publishes an address for
-        // every output whose expression names one the service reported — the entries of the
-        // endpoint map, and the endpoint attribute, which every deployed domain is addressed
-        // at one way or the other.
+        // The VERSION 2 endpoint: a `dualstack` domain is provisioned one beside the endpoint
+        // it is reached on over IPv4 — the public `EndpointV2` where it has a public endpoint,
+        // and the `vpcv2` entry of the map inside a VPC — and an IPv4 domain is provisioned
+        // none, so the output over it resolves to nothing rather than to an invented address.
+        let endpoint_v2 = reported
+            .get("EndpointV2")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| published.get(ENDPOINTS_KEY_VPC_DUALSTACK).cloned());
+        assert_eq!(
+            endpoint_v2.is_some(),
+            row.reach.dual_stack(),
+            "case {case:?}: the row's premise is that only a dualstack domain is provisioned a \
+             version 2 endpoint, got {reported}"
+        );
+        if row.reach.dual_stack() {
+            assert_eq!(
+                outputs.get(DUAL_STACK_OUTPUT).cloned(),
+                endpoint_v2,
+                "case {case:?}: expected {DUAL_STACK_OUTPUT} to be the version 2 address the \
+                 owning service publishes ({endpoint_v2:?}), got {outputs:?}"
+            );
+            // Each endpoint of the domain is an address of its own, so neither output can be
+            // the other's.
+            assert_ne!(
+                outputs.get(DUAL_STACK_OUTPUT),
+                outputs.get("DomainEndpoint"),
+                "case {case:?}: the two address families are different addresses, got \
+                 {outputs:?}"
+            );
+        }
+
+        // And the symptom itself, over the whole answer: every output the template declares
+        // over something the estate HOLDS is reported WITH its value, which is what the
+        // standard `{o["OutputKey"]: o["OutputValue"]}` read of a deployed stack needs — the
+        // identity and software attributes, the entries of the endpoint map, the endpoint
+        // attribute every deployed domain is addressed at one way or the other, and the
+        // version 2 endpoint of a domain provisioned one.
         let addressable: Vec<String> = published_keys(row.reach)
             .into_iter()
             .map(output_key)
-            .chain(addressed_at.map(|_| "DomainEndpoint".to_string()))
+            .chain(
+                DECLARED_ENDPOINT_OUTPUTS
+                    .iter()
+                    .map(|output| (*output).to_string()),
+            )
+            .chain(
+                row.reach
+                    .dual_stack()
+                    .then(|| DUAL_STACK_OUTPUT.to_string()),
+            )
             .collect();
         for name in &addressable {
             assert!(
                 outputs.get(name).is_some_and(|value| !value.is_empty()),
-                "case {case:?}: every Output naming an address the service published must \
-                 carry it; {name:?} carries {:?}",
+                "case {case:?}: every Output naming something the estate holds must carry its \
+                 OutputValue; {name:?} carries {:?}",
                 outputs.get(name)
             );
         }

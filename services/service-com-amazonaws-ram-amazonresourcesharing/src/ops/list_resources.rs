@@ -202,10 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !crate::ops::types::RESOURCE_OWNER_VALUES.contains(&input.resource_owner.as_str()) {
             return Err(ListResourcesErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: format!(
-                        "resourceOwner must be one of [{}]",
-                        crate::ops::types::RESOURCE_OWNER_VALUES.join(", ")
-                    ),
+                    message: crate::state::invalid_resource_owner_message(&input.resource_owner),
                 },
             )
             .into());

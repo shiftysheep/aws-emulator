@@ -7,10 +7,12 @@
 //! collected client data carries, and a response that verifies registers one passkey
 //! credential to the STORED user — its credential id, the transports and attachment the
 //! authenticator reported, and the relying party the registration was started under.
-//! The challenge a registration was started with stays answerable for the window it was
-//! handed out with: a response that registers a credential retires nothing, and the
-//! modelled challenge-not-found refusal is what a challenge this emulator handed out for no
-//! registration of this caller, or the clock has taken past that window, earns.
+//! The challenge a registration was started with names ONE ceremony: the response that
+//! registers a credential SPENDS it, so a later response presenting another credential over
+//! the same challenge earns the modelled challenge-not-found refusal — as does a challenge
+//! this emulator handed out for no registration of this caller, and one the clock has taken
+//! past the window it was handed out with. Re-presenting the very response that answered it
+//! is the retry of that call and registers the credential it already registered.
 //!
 //! ## Shape of an operation
 //!
@@ -279,6 +281,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(client_mismatch());
         }
 
+        // The challenge names ONE ceremony, and the response that completes the
+        // registration SPENDS it: a later response presenting a DIFFERENT credential over
+        // the same challenge answers a ceremony that is already over, which is a challenge
+        // that cannot be answered. Re-presenting the very response that answered it is the
+        // retry of that call, so it registers the credential it already registered rather
+        // than being refused.
+        if registration
+            .registered_credential_id
+            .as_deref()
+            .is_some_and(|answered| answered != presented.credential_id)
+        {
+            return Err(challenge_not_found());
+        }
+
         // A passkey is registered to the relying party the creation options named,
         // so the pool's relying party has to still BE that one: a pool whose
         // relying party id changed — or which no longer names one at all — would
@@ -375,23 +391,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             credential_public_key,
             created_at: now,
         };
+        let credential_id = credential.credential_id.clone();
         guard
             .pool_mut(&user_pool_id)
             .and_then(|pool| pool.user_mut(&username))
             .ok_or_else(internal_error)?
             .register_web_authn_credential(credential);
 
-        // The challenge STAYS answerable: `WebAuthnChallengeNotFoundException` is "thrown
-        // when the challenge from StartWebAuthn registration has expired" (this service's
-        // model), which is the one ground this service refuses a challenge on, and the
-        // recorded wire of this ceremony serves a second response presenting the same
-        // challenge rather than refusing it. So the registration is left where it stands and
-        // the CLOCK is what retires it, after
-        // [`crate::state::WEB_AUTHN_REGISTRATION_TIMEOUT`]
-        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::web_authn_registration`]);
-        // a response presenting a credential the user already holds re-registers it rather
-        // than adding a second copy of it (above), so answering twice leaves the user holding
-        // what the responses presented.
+        // The challenge is now SPENT: this response answered the ceremony it named, so no
+        // other credential can be registered over it
+        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_web_authn_registration`]).
+        // The record itself is left where it stands and the CLOCK is what retires it, after
+        // [`crate::state::WEB_AUTHN_REGISTRATION_TIMEOUT`], so the retry that re-presents
+        // this very response still resolves the registration and re-registers the credential
+        // it registered rather than adding a second copy of it (above).
+        guard.answer_web_authn_registration(&presented.challenge, &credential_id);
 
         Ok(CompleteWebAuthnRegistrationOutput {})
     }

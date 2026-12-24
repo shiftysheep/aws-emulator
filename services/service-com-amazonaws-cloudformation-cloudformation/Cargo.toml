@@ -123,6 +123,19 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# AWS CodeDeploy, which OWNS the `AWS::CodeDeploy::Application` and
+# `AWS::CodeDeploy::DeploymentGroup` a stack really creates there
+# (`state::provisioner::network_and_delivery::certificates_and_dns`). It is mounted by ONE
+# suite's own router (`codedeploy_application_dropped_by_a_stack_update`), which reads the
+# application, its group and its deployments back through that service's own wire —
+# deliberately NOT by the shared harness, which no other suite needs it in.
+service-com-amazonaws-codedeploy-codedeploy-20141006 = { workspace = true }
+# Amazon CodeGuru Profiler, which OWNS the `AWS::CodeGuruProfiler::ProfilingGroup` a stack really
+# creates there (`state::provisioner::codeguruprofiler_profiling_groups`). It is mounted by ONE
+# suite's own router (`codeguruprofiler_profiling_group_provisioning`), which reads the profiling
+# group and its tags back through that service's own wire — deliberately NOT by the shared
+# harness, which no other suite needs it in.
+service-com-amazonaws-codeguruprofiler-codeguruprofiler = { workspace = true }
 # The Amazon Web Services Agent Registry CONTROL plane, which OWNS the
 # `AWS::AgentRegistry::Registry` and `AWS::AgentRegistry::RegistryRecord` a stack really creates
 # there (`state::provisioner::agent_registry_resources`). It is mounted by ONE suite's own router
@@ -136,6 +149,17 @@ service-com-amazonaws-agentregistrycontrol-agentregistrycontrol = { workspace = 
 # (`devops_agent_provisioning`), which reads all three resources back through that service's own
 # wire — deliberately NOT by the shared harness, which no other suite needs it in.
 service-com-amazonaws-devopsagent-devopsagent = { workspace = true }
+# Amazon EventBridge, which OWNS the `AWS::Events::Rule` a stack really creates there
+# (`state::provisioner::network_and_delivery`). It is mounted by ONE suite's own router
+# (`events_rule_tags`), which reads the rule's tag set back through that service's own wire
+# — deliberately NOT by the shared harness, which no other suite needs it in.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
+# Amazon MQ, which OWNS the `AWS::AmazonMQ::Broker` a stack really creates there
+# (`state::provisioner::application_services::mq_brokers`). It is mounted by ONE suite's own
+# router (`mq_broker_published_attributes`), which reads the broker's state and every value the
+# type publishes back through that service's own wire — deliberately NOT by the shared harness,
+# which no other suite needs it in.
+service-com-amazonaws-mq-mq = { workspace = true }
 # Declares one module per `tests/all/<name>.rs` from the single `all` test target's root
 # (`tests/all/main.rs`), so a new suite is a new file and nothing lists it.
 automod = { workspace = true }

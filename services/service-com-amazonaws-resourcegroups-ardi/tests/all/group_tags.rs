@@ -22,14 +22,16 @@
 //!   or character set, or in the reserved key namespace — is
 //!   `BadRequestException` (400) and stores NONE of its batch, on `Tag` and on the
 //!   `Tags` member of `CreateGroup` alike;
-//! * the store's own ceiling on tags per group is enforced the same way.
+//! * the per-group tag quota is enforced the same way, and refused with the
+//!   service's own fixed sentence naming that quota.
 
 use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
 use service_com_amazonaws_resourcegroups_ardi::state::{
-    MAX_TAGS_PER_GROUP, MAX_TAG_KEY_LENGTH, MAX_TAG_VALUE_LENGTH, RESERVED_TAG_KEY_PREFIX,
+    too_many_tags_message, MAX_TAGS_PER_GROUP, MAX_TAG_KEY_LENGTH, MAX_TAG_VALUE_LENGTH,
+    RESERVED_TAG_KEY_PREFIX,
 };
 
 use super::resource_group_lifecycle::{error_code, Emulator, ACCOUNT};
@@ -590,10 +592,11 @@ async fn create_group_refuses_the_same_pairs_and_creates_nothing() {
     }
 }
 
-/// The store's ceiling on how many tags one group holds: a batch that fills it is
-/// accepted, one that would exceed it is refused and stores nothing, and a batch
-/// that only overwrites stored keys is accepted at the ceiling because it grows
-/// the map by nothing.
+/// The quota on how many tags one group holds: a batch that fills it is accepted,
+/// one that would exceed it is refused with the service's own fixed sentence and
+/// stores nothing, a batch that only overwrites stored keys is accepted at the quota
+/// because it grows the map by nothing, and the refused key lands once a key is
+/// removed.
 #[tokio::test]
 async fn the_tags_per_group_ceiling_is_enforced_atomically() {
     let emulator = Emulator::new();
@@ -645,7 +648,12 @@ async fn the_tags_per_group_ceiling_is_enforced_atomically() {
         &emulator,
         "us-east-1",
         &arn,
-        &tag_json(&[("one-too-many".to_string(), "x".to_string())]),
+        &tag_json(&[
+            ("one-too-many".to_string(), "x".to_string()),
+            // A key the group already carries, which this batch would only
+            // overwrite: the refusal is whole, so neither key is applied.
+            ("key-0".to_string(), "overwritten".to_string()),
+        ]),
     )
     .await;
     assert_eq!(
@@ -653,10 +661,57 @@ async fn the_tags_per_group_ceiling_is_enforced_atomically() {
         (400, "BadRequestException"),
         "case {case:?}: expected 400 BadRequestException, got {status} {body}",
     );
+    assert_eq!(
+        body["Message"].as_str(),
+        Some(too_many_tags_message().as_str()),
+        "case {case:?}: expected the quota sentence {:?}, got {body}",
+        too_many_tags_message(),
+    );
+    assert_eq!(
+        too_many_tags_message(),
+        format!("Only {MAX_TAGS_PER_GROUP} tags allowed per group"),
+        "the quota sentence must name the quota and nothing the caller sent",
+    );
     let after = stored_tags(&emulator, "us-east-1", case, &arn).await;
     assert_eq!(
         after, overwritten,
         "case {case:?}: the refusal must store nothing, expected {overwritten:?}, got {after:?}",
+    );
+
+    // Removing one key makes room, so the very batch just refused is accepted.
+    let case = "the same batch once a key is removed";
+    let (removed_status, removed) = super::group_untag::untag(
+        &emulator,
+        "us-east-1",
+        &arn,
+        &["key-1".to_string()],
+    )
+    .await;
+    assert_eq!(
+        removed_status, 200,
+        "case {case:?}: Untag expected 200, got {removed_status} {removed}",
+    );
+    let (status, body) = tag(
+        &emulator,
+        "us-east-1",
+        &arn,
+        &tag_json(&[("one-too-many".to_string(), "x".to_string())]),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200, got {status} {body}",
+    );
+    let landed = stored_tags(&emulator, "us-east-1", case, &arn).await;
+    assert_eq!(
+        landed.get("one-too-many").map(String::as_str),
+        Some("x"),
+        "case {case:?}: expected the extra key to land, got {landed:?}",
+    );
+    assert_eq!(
+        landed.len(),
+        MAX_TAGS_PER_GROUP,
+        "case {case:?}: expected the map back at the quota, got {landed:?}",
     );
 
     // `CreateGroup`'s own `Tags` member answers to the same ceiling, and a refused
@@ -675,6 +730,11 @@ async fn the_tags_per_group_ceiling_is_enforced_atomically() {
         (status, error_code(&body)),
         (400, "BadRequestException"),
         "case {case:?}: expected 400 BadRequestException, got {status} {body}",
+    );
+    assert_eq!(
+        body["Message"].as_str(),
+        Some(too_many_tags_message().as_str()),
+        "case {case:?}: expected the same quota sentence on a create, got {body}",
     );
     let (read_status, read_body) = emulator
         .call("/get-group", &json!({ "Group": "over-the-ceiling" }))

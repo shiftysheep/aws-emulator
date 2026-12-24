@@ -12,10 +12,12 @@
 //!   value the stack publishes for it differs from the one before the update, the parent now
 //!   declared holds that new name, and the parent it left holds nothing of the stack's;
 //! * a child the TEMPLATE names keeps that name as its physical resource id, so the
-//!   replacement's id is the one the resource it replaces was created under — the clean-up
-//!   delete of a create-before-delete replacement is made against that id, so there is nothing
-//!   of the replaced resource left to take down and BOTH parents end up holding a resource
-//!   under it, the one the stack no longer manages orphaned exactly as it stands.
+//!   replacement's id is the one the resource it replaces was created under — once that create
+//!   has run there is no second resource a clean-up delete could be addressed to, so the
+//!   replacement is announced before it ([`crate::released_child_of_a_moved_replacement`] owns
+//!   that account) and nothing of the replaced resource is taken down: BOTH parents end up
+//!   holding a resource under the one name, the one the stack no longer manages orphaned
+//!   exactly as it stands.
 //!
 //! The rows differ along what the rule generalises over: which SERVICE owns the child and what
 //! a parent is there (an Amazon Cognito user-pool group and resource server inside their user

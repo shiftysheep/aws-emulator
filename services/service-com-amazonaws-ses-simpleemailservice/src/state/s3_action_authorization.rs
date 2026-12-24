@@ -18,11 +18,20 @@
 //!
 //! 1. the BUCKET has to exist and its bucket policy has to grant Amazon SES the object write
 //!    the action performs ([`OBJECT_WRITE_ACTION`]);
-//! 2. the KMS KEY, when the action names one, has to grant Amazon SES the encrypt operations
-//!    it seals the message with ([`KEY_ENCRYPT_ACTIONS`]) — except for a key Amazon Web
-//!    Services manages, of which `S3Action$KmsKeyArn` says "If you use the Amazon Web
-//!    Services managed key, you don't need to perform any extra steps to give Amazon SES
-//!    permission to use the key."
+//! 2. the KMS KEY, when the action names one, has to exist and to grant Amazon SES the
+//!    encrypt operations it seals the message with ([`KEY_ENCRYPT_ACTIONS`]) — except for a
+//!    key Amazon Web Services manages, of which `S3Action$KmsKeyArn` says "If you use the
+//!    Amazon Web Services managed key, you don't need to perform any extra steps to give
+//!    Amazon SES permission to use the key."
+//!
+//! Both GRANTS are asked for only where Amazon SES itself is the one reaching the
+//! destination. An action that names a ROLE is reached under that role instead —
+//! `S3Action$IamRoleArn` states it: "If an IAM role ARN is provided, the role (and only the
+//! role) is used to access all the given resources (Amazon S3 bucket, Amazon Web Services KMS
+//! customer managed key and Amazon SNS topic). Therefore, setting up individual resource
+//! access permissions is not required." So for such an action no resource policy is read at
+//! all ([`acts_under_its_own_role`]), while each resource still has to BE there: a bucket or
+//! a key that does not exist is not a permission the caller could have set up.
 //!
 //! A bucket that is not there and a destination Amazon SES may not write to are told APART,
 //! because a client catching this error class has to know which of the two to go and fix:
@@ -146,10 +155,34 @@ pub async fn unauthorized_s3_destination(
     s3_action: &crate::ops::types::S3Action,
     rule_arn: &str,
 ) -> Option<S3ActionRefusal> {
-    if let Some(refusal) = bucket_refusal(ctx, region, s3_action, rule_arn).await {
+    // An action reached under its own role asks each destination for nothing but its
+    // existence (see the module docs).
+    let grants_required = !acts_under_its_own_role(s3_action);
+    if let Some(refusal) = bucket_refusal(ctx, region, s3_action, rule_arn, grants_required).await
+    {
         return Some(refusal);
     }
-    key_refusal(ctx, region, s3_action, rule_arn).await
+    key_refusal(ctx, region, s3_action, rule_arn, grants_required).await
+}
+
+/// Whether `s3_action` names the IAM ROLE Amazon SES reaches its destinations under — the
+/// one authority such an action is performed with, and so the one that decides whether the
+/// destinations' OWN policies are read at all (see the module docs).
+///
+/// Read on the value naming a role at all ([`super::is_iam_role_arn`], this service's one
+/// reading of that member), which the request-level reading of the action has already
+/// refused the request for when it does not — so an action that reaches here with a value
+/// carries a role, and one that carries none is Amazon SES's own write.
+///
+/// `pub` because the topic an action notifies is one of the resources that role reaches,
+/// and the pre-flight driving every destination ([`super::receipt_destinations`]) asks the
+/// same question of the same action.
+#[must_use]
+pub fn acts_under_its_own_role(s3_action: &crate::ops::types::S3Action) -> bool {
+    s3_action
+        .iam_role_arn
+        .as_deref()
+        .is_some_and(super::is_iam_role_arn)
 }
 
 /// What asking the object store for a bucket's policy answered.
@@ -165,23 +198,27 @@ enum BucketPolicy {
 }
 
 /// The refusal the action's BUCKET earns, read out of the object store's own account of it.
+///
+/// `grants_required` is whether the bucket's own policy has to grant Amazon SES the write:
+/// `false` for an action reached under its own role, which asks the bucket for nothing but
+/// its existence.
 async fn bucket_refusal(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     s3_action: &crate::ops::types::S3Action,
     rule_arn: &str,
+    grants_required: bool,
 ) -> Option<S3ActionRefusal> {
     let bucket = s3_action.bucket_name.as_str();
     match bucket_policy(ctx, region, bucket).await {
         BucketPolicy::NoSuchBucket => {
             Some(S3ActionRefusal::of(bucket, no_such_bucket_message(bucket)))
         }
-        BucketPolicy::WithoutPolicy => {
-            Some(S3ActionRefusal::of(bucket, could_not_write_message(bucket)))
-        }
+        BucketPolicy::WithoutPolicy => grants_required
+            .then(|| S3ActionRefusal::of(bucket, could_not_write_message(bucket))),
         BucketPolicy::Document(policy) => {
             let prefix = s3_action.object_key_prefix.as_deref().unwrap_or_default();
-            (!bucket_policy_permits_write(&policy, bucket, prefix, rule_arn))
+            (grants_required && !bucket_policy_permits_write(&policy, bucket, prefix, rule_arn))
                 .then(|| S3ActionRefusal::of(bucket, could_not_write_message(bucket)))
         }
         BucketPolicy::Unanswered => None,
@@ -265,11 +302,16 @@ enum KeyPolicy {
 /// `None` for an action naming no key at all, for a key Amazon Web Services manages, for a
 /// key whose key policy grants Amazon SES its encrypt operations, and for a question KMS did
 /// not answer.
+///
+/// `grants_required` is whether the key's own policy has to grant Amazon SES the encryption,
+/// exactly as it is for the bucket: an action reached under its own role asks the key for
+/// nothing but its existence.
 async fn key_refusal(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     s3_action: &crate::ops::types::S3Action,
     rule_arn: &str,
+    grants_required: bool,
 ) -> Option<S3ActionRefusal> {
     let key_id = s3_action.kms_key_arn.as_deref().map(str::trim)?;
     if key_id.is_empty() {
@@ -281,10 +323,9 @@ async fn key_refusal(
         KeyPolicy::NoSuchKey => {
             Some(S3ActionRefusal::of(bucket, could_not_write_message(bucket)))
         }
-        KeyPolicy::Document { key_arn, policy } => {
-            (!key_policy_permits_encryption(&policy, &key_arn, region, rule_arn))
-                .then(|| S3ActionRefusal::of(bucket, could_not_write_message(bucket)))
-        }
+        KeyPolicy::Document { key_arn, policy } => (grants_required
+            && !key_policy_permits_encryption(&policy, &key_arn, region, rule_arn))
+        .then(|| S3ActionRefusal::of(bucket, could_not_write_message(bucket))),
     }
 }
 

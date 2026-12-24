@@ -31,6 +31,45 @@ use super::*;
 /// (`network-scope/<id>`).
 pub const NETWORK_SCOPE_KIND: &str = "network-scope";
 
+/// How AWS names a NETWORK SCOPE in the prose of a refusal about one, which
+/// [`resource_not_found_message`] renders as "Network scope <id> not found.": the product's
+/// own spelling of the resource — its name in sentence case, not the ARN resource type
+/// [`NETWORK_SCOPE_KIND`] read back as prose. The recorded refusal of a request addressed at
+/// a scope id that names none spells it this way.
+pub const NETWORK_SCOPE_SUBJECT: &str = "Network scope";
+
+/// Whether `id` reads as an id of a NETWORK SCOPE: the `network-scope-` prefix
+/// ([`NETWORK_SCOPE_KIND`]) and then the lowercase hex digits
+/// [`ComAmazonawsNetworkmanagerNetworkmanagerState::next_id`] mints.
+///
+/// `NetworkScopeId` is the one addressed identifier of this surface whose FORM the model
+/// states nothing about — it carries a length and the all-permissive `^[\s\S]*$`
+/// (`smithy_query shape=NetworkScopeId`), which is the absence of a constraint rather than a
+/// statement that every string names a scope — so the form is read off what this service
+/// itself mints and off the patterns the model DOES publish for the ids beside it:
+/// `context-store-`, `core-network-`, `attachment-` and `sse-connect-` each admit 8 to 17
+/// lowercase hex digits (`smithy_query shape=ContextStoreId,CoreNetworkId,AttachmentId,SseConnectId`),
+/// the same band this one is read over, with 17 the width `next_id` mints. Every id of this
+/// service the model gives a form to is drawn from that one band, so an id inside it is read
+/// as a scope's whatever its width.
+///
+/// It is the form alone: whether a scope is STORED under the id is a question for the store
+/// ([`ComAmazonawsNetworkmanagerNetworkmanagerState::readable_network_scope`]), and nothing
+/// here reads it.
+#[must_use]
+pub fn is_network_scope_id(id: &str) -> bool {
+    /// The width the hex suffix of a minted id may have, from the patterns above.
+    const WIDTHS: ::std::ops::RangeInclusive<usize> = 8..=17;
+
+    match id
+        .strip_prefix(NETWORK_SCOPE_KIND)
+        .and_then(|rest| rest.strip_prefix('-'))
+    {
+        Some(digits) => WIDTHS.contains(&digits.len()) && is_lowercase_hex(digits),
+        None => false,
+    }
+}
+
 /// The resource kind a refusal names when what it is about is one PRINCIPAL of a network
 /// scope.
 ///

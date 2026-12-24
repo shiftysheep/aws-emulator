@@ -479,7 +479,7 @@ const BOUND: &[Bound] = &[
     },
     // The firewall catalog: two planes of ONE regional web ACL — the capacity units the
     // service publishes as fixed, and the load-balancer associations it publishes as
-    // raisable for an individual web ACL as well as account-wide.
+    // raisable for an individual web ACL.
     Bound {
         service_code: "wafv2",
         quota_code: "L-D9F31E8A",
@@ -504,7 +504,7 @@ const BOUND: &[Bound] = &[
         description: "The maximum number of ALB associations per web ACL for regional.",
         period: None,
         metric: Metric::None,
-        resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
+        resource_plane: Some(("AWS::WAFv2::WebACL", "PER_RESOURCE")),
     },
     Bound {
         service_code: "wafv2",

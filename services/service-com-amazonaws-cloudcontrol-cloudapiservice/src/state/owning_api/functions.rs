@@ -384,8 +384,8 @@ const NO_FUNCTION_NAME: &str = "AWS Lambda reported no FunctionName for the func
 /// a `Code` that states no package at all (the empty one every read reports) asks for no
 /// deployment — because each opens a window in which that service refuses a further
 /// modification, so a call that asks for nothing would hold the function closed for nothing.
-/// Where both are made, the second waits for the window the first opened to close
-/// ([`await_modifiable`]).
+/// Each call that IS made waits for any such window to be closed first, whether that service
+/// opened it provisioning the function or the call before this one did ([`await_modifiable`]).
 pub async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -398,8 +398,12 @@ pub async fn update(
     let configured = CONFIGURED_PROPERTIES
         .iter()
         .any(|property| properties.get(*property) != held.get(*property));
-    let mut modified = false;
     if let Some(code) = desired.deployed_code() {
+        // AWS Lambda refuses a modification of a function it is still provisioning, so this
+        // call waits for that window to close rather than being refused inside it: a patch
+        // this service accepted is carried out as soon as that service will take it
+        // ([`await_modifiable`]).
+        await_modifiable(&client, identifier).await;
         client
             .update_function_code()
             .function_name(identifier)
@@ -413,15 +417,12 @@ pub async fn update(
             .send()
             .await
             .map_err(|error| refusal_of(error, ConflictAs::Rejected))?;
-        modified = true;
     }
     if configured {
-        // The code deployed just above opened AWS Lambda's own modification window, which
-        // that service refuses this call inside of: the function has to be modifiable again
-        // before the rest of the model can be applied to it.
-        if modified {
-            await_modifiable(&client, identifier).await;
-        }
+        // The same window, whether it was opened by the code deployed just above or by that
+        // service's own provisioning of the function: the function has to be modifiable
+        // again before the rest of the model can be applied to it.
+        await_modifiable(&client, identifier).await;
         client
             .update_function_configuration()
             .function_name(identifier)

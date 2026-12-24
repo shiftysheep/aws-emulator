@@ -23,7 +23,7 @@
 //! What an account that pinned none is left USING is the Amazon Web Services
 //! managed key KMS holds for this service, which only an emulator with KMS
 //! mounted can answer for and which
-//! `core/router/tests/all/medialive_account_configuration_managed_key.rs` pins;
+//! `crate::account_configuration_managed_key_with_kms` pins;
 //! this suite mounts MediaLive alone.
 //!
 //! The rows span the class the rule generalises over:

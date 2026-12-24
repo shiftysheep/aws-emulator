@@ -94,6 +94,13 @@ impl Answer {
             .escape_debug()
             .to_string()
     }
+
+    /// The answer's body as the bytes it arrived as, for a case that reads it as CBOR rather
+    /// than through a generated deserializer — an error envelope is the protocol's own shape,
+    /// not an operation output.
+    pub(crate) fn body(&self) -> &[u8] {
+        &self.body
+    }
 }
 
 /// A request body as the generated serializer writes it.
@@ -896,7 +903,7 @@ async fn a_project_name_is_claimed_only_once_in_its_environment() {
         &refused,
         409,
         "ConflictException",
-        &state::project_conflict_message(state::environment_id_of(&first), "shared-name"),
+        &state::project_conflict_message("shared-name"),
     );
 
     // The refused create left the first project's filters alone.
@@ -974,7 +981,7 @@ async fn every_operation_scoped_to_an_environment_reports_an_unknown_one() {
         &refused,
         404,
         "ResourceNotFoundException",
-        &state::environment_not_found_message("no-such-domain"),
+        &state::environment_not_found_by_domain_message(),
     );
 }
 
@@ -1055,17 +1062,17 @@ fn the_fixed_text_of_every_message_this_service_words_is_pinned() {
         (
             "a name another environment carries",
             state::environment_name_conflict_message("demo-env"),
-            "An environment named demo-env already exists.".to_string(),
+            "Environment already exists: demo-env".to_string(),
         ),
         (
             "a portal domain another environment publishes under",
             state::domain_prefix_conflict_message("demo-env"),
-            "The domain prefix demo-env is already in use.".to_string(),
+            "Environment already exists: demo-env".to_string(),
         ),
         (
             "a project name the environment already holds",
-            state::project_conflict_message(environment_id, "proj-a"),
-            format!("A project named proj-a already exists in environment {environment_id}."),
+            state::project_conflict_message("proj-a"),
+            "Project already exists: proj-a".to_string(),
         ),
         (
             "organizational units outside an organization environment",
@@ -1076,7 +1083,7 @@ fn the_fixed_text_of_every_message_this_service_words_is_pinned() {
         (
             "the confirmation a deletion answers with",
             state::project_deleted_message("proj-a"),
-            "Deleted project proj-a.".to_string(),
+            "Project deleted: proj-a".to_string(),
         ),
         (
             "a store that holds as many environments as it may",
@@ -1202,7 +1209,7 @@ async fn each_store_is_bounded_and_refuses_a_create_past_its_bound() {
         &conflict,
         409,
         "ConflictException",
-        &state::project_conflict_message(state::environment_id_of(&environment), "proj-0000"),
+        &state::project_conflict_message("proj-0000"),
     );
 
     // And room freed by a delete is room a create may use again.

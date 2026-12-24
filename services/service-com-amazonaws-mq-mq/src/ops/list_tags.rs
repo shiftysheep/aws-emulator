@@ -3,9 +3,10 @@
 //! @op ListTags
 //! Reports the tags of the resource an ARN names.
 //!
-//! A `ResourceArn` that names no resource this service holds is refused with the
-//! modelled `NotFoundException` (HTTP 404); otherwise the tags recorded on that
-//! resource are reported. This operation only reports: it writes nothing.
+//! The tags recorded on the resource the ARN names are reported, as a map that is
+//! always present: an ARN this service holds no resource for carries no tag, so the
+//! read answers an empty map rather than a failure — only a tag MUTATION on such an ARN
+//! is refused. This operation only reports: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -150,19 +151,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let store = service_state.lock();
-        // The same ARN resolution every tag operation of this service uses, so an
-        // ARN that names nothing reads the same here as it does on a write.
-        let Some(tags) = store.tags_of(&input.resource_arn) else {
-            return Err(ListTagsErrorModeled::NotFoundException(NotFoundException {
-                error_attribute: None,
-                message: Some(state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
-                resource_share_errors: None,
-            })
-            .into());
-        };
+        // A tag READ reports the tags this service holds for the ARN: an ARN it holds
+        // no resource for carries none, so the read answers an empty tag map rather
+        // than a failure — only a tag MUTATION on such an ARN is refused.
+        let tags = store.tags_of(&input.resource_arn);
 
+        // The tag map is ALWAYS reported, exactly as the resource's own read reports
+        // it (`ConfigurationRecord::reported_tags`): a resource carrying no tag, and an
+        // ARN carrying no resource, both read as an empty map.
         Ok(ListTagsOutput {
-            tags: state::optional_tag_map(tags),
+            tags: Some(tags.map(state::tag_map).unwrap_or_default()),
         })
     }
 }

@@ -94,6 +94,9 @@
 //! * `OperationTimeoutException` (HTTP 400) — The operation timed out.
 //! * `ResourceNumberLimitExceededException` (HTTP 400) — A resource numerical limit was
 //!   exceeded.
+//! * `ValidationException` (HTTP 400) — widened in through `extra_errors` (see below): a value
+//!   could not be validated, which is the class a connection kind this operation does not serve
+//!   is refused with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -104,12 +107,15 @@ use super::types::*;
 // `TestConnectionError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `TestConnectionError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#TestConnection")]
+// The operation's MODELED errors, plus the one shape widened in through `extra_errors`:
+// `ValidationException` is a shape this SERVICE models
+// (`smithy_query(query="shape",shape="ValidationException")`, whose `Message` carries the
+// sentence) that this operation's own `errors` list does not name, and it is the class the
+// recorded wire answers a connection kind this operation does not serve with.
+#[smithy_macros::operation_error(
+    "com.amazonaws.glue#TestConnection",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum TestConnectionErrorModeled {
     AccessDeniedException(AccessDeniedException),
@@ -121,6 +127,7 @@ pub enum TestConnectionErrorModeled {
     InvalidInputException(InvalidInputException),
     OperationTimeoutException(OperationTimeoutException),
     ResourceNumberLimitExceededException(ResourceNumberLimitExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -221,18 +228,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, Some(inline)) => {
                 // The restriction on the KIND is answered first: a connection the operation
                 // does not support is refused whatever its configuration carries. The
-                // sentence names the operation the restriction is on and the connection type
-                // it was asked to test
-                // ([`crate::state::messages::test_connection_type_not_supported`]).
+                // sentence names the operation the restriction is on and the kind it does
+                // serve, and the refusal is the request-validation class
+                // ([`crate::state::messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS`]).
                 if !crate::state::is_unified_connection_type(&inline.connection_type) {
-                    return Err(TestConnectionErrorModeled::InvalidInputException(
-                        InvalidInputException {
+                    return Err(TestConnectionErrorModeled::ValidationException(
+                        ValidationException {
                             message: Some(
-                                crate::state::messages::test_connection_type_not_supported(
-                                    &inline.connection_type,
-                                ),
+                                crate::state::messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS
+                                    .to_string(),
                             ),
-                            from_federation_source: None,
                         },
                     )
                     .into());
@@ -338,14 +343,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // the record keeps none of them (`ConnectionEntry::from_input`), and the
                 // field-level reading above is of the configuration a REQUEST carries.
                 if !crate::state::is_unified_connection_type(&connection_type) {
-                    return Err(TestConnectionErrorModeled::InvalidInputException(
-                        InvalidInputException {
+                    return Err(TestConnectionErrorModeled::ValidationException(
+                        ValidationException {
                             message: Some(
-                                crate::state::messages::test_connection_type_not_supported(
-                                    &connection_type,
-                                ),
+                                crate::state::messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS
+                                    .to_string(),
                             ),
-                            from_federation_source: None,
                         },
                     )
                     .into());

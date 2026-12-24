@@ -4,12 +4,13 @@
 //! depends on nothing but the value: not on what the store holds, and not on how often it is
 //! asked.
 //!
-//! RULE: a value that resolves to no resource of this endpoint is refused as a PARAMETER VALUE
+//! RULE: a value that addresses no resource of this service at all is refused as a PARAMETER VALUE
 //! — `InvalidParameterValue` (HTTP 400) and
-//! `Unknown resource: ` followed by that value, whole — whenever the value addresses no DB
-//! CLUSTER, an ARN that ADDRESSES a DB instance of the request's own Region and account
-//! included. It is an
-//! answer that creates nothing, and the SAME answer whether the account holds no resource at all
+//! `Unknown resource: ` followed by that value, whole — while an ARN of this service naming a
+//! resource this endpoint does not hold is reported as that absent resource (HTTP 404, the modelled
+//! `ResourceNotFoundFault` and `Resource not found: ` followed by the identifier the ARN carries).
+//! Both are answers that create nothing, and the SAME answer whether the account holds no resource
+//! at all
 //! or several.
 //! (The shapes the rule covers are the sibling suite
 //! `all/maintenance_action_absent_resource.rs`.)
@@ -35,10 +36,10 @@ use crate::maintenance_action_absent_resource::{
     UNKNOWN_RESOURCE,
 };
 
-/// The one value every refusal call below carries: a well-formed ARN of this account
-/// and region naming a resource type that carries no maintenance action at all.
+/// The one value every parameter-refusal call below carries: a bare name, which addresses no
+/// resource of this service at all.
 fn unresolvable() -> String {
-    format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:emu-maint-steady-absent")
+    "emu-maint-steady-absent".to_string()
 }
 
 /// The identifier every absent-instance call below names, under the DB instance resource type.
@@ -66,31 +67,22 @@ async fn expect_unknown(router: &MultiServiceRouter, case: &str, resource: &str)
 }
 
 /// Assert the answer a DB instance ARN of this endpoint that this store does not hold earns: the
-/// same parameter refusal, echoing the whole ARN rather than the identifier inside it.
+/// absent resource it names, by the identifier the ARN carries and never the value whole.
 async fn expect_absent(router: &MultiServiceRouter, case: &str) {
     let arn = absent_instance_arn();
-    let body = expect_error(
-        case,
-        apply(router, &arn).await,
-        400,
-        INVALID_PARAMETER_VALUE,
-    );
+    let body = expect_error(case, apply(router, &arn).await, 404, RESOURCE_NOT_FOUND_FAULT);
     let message = text(&body, "Message");
     assert_eq!(
         message,
-        format!("{UNKNOWN_RESOURCE}{arn}"),
-        "case {case:?}: expected the refusal to echo the whole ARN {arn:?}, got {message:?}"
+        format!("{RESOURCE_NOT_FOUND}{ABSENT_INSTANCE}"),
+        "case {case:?}: expected the absent resource {ABSENT_INSTANCE:?} to be named, got \
+         {message:?}"
     );
     assert_ne!(
         message,
-        format!("{RESOURCE_NOT_FOUND}{ABSENT_INSTANCE}"),
-        "case {case:?}: expected the parameter refusal and not the not-found sentence, got \
+        format!("{UNKNOWN_RESOURCE}{arn}"),
+        "case {case:?}: expected the absent-resource sentence and not the parameter one, got \
          {message:?}"
-    );
-    assert!(
-        !body.contains(RESOURCE_NOT_FOUND_FAULT),
-        "case {case:?}: expected the parameter refusal and not the modelled not-found fault, \
-         got {body}"
     );
 }
 

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateIntermediateTableAnalysisRule
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateIntermediateTableAnalysisRule`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateIntermediateTableAnalysisRule::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -159,20 +150,177 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateIntermediateTableAnalysisRule` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateIntermediateTableAnalysisRuleErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateIntermediateTableAnalysisRule"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                CreateIntermediateTableAnalysisRuleErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let caller = st::caller_account_id();
+        let mut store = state.lock();
+
+        // The rule is addressed under the table, which is addressed under the membership that
+        // holds it, so an unknown membership reaches no table and no rule at all.
+        let Some(membership) = store.memberships.get(&input.membership_identifier).cloned() else {
+            return Err(
+                CreateIntermediateTableAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(
+                            &input.membership_identifier,
+                            caller,
+                        ),
+                        resource_id: input.membership_identifier,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A membership belongs to the ONE account that joined the collaboration with it, and a
+        // caller reaches only its own: a membership another account holds names nothing here, and
+        // the refusal says no more than the one an id nothing was minted for gets.
+        if store.membership_owner(&membership.id) != Some(caller) {
+            return Err(
+                CreateIntermediateTableAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(
+                            &input.membership_identifier,
+                            caller,
+                        ),
+                        resource_id: input.membership_identifier,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "Only the intermediate table owner can call this operation", and an intermediate table
+        // "is owned by the member with the CAN_QUERY ability" — the same ability the table's own
+        // create and delete are judged by, read from the collaboration behind the membership the
+        // caller holds.
+        let owns_tables = store
+            .collaborations
+            .get(&membership.collaboration_id)
+            .and_then(|record| record.grant_for(caller))
+            .is_some_and(|grant| {
+                grant
+                    .member_abilities
+                    .iter()
+                    .any(|ability| ability == st::ABILITY_CAN_QUERY)
+            });
+        if !owns_tables {
+            return Err(
+                CreateIntermediateTableAnalysisRuleErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(st::authorization_denied_message(
+                            Self::NAME,
+                            &membership.arn,
+                        )),
+                        reason: Some(
+                            st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Scoped to the membership in the path, exactly as every read of a table is: a table of
+        // another membership holds no rule reachable through this one, and one a delete removed
+        // holds none either.
+        let Some(table) = store
+            .intermediate_table_in(
+                &input.membership_identifier,
+                &input.intermediate_table_identifier,
+            )
+            .cloned()
+        else {
+            return Err(
+                CreateIntermediateTableAnalysisRuleErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::intermediate_table_not_found_message(
+                            &input.intermediate_table_identifier,
+                            &input.membership_identifier,
+                        ),
+                        resource_id: input.intermediate_table_identifier,
+                        resource_type: st::RESOURCE_TYPE_INTERMEDIATE_TABLE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The `(intermediate table, analysis rule type)` pair is the rule's identity, so a second
+        // create under a type the table already holds a rule for asks for a configuration the
+        // stored table is already in; `UpdateIntermediateTableAnalysisRule` is what replaces its
+        // policy. That is an input constraint the request fails rather than a state conflict a
+        // retry could clear, so it is the `ValidationException` this operation declares, the same
+        // refusal the configured-table plane answers its own one-rule-per-table constraint with.
+        if let Some(existing) =
+            store.intermediate_table_analysis_rule(&table.id, &input.analysis_rule_type)
+        {
+            let held_type = existing.analysis_rule_type.clone();
+            return Err(
+                CreateIntermediateTableAnalysisRuleErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(st::intermediate_table_analysis_rule_exists_message(
+                            &input.membership_identifier,
+                            &input.intermediate_table_identifier,
+                            &held_type,
+                        )),
+                        // The request's own members are each well formed; what refuses it is the
+                        // configuration the addressed table is already in, and no single member
+                        // of the request is at fault, so no field list.
+                        reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                        field_list: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The rule reports the table it was created for by the identifier that names it and by
+        // the ARN the table itself carries, read from the store rather than rebuilt beside it;
+        // both timestamps are the creation instant, nothing having updated the rule yet.
+        let created_at = st::now();
+        store.insert_intermediate_table_analysis_rule(IntermediateTableAnalysisRule {
+            intermediate_table_identifier: table.id.clone(),
+            intermediate_table_arn: table.arn.clone(),
+            analysis_rule_policy: input.analysis_rule_policy,
+            analysis_rule_type: input.analysis_rule_type.clone(),
+            create_time: created_at,
+            update_time: created_at,
+        });
+
+        // Answer from the store, so the response is the persisted rule rather than a value
+        // computed beside it.
+        let Some(analysis_rule) = store
+            .intermediate_table_analysis_rule(&table.id, &input.analysis_rule_type)
+            .cloned()
+        else {
+            return Err(
+                CreateIntermediateTableAnalysisRuleErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!(
+                            "the {} analysis rule of intermediate table {} was not persisted",
+                            input.analysis_rule_type, table.id
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(CreateIntermediateTableAnalysisRuleOutput { analysis_rule })
     }
 }

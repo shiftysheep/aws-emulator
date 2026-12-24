@@ -1171,11 +1171,11 @@ const DIFF: &str = "diff";
 
 /// The clustering the QUERIED period holds for a shape, as the comparison reports it: a JSON
 /// object carrying that shape's abstracted text and how many records of the period carry it.
-/// Absent from a row for a shape that period does not hold at all.
+/// EMPTY on a row for a shape that period does not hold at all.
 const FIELD_TIMELINE_PATTERN: &str = "@timelinePattern";
 
 /// The same clustering for the period the comparison stands AGAINST — the one immediately
-/// before the queried window — absent from a row for a shape that period did not hold.
+/// before the queried window — empty on a row for a shape that period did not hold.
 const FIELD_BASELINE_PATTERN: &str = "@baselinePattern";
 
 /// WHICH of the two periods hold the shape: [`FINDING_NEW`], [`FINDING_MISSING`] or
@@ -1221,8 +1221,9 @@ fn period_clustering(pattern: &str, sample_count: usize) -> String {
 }
 
 /// Record on `record` how the two periods compare for the shape `pattern`: the clustering each
-/// period holds for it — a period holding none of it carries no object at all — which of the two
-/// hold it, and the change in its count.
+/// period holds for it — a period holding none of it carries no clustering at all, which the row
+/// states as an EMPTY value under that period's own field, so every row of a comparison carries
+/// every field the comparison reports — which of the two hold it, and the change in its count.
 ///
 /// `timeline` and `baseline` are each period's count of the shape, `None` for a period that
 /// does not hold it; a period holding no record of a shape does not hold the shape.
@@ -1233,19 +1234,14 @@ fn compare(
     baseline: Option<usize>,
     budget: &Budget,
 ) {
-    if let Some(count) = timeline {
+    for (field, count) in [
+        (FIELD_TIMELINE_PATTERN, timeline),
+        (FIELD_BASELINE_PATTERN, baseline),
+    ] {
         store(
             record,
-            FIELD_TIMELINE_PATTERN,
-            period_clustering(pattern, count),
-            budget,
-        );
-    }
-    if let Some(count) = baseline {
-        store(
-            record,
-            FIELD_BASELINE_PATTERN,
-            period_clustering(pattern, count),
+            field,
+            count.map_or_else(String::new, |count| period_clustering(pattern, count)),
             budget,
         );
     }
@@ -1271,12 +1267,13 @@ fn compare(
 /// shape EITHER period holds is one row of the comparison, stating what each period holds for
 /// it: the clustering of the queried period ([`FIELD_TIMELINE_PATTERN`]) and the clustering of
 /// the period before it ([`FIELD_BASELINE_PATTERN`]) — each the shape's abstracted text and
-/// that period's count of it, and absent where the period holds the shape not at all — beside
+/// that period's count of it, and EMPTY where the period holds the shape not at all — beside
 /// which of the two hold it ([`FIELD_FINDING_TYPE`]) and the change in its count
-/// ([`FIELD_DIFF_COUNT`]). So a shape only the queried period holds is a row with no baseline
-/// clustering, and a shape only the preceding period held is a row of its own with no timeline
-/// clustering. A pipeline whose stages produced no such clusters has nothing to compare between
-/// the periods, so the query produces nothing rather than rows a comparison did not make.
+/// ([`FIELD_DIFF_COUNT`]). So a shape only the queried period holds is a row whose baseline
+/// clustering is empty, and a shape only the preceding period held is a row of its own whose
+/// timeline clustering is. A pipeline whose stages produced no such clusters has nothing to
+/// compare between the periods, so the query produces nothing rather than rows a comparison did
+/// not make.
 ///
 /// `earlier` are the stages that produced the rows in hand, applied here to the preceding
 /// window's records so that BOTH periods are read the same way; the records themselves were

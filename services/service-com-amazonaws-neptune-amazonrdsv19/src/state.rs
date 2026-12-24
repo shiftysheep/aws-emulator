@@ -16,12 +16,33 @@ use sha2::{Digest, Sha256};
 
 /// Which address a cluster and its instances announce for a client to connect to.
 mod announced_address;
+/// The parameters this control plane publishes for a DB parameter group family, at both of the
+/// levels a family has.
+mod engine_parameters;
+/// The engine versions this control plane publishes, and the facts a report of one carries.
+mod engine_versions;
+/// The event source types this control plane publishes a category map for.
+mod event_categories;
 /// The Serverless platform versions this control plane publishes, which a Serverless
 /// cluster's own envelope names one of.
 mod serverless_platform_versions;
 
 pub use announced_address::{
     announced_cluster_address, announced_instance_address, served_address, ClusterAddress,
+};
+pub use engine_parameters::{
+    engine_default_parameter_to_shape, family_parameter, family_parameters,
+    not_a_valid_parameter_group_family, ParameterLevel,
+};
+pub use engine_versions::{
+    engine_version_description, engine_version_to_shape, engine_versions, exportable_log_types,
+    published_engine_version, published_parameter_group_families,
+    publishes_parameter_group_family, supports_global_databases, valid_upgrade_targets,
+    EngineVersion, VersionDefault, ENGINE_DESCRIPTION, ENGINE_VERSIONS,
+};
+pub use event_categories::{
+    event_categories_of, event_categories_to_shape, invalid_event_source_type_message,
+    EVENT_CATEGORIES,
 };
 pub use serverless_platform_versions::{
     default_serverless_v2_platform_version, page_catalog, resolve_platform_version_max_records,
@@ -34,6 +55,12 @@ pub use serverless_platform_versions::{
 use crate::ops::types::{
     DBCluster, DBClusterMember, DBClusterRole, DBInstance, DBParameterGroupStatus, Endpoint,
     ServerlessV2ScalingConfigurationInfo, VpcSecurityGroupMembership,
+};
+
+/// The two published parameter catalogues of this engine, which both views of the shared front
+/// door report from ([`engine_parameters`]).
+pub use ::service_common::rds_cluster_parameters::{
+    NEPTUNE_CLUSTER_PARAMETERS, NEPTUNE_DB_PARAMETERS,
 };
 
 /// The port Neptune's instances accept connections on when the request names none.
@@ -53,8 +80,10 @@ pub const NEPTUNE_ENGINE: &str = "neptune";
 /// created without an `EngineVersion` runs the same engine whichever of the two views of
 /// that door served the create — and a client that gates a feature on the engine line it
 /// reads back (the data plane's engine status reports this version) sees the line the
-/// service provisions today rather than a retired one.
-pub const DEFAULT_ENGINE_VERSION: &str = "1.4.8.0";
+/// service provisions today rather than a retired one. It is READ from that catalogue
+/// ([`ENGINE_VERSIONS`]) rather than restated, so the two cannot name different releases.
+pub const DEFAULT_ENGINE_VERSION: &str =
+    ::service_common::neptune_engine_catalog::DEFAULT_ENGINE_VERSION;
 
 /// The CloudWatch log a cluster publishes when `EnableCloudwatchLogsExports` names `audit`,
 /// which is the audit-log configuration this control plane holds for a cluster.
@@ -715,9 +744,19 @@ pub fn hosted_zone_id(region: &str) -> String {
     ::service_common::rds_family_hosted_zones::hosted_zone_id(region, ENDPOINT_DOMAIN)
 }
 
-/// The parameter-group family a Neptune engine version belongs to: the version's major
-/// and minor components, e.g. `1.3.2.1` -> `neptune1.3`.
+/// The parameter-group family a Neptune engine version belongs to.
+///
+/// A published release belongs to the family its own catalogue row names
+/// ([`ENGINE_VERSIONS`]), which is the ONE answer to "which family is this version of": the
+/// engine writes the family of its first release lines as `neptune1` and the family of every
+/// later line as the line itself, so the family cannot be read off the version text alone. A
+/// version this catalogue publishes no row for — one a caller named that this service does not
+/// publish — is answered by the form the later lines use, the version's major and minor
+/// components (`1.3.2.1` -> `neptune1.3`), rather than by nothing at all.
 pub fn parameter_group_family(engine_version: &str) -> String {
+    if let Some(published) = published_engine_version(engine_version) {
+        return published.family.to_string();
+    }
     let mut parts = engine_version.split('.');
     let major = parts.next().unwrap_or("1");
     let minor = parts.next().unwrap_or("0");

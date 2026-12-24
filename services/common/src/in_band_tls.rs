@@ -373,6 +373,7 @@ where
         false => AnsweredBy::NoCertificate,
     })
     .await
+    .map(Negotiated::scheme)
 }
 
 /// WHICH TLS server answers one handshake, decided by the server name the hello asked for.
@@ -421,7 +422,7 @@ pub async fn negotiated_scheme_answering<Decide>(
     mut conn: ListenerConn,
     upgrader: Option<TlsUpgrader>,
     decide: Decide,
-) -> Option<(ListenerConn, bool)>
+) -> Option<Negotiated>
 where
     Decide: FnOnce(Option<&str>) -> AnsweredBy,
 {
@@ -435,7 +436,13 @@ where
     }
     let mut buffered = first.to_vec();
     if first[0] != TLS_RECORD_FIRST_BYTE {
-        return Some((Box::new(Prefixed::new(buffered, conn)), false));
+        return Some(Negotiated {
+            conn: Box::new(Prefixed::new(buffered, conn)),
+            encrypted: false,
+            // A request sent in the CLEAR opened no handshake, so there is no client hello
+            // to fingerprint.
+            fingerprints: None,
+        });
     }
     // ONE parser for the whole hello, fed each chunk as it arrives: a hello fragmented across
     // records is read once rather than re-read from the start per chunk.
@@ -477,6 +484,11 @@ where
     // Every byte read while deciding is replayed, so whichever TLS server runs the handshake
     // reads the hello as the client sent it. ALPN `None`: a client of such a plane offers
     // `http/1.1` or nothing, and what follows is HTTP/1.1 either way.
+    //
+    // The hello is also what the client's TLS FINGERPRINTS are computed from
+    // ([`crate::tls_client_fingerprint`]): the bytes are in hand here, and nowhere above the
+    // handshake are they still readable.
+    let fingerprints = crate::tls_client_fingerprint::fingerprints(&buffered);
     let prefixed: ListenerConn = Box::new(Prefixed::new(buffered, conn));
     match answered {
         // Already refused above; stated so the match is exhaustive over the decision.
@@ -484,7 +496,11 @@ where
         AnsweredBy::TheCore => {
             let upgrader = upgrader?;
             match within.step(upgrader.accept(prefixed, None)).await {
-                Some(Ok((upgraded, _negotiated))) => Some((upgraded, true)),
+                Some(Ok((upgraded, _negotiated))) => Some(Negotiated {
+                    conn: upgraded,
+                    encrypted: true,
+                    fingerprints,
+                }),
                 Some(Err(error)) => {
                     ::tracing::debug!(
                         %error,
@@ -497,7 +513,35 @@ where
         }
         AnsweredBy::ThisAddress(presented) => accepted_presenting(&mut within, prefixed, presented)
             .await
-            .map(|conn| (conn, true)),
+            .map(|conn| Negotiated {
+                conn,
+                encrypted: true,
+                fingerprints,
+            }),
+    }
+}
+
+/// What the in-band reading of one connection answered: the connection itself, which half of
+/// the address the client dialled, and the TLS fingerprints of the hello it opened with.
+pub struct Negotiated {
+    /// The connection, read decrypted for a client that opened with a TLS record and as it
+    /// stands for one that sent its request in the clear.
+    pub conn: ListenerConn,
+    /// `true` when the client opened with a TLS record, which is the `https://`/`wss://` half
+    /// of the one announced address.
+    pub encrypted: bool,
+    /// The JA3 and JA4 fingerprints of the client hello this handshake opened with, for a
+    /// plane that reports what the viewer's TLS stack offered; `None` for a connection that
+    /// carried no hello at all ([`crate::tls_client_fingerprint`]).
+    pub fingerprints: Option<crate::tls_client_fingerprint::ClientFingerprints>,
+}
+
+/// The connection and the scheme alone, for a reading that does not report the client's TLS
+/// fingerprints.
+impl Negotiated {
+    /// This reading as the pair every caller that only serves the connection reads.
+    fn scheme(self) -> (ListenerConn, bool) {
+        (self.conn, self.encrypted)
     }
 }
 

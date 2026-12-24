@@ -2735,13 +2735,23 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // What the deployment circuit breaker has counted for this rollout, whether or not
         // one is watching it: `Deployment$failedTasks` is "the number of consecutively
         // failed tasks in the deployment", which is the same count
-        // ([`Self::deployment_launch_failures`]).
-        let failures = Self::launch_failures_of(
-            &service_tasks,
+        // ([`Self::deployment_launch_failures`]) — the tasks the rollout lost, and the
+        // launches its scheduler could not place at all
+        // ([`Self::with_unplaceable_launches`]).
+        let failures = Self::with_unplaceable_launches(
+            service,
             &service.deployment_id,
-            circuit_breaker_resets_on_healthy_task(&service.deployment_configuration),
-            &|task| self.task_reached_healthy_state_at(task),
+            Self::launch_failures_of(
+                &service_tasks,
+                &service.deployment_id,
+                circuit_breaker_resets_on_healthy_task(&service.deployment_configuration),
+                &|task| self.task_reached_healthy_state_at(task),
+            ),
         );
+        // Of those launches, the ones the scheduler could not place: a launch that was never
+        // made never reached `RUNNING`, so it counts both as a task the deployment failed and
+        // as one it failed to LAUNCH.
+        let unplaceable = service.unplaceable_launches.count;
         let deployment = Deployment {
             id: Some(service.deployment_id.clone()),
             status: Some(DEPLOYMENT_PRIMARY.to_string()),
@@ -2759,9 +2769,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // lost rather than asserted.
             failed_tasks: failures.count,
             healthy_task_count: counters.healthy,
-            failed_launch_task_count: counters.failed_launch,
+            failed_launch_task_count: counters.failed_launch.saturating_add(unplaceable),
             replaced_task_count: counters.replaced,
-            total_failed_tasks: counters.total_failed,
+            total_failed_tasks: counters.total_failed.saturating_add(unplaceable),
             // The share of the service's desired count this deployment is scaled to: the
             // whole of it once the rollout has taken the service over, and none of it
             // while the rollout is still under way.
@@ -4294,6 +4304,20 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// it ran out ([`TaskRecord::launch_failure_due_at`]) — which this stop ends, the way
     /// every other stop of such a task does ([`Self::advance_clock`]).
     pub(super) fn stop_service_task(&mut self, task_arn: &str, now: SystemTime, reason: &str) {
+        self.stop_task_under(task_arn, now, reason, STOP_CODE_SERVICE_SCHEDULER);
+    }
+
+    /// [`Self::stop_service_task`] under a stop code of the caller's own: the ONE place the
+    /// two-step stop a task goes through is written, so every stop this service makes for a
+    /// task leaves the same record and differs only in the `(stopCode, stoppedReason)` pair
+    /// that says what stopped it.
+    pub(super) fn stop_task_under(
+        &mut self,
+        task_arn: &str,
+        now: SystemTime,
+        reason: &str,
+        stop_code: &str,
+    ) {
         let Some(task) = self.tasks.get_mut(task_arn) else {
             return;
         };
@@ -4308,7 +4332,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         task.last_status = STATUS_DEACTIVATING.to_string();
         task.stopping_at = Some(reported_instant(now));
         task.stopped_reason = Some(reason.to_string());
-        task.stop_code = Some(STOP_CODE_SERVICE_SCHEDULER.to_string());
+        task.stop_code = Some(stop_code.to_string());
         task.stopped_due_at = Some(now + TRANSITION_SPAN);
         // A task asked to stop never reaches RUNNING: the start it was still waiting for,
         // and the placement it was parked for, are cancelled rather than merely overtaken.
@@ -4379,24 +4403,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     }
 
     /// The capacity providers of `cluster_name` a WORKLOAD of it still depends on, collected
-    /// in one pass over the task map and one over the service and task-set maps.
+    /// in one pass over the service map and one over the task-set map.
     ///
     /// `PutClusterCapacityProviders`: "You can only disassociate an existing capacity
-    /// provider from a cluster if it's not being used by any existing tasks." A provider is
-    /// being used by a task two ways, and both keep it:
+    /// provider from a cluster if it's not being used by any existing tasks." What is still
+    /// USING a provider is a workload Amazon ECS is still SCHEDULING onto it:
     ///
-    /// * a task of the cluster the caller has NOT released is RUNNING on the capacity it
-    ///   stands up, which is a provider the ACCOUNT created over an Auto Scaling group or
-    ///   Amazon ECS Managed Instances. A task that has been asked to stop — one whose
-    ///   `desiredStatus` is already `STOPPED` — is on its way out and is already excluded from
-    ///   everything else that counts a cluster's tasks ([`Self::cluster_has_active_tasks`],
-    ///   `Service$runningCount`, `ListTasks`' default filter), so it does not keep the
-    ///   provider either: the caller has released the capacity and is no longer using it. The
-    ///   two providers Amazon ECS publishes for every account ([`MANAGED_CAPACITY_PROVIDERS`])
-    ///   stand nothing up for the cluster — "The Fargate capacity providers are available to
-    ///   all accounts and only need to be associated with a cluster to be used" — so their
-    ///   association is what a future placement is resolved against and not capacity a
-    ///   running task sits on, and dropping one is served while its tasks run on;
     /// * a live SERVICE of the cluster, or a live task set of one, takes its tasks FROM that
     ///   provider (`Service$capacityProviderStrategy`, `TaskSet$capacityProviderStrategy`):
     ///   the scheduler keeps placing the service's tasks on it for as long as the service
@@ -4406,20 +4418,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     ///   service's tasks happen to be running at this instant, which is why it is read off
     ///   the service's own strategy rather than off its task count.
     ///
+    /// A task a CLIENT placed itself — one `RunTask` or `StartTask` put somewhere — is not
+    /// such a workload, whichever provider its strategy named: it is already ON the capacity
+    /// it runs on, the container instance or the Fargate infrastructure the placement resolved
+    /// to, and Amazon ECS is not going to place anything for it again. So dropping the
+    /// provider strands nothing and leaves that task running exactly as it stands, and the
+    /// association is released whether or not such a task is still there. The refusal is
+    /// reserved for the dependency nothing but a disassociation can break — a service, or a
+    /// task set, whose strategy still names the provider.
+    ///
     /// Each name is read as the provider it REFERS to
     /// ([`capacity_provider_name_from_reference`]), so naming one provider by ARN on one side
     /// and by short name on the other is still one provider.
     pub fn capacity_providers_in_use(&self, cluster_name: &str) -> HashSet<String> {
-        let placed_on = self
-            .tasks
-            .values()
-            .filter(|task| {
-                task.cluster_name == cluster_name
-                    && task.desired_status == STATUS_RUNNING
-                    && task.is_active()
-            })
-            .filter_map(|task| task.capacity_provider_name.clone())
-            .filter(|provider| !MANAGED_CAPACITY_PROVIDERS.contains(&provider.as_str()));
         let wanted_by_services = self
             .services
             .values()
@@ -4432,8 +4443,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .filter(|task_set| task_set.cluster_name == cluster_name)
             .flat_map(|task_set| task_set.capacity_provider_strategy.iter())
             .map(|item| item.capacity_provider.clone());
-        placed_on
-            .chain(wanted_by_services)
+        wanted_by_services
             .chain(wanted_by_task_sets)
             .map(|reference| capacity_provider_name_from_reference(&reference))
             .collect()

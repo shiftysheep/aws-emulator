@@ -907,9 +907,26 @@ async fn a_tag_write_reaches_the_owning_services_own_tags_and_is_discoverable() 
             .is_none_or(serde_json::Map::is_empty),
         "the untag must have reached the queue's own tags, got {native}"
     );
-    assert!(
-        arns_of_type(&router, &["sqs:queue"]).await.is_empty(),
-        "an untagged queue must not be reported any more"
+    // …and the queue stays in this API's answers, now with NO tags: "Returns all the
+    // tagged or previously tagged resources" — a resource that has carried a tag is
+    // reported with an empty `Tags` list once its last key is removed, which is what
+    // tells a client "tagged and then emptied" apart from "never tagged".
+    let (status, body) = tagging(
+        &router,
+        "GetResources",
+        serde_json::json!({ "ResourceTypeFilters": ["sqs:queue"] }),
+    )
+    .await;
+    assert_eq!(status, 200, "GetResources after the untag: body {body}");
+    assert_eq!(
+        page_arns(&body),
+        vec![arn.clone()],
+        "a previously tagged queue must stay reported, got {body}"
+    );
+    assert_eq!(
+        page_tags(&body, &arn),
+        BTreeMap::new(),
+        "a previously tagged queue must be reported with no tags, got {body}"
     );
 
     // The documented 50-tag limit applies to the owning service's tag set too,

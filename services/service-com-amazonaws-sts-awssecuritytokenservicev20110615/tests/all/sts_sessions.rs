@@ -312,15 +312,15 @@ pub(crate) fn denial_sentence_alone(head: &str, message: &str) -> String {
 /// text and not the emulator's. The console is the one of the partition's authorization details,
 /// which is the console the identity service's own refusals address — that service, and not this
 /// one, is what publishes such a record.
-const AUTHORIZATION_DETAILS_CONSOLE: &str = ". Go to https://us-east-1.console.aws.amazon.com\
-                                             /iam/home?region=us-east-1\
-                                             #/authorization-details/";
+pub(crate) const AUTHORIZATION_DETAILS_CONSOLE: &str = ". Go to https://us-east-1.console.aws.amazon.com\
+                                                        /iam/home?region=us-east-1\
+                                                        #/authorization-details/";
 
 /// What follows the authorization id in that console address: the API to read the detail from,
 /// and the id again.
-const AUTHORIZATION_DETAILS_API: &str = " for complete details, or call the \
-                                         GetRequestAuthorizationDetails API with the following \
-                                         authorization id: ";
+pub(crate) const AUTHORIZATION_DETAILS_API: &str = " for complete details, or call the \
+                                                    GetRequestAuthorizationDetails API with the \
+                                                    following authorization id: ";
 
 /// Seconds since the Unix epoch in an awsQuery ISO-8601 timestamp
 /// (`2026-10-21T21:53:16Z`), via the SDK's own parser.

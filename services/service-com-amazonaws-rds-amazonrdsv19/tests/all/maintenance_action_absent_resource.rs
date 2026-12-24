@@ -4,16 +4,18 @@
 //! the account.
 //!
 //! RULE: a `ResourceIdentifier` that resolves to no resource of this endpoint is reported by what
-//! the value ADDRESSES. An ARN naming a DB CLUSTER this endpoint does not hold is reported as that
-//! absent resource: the modelled `ResourceNotFoundFault` (`smithy_query(query="operation",
+//! the value ADDRESSES. An ARN of THIS SERVICE naming a resource this endpoint does not hold is
+//! reported as that absent resource: the modelled `ResourceNotFoundFault`
+//! (`smithy_query(query="operation",
 //! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
 //! `ResourceNotFoundFault`, "The specified resource ID was not found") and the fixed text
-//! `Resource not found: ` followed by the cluster identifier the ARN carries. EVERY OTHER value is
+//! `Resource not found: ` followed by the resource identifier the ARN carries, whichever RDS
+//! resource TYPE the ARN names. EVERY OTHER value is
 //! judged as a PARAMETER VALUE: HTTP 400 with the Query API's `InvalidParameterValue` and the fixed
 //! text `Unknown resource: ` followed by the value the member carried, WHOLE and in the caller's
-//! own spelling — an ARN of a DB instance the account does not hold, an ARN of a resource type that
-//! carries no maintenance action, another vendor's ARN and a value that is no ARN at all alike,
-//! since none of them addresses a resource whose absence there would be to report.
+//! own spelling — another vendor's ARN, an ARN carrying no resource identifier at all and a value
+//! that is no ARN at all alike,
+//! since none of them addresses a resource of this service whose absence there would be to report.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources, over the fields AROUND that type (partition, Region, account, the length and case of
@@ -22,8 +24,7 @@
 //! never shrinks to the bare identifier an ARN carries. The second test holds the
 //! value fixed and varies everything AROUND the call: what
 //! the store holds, how often the call is repeated, and whether a resolving value is still served
-//! afterwards.
-//!
+//! afterwards.//!
 //! The refusal is also a REFUSAL: nothing it names comes into existence. A resolving identifier is
 //! the control in both tests: it is answered with that resource's own pending-action report, so
 //! the rows are about the identifier and not about the call.
@@ -53,22 +54,19 @@ pub(crate) const ACCOUNT: &str = "000000000000";
 pub(crate) const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 pub(crate) const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
 
-/// The modelled fault an ARN naming an absent DB CLUSTER is reported as, and its sentence, written
+/// The modelled fault an ARN naming an absent RESOURCE of this service is reported as, and its
+/// sentence, written
 /// out here for the same reason: the model lists that fault at HTTP 404 with the awsQuery code
 /// `ResourceNotFoundFault`.
 pub(crate) const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
 pub(crate) const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 
-/// The ARN resource type a DB CLUSTER is spelled under, the one type whose absence this operation
-/// reports as an absent RESOURCE.
-pub(crate) const DB_CLUSTER_RESOURCE_TYPE: &str = "cluster";
-
-/// The DB CLUSTER an ARN of this service ADDRESSES, when the value is one: the identifier spelled
-/// after the `cluster` resource type, and `None` for every other value.
+/// The resource an ARN of this service ADDRESSES, when the value is one: the identifier spelled
+/// after the resource type, and `None` for every value that is no ARN of this service.
 ///
 /// Read HERE off the value — the fields of an ARN as this service mints them — rather than taken
 /// from the crate under test, so what a row expects is this suite's own reading.
-pub(crate) fn addressed_cluster(value: &str) -> Option<&str> {
+pub(crate) fn addressed_resource(value: &str) -> Option<&str> {
     let fields: Vec<&str> = value.splitn(6, ':').collect();
     let [prefix, partition, service, _region, account, resource] = fields.as_slice() else {
         return None;
@@ -80,7 +78,7 @@ pub(crate) fn addressed_cluster(value: &str) -> Option<&str> {
         return None;
     }
     let (resource_type, identifier) = resource.split_once(':')?;
-    (resource_type == DB_CLUSTER_RESOURCE_TYPE && !identifier.is_empty()).then_some(identifier)
+    (!resource_type.is_empty() && !identifier.is_empty()).then_some(identifier)
 }
 
 /// The ARN resource types that ADDRESS a resource carrying pending maintenance actions: the DB
@@ -107,8 +105,8 @@ const RDS_ARN_RESOURCE_TYPES: [&str; 12] = [
 ];
 
 /// Assert that `resource` is refused as its own FORM earns, and answer the body it was refused
-/// with: an ARN addressing a DB cluster this endpoint does not hold as that absent resource, every
-/// other value as the parameter value it carries.
+/// with: an ARN of this service naming a resource this endpoint does not hold as that absent
+/// resource, every other value as the parameter value it carries.
 ///
 /// `identifier` is the resource identifier the value carries inside it, when it is an ARN: the
 /// parameter sentence must NOT shrink to it, while the absent-resource sentence is exactly it.
@@ -119,18 +117,19 @@ pub(crate) async fn assert_reported(
     identifier: Option<&str>,
 ) -> String {
     let answered = apply(router, resource).await;
-    if let Some(cluster) = addressed_cluster(resource) {
+    if let Some(addressed) = addressed_resource(resource) {
         let body = expect_error(case, answered, 404, RESOURCE_NOT_FOUND_FAULT);
         let message = text(&body, "Message");
         assert_eq!(
             message,
-            format!("{RESOURCE_NOT_FOUND}{cluster}"),
-            "case {case:?}: expected the absent cluster {cluster:?} to be named, got {message:?}"
+            format!("{RESOURCE_NOT_FOUND}{addressed}"),
+            "case {case:?}: expected the absent resource {addressed:?} to be named, got \
+             {message:?}"
         );
         if let Some(identifier) = identifier {
             assert_eq!(
-                cluster, identifier,
-                "case {case:?}: expected {resource:?} to address the cluster {identifier:?}"
+                addressed, identifier,
+                "case {case:?}: expected {resource:?} to address the resource {identifier:?}"
             );
         }
         assert_ne!(
@@ -266,8 +265,8 @@ async fn an_identifier_that_names_no_resource_is_refused_by_what_it_addresses() 
     // (case, the value the request carries, the resource identifier inside it)
     let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
 
-    // One identifier, asked for under every resource type an RDS ARN can carry: the two types that
-    // address a maintained resource read exactly as the ten others do.
+    // One identifier, asked for under every resource type an RDS ARN can carry: every type reads
+    // the same way, as the absent resource the ARN addresses.
     for resource_type in RDS_ARN_RESOURCE_TYPES {
         let identifier = "emu-maint-absent-by-type";
         rows.push((
@@ -454,7 +453,7 @@ const PROBE: &str = "emu-maint-absent-probe";
 async fn the_answer_depends_on_the_value_alone_and_creates_nothing() {
     let router = emulator();
     // (case, the value, the identifier it addresses)
-    let asked: [(&str, String, Option<String>); 2] = [
+    let asked: [(&str, String, Option<String>); 3] = [
         (
             "a DB instance ARN naming nothing",
             own_arn("db", PROBE),
@@ -463,6 +462,11 @@ async fn the_answer_depends_on_the_value_alone_and_creates_nothing() {
         (
             "a DB snapshot ARN, a resource type that carries no maintenance action",
             own_arn("snapshot", PROBE),
+            Some(PROBE.to_string()),
+        ),
+        (
+            "a bare identifier, which addresses no resource of this service",
+            PROBE.to_string(),
             None,
         ),
     ];

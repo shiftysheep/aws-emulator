@@ -183,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The forwarders hang off the directory, so an id naming no stored directory is
         // reported rather than answered with an empty list.
-        let directory = store.directories.get(&input.directory_id).ok_or_else(|| {
+        let directory = store.directory_in_service(&input.directory_id).ok_or_else(|| {
             DescribeConditionalForwardersErrorModeled::EntityDoesNotExistException(
                 crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),
             )

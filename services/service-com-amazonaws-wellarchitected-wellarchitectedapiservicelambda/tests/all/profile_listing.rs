@@ -164,8 +164,8 @@ async fn every_stored_profile_is_reported_as_its_modelled_summary() {
                     "SelectedChoiceIds": [template_choice(0, 0)],
                 },
                 {
-                    "QuestionId": template_question(4),
-                    "SelectedChoiceIds": [template_choice(4, 0), template_choice(4, 2)],
+                    "QuestionId": template_question(3),
+                    "SelectedChoiceIds": [template_choice(3, 0), template_choice(3, 2)],
                 },
             ] }),
         ),

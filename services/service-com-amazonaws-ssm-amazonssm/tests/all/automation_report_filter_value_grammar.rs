@@ -6,10 +6,12 @@
 //!
 //! RULE under test: **a filter value that names a STATUS is matched against the records
 //! rather than validated against the status vocabulary — so a value naming no status is
-//! served and selects nothing — while a value the key reads as an INSTANT is held to being
-//! one, refused `InvalidFilterValue` naming the member it narrows by and the format such a
-//! value is written in, and carries exactly ONE bound, a filter carrying a second value for
-//! it being refused instead of served under one of them.**
+//! served and selects nothing — while a value the EXECUTION report's key reads as an INSTANT
+//! is held to being one, refused `InvalidFilterValue` naming the member it narrows by and the
+//! format such a value is written in, and carries exactly ONE bound, a filter carrying a second
+//! value for it being refused instead of served under one of them. The STEP report matches its
+//! values instead of validating them, so a bound it cannot read as an instant states no bound
+//! and narrows nothing.**
 //!
 //! Why it matters: a caller that filters by a status string it composed (or by one a newer
 //! API version added) gets an empty page from the real service and a hard failure here, so
@@ -145,58 +147,46 @@ async fn a_status_filter_value_naming_no_status_selects_nothing() {
     }
 }
 
-/// RULE: a value the key reads as an instant is held to being one, and the refusal names the
-/// MEMBER the key narrows by and the format the service asks such a value to be written in.
+/// RULE: the EXECUTION report holds a value its key reads as an instant to being one, and the
+/// refusal names the MEMBER the key narrows by and the format the service asks such a value to
+/// be written in — while the STEP report matches its filter values instead, so a bound that is
+/// no instant states no bound there and narrows nothing.
 #[tokio::test]
 async fn an_instant_filter_value_that_is_no_instant_is_refused_in_the_services_words() {
     let (router, id) = a_settled_execution().await;
 
-    // (case, the report, the key, the value, the member the refusal names)
-    let rows: Vec<(&str, &str, &str, &str, &str)> = vec![
+    // (case, the key, the value, the member the refusal names) — the execution report's own
+    // instant keys, over each side each of them bounds.
+    let rows: Vec<(&str, &str, &str, &str)> = vec![
         (
             "a word where the execution report wants a floor",
-            "DescribeAutomationExecutions",
             "StartTimeAfter",
             "yesterday",
             "StartTime",
         ),
         (
             "an epoch count where it wants a ceiling",
-            "DescribeAutomationExecutions",
             "StartTimeBefore",
             "1717200000",
             "StartTime",
         ),
         (
             "a word under the scheduled-time floor",
-            "DescribeAutomationExecutions",
             "ScheduledTimeAfter",
             "soon",
             "ScheduledTime",
         ),
         (
-            "a date with no time under the step report's floor",
-            "DescribeAutomationStepExecutions",
-            "StartTimeAfter",
+            "a date with no time under the scheduled-time ceiling",
+            "ScheduledTimeBefore",
             "1 July 2024",
-            "StartTime",
-        ),
-        (
-            "an empty-ish value under its ceiling",
-            "DescribeAutomationStepExecutions",
-            "StartTimeBefore",
-            "-",
-            "StartTime",
+            "ScheduledTime",
         ),
     ];
 
-    for (case, operation, key, value, member) in rows {
+    for (case, key, value, member) in rows {
         let filters = json!([{"Key": key, "Values": [value]}]);
-        let (status, refused) = if operation == "DescribeAutomationExecutions" {
-            listed(&router, &filters).await
-        } else {
-            stepped(&router, &id, &filters).await
-        };
+        let (status, refused) = listed(&router, &filters).await;
         let expected = format!(
             "Fail to parse the {member} filter value: {value}. Please use date time in format \
              2018-01-01T00:00:00Z"
@@ -209,8 +199,29 @@ async fn an_instant_filter_value_that_is_no_instant_is_refused_in_the_services_w
         );
     }
 
-    // An instant the service reads is served, so the refusal is about the value and not about
-    // the key: one row per report.
+    // The STEP report of the same plane: a bound it cannot read states no bound, so the report
+    // is served and goes on reporting the step executions it holds. One row per side the key
+    // bounds, and per way a value is no instant.
+    for (case, key, value) in [
+        ("a word under the step report's ceiling", "StartTimeBefore", "yesterday"),
+        ("a date with no time under its floor", "StartTimeAfter", "1 July 2024"),
+        ("a value that is no date at all", "StartTimeBefore", "-"),
+    ] {
+        let filters = json!([{"Key": key, "Values": [value]}]);
+        let (status, served) = stepped(&router, &id, &filters).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the step report to be served, got {status} with {served}"
+        );
+        assert_eq!(
+            served["StepExecutions"].as_array().map(Vec::len),
+            Some(1),
+            "case {case:?}: expected the one step execution the report holds, got {served}"
+        );
+    }
+
+    // An instant the service reads is served by both reports, so the refusal above is about the
+    // value and not about the key.
     for (operation, key) in [
         ("DescribeAutomationExecutions", "StartTimeAfter"),
         ("DescribeAutomationStepExecutions", "StartTimeBefore"),

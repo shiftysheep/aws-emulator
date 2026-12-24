@@ -155,7 +155,10 @@ async fn a_read_pinned_to_another_revision_reports_both_tokens() {
 
     // Rows differ along where the wrong token comes from: the other version's revision (a
     // real token, for other content), a token nothing minted, one carrying the base64 sigils
-    // a revision is spelled with, and the current revision with a character dropped.
+    // a revision is spelled with, and the current revision with a character dropped — plus
+    // each bound of the member's own shape (`smithy_query(query="shape",
+    // shape="PackageVersionRevision")` — @length 1..50, @pattern `^\S+$`), so the sentence is
+    // pinned at the shortest and the longest revision a request may carry.
     let wrong: Vec<(&str, String)> = vec![
         ("the other version's revision", second_revision.clone()),
         ("an opaque token", "r1".to_string()),
@@ -164,6 +167,8 @@ async fn a_read_pinned_to_another_revision_reports_both_tokens() {
             "the current revision with one character dropped",
             first_revision[..first_revision.len() - 1].to_string(),
         ),
+        ("the shortest legal revision", "q".to_string()),
+        ("the longest legal revision", "q".repeat(50)),
     ];
     for (case, sent) in &wrong {
         let answer = download(&router, &first, Some(sent)).await;

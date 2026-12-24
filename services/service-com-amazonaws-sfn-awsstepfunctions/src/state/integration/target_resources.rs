@@ -102,7 +102,9 @@ pub struct Denied {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetNaming {
     /// The member carries the resource's ARN, so it IS the resource the access
-    /// request is over.
+    /// request is over — and a value that is NOT an ARN names no resource of the kind at
+    /// all, which is the invoked operation's own refusal to give rather than an access
+    /// request over the value itself ([`Self::arn_of`]).
     Arn,
     /// The member carries the resource's ARN or its NAME — both of which the invoked
     /// operation takes — and the ARN of that NAME carries, beside the name, an
@@ -181,10 +183,17 @@ impl TargetNaming {
             return Some(named.to_string());
         }
         match self {
-            Self::Arn => Some(named.to_string()),
             // Reached only for a value that is NOT an ARN, since an ARN is answered
-            // above: such a value is a name whose ARN this crate cannot mint, so it
-            // names no resource to form an access request over.
+            // above: a member the invoked operation documents as an ARN names no
+            // resource at all when the request carries something else in it, so there is
+            // nothing to decide an access request over and the malformed value is the
+            // invoked operation's own to refuse — which it does, under the error its
+            // model declares for an ARN it cannot read. Deciding one against the value
+            // itself would refuse the call under an access denial instead, naming a
+            // "resource" the account holds no such thing as.
+            Self::Arn => None,
+            // Reached for the same reason: such a value is a name whose ARN this crate
+            // cannot mint, so it names no resource to form an access request over.
             Self::ArnOrMintedName => None,
             Self::Named { service, prefix } => Some(::engine::emulator_arn(
                 service,

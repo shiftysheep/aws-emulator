@@ -15,9 +15,10 @@
 //!   served for;
 //! * the members whose values its records WITHHOLD, and how ([`OMITTED_MEMBERS`]);
 //! * the resources a call addressed, read off the identifiers its request carried
-//!   ([`super::audited_resources`]);
+//!   ([`super::audited_resources`]) — asked for only where the call was dispatched at all;
 //! * which of its refusals are decided BEFORE the operation runs, whose records carry no
-//!   request parameters at all ([`AuditedService::stopped_before_dispatch`]); and
+//!   request parameters and name no resource at all
+//!   ([`AuditedService::stopped_before_dispatch`]); and
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read
 //!   off a request, so it is stated per operation in [`audited_table`].
 //!
@@ -180,7 +181,9 @@ impl<Eng: Send + Sync + 'static> AuditedService for IamAudit<Eng> {
         // The resources the call addressed, read off the identifiers its request carried
         // ([`super::audited_resources`]). Nothing of the Region enters into it: this service
         // is global, and an IAM resource is named by its friendly name rather than by a
-        // regional identifier.
+        // regional identifier. Asked for a DISPATCHED call only: a call the authorization
+        // gate stopped reached no operation and addressed nothing
+        // ([`Self::stopped_before_dispatch`]).
         let _ = region;
         super::audited_resources::addressed_resources(operation, request_parameters)
     }
@@ -206,7 +209,8 @@ impl<Eng: Send + Sync + 'static> AuditedService for IamAudit<Eng> {
         // ([`crate::state::authorization`]) BEFORE the operation reads or writes anything,
         // and the refusal that gate answers is this code with this status. So a call refused
         // this way reached no operation, and its record carries neither the parameters it
-        // would have been dispatched with nor any response elements — while every refusal an
+        // would have been dispatched with nor any response elements, and names none of the
+        // resources its request asked for — while every refusal an
         // operation reaches of its own keeps them, because that call WAS dispatched:
         // the refusals carrying another code (an entity that is not there, a name the
         // account already holds, a quota) and the operations below, which answer this one

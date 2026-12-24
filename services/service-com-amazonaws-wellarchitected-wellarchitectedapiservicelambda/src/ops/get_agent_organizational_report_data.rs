@@ -3,12 +3,16 @@
 //! @op GetAgentOrganizationalReportData
 //!
 //! "Retrieves the data artifact for a completed Organizational Report as a short-lived
-//! presigned S3 URL": the report the request's `reportId` names is resolved in the store,
-//! and a report the clock has made ready is answered with the address its artifact is
-//! downloaded from in the `format` asked for, plus the instant that address stops
-//! verifying. The address, the bytes at it and the three encodings live in
-//! `crate::state` ([`crate::state::organizational_report_data_url`]); nothing here writes,
-//! beyond the deletions the retention had already made due.
+//! presigned S3 URL": the caller's entitlement to the ORGANIZATION the reports belong to is
+//! decided first — the organization itself read from the service that owns it, AWS
+//! Organizations ([`crate::state::caller_organization_id`]), and the entitlement from
+//! `crate::state`, the one place this service decides it — then the report the request's
+//! `reportId` names is resolved in the store, and a report the clock has made ready is
+//! answered with the address its artifact is downloaded from in the `format` asked for, plus
+//! the instant that address stops verifying. The address, the bytes at it and the three
+//! encodings live in `crate::state`
+//! ([`crate::state::organizational_report_data_url`]); nothing here writes, beyond the
+//! deletions the retention had already made due.
 //!
 //! ## Shape of an operation
 //!
@@ -182,9 +186,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // An Organizational Report is a snapshot "across all Agent Profiles within the
+        // caller's AWS Organization", so what the caller has to be entitled to is that
+        // ORGANIZATION — read from the service that owns that record, before anything of this
+        // service's is resolved.
+        let organization_id = crate::state::caller_organization_id(ctx).await;
+
         let now = std::time::SystemTime::now();
         let region = {
             let mut store = state.lock();
+
+            // The entitlement is decided BEFORE the id is resolved: a caller the organization
+            // is closed to learns nothing about which report ids exist in it, not even from
+            // the refusal it gets. The rule itself is this service's one decision for it
+            // (`crate::state::…::entitled_organization`): the organizational surface is "for
+            // use with AWS Organizations integration"
+            // (`smithy_query(query="doc", shape="CreateAgentOrganizationalProfile")`), and a
+            // caller that has not enabled that integration (`PutAgentPreferences`,
+            // `PreferenceKey$ORG_INTEGRATION`) is not integrated with its organization.
+            if let Err(denied) = store.entitled_organization(organization_id.as_deref()) {
+                return Err(
+                    GetAgentOrganizationalReportDataErrorModeled::AccessDeniedException(denied)
+                        .into(),
+                );
+            }
 
             // "Reports are retained for 90 days from creation, after which they are
             // automatically deleted": the deletions the clock had already made due are

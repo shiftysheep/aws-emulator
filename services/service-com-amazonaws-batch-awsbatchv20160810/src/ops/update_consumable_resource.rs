@@ -11,7 +11,10 @@
 //! `DescribeConsumableResource` reads the result back.
 //!
 //! A request carrying a `clientToken` is remembered: an identical repeat of it answers
-//! what the first one answered and applies nothing further.
+//! what the first one answered and applies nothing further. The token is the caller's own
+//! idempotency key and is taken whatever its length — a token past the maximum the model's
+//! `ClientRequestToken` publishes reaches this handler through the request as sent
+//! ([`crate::service::frontend_values`]) and keys the update exactly as a shorter one does.
 //!
 //! ## Shape of an operation
 //!
@@ -225,7 +228,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one token for two updates (the rule `SubmitServiceJob`'s own token already follows
         // here).
         let digest = request_digest(&input);
-        if let Some(token) = input.client_token.as_deref() {
+        // The token as the caller sent it: this service holds `clientToken` to no length, so a
+        // token past the modelled maximum reaches the handler through the request as sent
+        // rather than in the member the constraint walk read
+        // (`crate::service::frontend_values`). Either way it is the token this update is keyed
+        // by.
+        let client_token = input
+            .client_token
+            .clone()
+            .or_else(crate::service::frontend_values::sent_client_token);
+        if let Some(token) = client_token.as_deref() {
+            // What the walk no longer bounds on this path, this service bounds itself: the
+            // token is kept on the replay index and compared against every remembered update's
+            // ([`batch::validate_client_token`]).
+            batch::validate_client_token(token).map_err(|detail| {
+                UpdateConsumableResourceError::from(
+                    UpdateConsumableResourceErrorModeled::ClientException(
+                        batch::client_exception(detail),
+                    ),
+                )
+            })?;
             if let Some(applied) = state.consumable_resource_update_for_token(token, now) {
                 if applied.request_digest == digest {
                     return Ok(UpdateConsumableResourceOutput {
@@ -303,7 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holder's quantity performs (`state::consumable_claims`), because a claimant is
         // held by what is available and not by which call made it available.
         state.rearm_resting_jobs(now);
-        if let Some(token) = input.client_token.as_deref() {
+        if let Some(token) = client_token.as_deref() {
             state.remember_consumable_resource_update(
                 token,
                 batch::ConsumableResourceUpdate {

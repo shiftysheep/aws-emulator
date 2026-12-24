@@ -172,6 +172,61 @@ impl Emulator {
         (Self { router }, engine)
     }
 
+    /// One emulator with DataZone, IAM and the TOKEN SERVICE mounted on one shared engine,
+    /// plus that engine.
+    ///
+    /// What a suite whose rule is about the IAM policies in force on the CALLER needs
+    /// ([`crate::identity_policy_authorization`]): the role and its inline policy are IAM's
+    /// records, the session a request signs with is the token service's, and the decision
+    /// about each DataZone call is DataZone's — exactly how `core/router` assembles the three.
+    pub(crate) fn with_iam_and_sts() -> (Self, Arc<engine::InMemoryEngine>) {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.register_service(
+            service_com_amazonaws_datazone_datazone::EmulatedService::new(Arc::clone(&engine)),
+        );
+        router.register_service(
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        router.register_service(
+            service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        (Self { router }, engine)
+    }
+
+    /// Post one `application/x-www-form-urlencoded` body to the service signing as
+    /// `signing_name` on this emulator — the wire form IAM and the token service take — and
+    /// answer the status and the document it served.
+    ///
+    /// The call is made with [`DEFAULT_ACCESS_KEY_ID`], the account's own credential, which is
+    /// how a suite WRITES the records its cases are then driven against.
+    pub(crate) async fn query(&self, signing_name: &str, form: String) -> (u16, String) {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("{signing_name}.us-west-2.amazonaws.com"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={DEFAULT_ACCESS_KEY_ID}/20261021/us-west-2/\
+                     {signing_name}/aws4_request, SignedHeaders=host, Signature=0"
+                ),
+            )
+            .body(bytes::Bytes::from(form))
+            .expect("a valid request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        (
+            status,
+            String::from_utf8_lossy(&response.into_body()).to_string(),
+        )
+    }
+
     /// One emulator with DataZone alone, plus the engine it is mounted on.
     ///
     /// A suite reaches for the engine only when its FIXTURE needs a resource no

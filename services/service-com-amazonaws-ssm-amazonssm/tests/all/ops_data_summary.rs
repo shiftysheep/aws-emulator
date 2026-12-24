@@ -731,6 +731,74 @@ async fn a_published_type_this_service_has_collected_nothing_for_reports_nothing
     }
 }
 
+/// RULE: a type name the request asks for the DATA of — the `ResultAttributes` type a summary
+/// reports, and the type part of a `Filters` key — SELECTS the OpsData registered under it, so
+/// a type this endpoint has collected none of selects nothing and the summary is served an
+/// empty `Entities` list. Only the type an AGGREGATOR counts over declares a group, and that is
+/// the one held to the published type names
+/// (`a_request_naming_what_this_service_cannot_serve_is_refused_with_its_modelled_error`).
+#[tokio::test]
+async fn a_type_the_request_asks_for_the_data_of_selects_what_it_reported() {
+    let (router, _engine) = service();
+    seed_ops_items(&router).await;
+
+    // The rows span what the rule generalises over: WHERE the request carries the type name
+    // (the reported type, a filter key, an aggregator's own filter), and WHICH namespace the
+    // name is written in — AWS's own prefix and a caller's `Custom:` one, neither of which this
+    // endpoint publishes OpsData under.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a reported type name outside the published list",
+            json!({ "ResultAttributes": [{ "TypeName": "AWS:NotAType" }] }),
+        ),
+        (
+            "a caller's own reported type name",
+            json!({ "ResultAttributes": [{ "TypeName": "Custom:Mine" }] }),
+        ),
+        (
+            "a filter key over a type no OpsData is published under",
+            json!({ "Filters": [filter("AWS:NotAType", "Status", &["Open"], "Equal")] }),
+        ),
+        (
+            "a filter key over a caller's own type name",
+            json!({ "Filters": [filter("Custom:Mine", "Status", &["Open"], "Equal")] }),
+        ),
+        (
+            "a filter over an unpublished type beside the reported type it narrows",
+            json!({
+                "ResultAttributes": [{ "TypeName": TYPE_OPS_ITEM }],
+                "Filters": [filter("AWS:NotAType", "Status", &["Open"], "Equal")],
+            }),
+        ),
+        (
+            "an aggregator's own filter key over such a type",
+            json!({ "Aggregators": [{
+                "AggregatorType": "count",
+                "TypeName": TYPE_OPS_ITEM,
+                "AttributeName": "Status",
+                "Filters": [filter("AWS:NotAType", "Status", &["Open"], "Equal")],
+            }] }),
+        ),
+    ];
+
+    for (case, body) in rows {
+        let parsed = summary(&router, case, &body).await;
+        let reported = entities(&parsed);
+        let counted: usize = reported
+            .iter()
+            .map(|entity| entity["Data"].as_object().map_or(0, |data| {
+                data.values()
+                    .map(|item| item["Content"].as_array().map_or(0, Vec::len))
+                    .sum()
+            }))
+            .sum();
+        assert_eq!(
+            counted, 0,
+            "case {case:?}: expected a type nothing reported to select nothing, got {parsed}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_summary_reads_the_ops_data_of_the_region_it_was_signed_for() {
     let (router, _engine) = service();
@@ -885,7 +953,9 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
 
     // One row per way a request can name something the service cannot serve: the aggregator
     // (its aggregation, its type, its attribute, its nesting), the filter key (its form, its
-    // type, its attribute), the reported type name and the resume token.
+    // attribute) and the resume token. A type name the request asks for the DATA of is not one
+    // of them: it selects the nothing that type has reported
+    // (`a_type_the_request_asks_for_the_data_of_selects_what_it_reported`).
     let unpublished_type = invalid_type_name("AWS:NotAType");
     let own_type = invalid_type_name("Custom:Mine");
     let table: Vec<(&str, Value, &str, &str)> = vec![
@@ -973,14 +1043,6 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
              such as AWS:Application.Name.",
         ),
         (
-            // A filter key's TYPE part is a data type like any other: a name outside the
-            // published list is the type-name refusal, not a filter one.
-            "a filter key over a type no OpsData is published under",
-            json!({ "Filters": [filter("AWS:NotAType", "Status", &["Open"], "Equal")] }),
-            "InvalidTypeNameException",
-            &unpublished_type,
-        ),
-        (
             "a filter key over an attribute its type does not carry",
             json!({ "Filters": [filter(TYPE_OPS_ITEM, "NotAnAttribute", &["Open"], "Equal")] }),
             "InvalidFilter",
@@ -999,18 +1061,6 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
             "InvalidFilter",
             "Invalid filter key Category. The key format must be TypeName.AttributeName, \
              such as AWS:Application.Name.",
-        ),
-        (
-            "a reported type name outside the published list",
-            json!({ "ResultAttributes": [{ "TypeName": "AWS:NotAType" }] }),
-            "InvalidTypeNameException",
-            &unpublished_type,
-        ),
-        (
-            "a caller's own type name, which publishes no OpsData here",
-            json!({ "ResultAttributes": [{ "TypeName": "Custom:Mine" }] }),
-            "InvalidTypeNameException",
-            &own_type,
         ),
         (
             "a resume token naming no item of this result",

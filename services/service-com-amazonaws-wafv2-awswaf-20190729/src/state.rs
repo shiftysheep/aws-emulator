@@ -39,6 +39,9 @@ use crate::ops::types::{
 };
 /// The API-key value itself — the encrypted token a key IS.
 mod api_keys;
+/// WHICH kinds of protected resource a web ACL may key an `AssociationConfig` setting by,
+/// and how much of a request body each of them forwards for inspection.
+mod association_config;
 /// The account's CAPTCHA application integration: the URL a client loads it from, and the
 /// documents this emulator serves there.
 mod captcha_integration;
@@ -90,6 +93,7 @@ mod token_domains;
 /// and in which order.
 mod vendor_references;
 pub use api_keys::*;
+pub use association_config::*;
 pub use capacity::*;
 pub use captcha_integration::*;
 pub use catalog::*;

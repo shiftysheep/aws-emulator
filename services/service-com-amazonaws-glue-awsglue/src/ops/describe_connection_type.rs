@@ -259,7 +259,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             connection_properties: Some(details.connection_properties),
             connection_options: Some(details.connection_options),
             authentication_configuration: details.authentication_configuration,
-            compute_environment_configurations: Some(details.compute_environment_configurations),
+            // One configuration per compute environment the type is published as usable from,
+            // where the catalog publishes any: a type it publishes none for — a connector
+            // published by the protocol it speaks rather than by the runtimes that load it —
+            // reports no map at all rather than an empty one, exactly as the per-environment
+            // property maps below do.
+            compute_environment_configurations: (!details
+                .compute_environment_configurations
+                .is_empty())
+            .then_some(details.compute_environment_configurations),
             physical_connection_requirements: Some(details.physical_connection_requirements),
             // The create properties a compute environment addresses by keys of its OWN, where
             // the connector's catalog records any for that environment: these are the

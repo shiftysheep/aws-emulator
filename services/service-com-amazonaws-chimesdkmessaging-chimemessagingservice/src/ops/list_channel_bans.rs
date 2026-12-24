@@ -231,13 +231,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One stable ordered view: the member ARN is unique per ban, so successive pages
         // agree.
         let mut view: Vec<&crate::state::ChannelBanRecord> = channel.bans.iter().collect();
-        view.sort_by(|left, right| left.member_arn.cmp(&right.member_arn));
+        crate::state::ordered_by_cursor(&mut view, |ban| ban.member_arn.as_str());
 
-        // A `NextToken` names the last ban of the previous page, so this page resumes at
-        // the one after it in THIS ordered view — the one paging rule every listing of
-        // this service cuts its page by ([`crate::state::page_of`]).
+        // A `NextToken` names the last ban of the previous page AND the view it was issued
+        // for — this channel's bans — so this page resumes at the one after it in THAT
+        // ordered view, and a token presented to another channel's bans, where the same
+        // member ARN sits at another position, is refused instead
+        // ([`crate::state::page_of`]).
+        let identity = crate::state::view_identity(&[Some(channel.arn.as_str())]);
         let page = crate::state::page_of(
             &view,
+            &identity,
             page_size,
             token_key,
             input.next_token.as_deref(),

@@ -5,8 +5,10 @@
 //! Reports one `DataSourceSummary` per PERSISTED data source of ONE project of a domain,
 //! in the stored map's order, with `@paginated` `nextToken` pages and the
 //! `environmentIdentifier` / `connectionIdentifier` / `type` / `status` / `name` query
-//! filters applied. It is a reporting operation: the only write it makes is materialising
-//! a lifecycle step the clock already owed.
+//! filters applied. Every one of those members, `projectIdentifier` included, is bound to
+//! the query string and so narrows the result rather than addressing a resource: a filter
+//! nothing matches is an empty page. It is a reporting operation: the only write it makes
+//! is materialising a lifecycle step the clock already owed.
 //!
 //! ## Shape of an operation
 //!
@@ -245,24 +247,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(MAX_MAX_RESULTS)
             .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
 
-        // The listing is scoped to a project OF a domain, and `projectIdentifier` is
-        // required: a domain on its way out no longer holds its contents, and a project
-        // this domain has no record of holds no data sources to report, so each miss is
-        // the not-found every operation addressing that resource answers rather than an
-        // empty page.
+        // The listing is scoped to a domain, which the request ADDRESSES in its path: a
+        // domain on its way out no longer holds its contents, so that miss is the not-found
+        // every operation addressing that resource answers.
+        //
+        // `projectIdentifier` is bound to the QUERY STRING, so it is a FILTER over the data
+        // sources this domain holds and not a resource this request addresses: a project
+        // this domain has no data source for narrows the result to nothing, which is the
+        // empty page the output's required `items` carries, never a miss.
         let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
             ListDataSourcesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                 message: ResourceKind::Domain.not_found_message(),
             })
         })?;
-        if !domain.projects.contains_key(&input.project_identifier) {
-            return Err(ListDataSourcesErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: ResourceKind::Project.not_found_message(),
-                },
-            )
-            .into());
-        }
 
         // The data sources the request asks for, in the one order the store holds them: by
         // their own identifier, which a data source is minted with in increasing order, so

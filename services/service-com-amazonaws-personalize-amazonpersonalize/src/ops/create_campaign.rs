@@ -125,8 +125,8 @@ use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state a
 
 use crate::state::pipeline::{
     already_exists_message, campaign_arn, catalog_limit_reached_message, due_after,
-    limit_reached_message, recipe, CampaignRecord, DEFAULT_MIN_PROVISIONED_TPS,
-    MAX_RETAINED_CATALOG_ENTRIES,
+    limit_reached_message, missing_solution_version, recipe, CampaignRecord,
+    DEFAULT_MIN_PROVISIONED_TPS, MAX_RETAINED_CATALOG_ENTRIES,
 };
 use crate::state::{resource_not_found_message, MissingResource, MAX_CAMPAIGNS};
 
@@ -231,9 +231,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // order cannot invert.
         let mut state = state.lock();
 
+        // "The Amazon Resource Name (ARN) of the solution version to deploy": the campaign
+        // is built on a solution version, which this service resolves through the SOLUTION
+        // that version belongs to, so a reference whose solution was never created is
+        // refused as that missing solution and only a version id its solution never minted
+        // reads the version's own wording ([`missing_solution_version`]). Either way the
+        // ARN the request carried is the sentence's one variable part.
         let Some(version) = state.solution_versions.get(&input.solution_version_arn) else {
             return Err(not_found(
-                MissingResource::SolutionVersion,
+                missing_solution_version(&state, &input.solution_version_arn),
                 &input.solution_version_arn,
             ));
         };

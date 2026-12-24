@@ -340,11 +340,12 @@ async fn a_shutdown_completes_inside_the_window_a_teardown_caller_has() {
             "case {case:?}: GetSession and GetSessionStatus must report the same state"
         );
         // "The date and time that the session ended": a session whose shutdown is still under
-        // way has not ended, so the end it is due to settle at is not an end it reports; one
-        // whose shutdown is complete reports the instant it ended.
+        // way has not ended, so the end it is due to settle at is not the end it reports — it
+        // carries the epoch instant until it ends; one whose shutdown is complete reports the
+        // instant it ended.
         let ended = expected == SESSION_STATE_TERMINATED;
         assert_eq!(
-            !status["EndDateTime"].is_null(),
+            status["EndDateTime"].as_f64().is_some_and(|end| end > 0.0),
             ended,
             "case {case:?}: expected an end instant reported = {ended}, got {status:?}"
         );

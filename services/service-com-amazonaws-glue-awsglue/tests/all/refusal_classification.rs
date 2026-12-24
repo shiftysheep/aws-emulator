@@ -446,14 +446,13 @@ async fn a_catalog_name_the_surface_forbids_earns_the_catalogs_own_sentence() {
 
 /// A form type `Name` outside what `FormTypeName` admits is refused with `PutFormType`'s own
 /// `InvalidInputException`, never with the cross-service `ValidationException`, and its
-/// message is the business-metadata surface's JSON document carrying AWS's constraint report
-/// — the value withheld and the expression quoted as the model declares it. A name the
-/// member admits is stored and read back.
+/// message is AWS's constraint report itself — the value withheld and the expression quoted as
+/// the model declares it. A name the member admits is stored and read back.
 ///
 /// The rows differ along how the name misses the member's requirements: where the character
 /// outside the expression sits, and a name past the member's length maximum.
 #[tokio::test]
-async fn a_form_type_name_outside_the_member_earns_the_surfaces_own_document() {
+async fn a_form_type_name_outside_the_member_earns_the_surfaces_own_report() {
     let router = emulator();
 
     let too_long = format!("D{}", "e".repeat(128));
@@ -517,7 +516,7 @@ async fn a_form_type_name_outside_the_member_earns_the_surfaces_own_document() {
         );
         assert_eq!(
             error_message(&body),
-            document(&constraint_report(requirements)),
+            constraint_report(requirements),
             "case {case}: unexpected wording for {name:?}"
         );
     }
@@ -564,21 +563,12 @@ fn constraint_report(requirements: &[String]) -> String {
     format!("{detected}: {}", clauses.join("; "))
 }
 
-/// A sentence as the business-metadata surface puts it on the wire: a JSON document carrying
-/// it under a `Message` key. Written here independently of the service, so the suite pins
-/// the shape.
-fn document(sentence: &str) -> String {
-    serde_json::json!({ "Message": sentence }).to_string()
-}
-
-/// The message a duplicate glossary TERM name is refused with: this surface's document
-/// carrying a sentence that names the term's name and the glossary it was asked for in,
-/// since a term's name identifies it within one glossary and is free in every other.
+/// The message a duplicate glossary TERM name is refused with: the sentence that names the
+/// term's name and the glossary it was asked for in, since a term's name identifies it within
+/// one glossary and is free in every other.
 /// Written here independently of the service, so the suite pins the wording.
 fn duplicate_term_message(glossary: &str, name: &str) -> String {
-    document(&format!(
-        "A glossary term with name '{name}' already exists in glossary '{glossary}'."
-    ))
+    format!("A glossary term with name '{name}' already exists in glossary '{glossary}'.")
 }
 
 // ---------------------------------------------------------------------------
@@ -586,15 +576,14 @@ fn duplicate_term_message(glossary: &str, name: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// A second `CreateGlossaryTerm` for a name the addressed glossary already holds is refused
-/// with `AlreadyExistsException` whose message is this surface's JSON document naming the
-/// term the write asked for and the glossary it asked for it in — and the same refusal is
-/// what the loser of a RACE between simultaneous creates is answered with, exactly one of
-/// which wins.
+/// with `AlreadyExistsException` whose message names the term the write asked for and the
+/// glossary it asked for it in — and the same refusal is what the loser of a RACE between
+/// simultaneous creates is answered with, exactly one of which wins.
 ///
 /// The rows differ along the form and length of the term's name, and along how many creates
 /// are in flight at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_duplicate_glossary_term_names_the_term_in_the_surfaces_document() {
+async fn a_duplicate_glossary_term_names_the_term_and_its_glossary() {
     let router = Arc::new(emulator());
     let glossary = ok(&router, "CreateGlossary", &json!({ "Name": "terms" })).await;
     let glossary_id = glossary["Id"]
@@ -1367,14 +1356,16 @@ async fn an_operations_own_refusal_envelope_covers_both_refusal_layers() {
     }
 }
 
-/// A data quality run `RunId` the member admits is an ADDRESS, whatever it spells: it reaches
-/// the lookup and a run nothing was minted under is the operation's modelled
-/// `EntityNotFoundException` naming the account and the requested id. A value the member's own
-/// `@pattern` rules out is no address at all and is refused by the request-validation layer
-/// before the store is consulted. The id a start minted serves its own run.
+/// A data quality run `RunId` carrying the spelling every minted one carries is an ADDRESS,
+/// whatever its token: it reaches the lookup and a run nothing was minted under is the
+/// operation's modelled `EntityNotFoundException` naming the account and the requested id. A
+/// value the member's own `@pattern` rules out is no value at all and is refused by the
+/// request-validation layer before the store is consulted, and one WITHOUT that spelling is the
+/// operation's own malformed-request refusal
+/// (`tests/all/data_quality_run_id_grammar.rs`). The id a start minted serves its own run.
 ///
-/// The rows differ along which operation addressed the run and how the id departs from the
-/// spelling a mint uses.
+/// The rows differ along which operation addressed the run and along the token behind the
+/// prefix.
 #[tokio::test]
 async fn a_run_id_the_member_admits_reaches_the_data_quality_lookup() {
     let router = emulator();
@@ -1384,11 +1375,13 @@ async fn a_run_id_the_member_admits_reaches_the_data_quality_lookup() {
         "CancelDataQualityRuleRecommendationRun",
     ] {
         for (case, run_id) in [
-            ("an id of no recognisable form", "not-a-run-id"),
-            ("the prefix in the wrong case", "DQRUN-0123456789abcdef"),
-            ("a prefix of the prefix", "dqru"),
-            ("the prefix carried in the middle", "run-dqrun-0123"),
-            ("a bare hexadecimal id", "ffffffffffffffffffffffffffffffff"),
+            ("a token of no recognisable form", "dqrun-not-a-run-id"),
+            ("a token of capitals", "dqrun-0123456789ABCDEF"),
+            ("a token carrying the prefix again", "dqrun-dqrun-0123"),
+            (
+                "a bare hexadecimal token",
+                "dqrun-ffffffffffffffffffffffffffffffff",
+            ),
         ] {
             let (status, body) = call(&router, operation, &json!({ "RunId": run_id })).await;
             assert_eq!(

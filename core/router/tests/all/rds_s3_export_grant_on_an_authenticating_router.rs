@@ -303,13 +303,14 @@ async fn listed_keys(
 }
 
 /// `[(name, value.to_string()), ..]` — the parameters of one call.
+///
+/// Declared here and used below: `macro_rules!` is in scope from its definition to the end of
+/// this module, so the suite needs no re-export of it.
 macro_rules! params {
     ($($name:expr => $value:expr),* $(,)?) => {
         [$(($name, $value.to_string())),*]
     };
 }
-
-pub(crate) use params;
 
 /// The `Message` of an awsQuery error answer.
 pub(crate) fn message_of(body: &str) -> String {

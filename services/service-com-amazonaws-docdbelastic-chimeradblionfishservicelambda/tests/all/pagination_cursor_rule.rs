@@ -25,7 +25,9 @@
 // The emulator, the query-value encoder, the request sender and the `CreateCluster` body
 // this suite drives are the ones the crate's test crate already exposes, rather than a
 // further copy of each.
-use crate::error_type_header_form::{answer, emulator, label, minimal_create};
+use crate::error_type_header_form::{
+    answer, emulator, emulator_with_engine, label, minimal_create, store_token_key,
+};
 use serde_json::Value;
 use service_com_amazonaws_docdbelastic_chimeradblionfishservicelambda::state;
 use smithy_server_runtime::MultiServiceRouter;
@@ -229,7 +231,8 @@ async fn every_list_operation_refuses_a_cursor_this_service_did_not_issue() {
 
 #[tokio::test]
 async fn every_list_operation_refuses_a_respelling_of_the_cursor_it_issued_itself() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
+    let token_key = store_token_key(&engine);
     let cluster = create_cluster(&router, "respellalpha").await;
     create_cluster(&router, "respellbravo").await;
     let snapshot = create_snapshot(&router, &cluster, "respellalpha-one").await;
@@ -247,12 +250,20 @@ async fn every_list_operation_refuses_a_respelling_of_the_cursor_it_issued_itsel
         (
             "ListClusterSnapshots",
             "/cluster-snapshots",
-            state::encode_page_token(state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG, &snapshot),
+            state::encode_page_token(
+                &token_key,
+                state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
+                &snapshot,
+            ),
         ),
         (
             "ListPendingMaintenanceActions",
             "/pending-actions",
-            state::encode_page_token(state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG, &cluster),
+            state::encode_page_token(
+                &token_key,
+                state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG,
+                &cluster,
+            ),
         ),
     ];
     // One row per re-spelling of an issued cursor's hex digits: the mint emits lowercase
@@ -292,7 +303,8 @@ async fn every_list_operation_refuses_a_respelling_of_the_cursor_it_issued_itsel
 
 #[tokio::test]
 async fn every_list_operation_accepts_a_cursor_it_issued_itself() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
+    let token_key = store_token_key(&engine);
     let cluster = create_cluster(&router, "resumealpha").await;
     create_cluster(&router, "resumebravo").await;
     let snapshot = create_snapshot(&router, &cluster, "resumealpha-one").await;
@@ -313,13 +325,21 @@ async fn every_list_operation_accepts_a_cursor_it_issued_itself() {
             "ListClusterSnapshots",
             "/cluster-snapshots",
             "snapshots",
-            state::encode_page_token(state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG, &snapshot),
+            state::encode_page_token(
+                &token_key,
+                state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
+                &snapshot,
+            ),
         ),
         (
             "ListPendingMaintenanceActions",
             "/pending-actions",
             "resourcePendingMaintenanceActions",
-            state::encode_page_token(state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG, &cluster),
+            state::encode_page_token(
+                &token_key,
+                state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG,
+                &cluster,
+            ),
         ),
     ];
 

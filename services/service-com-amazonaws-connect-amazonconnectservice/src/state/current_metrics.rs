@@ -41,6 +41,35 @@ pub const CURRENT_METRICS_PARAMETER: &str = "CurrentMetrics";
 /// The member name a refusal of the sort order names, as the model spells it.
 pub const SORT_CRITERIA_PARAMETER: &str = "SortCriteria";
 
+/// The path the validation envelope names that same member by: the member in lowerCamel, which is
+/// how the layer in front of these handlers spells every member path it reports
+/// (`crate::state::constraint_violation`). It is a DIFFERENT spelling from
+/// [`SORT_CRITERIA_PARAMETER`], which is the one this service's own sentences name a parameter by,
+/// and the two are not interchangeable.
+pub const SORT_CRITERIA_MEMBER_PATH: &str = "sortCriteria";
+
+/// How many criteria one real-time report may be ordered by: the `@length` maximum of the shape
+/// its own member targets (`smithy_query(query="operation",operation="GetCurrentMetricData")` ->
+/// `SortCriteria` targets `CurrentMetricSortCriteriaMaxOne`, a list of length min 0 max 1), which
+/// the member's documentation states in prose as well ("You can enter one sort criteria").
+pub const CURRENT_METRIC_SORT_CRITERIA_MAXIMUM: usize = 1;
+
+/// The shape name the validation in front of this endpoint PRINTS one sort criterion under, and
+/// the members it prints it with, in the order it prints them.
+///
+/// The object that layer prints is ITS OWN request type rather than this model's shape: the
+/// recorded refusal of a criteria list past the bound above quotes each entry as
+/// `SortField(sortBy=<metric>, sortOrder=<order>)`, where the model declares the shape
+/// `CurrentMetricSortCriteria` with the members `SortByMetric` and `SortOrder`
+/// (`smithy_query(query="shape",shape="CurrentMetricSortCriteria")`). The shape name and the two
+/// member spellings are fixed text of that message — nothing about any one request — so they are
+/// stated here, while the VALUES printed under them are the ones the request carried.
+const SORT_CRITERION_PRINTED_SHAPE: &str = "SortField";
+/// See [`SORT_CRITERION_PRINTED_SHAPE`]: the member `SortByMetric` is printed under this name.
+const SORT_CRITERION_PRINTED_SORT_BY: &str = "sortBy";
+/// See [`SORT_CRITERION_PRINTED_SHAPE`]: the member `SortOrder` is printed under this name.
+const SORT_CRITERION_PRINTED_SORT_ORDER: &str = "sortOrder";
+
 /// The page size the real-time endpoint uses when the caller sends no `MaxResults`: the modelled
 /// maximum of its page-size member (`MaxResult100`, range 1..100), as
 /// [`super::LIST_INSTANCES_DEFAULT_PAGE_SIZE`] explains for the listings beside it, so an
@@ -192,6 +221,114 @@ pub fn sort_criteria_refusal(
                 .filter(|metric| UNSORTABLE_CURRENT_METRICS.contains(metric))
         })
         .map(super::metric_not_valid_for_sorting)
+}
+
+/// How this endpoint judges HOW MANY criteria a request asks its results in, or `None` for a list
+/// its own member admits.
+///
+/// The bound is the one that member publishes ([`CURRENT_METRIC_SORT_CRITERIA_MAXIMUM`]) and the
+/// refusal is the validation envelope naming the member path and that bound
+/// (`crate::state::constraint_violation`), answered under the modelled error this endpoint words
+/// every parameter it cannot act on with — the shape its recorded refusal of this very member
+/// names, rather than the one the layer in front of the handlers names for itself. It is judged
+/// HERE rather than at the request boundary (`skip_validation` on `SortCriteria` in
+/// `crate::ops::types::get_current_metric_data_types`) because the clause quotes the criteria the
+/// request carried, printed as that layer prints them
+/// ([`SORT_CRITERION_PRINTED_SHAPE`]) — a rendering only the handler, which holds the request's
+/// own values, can state.
+#[must_use]
+pub fn sort_criteria_bound_refusal(
+    criteria: Option<&[CurrentMetricSortCriteria]>,
+) -> Option<InvalidParameterException> {
+    let criteria = criteria?;
+    if criteria.len() <= CURRENT_METRIC_SORT_CRITERIA_MAXIMUM {
+        return None;
+    }
+    let clause = match printed_sort_criteria(criteria) {
+        Some(printed) => super::quoted_constraint_violation_clause(
+            SORT_CRITERIA_MEMBER_PATH,
+            &printed,
+            &super::length_at_most_rule(CURRENT_METRIC_SORT_CRITERIA_MAXIMUM),
+        ),
+        // A list too large to quote keeps the clause and drops the value half, which is what every
+        // other refusal of this service states anyway (`super::constraint_violation_clause`): the
+        // member and the bound are the refusal, and the criteria are what the caller already holds.
+        None => super::constraint_violation_clause(
+            SORT_CRITERIA_MEMBER_PATH,
+            &super::length_at_most_rule(CURRENT_METRIC_SORT_CRITERIA_MAXIMUM),
+        ),
+    };
+    Some(InvalidParameterException {
+        message: Some(super::stated_constraint_violations(
+            ::std::slice::from_ref(&clause),
+        )),
+    })
+}
+
+/// The criteria `criteria` as the refusal above quotes them: the entries in the order the request
+/// carried them, each printed as the layer in front of this endpoint prints one
+/// ([`SORT_CRITERION_PRINTED_SHAPE`]), inside the bracketed list form every collection a
+/// constraint clause quotes takes.
+///
+/// Both forms are the shared renderings of them (`service_common::validation::rendered_record`
+/// inside `rendered_list`), so the criteria read as any other collection a clause quotes, and a
+/// member the request left unset prints as the marker that form states for one
+/// (`service_common::validation::UNSET_MEMBER`).
+///
+/// `None` for a list whose rendering would be longer than the ceiling every clause of this tree
+/// quotes a value up to (`service_common::validation::MAX_RESTORED_ECHO`), MEASURED before anything
+/// is built: the entries of this member are not themselves bounded once its own `@length` is left
+/// to this handler, so what one request can make this service render and answer stays a constant of
+/// the tree rather than a count of what the caller sent.
+fn printed_sort_criteria(criteria: &[CurrentMetricSortCriteria]) -> Option<String> {
+    let ceiling = ::service_common::validation::MAX_RESTORED_ECHO;
+    // The brackets, plus `, ` between entries and the printed entry itself — the same measurement
+    // the shared walk makes before it renders a collection.
+    let mut rendered_length = 2;
+    for criterion in criteria {
+        rendered_length += printed_criterion_length(criterion) + 2;
+        if rendered_length > ceiling {
+            return None;
+        }
+    }
+    let printed: Vec<String> = criteria
+        .iter()
+        .map(|criterion| {
+            let unset = ::service_common::validation::UNSET_MEMBER;
+            ::service_common::validation::rendered_record(
+                SORT_CRITERION_PRINTED_SHAPE,
+                &[
+                    (
+                        SORT_CRITERION_PRINTED_SORT_BY,
+                        criterion.sort_by_metric.as_deref().unwrap_or(unset),
+                    ),
+                    (
+                        SORT_CRITERION_PRINTED_SORT_ORDER,
+                        criterion.sort_order.as_deref().unwrap_or(unset),
+                    ),
+                ],
+            )
+        })
+        .collect();
+    let entries: Vec<&str> = printed.iter().map(String::as_str).collect();
+    Some(::service_common::validation::rendered_list(&entries))
+}
+
+/// How long one criterion's printed form is, counted BEFORE it is built — the shape name, the
+/// parentheses, and each member's name, `=` and value — so a list too large to quote is never
+/// rendered only to be dropped.
+fn printed_criterion_length(criterion: &CurrentMetricSortCriteria) -> usize {
+    let unset = ::service_common::validation::UNSET_MEMBER;
+    let value = |member: Option<&str>| member.unwrap_or(unset).len();
+    SORT_CRITERION_PRINTED_SHAPE.len()
+        + 2 // the parentheses
+        + 2 // the `, ` between the two members
+        + SORT_CRITERION_PRINTED_SORT_BY.len()
+        + 1 // the `=`
+        + value(criterion.sort_by_metric.as_deref())
+        + SORT_CRITERION_PRINTED_SORT_ORDER.len()
+        + 1
+        + value(criterion.sort_order.as_deref())
 }
 
 /// What one real-time metric request asks the report for: the scope it narrows to, the dimensions

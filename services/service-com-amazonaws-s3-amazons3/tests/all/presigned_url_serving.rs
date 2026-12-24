@@ -59,7 +59,11 @@ const EXPIRED_MESSAGE: &str = "Request has expired";
 /// the one every handler hands a URL out through — so what this suite drives is a URL a
 /// client's signer and this emulator both compute the same signature for, rather than a
 /// signature written by hand.
-fn presigned(
+///
+/// `pub(crate)`, like the three helpers below it: the suite that pins the NEGATIVE half of the
+/// same rule ([`super::tampered_presigned_object_reads`]) mints, stages and fetches through
+/// these rather than standing up a second copy of them.
+pub(crate) fn presigned(
     emulator: &Emulator,
     method: &str,
     path: &str,
@@ -102,7 +106,7 @@ fn presigned_at(
 
 /// Fetch `url` the way a client fetches a presigned URL: no `Authorization` header at all,
 /// and nothing but the `host` it was signed for.
-async fn fetch(emulator: &Emulator, method: &str, url: &str, body: &[u8]) -> Answer {
+pub(crate) async fn fetch(emulator: &Emulator, method: &str, url: &str, body: &[u8]) -> Answer {
     fetch_at(emulator, HOST, method, url, body).await
 }
 
@@ -121,7 +125,7 @@ async fn fetch_at(
 ///
 /// The credential scope is what routes the request and names the Region; no signature is
 /// computed, because the harness has authentication off while a fixture is staged.
-async fn staged(emulator: &Emulator, method: &str, uri: &str, body: &[u8]) -> Answer {
+pub(crate) async fn staged(emulator: &Emulator, method: &str, uri: &str, body: &[u8]) -> Answer {
     let authorization = format!(
         "AWS4-HMAC-SHA256 Credential={}/20260101/{REGION}/{SIGNING_NAME}/aws4_request, \
          SignedHeaders=host, Signature=not-verified",
@@ -139,7 +143,7 @@ async fn staged(emulator: &Emulator, method: &str, uri: &str, body: &[u8]) -> An
 
 /// `length` bytes whose value depends on the position, so a served body that is not the
 /// stored one cannot pass by accident.
-fn payload(seed: u8, length: usize) -> Vec<u8> {
+pub(crate) fn payload(seed: u8, length: usize) -> Vec<u8> {
     (0..length)
         .map(|index| (index as u8).wrapping_mul(31).wrapping_add(seed))
         .collect()
@@ -411,12 +415,13 @@ async fn a_presigned_url_is_served_at_every_address_form() {
 }
 
 /// SigV4's `UriEncode` for a path: only the unreserved characters and the `/` separator stay.
-const PATH_ENCODE_SET: &::percent_encoding::AsciiSet = &::percent_encoding::NON_ALPHANUMERIC
-    .remove(b'/')
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
+pub(crate) const PATH_ENCODE_SET: &::percent_encoding::AsciiSet =
+    &::percent_encoding::NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
 
 /// RULE 2: a presigned request fetched after its window has closed is refused with the window
 /// it was refused on.

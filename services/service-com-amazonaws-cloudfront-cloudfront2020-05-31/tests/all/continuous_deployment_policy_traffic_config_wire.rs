@@ -322,7 +322,14 @@ fn assert_traffic(config: &Node, traffic: &Traffic, case: &str, context: &str) {
             return;
         }
         Traffic::SingleWeight { weight, stickiness } => {
-            let mut parameters = vec![("Weight", weight.to_string())];
+            // The answer states the weight the way this API writes a floating-point member:
+            // always with a fractional part
+            // (`service_common::query_decimal_floats::decimal_float_text`, the one home for
+            // that form), so a whole weight reads `0.0` rather than `0`.
+            let mut parameters = vec![(
+                "Weight",
+                service_common::query_decimal_floats::decimal_float_text(*weight),
+            )];
             match stickiness {
                 Some((idle, maximum)) => {
                     parameters.push((

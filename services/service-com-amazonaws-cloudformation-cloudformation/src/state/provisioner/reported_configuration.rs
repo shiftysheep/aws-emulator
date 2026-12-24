@@ -1568,6 +1568,11 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 describe_detective_graph(ctx, region, physical_resource_id).await
             }
+            // Amazon CodeGuru Profiler's own read of ONE profiling group, by the name that is
+            // this resource's physical id.
+            Self::CodeGuruProfilerProfilingGroup => {
+                describe_codeguruprofiler_profiling_group(ctx, region, physical_resource_id).await
+            }
             // Security Hub's own read of each V2 resource, by the ARN that service answered
             // for it.
             Self::SecurityHubV2(resource_kind) => {
@@ -1668,6 +1673,11 @@ impl Provisioner {
             // Boxed for the reason the arm above is.
             Self::AppFlowFlow => {
                 Box::pin(describe_appflow_flow(ctx, region, physical_resource_id)).await
+            }
+            // The same service's own read of the registration, by the label the stack published
+            // for it. Boxed for the reason the arms above are.
+            Self::AppFlowConnector => {
+                Box::pin(describe_appflow_connector(ctx, region, physical_resource_id)).await
             }
             // Amazon AppIntegrations' own read of the data integration, by the ARN it built
             // around the id it minted — this resource's physical id.

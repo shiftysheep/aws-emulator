@@ -493,6 +493,21 @@ async fn start_export_naming(
     call(&destination.router, "StartExportTask", &request).await
 }
 
+/// Wait for the export `identifier` to have RUN, asserting it was performed.
+///
+/// "The export process runs in the background", so the objects are written by the export as it
+/// runs rather than by the call that accepted it: what one wrote is read back only once the
+/// task reports having stopped ([`crate::rds_s3_integration::settled_export`]).
+async fn exported(destination: &Destination, case: &str, identifier: &str) {
+    let settled =
+        crate::rds_s3_integration::settled_export(&destination.router, case, identifier).await;
+    assert_eq!(
+        text(&settled, "Status"),
+        st::EXPORT_TASK_STATUS_COMPLETE,
+        "case {case:?}: an export that was performed stops at COMPLETE, got {settled}"
+    );
+}
+
 /// The keys the destination bucket holds under `prefix`, through Amazon S3's own listing.
 async fn listed_keys(destination: &Destination, prefix: &str) -> Vec<String> {
     s3(&destination.router)
@@ -584,6 +599,7 @@ async fn an_export_writes_a_parquet_object_for_every_table_of_every_source_kind(
             start_export(&destination, &identifier, &source_arn, *prefix).await,
         );
         let export_prefix = st::export_prefix(*prefix, &identifier);
+        exported(&destination, case, &identifier).await;
         let keys = listed_keys(&destination, &export_prefix).await;
         for table in SEEDED {
             let table_prefix = format!("{export_prefix}{DATABASE}/{DATABASE}.{}/", table.table);
@@ -666,6 +682,7 @@ async fn the_export_summary_object_describes_the_export_that_ran() {
 
         let export_prefix = st::export_prefix(*prefix, &identifier);
         let key = st::export_info_key(&export_prefix, &identifier);
+        exported(&destination, case, &identifier).await;
         let keys = listed_keys(&destination, &export_prefix).await;
         assert!(
             keys.contains(&key),
@@ -786,6 +803,7 @@ async fn an_exact_numeric_column_is_exported_as_a_decimal_of_its_own_precision_a
         start_export(&destination, identifier, &source_arn, None).await,
     );
     let export_prefix = st::export_prefix(None, identifier);
+    exported(&destination, "export the decimal table", identifier).await;
     let keys = listed_keys(&destination, &export_prefix).await;
     let key = keys
         .iter()

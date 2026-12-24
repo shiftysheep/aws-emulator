@@ -55,7 +55,10 @@
 //!   ([`analytics_name_already_taken`] for a create, [`analytics_name_already_exists`] for a
 //!   rename, each in the sentence the shape THAT operation models documents), and a resource
 //!   a delete cannot drop because something still references it ([`resource_in_use`], which
-//!   reports the ARN of the resource that is in use).
+//!   reports the ARN of the resource that is in use);
+//! * a request that would take a resource past a limit this service holds it to
+//!   ([`limit_exceeded`]), which states ONE fixed sentence whichever limit it was and names
+//!   neither the bound nor the resource the bound is about.
 //!
 //! Beside them is the identifier form a path label must have, which lives on
 //! [`super::is_resource_id`] beside the minter it is the companion of. A handler asks
@@ -65,7 +68,8 @@
 
 use crate::ops::types::{
     DuplicateResourceException, InvalidParameterException, InvalidRequestException,
-    ResourceConflictException, ResourceInUseException, ResourceNotFoundException,
+    LimitExceededException, ResourceConflictException, ResourceInUseException,
+    ResourceNotFoundException,
 };
 
 use super::ComAmazonawsConnectAmazonconnectserviceState;
@@ -710,7 +714,42 @@ pub fn duplicate_routing_profile_name(name: &str) -> DuplicateResourceException 
 /// [`crate::scaffolded::Scaffolded::validation`], the channel for a refusal this model declares
 /// no shape for, rather than building a modelled error with it.
 pub fn constraint_violation(member: &str, rule: &str) -> String {
-    format!("1 validation error detected: Value at '{member}' failed to satisfy constraint: {rule}")
+    let clause = constraint_violation_clause(member, rule);
+    stated_constraint_violations(::std::slice::from_ref(&clause))
+}
+
+/// ONE clause of that envelope, with no value half: `Value at '<member>' failed to satisfy
+/// constraint: <rule>`.
+///
+/// The half of [`constraint_violation`] a refusal stating SEVERAL clauses assembles itself: one
+/// request is refused once, however many requirements of however many members it broke, so the
+/// clauses go in one envelope ([`stated_constraint_violations`]) rather than in one refusal each.
+pub fn constraint_violation_clause(member: &str, rule: &str) -> String {
+    format!("Value at '{member}' failed to satisfy constraint: {rule}")
+}
+
+/// The same clause QUOTING the value the request carried: `Value '<value>' at '<member>' failed
+/// to satisfy constraint: <rule>`.
+///
+/// For the one plane whose recorded refusals state the value — the v1 metric endpoints' order,
+/// whose own validation PRINTS the criteria it refused
+/// (`crate::state::current_metrics::sort_criteria_bound_refusal`) — while every refusal this
+/// service states through [`constraint_violation_clause`] names the member and the requirement
+/// alone. `value` is the rendering of what the request sent, so nothing but that rendering is
+/// decided here.
+pub fn quoted_constraint_violation_clause(member: &str, value: &str, rule: &str) -> String {
+    format!("Value '{value}' at '{member}' failed to satisfy constraint: {rule}")
+}
+
+/// The envelope over `clauses`: `<n> validation error(s) detected: ` followed by the clauses,
+/// separated as the framework separates two of them.
+///
+/// The count word, its inflection and the separator are the framework's own, read back out of its
+/// rendering (`service_common::validation_message::envelope_over`) rather than spelled here, so a
+/// refusal stating two clauses reads exactly as one stating a single clause does. An empty clause
+/// list is no refusal at all and states nothing; every caller asks whether it has a clause first.
+pub fn stated_constraint_violations(clauses: &[String]) -> String {
+    ::service_common::validation_message::envelope_over(clauses).unwrap_or_default()
 }
 
 /// The [`constraint_violation`] rule clause for a value that is not a member of the set its
@@ -860,12 +899,23 @@ pub fn analytics_name_already_taken() -> ResourceConflictException {
     }
 }
 
+/// The sentence this service's `DuplicateResourceException` carries where the plane that
+/// raises it states the error shape's OWN documented sentence rather than one naming the
+/// resource (`smithy_query(query="shape",shape="DuplicateResourceException")` -> "A resource
+/// with the specified name already exists.").
+///
+/// Entirely fixed text: it says neither which kind of resource already carries the name nor
+/// which name was asked for, so nothing the request carried is quoted back. It is written
+/// ONCE here and stated by every plane whose duplicate refusal is the shape's own sentence —
+/// the analytics metadata updates ([`analytics_name_already_exists`]) and the user plane
+/// ([`duplicate_username`]) — so the two can never drift apart.
+pub const SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE: &str =
+    "A resource with the specified name already exists.";
+
 /// The `Message` the metadata updates of the analytics plane state for a `Name` the instance
 /// already holds, as the error shape THEY model for it documents it
-/// (`smithy_query(query="shape",shape="DuplicateResourceException")` -> "A resource with the
-/// specified name already exists."). Entirely fixed text, like the sentence above.
-pub const ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE: &str =
-    "A resource with the specified name already exists.";
+/// ([`SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE`]). Entirely fixed text, like the sentence above.
+pub const ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE: &str = SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE;
 
 /// Connect's refusal for a rename of an analytics widget or dashboard onto a `Name` the
 /// instance already holds: the modelled `DuplicateResourceException` (HTTP 409) carrying
@@ -874,6 +924,22 @@ pub const ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE: &str =
 pub fn analytics_name_already_exists() -> DuplicateResourceException {
     DuplicateResourceException {
         message: Some(ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE.to_string()),
+    }
+}
+
+/// Connect's refusal for a `Username` the addressed instance already holds: the modelled
+/// `DuplicateResourceException` (HTTP 409) carrying
+/// [`SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE`].
+///
+/// A user name is unique within its instance, so the create of a user states this one
+/// sentence. The user plane states the error shape's own documented sentence rather than one
+/// quoting the name back, which is what tells it from the planes whose duplicate refusal
+/// names the resource ([`duplicate_routing_profile_name`] is one of those); the two are not
+/// interchangeable.
+#[must_use]
+pub fn duplicate_username() -> DuplicateResourceException {
+    DuplicateResourceException {
+        message: Some(SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE.to_string()),
     }
 }
 
@@ -903,6 +969,33 @@ pub fn resource_in_use(resource_arn: &str) -> ResourceInUseException {
         message: Some(RESOURCE_IN_USE_MESSAGE.to_string()),
         resource_type: None,
         resource_id: Some(resource_arn.to_string()),
+    }
+}
+
+/// The `Message` a Connect `LimitExceededException` carries, whichever limit of this service a
+/// request broke: the sentence the service states on the WIRE for that error class.
+///
+/// Entirely fixed text, with no variable part at all: it names neither the resource the limit is
+/// about, nor the bound, nor anything the request carried, so one sentence answers every refusal
+/// of this class. It is NOT the error shape's own documentation
+/// (`smithy_query(query="shape",shape="LimitExceededException")` -> doc "The allowed limit for the
+/// resource has been exceeded.", whose `Message` member is documented only as "The message about
+/// the limit."): a shape's documentation is API-reference prose about the class, never the
+/// sentence a reply carries, and this is the sentence the service really states.
+pub const LIMIT_EXCEEDED_MESSAGE: &str = "The API has throttled due to throttling limit exceeded";
+
+/// Connect's refusal for a request that would take a resource past a limit this service holds it
+/// to: the modelled `LimitExceededException` (HTTP 429) carrying [`LIMIT_EXCEEDED_MESSAGE`].
+///
+/// Every operation of this service that refuses for an exceeded limit — the per-contact streaming
+/// endpoints, the concurrent chats of an instance, and the creates bounded by what a collection
+/// keeps — words its modelled 429 here, so the service has exactly one spelling of it and no
+/// handler restates the limit it is about in the reply. The bound a refusal was raised for stays
+/// where it is declared, beside the collection it bounds.
+#[must_use]
+pub fn limit_exceeded() -> LimitExceededException {
+    LimitExceededException {
+        message: Some(LIMIT_EXCEEDED_MESSAGE.to_string()),
     }
 }
 

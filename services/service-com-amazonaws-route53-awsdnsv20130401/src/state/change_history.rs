@@ -295,6 +295,21 @@ pub fn feature_not_enabled() -> FeatureNotEnabled {
 pub const NOT_RETAINED_MESSAGE: &str =
     "The specified change is not in this hosted zone's retained change history.";
 
+/// The refusal text a change-history listing answers a name FILTER that is no DNS name
+/// with (`InvalidInput`, HTTP 400).
+///
+/// A `DNSName` member's modelled `@length` bounds the request FIELD (up to 1024
+/// characters), which is far looser than the names DNS itself admits, so a value inside
+/// that bound can still be no domain name at all — a name whose labels or whole length
+/// break the documented domain-name format ([`crate::state::dns_name_fault`]) selects no
+/// record set, and is refused rather than read as a filter that matches nothing.
+///
+/// `member` is the member the name arrived in and `name` is quoted from the request
+/// verbatim; the rest is fixed text for the class.
+pub fn not_a_valid_dns_name_message(member: &str, name: &str) -> String {
+    format!("{member} {name} is not a valid DNS name.")
+}
+
 /// The refusal text a `ChangeHistoryTimeBound` that is not an instant is answered with
 /// (`InvalidInput`, HTTP 400).
 ///

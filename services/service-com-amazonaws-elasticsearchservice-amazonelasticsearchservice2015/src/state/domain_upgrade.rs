@@ -60,6 +60,39 @@ pub const WHOLE_TRAFFIC_PERCENT: i32 = 100;
 /// `RetentionOptions$RetentionInHours`: "The minimum is 1 hour."
 pub const MIN_RETENTION_HOURS: i32 = 1;
 
+/// What the service says of a request that names NONE of the three settings: at least one
+/// of them must be there for the call to manage anything. The whole sentence is fixed text
+/// naming the three input members, with no variable part.
+pub const ONE_CLONE_SETTING_REQUIRED: &str =
+    "One of TrafficSplitOptions, CutoverOptions or RetentionOptions must be provided.";
+
+/// What it says of a request that asks for a traffic shift and a cutover at once: a cutover
+/// carries the whole of the read traffic onto the cluster it cuts over to, so the two moves
+/// cannot be asked for in one request. The whole sentence is fixed text naming the two
+/// input members, with no variable part.
+pub const TRAFFIC_SPLIT_AND_CUTOVER_TOGETHER: &str =
+    "TrafficSplitOptions and CutoverOptions cannot be provided together.";
+
+/// What it says of a request that asks for a setting beside a retention ACTION, which ends
+/// the period and with it the upgrade: the service's documented constraint, "Specify exactly
+/// one of TrafficSplitOptions, CutoverOptions, or RetentionOptions in each request"
+/// (`smithy_query(query="doc",shape="UpdateClone")`). The doc states the sentence without a
+/// terminating stop, unlike the two refusals above, which are reproduced as the service
+/// words them.
+pub const ONE_CLONE_SETTING_ONLY: &str =
+    "Specify exactly one of TrafficSplitOptions, CutoverOptions, or RetentionOptions";
+
+/// What the service says of a request that carries `RetentionInHours` without cutting
+/// the domain over to the cloned cluster.
+///
+/// The period counts "the number of hours to keep the cluster that you cut over from"
+/// and "starts when cutover completes" (`RetentionOptions$RetentionInHours`), so it is a
+/// parameter OF the cutover onto the cloned cluster: a request making no such cutover
+/// names no cluster to keep. The whole sentence is fixed text naming the member the
+/// request carries; it has no variable part.
+pub const RETENTION_IN_HOURS_NEEDS_CLONE_CUTOVER: &str =
+    "RetentionInHours is only valid when cutting over to the cloned cluster";
+
 /// Seconds in one hour, for turning a retention period in hours into an instant.
 const SECONDS_PER_HOUR: u64 = 60 * 60;
 
@@ -313,7 +346,13 @@ impl CloneUpgrade {
             return Some(RetentionOptions::RetentionAction(action.clone()));
         }
         let hours = self.retention_in_hours?;
-        let Some(ends) = self.retention_ends_at() else {
+        // "The retention period starts when cutover completes", so until that instant has
+        // passed the period has not begun running down and what is reported is the period
+        // the caller asked for.
+        let started = self
+            .version_effective_at()
+            .is_some_and(|completed| now >= completed);
+        let Some(ends) = self.retention_ends_at().filter(|_| started) else {
             return Some(RetentionOptions::RetentionInHours(hours));
         };
         Some(RetentionOptions::RetentionInHours(hours_remaining(

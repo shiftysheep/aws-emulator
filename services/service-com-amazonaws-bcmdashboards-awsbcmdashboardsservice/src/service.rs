@@ -94,10 +94,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// header). Held in a field, built once, because [`Service::override_operation`] hands
     /// back a borrow of it.
     media_type: ResponseMediaTypeOperation,
-    /// The same wrapper for the two DASHBOARD READS, whose recorded wire carries the
-    /// protocol-implied media type on SUCCESS and the front door's on the error they raise
+    /// The same wrapper for the dashboard LISTING, whose recorded wire carries the
+    /// protocol-implied media type on SUCCESS and the front door's on the error it raises
     /// about stored state
-    /// ([`response_media_type::an_error_a_dashboard_read_raised`]).
+    /// ([`response_media_type::an_error_a_dashboard_listing_raised`]).
     read_media_type: ResponseMediaTypeOperation,
 }
 
@@ -114,7 +114,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             ),
             read_media_type: ResponseMediaTypeOperation::announcing(
                 response_media_type::RESPONSE_MEDIA_TYPE,
-                response_media_type::an_error_a_dashboard_read_raised,
+                response_media_type::an_error_a_dashboard_listing_raised,
             ),
         }
     }
@@ -147,20 +147,18 @@ fn answered_by_the_tagging_tier<Eng: Send + Sync + 'static>(key: &str) -> bool {
     .contains(&key)
 }
 
-/// The two DASHBOARD READS, read off each operation's own `Operation::NAME` so the routing keys
-/// come from the model rather than being spelled here.
+/// The dashboard LISTING, read off the operation's own `Operation::NAME` so the routing key
+/// comes from the model rather than being spelled here.
 ///
-/// Their recorded SUCCESS carries the media type the model's protocol trait implies while the
-/// error they raise about stored state carries the front door's own, so they are served through
+/// Its recorded SUCCESS carries the media type the model's protocol trait implies while the
+/// error it raises about stored state carries the front door's own, so it is served through
 /// a wrapper whose pair reaches only that error
-/// ([`response_media_type::an_error_a_dashboard_read_raised`]).
+/// ([`response_media_type::an_error_a_dashboard_listing_raised`]). The dashboard READ is NOT
+/// one of them: its recorded 200 carries the front door's own value, as every other answer of
+/// that door does.
 fn reports_stored_dashboards<Eng: Send + Sync + 'static>(key: &str) -> bool {
     use smithy_server_runtime::Operation as _;
-    [
-        crate::ops::get_dashboard::GetDashboard::<Eng>::NAME,
-        crate::ops::list_dashboards::ListDashboards::<Eng>::NAME,
-    ]
-    .contains(&key)
+    [crate::ops::list_dashboards::ListDashboards::<Eng>::NAME].contains(&key)
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
@@ -205,8 +203,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if key.is_some_and(|key| answered_by_the_tagging_tier::<Eng>(key)) {
             return None;
         }
-        // The two dashboard READS announce the protocol-implied value on success and the
-        // door's own on the error they raise about stored state, so they are served through
+        // The dashboard LISTING announces the protocol-implied value on success and the
+        // door's own on the error it raises about stored state, so it is served through
         // the wrapper whose pair reaches that error alone.
         match key.is_some_and(|key| reports_stored_dashboards::<Eng>(key)) {
             true => Some(&self.read_media_type as &dyn ErasedOperation),

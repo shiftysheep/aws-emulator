@@ -25,8 +25,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sqs_amazonsqs::state::{
-    MAX_TAG_KEY_LENGTH, MAX_TAG_VALUE_LENGTH, POLICY, RECREATE_TAGS_CONFLICT_MESSAGE,
-    RESERVED_TAG_KEY_PREFIX, SYSTEM_TAG_REFUSAL,
+    malformed_system_tag_key_message, MAX_TAG_KEY_LENGTH, MAX_TAG_VALUE_LENGTH, POLICY,
+    RECREATE_TAGS_CONFLICT_MESSAGE, RESERVED_TAG_KEY_PREFIX, SYSTEM_TAG_REFUSAL,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -440,11 +440,12 @@ async fn a_tag_set_conflict_is_refused_with_the_tag_sentence() {
 
 /// Each listing refuses a page size outside the range its own `MaxResults` publishes, with
 /// the sentence THAT listing answers with: the rule and its published bounds, and none of
-/// the rejected value.
+/// the rejected value — and a listing whose member documents its effect by being SET serves
+/// a ZEROED page size instead, because such a request names no page size at all.
 #[tokio::test]
 async fn each_listing_words_its_own_page_size_refusal() {
     let router = emulator();
-    let (dead_letter, dead_letter_arn, _source) =
+    let (dead_letter, dead_letter_arn, source) =
         super::support::dead_letter_queue(&router, "page-size-dlq").await;
     // (case, operation, the request, the sentence that listing answers with)
     //
@@ -465,7 +466,7 @@ async fn each_listing_words_its_own_page_size_refusal() {
         (
             "a queue listing below its lower bound",
             "ListQueues",
-            json!({"MaxResults": 0}),
+            json!({"MaxResults": -1}),
             queue_range,
         ),
         (
@@ -501,6 +502,66 @@ async fn each_listing_words_its_own_page_size_refusal() {
             (400, "InvalidParameterValue", *expected),
             "case {case}: expected that listing's own page-size sentence, got {status} with \
              {parsed}"
+        );
+    }
+
+    // The two listings whose `MaxResults` documents its effect by whether the caller SETS it
+    // ("You must set MaxResults to receive a value for NextToken") are SERVED a zeroed page
+    // size: it names no page of its own, so the whole listing comes back. The message-move
+    // listing above is the contrast — its member documents a default instead, so zero is
+    // simply outside its range.
+    //
+    // (case, operation, the request, the member that listing reports, the urls it must name)
+    let served: Vec<(&str, &str, Value, &str, Vec<String>)> = vec![
+        (
+            "a queue listing given no page at all",
+            "ListQueues",
+            json!({"MaxResults": 0}),
+            "QueueUrls",
+            vec![dead_letter.clone(), source.clone()],
+        ),
+        (
+            "a dead-letter source listing given no page at all",
+            "ListDeadLetterSourceQueues",
+            json!({"QueueUrl": dead_letter.clone(), "MaxResults": 0}),
+            "queueUrls",
+            vec![source.clone()],
+        ),
+    ];
+    for (case, operation, request, member, expected) in &served {
+        let (status, parsed) = call(&router, operation, request).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the listing itself, got {status} with {parsed}"
+        );
+        let mut listed: Vec<String> = parsed[member]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToString::to_string)
+            .collect();
+        listed.sort();
+        let mut wanted = expected.clone();
+        wanted.sort();
+        assert_eq!(
+            listed, wanted,
+            "case {case}: the served page must name every queue of the listing, got {parsed}"
+        );
+        // The same request with no page size at all, which is what a zeroed one names: the
+        // two must answer the same body.
+        let mut unpaged = request.clone();
+        unpaged
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("case {case}: the request is a document"))
+            .remove("MaxResults");
+        let (unpaged_status, unpaged_answer) = call(&router, operation, &unpaged).await;
+        assert_eq!(
+            (status, &parsed),
+            (unpaged_status, &unpaged_answer),
+            "case {case}: a zeroed page size must answer exactly what a request naming none \
+             answers, got {parsed} against {unpaged_answer}"
         );
     }
 }
@@ -556,7 +617,7 @@ async fn a_tag_rule_refusal_states_the_rule_it_broke() {
             "a tag key in the reserved namespace, spelled in another case".to_string(),
             "TagQueue",
             json!({"Tags": { reserved_mixed.clone(): "me"}}),
-            SYSTEM_TAG_REFUSAL.to_string(),
+            malformed_system_tag_key_message(&reserved_mixed),
         ),
         (
             "an untag naming a key one character past its bound".to_string(),

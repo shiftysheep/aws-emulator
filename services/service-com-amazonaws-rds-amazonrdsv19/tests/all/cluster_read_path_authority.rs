@@ -153,12 +153,13 @@ async fn a_clusters_reader_member_publishes_the_authority_its_read_path_is_answe
             "case {:?}: expected a port a client can dial, got {port}",
             row.case
         );
-        // The WRITE path's member leaves its port to `Port`, which names its socket, whatever
-        // plane answers the cluster.
-        assert_eq!(
+        // The WRITE path's member leaves the CONFIGURED port `Port` reports to that member: for
+        // a cluster served on a listener of its own it names that socket, which the configured
+        // port is not, and for every other plane it is the host that port is answered at.
+        assert_ne!(
             split_authority(&writer).1,
-            None,
-            "case {:?}: <Endpoint> leaves the port to <Port>, got {writer:?}",
+            Some(port),
+            "case {:?}: <Endpoint> leaves the configured port to <Port>, got {writer:?}",
             row.case
         );
         // Whatever the plane, the two members are DISTINCT: a client that cannot tell the read
@@ -196,11 +197,13 @@ async fn a_clusters_reader_member_publishes_the_authority_its_read_path_is_answe
         let reader_port =
             crate::db_clusters::cluster_reader_listener_port(&engine, row.case, row.identifier);
         let dialled = dialable_endpoint(&reader, port);
+        let writer_host =
+            service_common::data_plane_addressing::host_only(&writer).to_string();
         assert_eq!(
             dialled,
-            (writer.clone(), reader_port),
+            (writer_host.clone(), reader_port),
             "case {:?}: expected the authority the read-only listener is answered at \
-             ({writer}:{reader_port}), got {reader:?}",
+             ({writer_host}:{reader_port}), got {reader:?}",
             row.case
         );
         assert_ne!(

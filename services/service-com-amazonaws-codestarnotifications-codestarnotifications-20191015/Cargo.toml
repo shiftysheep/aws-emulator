@@ -27,6 +27,10 @@ hex = { workspace = true }
 # The random bytes the rule ids this service mints are drawn from, and the seeded
 # generator the property-based identity suite draws its rule populations from.
 rand = "0.9"
+# The workspace's ONE caller-supplied-ARN parse (`arn`), the shared evaluation of a modelled
+# `@pattern` where the boundary walk no longer holds the trait (`unapplied_patterns`), and the
+# one ceiling a clause quotes a submitted value under (`validation`).
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

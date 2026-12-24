@@ -4,7 +4,7 @@
 //! graph reads — end to end over the wire (the shared harness in
 //! [`super::xray_wire`]).
 //!
-//! Four rules, each stated as the service states it rather than as this emulator
+//! Five rules, each stated as the service states it rather than as this emulator
 //! would put it:
 //!
 //! * a group whose `InsightsConfiguration` asks for notifications while insights
@@ -12,13 +12,15 @@
 //!   sentence ([`NOTIFICATIONS_WITHOUT_INSIGHTS_MESSAGE`]) — by `CreateGroup`
 //!   and by `UpdateGroup`, so a group can be created in no state an update
 //!   refuses;
-//! * `GetInsightSummaries` reports insights over the last
-//!   [`MAX_INSIGHT_LOOKBACK_DAYS`] days — "the start time can't be more than 30
-//!   days old" (`smithy_query(query="shape",
-//!   shape="GetInsightSummariesRequest")`) — so a window beginning further back
-//!   is REFUSED (400) with the service's fixed sentence rather than answered with
-//!   an empty listing, which a caller could not tell from a window holding no
-//!   insight;
+//! * `GetInsightSummaries` ANSWERS a window reaching further back than the
+//!   documented lookback — "the start time can't be more than 30 days old"
+//!   (`smithy_query(query="shape",shape="GetInsightSummariesRequest")`) states
+//!   how far back insights are reported, not a request the service refuses — so
+//!   such a window is 200 with the insights it overlaps, an empty list when it
+//!   overlaps none;
+//! * the group selector is judged BEFORE the window, so a request that names no
+//!   single group is refused for its selector
+//!   ([`CONFLICTING_GROUP_SELECTORS_MESSAGE`]) whatever window it carries;
 //! * `GetInsightSummaries` names the group a selector failed to resolve: the
 //!   fixed text plus the group name the request carried, by `GroupName` and by
 //!   the name a `GroupARN` carries, so a caller that addressed the group by ARN
@@ -30,15 +32,18 @@
 //!
 //! The rows differ along what each rule generalises over: which operation and
 //! which `InsightsEnabled` spelling for the first; how far back the window
-//! begins and how wide it is for the second; which selector names the group and
-//! whether the group never existed or was deleted for the third; and WHICH
-//! required members a request omits, and how many, for the fourth.
+//! begins, how wide it is and how it meets a stored insight's own interval for
+//! the second; which selector mistake the request makes and which window it
+//! carries beside it for the third; which selector names the group and whether
+//! the group never existed or was deleted for the fourth; and WHICH required
+//! members a request omits, and how many, for the fifth.
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_xray_awsxray::ops::types::Insight;
 use service_com_amazonaws_xray_awsxray::state::{
-    insight_lookback_message, named_group_not_found_message, MAX_INSIGHT_LOOKBACK_DAYS,
-    NOTIFICATIONS_WITHOUT_INSIGHTS_MESSAGE,
+    named_group_not_found_message, ComAmazonawsXrayAwsxrayState,
+    CONFLICTING_GROUP_SELECTORS_MESSAGE, NOTIFICATIONS_WITHOUT_INSIGHTS_MESSAGE,
 };
 
 use crate::xray_wire::{Answer, Xray};
@@ -163,12 +168,18 @@ async fn notifications_without_insights_is_refused_with_one_fixed_sentence() {
 }
 
 // =============================================================================
-// 2. The insight lookback horizon
+// 2. How far back a window reaches is not a reason to refuse it
 // =============================================================================
 
-#[tokio::test]
-async fn an_insight_window_beginning_past_the_lookback_horizon_is_refused() {
-    let xray = Xray::new();
+/// How far back `GetInsightSummariesRequest$StartTime` is documented to point:
+/// "the start time can't be more than 30 days old"
+/// (`smithy_query(query="doc",shape="GetInsightSummariesRequest",member="StartTime")`).
+/// It says over which window insights are REPORTED, so a window reaching further
+/// back selects none of them — it is not a request the service refuses.
+const DOCUMENTED_LOOKBACK_DAYS: f64 = 30.0;
+
+/// Create the insights-enabled group every row below is scoped to.
+async fn create_watched_group(xray: &Xray) {
     let created = xray
         .call(
             "/CreateGroup",
@@ -183,36 +194,29 @@ async fn an_insight_window_beginning_past_the_lookback_horizon_is_refused() {
         created.status, 200,
         "the insights-enabled group must be created, got {created:?}"
     );
+}
 
-    #[allow(clippy::cast_precision_loss)]
-    let horizon = f64::from(MAX_INSIGHT_LOOKBACK_DAYS) * DAY;
+#[tokio::test]
+async fn an_insight_window_reaching_past_the_documented_lookback_is_answered_empty() {
+    let xray = Xray::new();
+    create_watched_group(&xray).await;
 
-    // Rows differ in how far back the window begins — one day past the horizon,
-    // a month past it, a year past it — and in how wide it is.
-    let refused_windows: Vec<(&str, f64, f64)> = vec![
-        ("a day past the horizon", horizon + DAY, 3_600.0),
-        ("a window one second past the horizon", horizon + 1.0, 60.0),
-        ("a month past the horizon", horizon + 30.0 * DAY, DAY),
-        ("a year past the horizon, a wide window", horizon + 365.0 * DAY, DAY),
-    ];
-    for (case, begins_ago, width) in refused_windows {
-        let start = now() - begins_ago;
-        let refused = summaries(&xray, start, start + width, &json!({"GroupName": "watched"})).await;
-        assert_refused(case, &insight_lookback_message(), &refused);
-        assert!(
-            refused.get("InsightSummaries").is_null(),
-            "case {case:?}: a refused window must carry no listing, got {refused:?}"
-        );
-    }
+    let documented = DOCUMENTED_LOOKBACK_DAYS * DAY;
 
-    // And a window INSIDE the horizon is answered — empty, because nothing in
-    // the X-Ray API creates an insight, which is what a fresh account reports.
-    let answered_windows: Vec<(&str, f64, f64)> = vec![
-        ("a day inside the horizon", horizon - DAY, 3_600.0),
-        ("one second inside the horizon", horizon - 1.0, 60.0),
+    // Rows differ in how far back the window begins — one second past the
+    // documented lookback, a day past it, a month, a year — in how wide it is,
+    // and in whether the window ENDS in the past too; a window inside the
+    // lookback is the control at the end of the table.
+    let windows: Vec<(&str, f64, f64)> = vec![
+        ("one second past the documented lookback", documented + 1.0, 60.0),
+        ("a day past it", documented + DAY, 3_600.0),
+        ("a month past it", documented + 30.0 * DAY, DAY),
+        ("a year past it, a wide window", documented + 365.0 * DAY, 30.0 * DAY),
+        ("a window ending in the distant past", 400.0 * DAY, DAY),
+        ("one second inside it", documented - 1.0, 60.0),
         ("the last hour", 3_600.0, 3_600.0),
     ];
-    for (case, begins_ago, width) in answered_windows {
+    for (case, begins_ago, width) in windows {
         let start = now() - begins_ago;
         let answered =
             summaries(&xray, start, start + width, &json!({"GroupName": "watched"})).await;
@@ -220,9 +224,145 @@ async fn an_insight_window_beginning_past_the_lookback_horizon_is_refused() {
         assert_eq!(
             (answered.status, listed),
             (200, Some(0)),
-            "case {case:?}: a window inside the horizon must be answered, got {answered:?}"
+            "case {case:?}: a window holding no insight must be answered with an empty listing, got {answered:?}"
+        );
+        assert!(
+            answered.get("NextToken").is_null(),
+            "case {case:?}: an empty listing carries no NextToken, got {answered:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_insight_older_than_the_documented_lookback_is_listed_over_a_window_holding_it() {
+    // The empty answers above are the listing of a window holding nothing; this
+    // is the same window holding an insight, so the read SERVES it rather than
+    // merely not failing on it. Nothing in the X-Ray API creates an insight, so
+    // the store is seeded the way the `GetInsight` cases seed it.
+    let (xray, engine) = Xray::with_engine();
+    create_watched_group(&xray).await;
+
+    let began = now() - 200.0 * DAY;
+    let ended = began + DAY;
+    let stored = "33333333-4444-4555-8666-777777777777";
+    {
+        let state = engine.state::<ComAmazonawsXrayAwsxrayState>();
+        let mut store = state.lock();
+        store.insights.insert(
+            stored.to_string(),
+            Insight {
+                insight_id: Some(stored.to_string()),
+                group_name: Some("watched".to_string()),
+                state: Some("CLOSED".to_string()),
+                start_time: Some(::aws_smithy_types::DateTime::from_secs_f64(began)),
+                end_time: Some(::aws_smithy_types::DateTime::from_secs_f64(ended)),
+                ..Insight::default()
+            },
+        );
+    }
+
+    // Rows differ in how the window meets the insight's own interval, all of
+    // them further back than the documented lookback: around it, inside it, and
+    // overlapping each of its bounds.
+    let rows: Vec<(&str, f64, f64)> = vec![
+        ("a window around the insight", began - DAY, ended + DAY),
+        ("a window inside the insight's interval", began + 3_600.0, ended - 3_600.0),
+        ("a window overlapping its start", began - DAY, began + 3_600.0),
+        ("a window overlapping its end", ended - 3_600.0, ended + DAY),
+    ];
+    for (case, start, end) in rows {
+        let answered = summaries(&xray, start, end, &json!({"GroupName": "watched"})).await;
+        let ids: Vec<&str> = answered
+            .get("InsightSummaries")
+            .as_array()
+            .map(|listed| {
+                listed
+                    .iter()
+                    .filter_map(|insight| insight.get("InsightId").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            (answered.status, ids.as_slice()),
+            (200, [stored].as_slice()),
+            "case {case:?}: the stored insight must be listed, got {answered:?}"
+        );
+    }
+
+    // And a window of the same age that the insight's interval does not reach is
+    // answered empty, so the listing is the overlap and not every stored
+    // insight.
+    let elsewhere = summaries(
+        &xray,
+        began - 30.0 * DAY,
+        began - 29.0 * DAY,
+        &json!({"GroupName": "watched"}),
+    )
+    .await;
+    let listed = elsewhere.get("InsightSummaries").as_array().map(Vec::len);
+    assert_eq!(
+        (elsewhere.status, listed),
+        (200, Some(0)),
+        "a window the insight does not reach must list nothing, got {elsewhere:?}"
+    );
+}
+
+// =============================================================================
+// 2b. The group selector is judged before the window
+// =============================================================================
+
+#[tokio::test]
+async fn the_group_selector_is_judged_before_the_window() {
+    let (xray, _engine) = Xray::with_engine();
+    create_watched_group(&xray).await;
+    let arn = xray
+        .call("/GetGroup", &json!({"GroupName": "watched"}))
+        .await
+        .get("Group")
+        .get("GroupARN")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    // Rows differ in WHICH selector mistake the request makes (neither selector,
+    // both at once) and in which window it carries alongside it — one the
+    // service answers, one reaching far further back than the documented
+    // lookback, and one that runs backwards. The selector is what the refusal
+    // states in every row.
+    let windows: Vec<(&str, f64, f64)> = vec![
+        ("a window the service answers", now() - 3_600.0, now()),
+        ("a window a year old", now() - 365.0 * DAY, now() - 364.0 * DAY),
+        ("a window running backwards", now(), now() - 3_600.0),
+    ];
+    let selectors: Vec<(&str, Value)> = vec![
+        ("neither selector", json!({})),
+        (
+            "both selectors at once",
+            json!({"GroupName": "watched", "GroupARN": arn}),
+        ),
+    ];
+
+    for (window_case, start, end) in &windows {
+        for (selector_case, selector) in &selectors {
+            let case = format!("{selector_case} with {window_case}");
+            let refused = summaries(&xray, *start, *end, selector).await;
+            assert_refused(&case, CONFLICTING_GROUP_SELECTORS_MESSAGE, &refused);
+        }
+    }
+
+    // The positive control: ONE selector over the oldest of those windows is
+    // answered, so the rows above refuse the selector and not the window.
+    let answered = summaries(
+        &xray,
+        now() - 365.0 * DAY,
+        now() - 364.0 * DAY,
+        &json!({"GroupName": "watched"}),
+    )
+    .await;
+    assert_eq!(
+        answered.status, 200,
+        "one selector over a year-old window must be answered, got {answered:?}"
+    );
 }
 
 // =============================================================================

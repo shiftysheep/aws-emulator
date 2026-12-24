@@ -24,9 +24,9 @@
 //!   under no other code of that catalog.
 //!
 //! The table spans what the rules generalise over: three `ServiceCode`s; both levels a
-//! per-resource quota may be adjustable at (`ALL` and `ACCOUNT`) and three resource
-//! types; resource-scoped rows beside account-managed ones; adjustable rows beside fixed
-//! ones; rows that publish a sentence beside rows whose published sentence no source
+//! per-resource quota may be adjustable at here (`PER_RESOURCE` and `ACCOUNT`) and three
+//! resource types; resource-scoped rows beside account-managed ones; adjustable rows beside
+//! fixed ones; rows that publish a sentence beside rows whose published sentence no source
 //! available here states; and metered rows beside unmetered ones. The harness (`client`,
 //! `emulator`, `default_quotas`) is the one `quota_workflow.rs` owns.
 
@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_servicequotas_servicequotasv20190624::state::{
-    LEVEL_ACCOUNT, LEVEL_ALL,
+    LEVEL_ACCOUNT, LEVEL_PER_RESOURCE,
 };
 
 use crate::quota_workflow::{client, default_quotas as defaults, emulator, Client, ACCOUNT};
@@ -66,8 +66,8 @@ struct Row {
 /// `src/state/quota_rows/<service>.rs`, which names the source of every member beside it.
 const ROWS: &[Row] = &[
     // The custom response bodies of one regional web ACL or rule group: published as
-    // ADJUSTABLE and as a quota of the web ACL, at the `ALL` level, where the catalog
-    // served the per-rule statement nesting depth as a fixed, account-managed row.
+    // ADJUSTABLE and as a quota of the web ACL, raised for an individual web ACL, where the
+    // catalog served the per-rule statement nesting depth as a fixed, account-managed row.
     Row {
         service_code: "wafv2",
         quota_code: "L-71C2E81B",
@@ -80,7 +80,7 @@ const ROWS: &[Row] = &[
             "The maximum number of custom response bodies per web ACL or rule group for \
              regional.",
         ),
-        resource_plane: Some(("AWS::WAFv2::WebACL", LEVEL_ALL)),
+        resource_plane: Some(("AWS::WAFv2::WebACL", LEVEL_PER_RESOURCE)),
     },
     // The two association planes of one regional web ACL, published the same way: the
     // rule holds for a class of rows, not for one of them.
@@ -96,7 +96,7 @@ const ROWS: &[Row] = &[
             "The maximum number of AWS AppSync GraphQL API associations per web ACL for \
              regional.",
         ),
-        resource_plane: Some(("AWS::WAFv2::WebACL", LEVEL_ALL)),
+        resource_plane: Some(("AWS::WAFv2::WebACL", LEVEL_PER_RESOURCE)),
     },
     Row {
         service_code: "wafv2",
@@ -110,7 +110,7 @@ const ROWS: &[Row] = &[
             "The maximum number of Amazon API Gateway REST API associations per web ACL for \
              regional.",
         ),
-        resource_plane: Some(("AWS::WAFv2::WebACL", LEVEL_ALL)),
+        resource_plane: Some(("AWS::WAFv2::WebACL", LEVEL_PER_RESOURCE)),
     },
     // The CHARACTERS one regex pattern of the account may hold, under the code the
     // recorded listing publishes it under: a FIXED row managed for the account, so it
@@ -359,11 +359,20 @@ async fn the_published_plane_decides_what_the_quota_accepts() {
         // Above the value in force, so the only thing left to refuse the request for is
         // the quota's published adjustability.
         let desired = row.value.max(1.0) * 2.0;
-        let increase = json!({
+        let context = format!("arn:aws:{}:eu-central-1:{ACCOUNT}:probe", row.service_code);
+        // The plane an increase is asked on is the plane the quota HAS: a quota raised only
+        // for an individual resource takes the request with that resource named.
+        let per_resource_only = row
+            .resource_plane
+            .is_some_and(|(_, level)| level == LEVEL_PER_RESOURCE);
+        let mut increase = json!({
             "ServiceCode": row.service_code,
             "QuotaCode": row.quota_code,
             "DesiredValue": desired,
         });
+        if per_resource_only {
+            increase["ContextId"] = json!(context);
+        }
         if row.adjustable {
             let accepted = caller.ok("RequestServiceQuotaIncrease", increase).await;
             let requested = &accepted["RequestedQuota"];
@@ -394,16 +403,12 @@ async fn the_published_plane_decides_what_the_quota_accepts() {
         // at the resource level, and refused where the quota is adjustable account-wide
         // only — which is every row that publishes no plane, and the per-resource planes
         // whose published level is the ACCOUNT.
-        let context = format!("arn:aws:{}:eu-central-1:{ACCOUNT}:probe", row.service_code);
         let scoped = json!({
             "ServiceCode": row.service_code,
             "QuotaCode": row.quota_code,
             "ContextId": context,
         });
-        if row
-            .resource_plane
-            .is_some_and(|(_, level)| level == LEVEL_ALL)
-        {
+        if per_resource_only {
             let record = caller.ok("GetServiceQuota", scoped).await["Quota"].clone();
             assert_eq!(
                 record["QuotaContext"]["ContextId"],

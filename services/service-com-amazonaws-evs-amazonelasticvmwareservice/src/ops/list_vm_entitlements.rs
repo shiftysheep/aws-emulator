@@ -274,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // delete resolve ONE record by
         // ([`crate::state::StoredEntitlement::selected_by`]), so a record of another
         // connector or another type is not among the ones this listing reports.
-        let mut matching = environment
+        let matching = environment
             .entitlements
             .range::<str, _>((
                 match start_at.as_deref() {
@@ -286,15 +286,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|(_, entitlement)| {
                 entitlement.selected_by(&input.connector_id, &input.entitlement_type)
             });
-        let entitlements: Vec<VmEntitlement> = matching
-            .by_ref()
-            .take(page_size)
-            .map(|(_, entitlement)| entitlement.to_wire(&input.environment_id))
-            .collect();
-        // The next page starts at the first entitlement this one did not report.
-        let next_token = matching
-            .next()
-            .map(|(key, _)| crate::state::encode_page_token(&page_token_key, &scope, key));
+        // The page, and the token for the next one, by the one closing step every
+        // paginated operation of this service shares ([`crate::state::page_of`]): all
+        // this listing brings is the key its entitlements are ordered by.
+        let (entitlements, next_token): (Vec<VmEntitlement>, _) = crate::state::page_of(
+            matching,
+            page_size,
+            &page_token_key,
+            &scope,
+            |(_, entitlement)| entitlement.to_wire(&input.environment_id),
+            |(cursor, _)| cursor,
+        );
 
         Ok(ListVmEntitlementsOutput {
             next_token,

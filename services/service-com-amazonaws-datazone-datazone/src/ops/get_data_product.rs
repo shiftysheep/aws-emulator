@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDataProduct
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDataProduct`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDataProduct::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Answers with the data product `CreateDataProduct` stored in the domain addressed, read
+//! at the revision the request names or at its latest when it names none — so what this
+//! reports is the stored record and nothing else.
+//!
+//! The documented prerequisites (`smithy_query(query="doc",shape="GetDataProduct")`) are
+//! what this handler resolves: "the data product ID must exist" and "the domain must be
+//! valid and accessible". A revision the product has no record of names no stored resource,
+//! so it is reported as the product itself being unfindable — the rule `GetAsset` resolves
+//! a pinned revision by — while a revision a later one superseded is still a record this
+//! store holds and reads back as it was recorded.
+//!
+//! A READ: nothing about the product changes here, so a later caller sees exactly what this
+//! one did.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +175,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDataProduct` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDataProductErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDataProduct"))
+        use crate::state::{data_product_items_view, date_time, form_output, now_ms, ResourceKind};
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetDataProductErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the request is denied
+        // before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(GetDataProductErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            GetDataProductErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: ResourceKind::Domain.not_found_message(),
+            })
+        })?;
+        let product = domain.data_products.get(&input.identifier).ok_or_else(|| {
+            GetDataProductErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: ResourceKind::DataProduct.not_found_message(),
+            })
+        })?;
+        // The revision read: the one the request addresses, or the product's latest when
+        // it addresses none.
+        let revision = match input.revision.as_deref() {
+            Some(wanted) => product.revision(wanted).ok_or_else(|| {
+                GetDataProductErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: ResourceKind::DataProduct.not_found_message(),
+                })
+            })?,
+            None => product.latest_revision().ok_or_else(|| {
+                GetDataProductErrorModeled::InternalServerException(InternalServerException {
+                    message: "the stored data product has no revision".to_string(),
+                })
+            })?,
+        };
+        // `firstRevisionCreatedBy`/`firstRevisionCreatedAt` report the product's OWN first
+        // revision, whichever revision is being read.
+        let first = product.first_revision().unwrap_or(revision);
+
+        Ok(GetDataProductOutput {
+            domain_id: product.domain_id.clone(),
+            id: product.id.clone(),
+            revision: revision.revision_string(),
+            owning_project_id: product.owning_project_id.clone(),
+            name: revision.name.clone(),
+            status: revision.status.clone(),
+            description: revision.description.clone(),
+            glossary_terms: (!revision.glossary_terms.is_empty())
+                .then(|| revision.glossary_terms.clone()),
+            // The data assets the revision read packages, as every operation reporting a
+            // data product reports them (`crate::state::data_product_items_view`).
+            items: data_product_items_view(&revision.items),
+            forms_output: Some(revision.forms.iter().map(form_output).collect()),
+            created_at: Some(date_time(revision.created_at_ms)),
+            created_by: Some(revision.created_by.clone()),
+            first_revision_created_at: Some(date_time(first.created_at_ms)),
+            first_revision_created_by: Some(first.created_by.clone()),
+        })
     }
 }

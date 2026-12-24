@@ -291,8 +291,8 @@ async fn a_revision_writes_what_it_names_and_leaves_the_rest() {
             json!({
                 "ProfileQuestions": [
                     {
-                        "QuestionId": template_question(3),
-                        "SelectedChoiceIds": [template_choice(3, 0)],
+                        "QuestionId": template_question(4),
+                        "SelectedChoiceIds": [template_choice(4, 0)],
                     },
                     { "QuestionId": template_question(1), "SelectedChoiceIds": [] },
                     {

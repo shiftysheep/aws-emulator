@@ -39,7 +39,7 @@ const HISTORY: &str = "ListRequestedServiceQuotaChangeHistoryByQuota";
 /// A service the catalog publishes but holds no quotas for, so every pair naming it is
 /// a pair the catalog does not hold (the same service `unasked_page_size.rs` lists an
 /// empty quota set for).
-const SERVICE_WITHOUT_QUOTAS: &str = "kinesisanalytics";
+const SERVICE_WITHOUT_QUOTAS: &str = "assurance";
 
 /// The requests that resolve a `(ServiceCode, QuotaCode)` pair, as
 /// `(what the call is, operation, body)` — every operation of this service that looks

@@ -160,10 +160,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let name = input.configuration_set_name;
-        if !crate::state::configuration_set_name_is_valid(&name) {
-            return Err(bad_request(crate::state::configuration_set_name_invalid(
-                &name,
-            )));
+        if let Some(refusal) = crate::state::configuration_set_name_refusal(&name) {
+            return Err(bad_request(refusal));
         }
 
         // The preferences this request states, with every enum inside them checked

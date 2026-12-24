@@ -220,16 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The store is bounded: a widget is kept for the life of the process, so a create that
-        // would grow this instance's widget map past the quota is refused.
+        // would grow this instance's widget map past the quota is refused, in this service's one
+        // sentence for an exceeded limit.
         if instance.analytics_widgets.len() >= crate::state::ANALYTICS_WIDGETS_PER_INSTANCE_QUOTA {
             return Err(CreateAnalyticsWidgetErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "The maximum number of analytics widgets ({}) for this instance has been \
-                         reached; delete a widget before creating another",
-                        crate::state::ANALYTICS_WIDGETS_PER_INSTANCE_QUOTA
-                    )),
-                },
+                crate::state::limit_exceeded(),
             )
             .into());
         }

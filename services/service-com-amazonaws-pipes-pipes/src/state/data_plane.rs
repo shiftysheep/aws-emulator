@@ -178,6 +178,7 @@ use ::serde_json::{json, Value};
 use super::{ComAmazonawsPipesPipesState, PipeRecord};
 use crate::ops::types::{PipeSourceParameters, PipeTargetParameters};
 
+mod batch_target;
 mod bisect;
 mod called_service;
 mod dead_letter;
@@ -258,12 +259,10 @@ const MAX_RECEIVE_PER_CALL: i32 = 10;
 /// batch and never a dropped record.
 const MAX_RECORDS_PER_BATCH: usize = 1_000;
 
-/// The `BatchSize` a pipe whose source parameters name none polls with, by the kind of
-/// source: the same values a read of the pipe reports as in force, so the batch the poller
-/// takes and the batch the pipe reports are one number
-/// ([`super::DEFAULT_BATCH_SIZE`], [`super::DEFAULT_STREAM_BATCH_SIZE`]).
+/// The `BatchSize` a pipe whose source parameters name none polls with: the same value a read
+/// of the pipe reports as in force, so the batch the poller takes and the batch the pipe
+/// reports are one number ([`super::DEFAULT_BATCH_SIZE`]), whichever kind of source it is.
 const DEFAULT_BATCH_SIZE: usize = super::DEFAULT_BATCH_SIZE as usize;
-const DEFAULT_STREAM_BATCH_SIZE: usize = super::DEFAULT_STREAM_BATCH_SIZE as usize;
 
 /// `BatchSize`'s own `@range`, from `PipeSourceSqsQueueParameters` in
 /// `smithy-model/com-amazonaws-pipes-pipes.json`.
@@ -290,7 +289,7 @@ const SQS_EVENT_SOURCE: &str = "aws:sqs";
 /// The ARN service namespaces the stages below address: an SQS queue, a DynamoDB table's
 /// stream, a Kinesis data stream, an Amazon SNS topic, an EventBridge event bus, a Lambda
 /// function, a Step Functions state machine (`states`, the namespace Step Functions signs
-/// and publishes its endpoint under) and a CloudWatch Logs log group.
+/// and publishes its endpoint under), a CloudWatch Logs log group and an AWS Batch job queue.
 const SQS_NAMESPACE: &str = "sqs";
 const DYNAMODB_NAMESPACE: &str = "dynamodb";
 const KINESIS_NAMESPACE: &str = "kinesis";
@@ -299,6 +298,7 @@ const EVENTS_NAMESPACE: &str = "events";
 const LAMBDA_NAMESPACE: &str = "lambda";
 const STATES_NAMESPACE: &str = "states";
 const LOGS_NAMESPACE: &str = "logs";
+const BATCH_NAMESPACE: &str = "batch";
 
 /// The resource types the enrichment ARNs name within those namespaces.
 const FUNCTION_RESOURCE: &str = "function";
@@ -1561,6 +1561,7 @@ async fn deliver_records(
     // did not process, for a target whose call answers the caller at all.
     if !events.is_empty() {
         log.stage_started(Stage::Target, &events);
+        log.invocation_started(Stage::Target, &events);
     }
     let report =
         match deliver_batch(
@@ -1607,6 +1608,7 @@ async fn deliver_records(
     if !events.is_empty() {
         // The target took what it was handed. WHICH of the batch's records it reported as
         // processed is the finish the caller makes; the stage itself answered the caller.
+        log.invocation_succeeded(Stage::Target, None);
         log.stage_succeeded(Stage::Target, None);
     }
     Ok(Delivered {
@@ -2354,6 +2356,70 @@ pub(crate) struct SourcePositions {
     kinesis: kinesis_source::Cursors,
 }
 
+/// Drop from `records` every change this pipe's `MaximumRecordAgeInSeconds` puts past its cap,
+/// and answer the sequence number of the newest one dropped — where the shard is read on from,
+/// because a record that was discarded is never handed over again.
+///
+/// The age is measured from `ApproximateCreationDateTime`, "the approximate date and time when
+/// the stream record was created" (`StreamRecord`), which is the instant a DynamoDB stream
+/// reports for a change exactly as a Kinesis record's arrival time is reported for a record
+/// ([`kinesis_source`]). A shard's records carry non-decreasing instants, so the aged ones are
+/// a RUN at the head of what was read and the position is moved past that run only.
+fn discard_aged_changes(
+    run: &RunningPipe,
+    records: &mut Vec<::aws_sdk_dynamodbstreams::types::Record>,
+    now: SystemTime,
+) -> Option<String> {
+    run.maximum_record_age?;
+    let mut through: Option<String> = None;
+    let mut kept = false;
+    records.retain(|record| {
+        let arrived_at = record
+            .dynamodb
+            .as_ref()
+            .and_then(|change| change.approximate_creation_date_time)
+            .and_then(|at| SystemTime::try_from(at).ok());
+        if past_record_age_cap(run.maximum_record_age, arrived_at, now) {
+            ::tracing::debug!(
+                pipe = %run.pipe_arn,
+                stream = %run.source_arn,
+                "a record older than the pipe's MaximumRecordAgeInSeconds was discarded \
+                 instead of delivered"
+            );
+            if !kept {
+                through = record
+                    .dynamodb
+                    .as_ref()
+                    .and_then(|change| change.sequence_number.clone());
+            }
+            false
+        } else {
+            kept = true;
+            true
+        }
+    });
+    through
+}
+
+/// Whether a record that its source reports ARRIVED at `arrived_at` is past the age `cap`
+/// discards records at, as of `now`.
+///
+/// "Discard records older than the specified age. The default value is -1, which sets the
+/// maximum age to infinite" (`MaximumRecordAgeInSeconds` of either stream source's
+/// parameters), so a pipe with no cap discards nothing. A record whose source reports NO
+/// arrival time has no age to measure, and is delivered rather than discarded on a guess.
+pub(super) fn past_record_age_cap(
+    cap: Option<Duration>,
+    arrived_at: Option<SystemTime>,
+    now: SystemTime,
+) -> bool {
+    let (Some(cap), Some(arrived_at)) = (cap, arrived_at) else {
+        return false;
+    };
+    now.duration_since(arrived_at)
+        .is_ok_and(|age| age > cap)
+}
+
 /// Poll the source for up to `BatchSize` records, collecting for up to the batching
 /// window once the first record has arrived.
 ///
@@ -2571,6 +2637,12 @@ async fn collect_stream_batch(
                     return Err(failure.detail);
                 }
             };
+        // The records this pipe's `MaximumRecordAgeInSeconds` puts past its cap are DISCARDED
+        // rather than delivered, and the shard is read on from after them: a discarded record
+        // is not handed to any stage and not read again.
+        if let Some(through) = discard_aged_changes(run, &mut records, SystemTime::now()) {
+            cursors.advance(&shard, next.clone(), Some(&through));
+        }
         if records.is_empty() {
             // A closed shard that answered nothing more is drained: it is retired here
             // rather than read again, because its position cannot move any further. An
@@ -2589,14 +2661,22 @@ async fn collect_stream_batch(
                 break;
             };
             let wanted = run.batch_size - records.len();
-            let (more, after) = get_records(callback, clients, record, run, &iterator, wanted)
+            let (mut more, after) = get_records(callback, clients, record, run, &iterator, wanted)
                 .await
                 .map_err(|failure| failure.detail)?;
+            // The read is followed on from where it ended whenever it answered records at
+            // all, so the records a cap discarded are not read a second time.
+            let answered = !more.is_empty();
+            if let Some(through) = discard_aged_changes(run, &mut more, SystemTime::now()) {
+                cursors.advance(&shard, after.clone(), Some(&through));
+            }
+            if answered {
+                next = after;
+            }
             if more.is_empty() {
                 ::tokio::time::sleep(POLL_INTERVAL).await;
             } else {
                 records.extend(more);
-                next = after;
             }
         }
         cursors.last_served = Some(shard.clone());
@@ -3587,6 +3667,15 @@ async fn deliver_batch(
             log_group_target::put(callback, clients, group, payloads).await?;
             Ok(::service_common::batch_item_failures::BatchReport::WholeBatchProcessed)
         }
+        Target::BatchJob(job) => {
+            // `SubmitJob` submits ONE job per call and answers that job's own id — nothing
+            // about the source record the submit was made for — so a batch of N events comes
+            // to N jobs and the call reports nothing about the records of the batch: a submit
+            // the queue took is the whole batch processed, and one it refused fails the
+            // attempt ([`batch_target::submit`]).
+            batch_target::submit(callback, clients, job, payloads).await?;
+            Ok(::service_common::batch_item_failures::BatchReport::WholeBatchProcessed)
+        }
     }
 }
 
@@ -3772,6 +3861,12 @@ struct RunningPipe {
     /// which sets the maximum number of retries to infinite" — which is also what a source
     /// whose parameters carry no such member at all comes to.
     maximum_retry_attempts: Option<u32>,
+    /// `MaximumRecordAgeInSeconds`: the age past which a record of a stream source is
+    /// DISCARDED instead of delivered, measured from the instant its source reports it
+    /// arrived. `None` is infinite — "the default value is -1, which sets the maximum age to
+    /// infinite" — which is also what a source whose parameters carry no such member at all
+    /// comes to ([`past_record_age_cap`]).
+    maximum_record_age: Option<Duration>,
     /// `DeadLetterConfig`: where the record of a batch this pipe discarded goes, when the
     /// pipe configures a destination for it.
     dead_letter: Option<dead_letter::Destination>,
@@ -3854,6 +3949,22 @@ impl Source {
             ],
         }
     }
+
+    /// The `eventSource` a record envelope of this source reports: the name the service the
+    /// records came off is published under, which every envelope this poller builds carries
+    /// ([`queue_record_envelope`], [`kinesis_source::record_envelope`],
+    /// `service_common::dynamodb_stream_event::record_envelope`).
+    ///
+    /// It is also what a TARGET that must name the kind of source an event came off reads,
+    /// where the pipe configured no name of its own ([`event_bus::default_detail_type`]), so
+    /// the name the envelope carries and the name a target reports are one value.
+    fn event_source(&self) -> &'static str {
+        match self {
+            Self::Queue { .. } => SQS_EVENT_SOURCE,
+            Self::Stream { .. } => ::service_common::dynamodb_stream_event::EVENT_SOURCE,
+            Self::KinesisStream { .. } => kinesis_source::KINESIS_EVENT_SOURCE,
+        }
+    }
 }
 
 /// The enrichment a batch is handed to, by the resource its ARN names.
@@ -3924,6 +4035,9 @@ enum Target {
     /// thousand per call, in the stream its `CloudWatchLogsParameters` configure
     /// ([`log_group_target`]).
     LogGroup(log_group_target::LogGroup),
+    /// An AWS Batch job queue: ONE job is submitted onto it per event, as its
+    /// `BatchJobParameters` describe it ([`batch_target`]).
+    BatchJob(batch_target::Job),
 }
 
 impl Target {
@@ -3938,6 +4052,7 @@ impl Target {
             Self::StateMachine(machine) => machine.delivery_action(),
             Self::Stream(_) => kinesis_target::PUT_RECORDS_ACTION,
             Self::LogGroup(_) => log_group_target::PUT_LOG_EVENTS_ACTION,
+            Self::BatchJob(_) => batch_target::SUBMIT_JOB_ACTION,
         }
     }
 }
@@ -3960,6 +4075,8 @@ struct SourceConfiguration {
     window_seconds: Option<i32>,
     /// `MaximumRetryAttempts`, for a source whose parameters carry one.
     retry_attempts: Option<i32>,
+    /// `MaximumRecordAgeInSeconds`, for a source whose parameters carry one.
+    record_age_seconds: Option<i32>,
     /// `OnPartialBatchItemFailure`, for a source whose parameters carry one.
     on_partial_batch_item_failure: Option<String>,
 }
@@ -3983,6 +4100,7 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
         window_seconds,
         default_batch_size,
         retry_attempts,
+        record_age_seconds,
         on_partial_batch_item_failure,
     } = match parsed.vendor {
         SQS_NAMESPACE => {
@@ -4001,8 +4119,10 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
                 // `PipeSourceSqsQueueParameters` carries none of those members: a queue's
                 // records are retried for as long as the queue holds them, there is no
                 // dead-letter destination of the PIPE's — the queue has one of its own — and
-                // nothing says how a failure of part of a batch is handled.
+                // nothing says how a failure of part of a batch is handled. Nor does a queue
+                // record carry an arrival time a maximum age could be measured from.
                 retry_attempts: None,
+                record_age_seconds: None,
                 on_partial_batch_item_failure: None,
             }
         }
@@ -4030,8 +4150,9 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
                 },
                 batch_size: stream.batch_size,
                 window_seconds: stream.maximum_batching_window_in_seconds,
-                default_batch_size: DEFAULT_STREAM_BATCH_SIZE,
+                default_batch_size: DEFAULT_BATCH_SIZE,
                 retry_attempts: stream.maximum_retry_attempts,
+                record_age_seconds: stream.maximum_record_age_in_seconds,
                 on_partial_batch_item_failure: stream.on_partial_batch_item_failure.clone(),
             }
         }
@@ -4063,8 +4184,9 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
                 },
                 batch_size: stream.batch_size,
                 window_seconds: stream.maximum_batching_window_in_seconds,
-                default_batch_size: DEFAULT_STREAM_BATCH_SIZE,
+                default_batch_size: DEFAULT_BATCH_SIZE,
                 retry_attempts: stream.maximum_retry_attempts,
+                record_age_seconds: stream.maximum_record_age_in_seconds,
                 on_partial_batch_item_failure: stream.on_partial_batch_item_failure.clone(),
             }
         }
@@ -4092,6 +4214,13 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
     // stream source's parameters): the negative value, and a source whose parameters name
     // none, are a batch attempted for as long as its source holds it.
     let maximum_retry_attempts = retry_attempts.and_then(|allowed| u32::try_from(allowed).ok());
+    // "Discard records older than the specified age. The default value is -1, which sets the
+    // maximum age to infinite" (`MaximumRecordAgeInSeconds` of either stream source's
+    // parameters): the negative value, and a source whose parameters name none, are a record
+    // delivered however old it is, while a stated age is the span past which it is discarded.
+    let maximum_record_age = record_age_seconds
+        .and_then(|seconds| u64::try_from(seconds).ok())
+        .map(Duration::from_secs);
     // Where the record of a batch this pipe gives up on goes, read through the one reading of
     // the member in this tree ([`configured_dead_letter_arn`]), which is also the one the
     // lifecycle refuses a pipe on. A destination no pipe may name is a configuration this
@@ -4143,7 +4272,12 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
     let target_template = target_parameters
         .and_then(|parameters| parameters.input_template.clone())
         .filter(|template| !template.is_empty());
-    let target = resolve_target(&pipe.target, target_parameters)?;
+    let target = resolve_target(
+        &pipe.target,
+        target_parameters,
+        source.event_source(),
+        &pipe.name,
+    )?;
 
     Ok(RunningPipe {
         pipe_arn: pipe.arn.clone(),
@@ -4160,6 +4294,7 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
         target,
         target_arn: pipe.target.clone(),
         maximum_retry_attempts,
+        maximum_record_age,
         dead_letter,
         // How a failure of PART of a batch is handled, read through the one reading of the
         // member in this tree ([`bisect::halves_a_failed_batch`]).
@@ -4193,9 +4328,16 @@ fn resolve_enrichment(arn: &str) -> Result<Enrichment, String> {
 }
 
 /// The target the `Target` ARN names, or why this data plane does not deliver to it.
+///
+/// `source_event_source` is the `eventSource` the pipe's own source reports
+/// ([`Source::event_source`]) and `pipe_name` the pipe's own `Name`: a target that must name
+/// the KIND of source an event came off, or the PIPE that published it, where the pipe
+/// configured no name for it reads them from there ([`event_bus`]).
 fn resolve_target(
     arn: &str,
     parameters: Option<&PipeTargetParameters>,
+    source_event_source: &str,
+    pipe_name: &str,
 ) -> Result<Target, String> {
     let parsed = ::service_common::arn::parse(arn)
         .ok_or_else(|| format!("its Target {arn} is not a resource ARN"))?;
@@ -4227,6 +4369,8 @@ fn resolve_target(
                 arn,
                 parsed.region,
                 parameters.and_then(|p| p.event_bridge_event_bus_parameters.as_ref()),
+                source_event_source,
+                pipe_name,
             ),
         )),
         (LAMBDA_NAMESPACE, FUNCTION_RESOURCE) => Ok(Target::Function {
@@ -4260,11 +4404,18 @@ fn resolve_target(
                 parameters.and_then(|p| p.cloud_watch_logs_parameters.as_ref()),
             )?,
         )),
+        (BATCH_NAMESPACE, batch_target::JOB_QUEUE_RESOURCE) => Ok(Target::BatchJob(
+            batch_target::resolve(
+                arn,
+                parsed.region,
+                parameters.and_then(|p| p.batch_job_parameters.as_ref()),
+            )?,
+        )),
         (vendor, _) => Err(format!(
             "its Target names a {vendor} resource, and only an Amazon SQS queue, an Amazon SNS \
              topic, an EventBridge event bus, a Kinesis data stream, a CloudWatch Logs log \
-             group, a Lambda function or a Step Functions state machine target is delivered to \
-             by this emulator"
+             group, an AWS Batch job queue, a Lambda function or a Step Functions state machine \
+             target is delivered to by this emulator"
         )),
     }
 }
@@ -4507,6 +4658,7 @@ struct Clients {
     identity: Option<StageIdentity>,
     sqs: Option<(String, ::aws_sdk_sqs::Client)>,
     sns: Option<(String, ::aws_sdk_sns::Client)>,
+    batch: Option<(String, ::aws_sdk_batch::Client)>,
     eventbridge: Option<(String, ::aws_sdk_eventbridge::Client)>,
     lambda: Option<(String, ::aws_sdk_lambda::Client)>,
     sfn: Option<(String, ::aws_sdk_sfn::Client)>,
@@ -4648,6 +4800,8 @@ impl Clients {
 
     callback_client!(sqs, aws_sdk_sqs, "sqs");
     callback_client!(sns, aws_sdk_sns, "sns");
+    // AWS Batch publishes its endpoint and signs under `batch`.
+    callback_client!(batch, aws_sdk_batch, "batch");
     // EventBridge publishes its endpoint and signs under `events`.
     callback_client!(eventbridge, aws_sdk_eventbridge, "events");
     callback_client!(lambda, aws_sdk_lambda, "lambda");
@@ -4692,6 +4846,7 @@ mod test_support {
             },
             target_arn: "arn:aws:sqs:us-east-1:000000000000:results".to_string(),
             maximum_retry_attempts: None,
+            maximum_record_age: None,
             dead_letter: None,
             bisects_on_failure: false,
             // A pipe configuring no logging: what such a pipe writes is this module's own

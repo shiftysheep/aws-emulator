@@ -112,6 +112,39 @@ impl ComAmazonawsResourcegroupstaggingapiResourcegroupstaggingapi20170126State {
         )
     }
 
+    /// Remember `arn` as a resource that HAS been tagged, without holding its
+    /// tags: the entry is created empty for an ARN whose tags live in the owning
+    /// service's own store.
+    ///
+    /// "Returns all the tagged OR PREVIOUSLY TAGGED resources": a resource stays
+    /// in this API's answers once it has carried a tag, with an empty tag set
+    /// after its last key is removed, so the one thing this store has to keep for
+    /// an owner-held resource is that it was tagged at all. The owning service's
+    /// tag set still WINS in every projection ([`Self::resources_in_region`]), so
+    /// this entry never shadows the resource's real tags.
+    ///
+    /// Nothing is remembered once the store holds [`MAX_TAGGED_RESOURCES`]: the
+    /// tag itself is written to the owning service's own store either way, and
+    /// this bound is the emulator's on its own fixture state.
+    pub fn remember_tagged(&mut self, arn: &ParsedArn) {
+        self.entry_mut(arn);
+    }
+
+    /// The ARNs this store remembers as PREVIOUSLY tagged: an entry whose tags
+    /// have all been removed.
+    ///
+    /// Such an entry is reported with an empty tag set for as long as the
+    /// resource exists, so a reader pairs this with
+    /// [`owners::no_longer_held`] — which answers, out of the owning services'
+    /// own stores, which of them are gone.
+    pub fn previously_tagged(&self) -> Vec<ParsedArn> {
+        self.resources
+            .values()
+            .filter(|entry| entry.tags.is_empty())
+            .filter_map(|entry| parse_arn(&entry.arn))
+            .collect()
+    }
+
     /// Every resource the tagging API reports for `region`: the ones the owning
     /// services themselves hold tags for (`owned`, from
     /// [`owners::tagged_resources`]) plus this store's own entries, in ARN
@@ -119,7 +152,15 @@ impl ComAmazonawsResourcegroupstaggingapiResourcegroupstaggingapi20170126State {
     ///
     /// The owning service WINS where both name one ARN, because where a service
     /// models a resource's tag set that set is the resource's tags; this store
-    /// only ever holds an ARN the owning services do not answer for.
+    /// only holds the TAGS of an ARN the owning services do not answer for, and
+    /// for the rest no more than the fact that the resource was tagged once
+    /// ([`Self::remember_tagged`]).
+    ///
+    /// `gone` is what [`owners::no_longer_held`] answered for
+    /// [`Self::previously_tagged`]: a remembered resource the owning service no
+    /// longer holds is not reported, because a resource is in these answers while
+    /// it EXISTS and has ever been tagged — the entry is kept either way, since a
+    /// report may not delete state.
     ///
     /// Resources outside `region` are left out: "Returns all the tagged or
     /// previously tagged resources that are located in the specified Amazon Web
@@ -129,10 +170,14 @@ impl ComAmazonawsResourcegroupstaggingapiResourcegroupstaggingapi20170126State {
     pub fn resources_in_region(
         &self,
         owned: Vec<(String, owners::Tags)>,
+        gone: &std::collections::BTreeSet<String>,
         region: &str,
     ) -> Vec<ResourceEntry> {
         let mut rows: BTreeMap<String, ResourceEntry> = BTreeMap::new();
         for entry in self.resources.values() {
+            if gone.contains(&entry.arn) {
+                continue;
+            }
             rows.insert(entry.arn.clone(), entry.clone());
         }
         for (arn, tags) in owned {
@@ -146,6 +191,31 @@ impl ComAmazonawsResourcegroupstaggingapiResourcegroupstaggingapi20170126State {
             })
             .collect()
     }
+}
+
+/// Every resource this API reports for `region`, as the three reporting reads
+/// select out of: the owning services' own tag sets, this store's own entries,
+/// and — with no tags — the resources this API remembers as previously tagged
+/// that their owning service still holds.
+///
+/// ONE projection for `GetResources`, `GetTagKeys` and `GetTagValues`, so the
+/// three cannot disagree about which resources the account has. `None` only when
+/// the engine carries no store for this service, which a handler answers with its
+/// modelled server error.
+///
+/// LOCK ORDER: this store's guard is taken, released, and taken again around the
+/// reads of the owning services' stores, so no owner's lock is ever taken while
+/// this one is held.
+pub fn reported_resources<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+) -> Option<Vec<ResourceEntry>> {
+    let state = service_state(engine)?;
+    let previously = state.lock().previously_tagged();
+    let gone = owners::no_longer_held(engine, &previously);
+    let owned = owners::tagged_resources(engine, region);
+    let rows = state.lock().resources_in_region(owned, &gone, region);
+    Some(rows)
 }
 
 /// How many tags a resource already holding `held` would carry after `keys` were
@@ -526,17 +596,28 @@ pub fn out_of_range_message(member: &str, min: i32, max: i32) -> String {
 pub const FILTERS_WITH_RESOURCE_LIST_MESSAGE: &str =
     "Filters is not allowed when providing a resource list.";
 
+/// What `GetResources` answers when `ResourceARNList` is combined with a member
+/// that sets a PAGE SIZE — `ResourcesPerPage` or `TagsPerPage`.
+///
+/// Recorded AWS behaviour for `ResourceARNList` with `ResourcesPerPage`: the
+/// refusal is this sentence, entirely fixed text, naming the page SIZE a resource
+/// list does not take rather than the member that carried it — so both members
+/// that set one are refused with it, as [`FILTERS_WITH_RESOURCE_LIST_MESSAGE`]
+/// answers both filter members' prohibition in terms of "Filters".
+pub const PAGE_SIZE_WITH_RESOURCE_LIST_MESSAGE: &str =
+    "Page size is not supported with ResourceARNList.";
+
 /// What `GetResources` answers when `ResourceARNList` is combined with one of the
-/// OTHER members it is mutually exclusive with — `ResourceTypeFilters` and each
-/// of the pagination members (`ResourcesPerPage`, `TagsPerPage`,
-/// `PaginationToken`).
+/// OTHER members it is mutually exclusive with — `ResourceTypeFilters` and
+/// `PaginationToken`.
 ///
 /// The refusal's one variable part is the member that is not allowed beside a
 /// resource list, spelled as the API spells it: the message is the only part of
 /// the refusal that tells a caller WHICH prohibited combination it sent, so each
 /// member has its own sentence rather than one sentence for every combination.
-/// `TagFilters` keeps [`FILTERS_WITH_RESOURCE_LIST_MESSAGE`], the sentence the
-/// service serves for that one.
+/// `TagFilters` keeps [`FILTERS_WITH_RESOURCE_LIST_MESSAGE`] and the two page
+/// sizes [`PAGE_SIZE_WITH_RESOURCE_LIST_MESSAGE`], the sentences the service
+/// serves for those.
 pub fn member_with_resource_list_message(member: &str) -> String {
     format!("{member} is not allowed when providing a ResourceARNList.")
 }

@@ -19,7 +19,9 @@
 //!    `ACTIVE`, and no read moves it.
 //! 4. Each list reports only the associations of the resource it names, in a
 //!    stable order, and `MaxResults`/`NextToken` page that set.
-//! 5. A package or a domain the Region does not hold is not found.
+//! 5. A package or a domain the Region does not hold resolves to nothing: an
+//!    unresolvable `PackageID` is refused as invalid input with the service's fixed
+//!    sentence, and an unresolvable `DomainName` as a missing resource that names it.
 //! 6. An associate naming a package the domain ALREADY holds asks for no change
 //!    and is refused with the modelled 409 `ConflictException`, whatever status
 //!    the held association is in.
@@ -31,6 +33,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::PACKAGE_NOT_FOUND_MESSAGE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{call_in, router, Answer};
@@ -623,35 +626,48 @@ async fn deleting_a_domain_takes_its_associations_with_it() {
     );
 }
 
-/// RULE 5: a package or domain this Region does not hold is not found, and the
-/// refusal writes nothing.
+/// RULE 5: a package or domain this Region does not hold resolves to nothing, each
+/// refused in the class this API answers for THAT resource, and the refusal writes
+/// nothing.
 #[tokio::test]
 async fn a_resource_the_region_does_not_hold_is_not_found() {
     let router = router();
     let package_id = package(&router, "assoc-missing-dict").await;
     let domain_name = domain(&router, "assoc-missing-dom").await;
-    tokio::time::sleep(PAST_PROVISIONING).await;
 
     // Rows differ along WHICH half of the pair is absent, and in one row the
-    // pair exists but in another Region.
-    for (case, id, name, region) in [
+    // pair exists but in another Region. The two halves are refused differently:
+    // an id resolving to no package is a bad input VALUE, while a domain the
+    // Region does not hold is the missing resource this API reports by name.
+    for (case, id, name, region, status, class, message) in [
         (
             "a package id nothing minted",
             "pkg-0000000000000000".to_string(),
             domain_name.clone(),
             REGION,
+            400,
+            "ValidationException",
+            PACKAGE_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "a domain that was never created",
             package_id.clone(),
             "assoc-absent-dom".to_string(),
             REGION,
+            404,
+            "ResourceNotFoundException",
+            "Domain not found: assoc-absent-dom".to_string(),
         ),
         (
+            // The package is resolved first, so the Region that holds neither
+            // answers for the package.
             "both halves in a Region that holds neither",
             package_id.clone(),
             domain_name.clone(),
             "eu-west-1",
+            400,
+            "ValidationException",
+            PACKAGE_NOT_FOUND_MESSAGE.to_string(),
         ),
     ] {
         let refused = call_in(
@@ -663,36 +679,46 @@ async fn a_resource_the_region_does_not_hold_is_not_found() {
         )
         .await;
         assert_eq!(
-            refused.status, 404,
-            "case {case:?}: the associate must be refused with 404, got {} {}",
+            refused.status, status,
+            "case {case:?}: the associate must be refused with {status}, got {} {}",
             refused.status, refused.body
         );
         assert!(
-            refused.error_type.contains("ResourceNotFoundException"),
-            "case {case:?}: the error must be ResourceNotFoundException, got {:?} / {}",
+            refused.error_type.contains(class),
+            "case {case:?}: the error must be {class}, got {:?} / {}",
             refused.error_type,
+            refused.body
+        );
+        assert_eq!(
+            refused.text(case, "/message"),
+            message,
+            "case {case:?}: unexpected message, got {}",
             refused.body
         );
     }
 
-    for (case, answer) in [
+    for (case, status, class, answer) in [
         (
             "a domain that was never created",
+            404,
+            "ResourceNotFoundException",
             packages_for_domain(&router, "assoc-absent-dom", "").await,
         ),
         (
             "a package id nothing minted",
+            400,
+            "ValidationException",
             domains_for_package(&router, "pkg-0000000000000000", "").await,
         ),
     ] {
         assert_eq!(
-            answer.status, 404,
-            "case {case:?}: the list must be refused with 404, got {} {}",
+            answer.status, status,
+            "case {case:?}: the list must be refused with {status}, got {} {}",
             answer.status, answer.body
         );
         assert!(
-            answer.error_type.contains("ResourceNotFoundException"),
-            "case {case:?}: the error must be ResourceNotFoundException, got {:?} / {}",
+            answer.error_type.contains(class),
+            "case {case:?}: the error must be {class}, got {:?} / {}",
             answer.error_type,
             answer.body
         );

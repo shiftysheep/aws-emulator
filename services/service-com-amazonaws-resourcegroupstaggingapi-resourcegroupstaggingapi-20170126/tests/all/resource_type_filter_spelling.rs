@@ -344,7 +344,7 @@ async fn a_list_member_naming_one_value_twice_is_refused() {
 }
 
 #[tokio::test]
-async fn resource_arn_list_with_a_filter_or_a_pagination_member_names_that_member() {
+async fn resource_arn_list_with_a_filter_or_a_pagination_member_is_refused_by_what_it_sent() {
     let router = emulator();
     let arn = format!("arn:aws:rds:{REGION}:{ACCOUNT_ID}:db:exclusive-db");
     let rows: &[(&str, Value, &str)] = &[
@@ -361,12 +361,12 @@ async fn resource_arn_list_with_a_filter_or_a_pagination_member_names_that_membe
         (
             "ResourcesPerPage",
             json!(1),
-            "ResourcesPerPage is not allowed when providing a ResourceARNList.",
+            "Page size is not supported with ResourceARNList.",
         ),
         (
             "TagsPerPage",
             json!(100),
-            "TagsPerPage is not allowed when providing a ResourceARNList.",
+            "Page size is not supported with ResourceARNList.",
         ),
         (
             "PaginationToken",
@@ -439,21 +439,30 @@ async fn a_tag_filter_element_without_a_key_is_refused_by_the_field_it_left_out(
 /// trailing period included.
 const FILTERS_SENTENCE: &str = "Filters is not allowed when providing a resource list.";
 
+/// The sentence that answers a resource list combined with a member that sets a
+/// PAGE SIZE — `ResourcesPerPage` or `TagsPerPage`.
+///
+/// Source: recorded AWS behaviour for `ResourceARNList` with `ResourcesPerPage`.
+/// Like [`FILTERS_SENTENCE`] it is entirely fixed text — trailing period included
+/// — and names the page SIZE a resource list does not take rather than the member
+/// that carried one, so both members that set one are refused with it.
+const PAGE_SIZE_SENTENCE: &str = "Page size is not supported with ResourceARNList.";
+
 /// `<Member> is not allowed when providing a ResourceARNList.`, the sentence that
 /// answers a resource list combined with any OTHER excluded member.
 ///
 /// Source: the request-level refusal the API serves for the prohibitions
 /// `GetResourcesInput.ResourceARNList` documents against `ResourceTypeFilters`
-/// and against the pagination members (`ResourcesPerPage`, `TagsPerPage`,
-/// `PaginationToken`): the member is the sentence's only variable part, spelled
-/// as the API spells it.
+/// and against `PaginationToken`: the member is the sentence's only variable part,
+/// spelled as the API spells it.
 fn member_sentence(member: &str) -> String {
     format!("{member} is not allowed when providing a ResourceARNList.")
 }
 
-/// Every prohibited combination is refused by the sentence naming the member it
-/// carries, whatever the resource list holds and however many of the excluded
-/// members the request carries.
+/// Every prohibited combination is refused by the sentence the service words for
+/// what the request sent — the member it names, or the concept the service words
+/// that prohibition by (filters, a page size) — whatever the resource list holds
+/// and however many of the excluded members the request carries.
 ///
 /// The table spans both axes the rule generalises over:
 ///
@@ -465,11 +474,11 @@ fn member_sentence(member: &str) -> String {
 ///   services (one of them an ARN with no Region or account), and a list filled
 ///   to `ResourceARNListForGet`'s modelled maximum of 100 entries.
 ///
-/// A request carrying several excluded members earns ONE answer, naming the first
+/// A request carrying several excluded members earns ONE answer, for the first
 /// member the documented prohibition lists; and no case's sentence carries an
-/// ARN, a filter value or a page size, because only the member name is variable.
+/// ARN, a filter value or a page size, because none of those is variable in it.
 #[tokio::test]
-async fn a_resource_list_with_any_excluded_member_names_the_member_it_refuses() {
+async fn a_resource_list_with_any_excluded_member_is_refused_by_what_it_sent() {
     let router = emulator();
 
     let single = vec![format!(
@@ -510,12 +519,12 @@ async fn a_resource_list_with_any_excluded_member_names_the_member_it_refuses() 
         (
             "ResourcesPerPage at its documented maximum",
             json!({ "ResourcesPerPage": 100 }),
-            member_sentence("ResourcesPerPage"),
+            PAGE_SIZE_SENTENCE.to_string(),
         ),
         (
             "TagsPerPage at its documented minimum",
             json!({ "TagsPerPage": 100 }),
-            member_sentence("TagsPerPage"),
+            PAGE_SIZE_SENTENCE.to_string(),
         ),
         (
             "a PaginationToken this service never minted",
@@ -530,7 +539,7 @@ async fn a_resource_list_with_any_excluded_member_names_the_member_it_refuses() 
         (
             "both page sizes",
             json!({ "ResourcesPerPage": 1, "TagsPerPage": 500 }),
-            member_sentence("ResourcesPerPage"),
+            PAGE_SIZE_SENTENCE.to_string(),
         ),
         (
             "all five excluded members at once",
@@ -568,8 +577,8 @@ async fn a_resource_list_with_any_excluded_member_names_the_member_it_refuses() 
             let message = error_message(&body);
             assert_eq!(
                 &message, sentence,
-                "case {case}: expected the sentence naming the member, got {message:?} in \
-                 {body}"
+                "case {case}: expected the sentence the service words for that \
+                 combination, got {message:?} in {body}"
             );
             assert!(
                 !message.contains("arn:aws:")

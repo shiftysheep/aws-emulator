@@ -746,3 +746,108 @@ fn a_path_into_a_json_body_renders_the_member_it_names() {
         "case a-parameter-into-the-body: expected the body's group, got {resolved:?}"
     );
 }
+
+/// RULE: the age a stream source's `MaximumRecordAgeInSeconds` discards records past is
+/// measured from the instant that source reports the record arrived — a DynamoDB stream's
+/// `ApproximateCreationDateTime` exactly as a Kinesis record's arrival time — so a change
+/// older than the cap is DISCARDED instead of delivered and the shard is read on from after
+/// it, while a pipe configuring no cap delivers however old a change is.
+///
+/// The rows differ along what the rule generalises over: the cap in force, each change's age
+/// against it, how many changes of a read are past it, and a change reporting no instant at
+/// all. The clock is handed in, so a row asserts the rule and never the host's speed.
+#[test]
+fn stream_changes_past_the_configured_maximum_age_are_discarded() {
+    use ::aws_sdk_dynamodbstreams::types::{Record, StreamRecord};
+    use ::std::time::SystemTime;
+
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    // One change as a DynamoDB stream answers it: its sequence number, and the instant the
+    // stream reports it was created at.
+    let change = |sequence_number: &str, age: Option<Duration>| {
+        let mut stream_record = StreamRecord::builder().sequence_number(sequence_number);
+        if let Some(age) = age {
+            stream_record = stream_record.approximate_creation_date_time(
+                ::aws_smithy_types::DateTime::from(
+                    now.checked_sub(age).expect("the fixture instant is in range"),
+                ),
+            );
+        }
+        Record::builder()
+            .event_id(sequence_number)
+            .dynamodb(stream_record.build())
+            .build()
+    };
+    /// One row: the cap in force, the age of each change by sequence number, the changes left
+    /// for the stages and the sequence number the shard is read on from after.
+    struct Row {
+        case: &'static str,
+        /// `MaximumRecordAgeInSeconds` as a span, `None` for the infinite default.
+        cap: Option<Duration>,
+        /// (sequence number, how long ago the stream says the change was created)
+        changes: Vec<(&'static str, Option<Duration>)>,
+        kept: Vec<&'static str>,
+        through: Option<&'static str>,
+    }
+    let rows = vec![
+        Row {
+            case: "no cap at all, over a change older than any",
+            cap: None,
+            changes: vec![("s-1", Some(Duration::from_secs(604_800)))],
+            kept: vec!["s-1"],
+            through: None,
+        },
+        Row {
+            case: "a cap no change is past",
+            cap: Some(Duration::from_secs(60)),
+            changes: vec![("s-1", Some(Duration::from_secs(30)))],
+            kept: vec!["s-1"],
+            through: None,
+        },
+        Row {
+            case: "an aged run at the head of the read, with a fresh change behind it",
+            cap: Some(Duration::from_secs(60)),
+            changes: vec![
+                ("s-1", Some(Duration::from_secs(600))),
+                ("s-2", Some(Duration::from_secs(10))),
+            ],
+            kept: vec!["s-2"],
+            through: Some("s-1"),
+        },
+        Row {
+            case: "a change reporting no instant at all",
+            cap: Some(Duration::from_secs(60)),
+            changes: vec![("s-1", None)],
+            kept: vec!["s-1"],
+            through: None,
+        },
+    ];
+    for row in rows {
+        let case = row.case;
+        let (cap, changes, expected_kept, expected_through) =
+            (row.cap, row.changes, row.kept, row.through);
+        let mut run = super::test_support::kinesis_run(TRIM_HORIZON_POSITION);
+        run.maximum_record_age = cap;
+        let mut records: Vec<Record> = changes
+            .iter()
+            .map(|(sequence_number, age)| change(sequence_number, *age))
+            .collect();
+        let through = super::discard_aged_changes(&run, &mut records, now);
+        let kept: Vec<&str> = records
+            .iter()
+            .filter_map(|record| record.dynamodb.as_ref())
+            .filter_map(|record| record.sequence_number.as_deref())
+            .collect();
+        assert_eq!(
+            kept, expected_kept,
+            "case {case:?}: expected the changes {expected_kept:?} to be left for the stages, \
+             got {kept:?}"
+        );
+        assert_eq!(
+            through.as_deref(),
+            expected_through,
+            "case {case:?}: expected the shard to be read on from after {expected_through:?}, \
+             got {through:?}"
+        );
+    }
+}

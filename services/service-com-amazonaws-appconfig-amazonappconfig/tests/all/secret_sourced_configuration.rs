@@ -172,7 +172,10 @@ fn router_with_secrets_manager() -> MultiServiceRouter {
 
 /// One Secrets Manager `awsJson1_1` RPC. The router picks the service by the credential
 /// scope, so this call carries `secretsmanager`'s rather than AppConfig's.
-async fn secrets(router: &MultiServiceRouter, operation: &str, body: &Value) -> Answer {
+///
+/// `pub(crate)`: the suite that drives the READ AppConfig makes at a secret through a retrieval
+/// role ([`super::secret_retrieval_role`]) writes its secrets through this one dispatcher.
+pub(crate) async fn secrets(router: &MultiServiceRouter, operation: &str, body: &Value) -> Answer {
     let host = format!("secretsmanager.{REGION}.amazonaws.com");
     let request = http::Request::builder()
         .method("POST")
@@ -616,8 +619,8 @@ async fn a_deployed_secret_version_is_served_to_both_readers() {
 
 /// RULE (above): AppConfig resolves the version a deployment names AT THE SOURCE before it
 /// records the deployment, so a `VersionId` the secret never minted is refused there and then
-/// — `ResourceNotFoundException`, naming the version that was looked for and the store it was
-/// looked for in — and nothing is deployed.
+/// — `ResourceNotFoundException`, in AppConfig's own sentence for a secret source it could not
+/// resolve, naming the location the profile points at — and nothing is deployed.
 ///
 /// The rows differ along the identifier the deployment names: one no write ever used, and the
 /// id of a version of ANOTHER secret, which this secret still holds none under.
@@ -698,14 +701,11 @@ async fn a_deployment_of_a_secret_version_the_secret_never_minted_is_refused() {
             refused.error_code()
         );
         let message = refused.string("Message").unwrap_or_default();
-        assert!(
-            message.contains("not found") && message.contains(&location_uri),
-            "case {case:?}: the refusal must say the version was not found and name \
-             {location_uri:?}, got {message:?}"
-        );
-        assert!(
-            message.contains(configuration_version),
-            "case {case:?}: the refusal must name the version that was looked for, got {message:?}"
+        assert_eq!(
+            message,
+            format!("Secret {location_uri} not found"),
+            "case {case:?}: expected AppConfig's own sentence for a secret source it could not \
+             resolve, got {message:?}"
         );
     }
 
@@ -755,6 +755,19 @@ async fn a_feature_flags_profile_is_refused_outside_the_hosted_store() {
 
     let router = router_with_secrets_manager();
     let application = create_application(&router, "feature-flags-location-app").await;
+    // The freeform profile each row also creates at the same location is REACHED before it is
+    // recorded, so the secret the Secrets Manager row points at has to be one this emulator's
+    // Secrets Manager holds (`state::source_retrieval::secret`); every other store named below has
+    // no service mounted beside AppConfig here, so nothing is established about what it holds.
+    write_version(
+        &router,
+        "the location the rows point at",
+        &ROWS[0],
+        "CreateSecret",
+        ROWS[0].first,
+        "feature-flags-location-token-aaaa",
+    )
+    .await;
 
     // Every documented `LocationUri` form
     // (`smithy_query(query="doc",shape="CreateConfigurationProfileRequest",member="LocationUri")`),

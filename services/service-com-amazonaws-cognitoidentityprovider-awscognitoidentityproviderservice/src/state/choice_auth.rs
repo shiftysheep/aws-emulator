@@ -273,22 +273,48 @@ pub fn is_selectable_first_auth_challenge(challenge_name: &str) -> bool {
     SELECTABLE_FIRST_AUTH_CHALLENGES.contains(&challenge_name)
 }
 
+/// The `ChallengeNameType` values a `SELECT_CHALLENGE` response may NAME in its
+/// `ANSWER`: the challenges this SERVICE supports as an answer to that challenge,
+/// which is a catalog of the service and not of any one pool or user.
+///
+/// The first-factor challenges ([`SELECTABLE_FIRST_AUTH_CHALLENGES`]) and the
+/// software token, which is a challenge of the service that "can only be used as
+/// an MFA factor" (`ConfiguredUserAuthFactors` in this service's model) and so is
+/// selectable without being a first factor. Whether the pool admits the factor
+/// behind a selectable answer, and whether this user is configured for it, are
+/// read afterwards ([`UserPool::available_first_auth_challenges`]), so a value
+/// outside THIS set is refused before either is looked at. The order is the one
+/// the refusal lists them in ([`selected_challenge_unsupported_message`]).
+pub const SELECTABLE_CHALLENGE_ANSWERS: [&str; 6] = [
+    PASSWORD_CHALLENGE,
+    PASSWORD_SRP_CHALLENGE,
+    SMS_OTP_CHALLENGE,
+    EMAIL_OTP_CHALLENGE,
+    WEB_AUTHN_CHALLENGE,
+    SOFTWARE_TOKEN_MFA_CHALLENGE,
+];
+
+/// Whether `challenge_name` is a challenge a `SELECT_CHALLENGE` answer may name at
+/// all ([`SELECTABLE_CHALLENGE_ANSWERS`]).
+#[must_use]
+pub fn is_selectable_challenge_answer(challenge_name: &str) -> bool {
+    SELECTABLE_CHALLENGE_ANSWERS.contains(&challenge_name)
+}
+
 /// The sentence a `SELECT_CHALLENGE` response is refused with when its `ANSWER`
 /// names no challenge of this service at all
 /// ([`ChoiceRefusal::NotASelectableChallenge`]).
 ///
-/// Fixed text whose one variable part is the set of challenges THIS POOL supports
-/// as a first authentication factor
-/// ([`UserPool::supported_first_auth_challenges`], read from
-/// `SignInPolicyType.AllowedFirstAuthFactors` as configured and reported as the
-/// challenges those factors are presented through), so the list a caller is
-/// handed is the one that pool really supports rather than a catalog fixed for
-/// every pool. Nothing from the request is quoted into it.
+/// Entirely fixed text: what the answer has to be one OF is the set of challenges
+/// the SERVICE supports as a selection ([`SELECTABLE_CHALLENGE_ANSWERS`]), which
+/// no pool's configuration narrows and nothing in the request appears in — a
+/// value this pool admits no factor for is a selection that is not AVAILABLE,
+/// which is a different refusal ([`SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]).
 #[must_use]
-pub fn selected_challenge_unsupported_message(supported: &[String]) -> String {
+pub fn selected_challenge_unsupported_message() -> String {
     format!(
         "The selected challenge must be one of the supported challenges. [{}]",
-        supported.join(", ")
+        SELECTABLE_CHALLENGE_ANSWERS.join(", ")
     )
 }
 
@@ -328,12 +354,10 @@ pub enum ChoiceRefusal {
     /// own, or one this user and pool do not offer as a first factor
     /// ([`SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]).
     NotAnAvailableChallenge,
-    /// The response names a value that is no first-factor challenge of this
-    /// service at all, so it is outside the set a selection may name whatever
-    /// this pool and this user are configured for: carries the challenges the
-    /// POOL supports as a first factor, which the refusal lists
-    /// ([`selected_challenge_unsupported_message`]).
-    NotASelectableChallenge(Vec<String>),
+    /// The response names a value that is no challenge of this service at all, so
+    /// it is outside the set a selection may name whatever this pool and this user
+    /// are configured for ([`selected_challenge_unsupported_message`]).
+    NotASelectableChallenge,
     /// The app client the session belongs to no longer enables the choice-based
     /// flow these challenges belong to, so its answer names a challenge that app
     /// client has none of: carries the challenge the session was waiting on,
@@ -383,7 +407,7 @@ impl ChoiceRefusal {
             | Self::CredentialNotProved
             | Self::ChallengeDoesNotMatch
             | Self::NotAnAvailableChallenge
-            | Self::NotASelectableChallenge(_)
+            | Self::NotASelectableChallenge
             | Self::FlowNotEnabled(_)
             | Self::PasswordAttemptsExceeded
             | Self::InvalidPublicValue
@@ -452,15 +476,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             {
                 return Err(ChoiceRefusal::FlowNotEnabled(presented.clone()));
             }
-            // A value that names no first-factor challenge of this service is
-            // outside the set a selection may name at all, which is decided
-            // against the service's own catalog
-            // ([`SELECTABLE_FIRST_AUTH_CHALLENGES`]) and reported with the
-            // challenges this POOL supports as a first factor.
-            if !is_selectable_first_auth_challenge(&presented) {
-                return Err(ChoiceRefusal::NotASelectableChallenge(
-                    pool.supported_first_auth_challenges(),
-                ));
+            // A value that names no challenge of this service is outside the set a
+            // selection may name at all, which is decided against the service's own
+            // catalog of selectable answers ([`SELECTABLE_CHALLENGE_ANSWERS`]) —
+            // before anything this POOL or this user is configured for is read, and
+            // reported with that same catalog.
+            if !is_selectable_challenge_answer(&presented) {
+                return Err(ChoiceRefusal::NotASelectableChallenge);
             }
             if !pool
                 .available_first_auth_challenges(user)

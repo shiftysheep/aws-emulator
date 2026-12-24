@@ -101,7 +101,7 @@ const CERTIFICATE_ARN: &str =
 /// An emulator serving this service's control plane, its WEBSOCKET data plane's own sockets AND
 /// the `@connections` management API over ONE engine — which is how a connection a socket of
 /// this service carries is the connection that API addresses — plus the engine itself, because
-/// the address a domain name publishes is a DNS NAME and the socket it stands for is read there
+/// the socket a domain name is served on is read there
 /// (`crate::api_lifecycle::served_domain_name_authority`).
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());

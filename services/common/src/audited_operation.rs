@@ -102,7 +102,7 @@ use smithy_server_runtime::{
 };
 
 use crate::management_events::{
-    recorded_caller, recorded_failure_of, recorded_request_parameters, recorded_shape_in,
+    recorded_caller, recorded_failure_of, recorded_request_parameters, recorded_shape_as,
     recorded_user_agent, RecordedDocumentForm, RecordedSession, ServedApiCall, WithheldFromRecord,
 };
 use crate::query_error_envelope::named_request;
@@ -311,10 +311,19 @@ pub fn hold_refused(
         error_message: refused.error_message,
     });
     let caller = recorded_caller(ctx.parts());
-    let session = caller
-        .access_key_id
-        .as_deref()
-        .and_then(|access_key_id| recorder.recorded_session(access_key_id));
+    // WHO made the refused call, and as whose identity — the same statement a SERVED call's
+    // record carries ([`crate::invoking_service`]): the service that refused it answers for
+    // the record either way.
+    let invoking = crate::invoking_service::invoking_service(ctx.parts());
+    let session = invoking
+        .as_ref()
+        .and_then(|invoking| invoking.acting_as.clone())
+        .or_else(|| {
+            caller
+                .access_key_id
+                .as_deref()
+                .and_then(|access_key_id| recorder.recorded_session(access_key_id))
+        });
     hold_record(ServedApiCall {
         event_name: recorder.event_name(refused.operation),
         event_source: recorder.event_source().to_string(),
@@ -336,8 +345,11 @@ pub fn hold_refused(
         // A call signed with an AWS credential was authenticated by this account, not by an
         // external provider.
         identity_provider: None,
-        // The refused caller made the call itself.
-        invoked_by: None,
+        // WHOSE call this was: the caller's own, unless another service of this emulator made
+        // it while carrying out a call of that caller's
+        // ([`crate::invoking_service`]) — a refusal is recorded by the service that
+        // answered it, so the service that MADE the call names itself on this record too.
+        invoked_by: invoking.map(|invoking| invoking.principal),
         session,
         account_id: recorder.account_id(),
         user_agent: recorded_user_agent(ctx.parts()),
@@ -408,10 +420,28 @@ pub fn recorded_detail_in(
     withheld: WithheldFromRecord<'_>,
     form: RecordedDocumentForm,
 ) -> serde_json::Map<String, serde_json::Value> {
+    recorded_detail_as(
+        refusal,
+        schema,
+        withheld,
+        form,
+        ::std::default::Default::default(),
+    )
+}
+
+/// [`recorded_detail_in`], carrying each blob member as `blobs` says this API's records
+/// carry one ([`crate::management_events::RecordedBlobForm`]).
+pub fn recorded_detail_as(
+    refusal: &dyn ::aws_smithy_schema::serde::SerializableStruct,
+    schema: &::aws_smithy_schema::Schema,
+    withheld: WithheldFromRecord<'_>,
+    form: RecordedDocumentForm,
+    blobs: crate::management_events::RecordedBlobForm,
+) -> serde_json::Map<String, serde_json::Value> {
     /// The member of a rendered fault shape that IS its text.
     const RENDERED_MESSAGE_MEMBER: &str = "message";
 
-    recorded_shape_in(refusal, schema, withheld, form)
+    crate::management_events::recorded_shape_as(refusal, schema, withheld, form, blobs)
         .as_object()
         .map(|members| {
             members
@@ -502,6 +532,11 @@ pub trait AuditedService: Send + Sync + 'static {
     /// which resource a parameter names can be the OPERATION's fact rather than the
     /// member's: one member name (`Name`) addresses a different kind of resource on each
     /// of the creates that carry it.
+    ///
+    /// Asked only for a call that was DISPATCHED: a call the serving API stopped before
+    /// dispatch ([`Self::stopped_before_dispatch`]) reached no operation and so referenced no
+    /// resource, and its record names none — the same condition that leaves its
+    /// `requestParameters` null.
     fn resources(
         &self,
         operation: &str,
@@ -698,6 +733,18 @@ pub trait AuditedService: Send + Sync + 'static {
     /// response member another.
     fn recorded_document_form(&self) -> RecordedDocumentForm {
         RecordedDocumentForm::ModelledMembers
+    }
+
+    /// What this service's records carry for a BLOB member
+    /// ([`crate::management_events::RecordedBlobForm`]).
+    ///
+    /// The default is the payload reading — the blob's size and never its bytes — which is
+    /// what a record of a call that carries CONTENTS reports. A service whose blob members
+    /// are parameters of the call, riding its own document as base64 text, answers with that
+    /// form instead, because the record of such a call reports the document the request
+    /// carried.
+    fn recorded_blob_form(&self) -> crate::management_events::RecordedBlobForm {
+        crate::management_events::RecordedBlobForm::Size
     }
 
     /// The document this service's records carry as `requestParameters`, from the members
@@ -945,7 +992,13 @@ fn recorded_parameters_of(
     schema: &'static ::aws_smithy_schema::Schema,
     withheld: WithheldFromRecord<'_>,
 ) -> serde_json::Value {
-    let rendered = recorded_shape_in(input, schema, withheld, service.recorded_document_form());
+    let rendered = recorded_shape_as(
+        input,
+        schema,
+        withheld,
+        service.recorded_document_form(),
+        service.recorded_blob_form(),
+    );
     service.recorded_parameters(operation, rendered)
 }
 
@@ -979,12 +1032,16 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
     /// parameters ([`report_additional_event_data`]), for the services whose records carry
     /// one.
     ///
-    /// This body is the READ alone: it takes off the operation's own types the four things
-    /// only they can answer — whether the outcome answered a document and under which schema,
-    /// the code and sentence its error channel carried, and that channel's shape name and
-    /// status — and hands them over as plain data. Everything it then does is
-    /// [`served_api_call_of`], which names no operation type, so the one copy of that code
-    /// serves every wrapped operation of every service instead of one copy per operation.
+    /// This body is the READ alone, and it reads as little as a read can: it takes off the
+    /// operation's own types the three things only they can answer — whether the outcome
+    /// answered a document and under which schema, the fault shape its error channel carried
+    /// with that shape's schema, name, status and sentence — and hands them over as plain
+    /// data. Everything it then DECIDES about them, including the record's own classification
+    /// of the code and sentence, is [`served_api_call_of`], which names no operation type, so
+    /// one copy of that code serves every wrapped operation of every service instead of one
+    /// copy per operation. Keeping this body short is what keeps the size of a binary linking
+    /// every service of this workspace a count of its services rather than of their
+    /// operations: this one is compiled once per operation served audited.
     fn served_call(
         &self,
         request_parameters: &serde_json::Value,
@@ -995,36 +1052,13 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         // ONE read of the error channel, in one pass rather than through a closure per field:
         // every copy of this body is per-operation code, so what it takes off the operation's
         // own types is taken once and handed on as plain data.
-        let read = match outcome.as_ref().err() {
-            None => ReadRefusal {
-                answered_code: None,
-                answered_message: None,
-                refused: None,
-                detail: None,
-            },
-            Some(error) => {
-                let shape_name = error.shape_name();
-                let http_status = error.http_status();
-                if shape_name == NOT_IMPLEMENTED_SHAPE_NAME
-                    && http_status == NOT_IMPLEMENTED_STATUS
-                {
-                    return None;
-                }
-                // The code and the sentence the CALLER was answered with, which is what the
-                // service's own answer reports ([`AuditedService::recorded_answer`]) — read
-                // through the words that name no operation type
-                // ([`crate::management_events::recorded_failure_of`]), the record's own
-                // classification of them being taken below.
-                let (answered_code, answered_message) =
-                    recorded_failure_of(shape_name, &error.to_string());
-                ReadRefusal {
-                    answered_code,
-                    answered_message,
-                    refused: Some((shape_name, http_status)),
-                    detail: Some((error.as_serializable(), error.variant_schema())),
-                }
-            }
-        };
+        let read = outcome.as_ref().err().map(|error| ReadRefusal {
+            shape_name: error.shape_name(),
+            http_status: error.http_status(),
+            stated: error.to_string(),
+            detail: error.as_serializable(),
+            schema: error.variant_schema(),
+        });
         // The document the record reports for a mutating call that succeeded, as the walk
         // that renders it takes it: the output itself and its schema, rendered where the
         // body below asked for it rather than here.
@@ -1035,7 +1069,7 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             )),
             _ => None,
         };
-        Some(served_api_call_of(
+        served_api_call_of(
             ServedCall {
                 service: &*self.service,
                 operation: O::NAME,
@@ -1048,32 +1082,34 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             ctx,
             answered,
             read,
-        ))
+        )
     }
 }
 
-/// What a refused call's own error channel carried, read off the operation's types and
-/// handed to [`served_api_call_of`] as plain data: the code and sentence the caller was
-/// answered with, the fault shape's name and status, and the shape itself with its schema so
-/// the detail can be rendered where the record asks for it.
+/// What a refused call's own error channel carried, read off the operation's types and handed
+/// to [`served_api_call_of`] as plain data: the fault shape's name, status and sentence, and
+/// the shape itself with its schema so the detail can be rendered where the record asks for
+/// it.
 ///
-/// Every field is `None` for a call that was served.
+/// What the record MAKES of them — the code and sentence it reports, and whether the failure
+/// is an event at all — is decided where it is used, so none of that deciding is compiled per
+/// operation.
 struct ReadRefusal<'a> {
-    answered_code: Option<String>,
-    answered_message: Option<String>,
-    refused: Option<(&'a str, u16)>,
-    detail: Option<(
-        &'a dyn ::aws_smithy_schema::serde::SerializableStruct,
-        &'a ::aws_smithy_schema::Schema,
-    )>,
+    shape_name: &'a str,
+    http_status: u16,
+    stated: String,
+    detail: &'a dyn ::aws_smithy_schema::serde::SerializableStruct,
+    schema: &'a ::aws_smithy_schema::Schema,
 }
 
-/// The record of one served call, built from what the operation's own types already answered.
+/// The record of one served call, built from what the operation's own types already answered,
+/// or `None` when the call was refused as not implemented, so nothing was served at all.
 ///
 /// It names no operation TYPE: the two documents a record may carry arrive as the
-/// schema-driven walk's own trait object plus the schema beside it, and the renderers the
-/// assembling body asks for are built HERE, so both they and this body are compiled once for
-/// this workspace rather than once per operation served audited.
+/// schema-driven walk's own trait object plus the schema beside it, the refusal's own facts as
+/// plain data ([`ReadRefusal`]), and the renderers the assembling body asks for are built
+/// HERE, so all of it is compiled once for this workspace rather than once per operation
+/// served audited.
 fn served_api_call_of(
     call: ServedCall<'_>,
     withheld: WithheldFromRecord<'_>,
@@ -1084,32 +1120,51 @@ fn served_api_call_of(
         &dyn ::aws_smithy_schema::serde::SerializableStruct,
         &::aws_smithy_schema::Schema,
     )>,
-    read: ReadRefusal<'_>,
-) -> ServedApiCall {
+    read: Option<ReadRefusal<'_>>,
+) -> Option<ServedApiCall> {
+    // A call the scaffold refused as not implemented reached no implementation, so it is no
+    // event at all.
+    if read.as_ref().is_some_and(|refusal| {
+        refusal.shape_name == NOT_IMPLEMENTED_SHAPE_NAME
+            && refusal.http_status == NOT_IMPLEMENTED_STATUS
+    }) {
+        return None;
+    }
+    // The code and the sentence the CALLER was answered with, which is what the service's own
+    // answer reports ([`AuditedService::recorded_answer`]) — read through the words that name
+    // no operation type ([`crate::management_events::recorded_failure_of`]).
+    let (answered_code, answered_message) = read.as_ref().map_or((None, None), |refusal| {
+        recorded_failure_of(refusal.shape_name, &refusal.stated)
+    });
+    let refused = read
+        .as_ref()
+        .map(|refusal| (refusal.shape_name, refusal.http_status));
     // Both documents are rendered only where the assembling body asks for them, exactly as
     // before: the walk happens inside these closures and nowhere else. Both are rendered in
     // the form THIS service's records name their members in, which is the form its parameters
     // were rendered in above.
     let form = call.service.recorded_document_form();
-    let answered_document =
-        move || answered.map(|(output, schema)| recorded_shape_in(output, schema, withheld, form));
+    let blobs = call.service.recorded_blob_form();
+    let answered_document = move || {
+        answered.map(|(output, schema)| recorded_shape_as(output, schema, withheld, form, blobs))
+    };
     let detail = move || {
-        read.detail.map_or_else(serde_json::Map::new, |(refusal, schema)| {
-            recorded_detail_in(refusal, schema, withheld, form)
+        read.as_ref().map_or_else(serde_json::Map::new, |refusal| {
+            recorded_detail_as(refusal.detail, refusal.schema, withheld, form, blobs)
         })
     };
-    call.record(
+    Some(call.record(
         request_parameters,
         additional_event_data,
         ctx,
         Answered {
             answered: &answered_document,
-            answered_code: read.answered_code,
-            answered_message: read.answered_message,
-            refused: read.refused,
+            answered_code,
+            answered_message,
+            refused,
             detail: &detail,
         },
-    )
+    ))
 }
 
 /// One served call, as far as the body that assembles its record is concerned: the service
@@ -1227,13 +1282,24 @@ impl ServedCall<'_> {
                 .stopped_before_dispatch(self.operation, shape_name, status)
         });
         let caller = crate::management_events::recorded_caller(ctx.parts());
+        // WHO made this call, and as WHOSE identity: a call another service of this emulator
+        // made while carrying out a call of this caller's states both
+        // ([`crate::invoking_service`]).
+        let invoking = crate::invoking_service::invoking_service(ctx.parts());
         // The session the credential belongs to, when the call was made with one: a session
         // knows its own principal type, id and name, so those come from it rather than from
-        // the access-key prefix the request carried.
-        let session = caller
-            .access_key_id
-            .as_deref()
-            .and_then(|access_key_id| self.service.recorded_session(access_key_id));
+        // the access-key prefix the request carried. A call a service made AS a role it
+        // assumed is that role's session, whatever credential the in-process request
+        // presented — the identity CloudTrail attributes such a call to.
+        let session = invoking
+            .as_ref()
+            .and_then(|invoking| invoking.acting_as.clone())
+            .or_else(|| {
+                caller
+                    .access_key_id
+                    .as_deref()
+                    .and_then(|access_key_id| self.service.recorded_session(access_key_id))
+            });
         ServedApiCall {
             // The name CloudTrail publishes this operation's calls under, which the serving
             // service spells ([`AuditedService::event_name`]); every other lookup below
@@ -1258,11 +1324,14 @@ impl ServedCall<'_> {
             // A call signed with an AWS credential was authenticated by this account, not
             // by an external provider.
             identity_provider: None,
-            // The caller served through this wrapper made the call itself: a call one
-            // SERVICE made for a caller is recorded by
-            // [`crate::on_behalf_of_calls`], which is the one place that names the
-            // service that made it.
-            invoked_by: None,
+            // The caller served through this wrapper made the call itself, unless another
+            // service of this emulator made it through the in-process callback while
+            // carrying out a call of that caller's, which is the one fact that tells the two
+            // apart ([`crate::invoking_service`]). A call one service makes against
+            // another's STATE rather than through its front door is recorded by
+            // [`crate::on_behalf_of_calls`], which names the service that made it the same
+            // way.
+            invoked_by: invoking.map(|invoking| invoking.principal),
             session,
             account_id: self.service.account_id(),
             user_agent: crate::management_events::recorded_user_agent(ctx.parts()),
@@ -1270,12 +1339,21 @@ impl ServedCall<'_> {
             // protocol version and the cipher suite its connection settled on, and the host
             // the client itself addressed.
             transport: crate::recorded_transport::recorded_transport(ctx.parts()),
-            resources: self.service.resources_answered(
-                self.operation,
-                request_parameters,
-                response_elements.as_ref(),
-                &region,
-            ),
+            // The resources the call acted on — NONE for a call the serving API stopped
+            // before it was dispatched, exactly as a refusal recorded by [`hold_refused`]
+            // names none: such a call reached no operation, so it referenced, read and
+            // touched no resource, and a record that names one would contradict the very
+            // parameters it reports as absent. Every call the operation DID reach names
+            // what it addressed, a refusal the operation answered of its own included.
+            resources: match stopped_before_dispatch {
+                true => Vec::new(),
+                false => self.service.resources_answered(
+                    self.operation,
+                    request_parameters,
+                    response_elements.as_ref(),
+                    &region,
+                ),
+            },
             aws_region: region,
             // The parameters the call was DISPATCHED with, and none for a call the serving
             // API stopped before it was dispatched at all (see

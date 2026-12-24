@@ -401,10 +401,12 @@ async fn a_start_persists_the_session_every_read_reports() {
             case.case
         );
         // "The date and time that the session ended": a session that is still running has not
-        // ended, so there is no instant to report for it.
-        assert!(
-            read["Status"]["EndDateTime"].is_null(),
-            "case {:?}: a running session reports no end, got {read:?}",
+        // ended, so the end it reports is the epoch instant a session without one carries —
+        // the member is served for every session.
+        assert_eq!(
+            read["Status"]["EndDateTime"].as_f64(),
+            Some(0.0),
+            "case {:?}: a running session reports the epoch instant as its end, got {read:?}",
             case.case
         );
         assert_eq!(

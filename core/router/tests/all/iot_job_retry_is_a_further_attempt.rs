@@ -35,7 +35,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::iot_command_execution_over_reserved_mqtt_topics::{
     control, jobs_data, ACCOUNT_ID, REGION,
 };
-use crate::iot_shadow_reserved_topic_push::on_the_emulator;
+use crate::iot_shadow_reserved_topic_push::{
+    account_the_job_rollout, on_the_emulator, on_the_emulator_with_engine,
+};
 
 /// `POST /things/{thingName}` — a job targets DEVICES of the account.
 async fn create_thing(router: &MultiServiceRouter, case: &str, thing_name: &str) {
@@ -400,7 +402,7 @@ fn a_completed_jobs_counts_hold_the_failed_attempt_beside_the_succeeded_retry() 
     const CASE: &str = "one device rejecting and one failing then succeeding on its retry";
     const JOB_ID: &str = "retry-then-succeed";
 
-    on_the_emulator("iot-job-retry-completed-counts", |router, runtime| {
+    on_the_emulator_with_engine("iot-job-retry-completed-counts", |router, engine, runtime| {
         runtime.block_on(async {
             let failing = format!("{JOB_ID}-failing");
             let rejecting = format!("{JOB_ID}-rejecting");
@@ -494,6 +496,9 @@ fn a_completed_jobs_counts_hold_the_failed_attempt_beside_the_succeeded_retry() 
             );
             report(&router, CASE, &failing, JOB_ID, "SUCCEEDED", None).await;
 
+            // The job's counters report the rollout its ACCOUNTING has reached, so the
+            // accounting is brought forward rather than waited for.
+            account_the_job_rollout(&engine, JOB_ID);
             let job = describe_job(&router, CASE, JOB_ID).await;
             let details = job.get("jobProcessDetails").cloned().unwrap_or(Value::Null);
             let counted = |member: &str| details.get(member).and_then(Value::as_i64);

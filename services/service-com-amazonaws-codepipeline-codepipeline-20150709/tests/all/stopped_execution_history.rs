@@ -116,7 +116,9 @@ const ROWS: &[Row] = &[
             "region",
             "inputArtifacts",
         ],
-        output_members: &["outputArtifacts", "executionResult", "outputVariables"],
+        // Nothing performed the approval, so it has no external result to state: its
+        // output is the two collections its run produced nothing into.
+        output_members: &["outputArtifacts", "outputVariables"],
         variables: &[],
         produced: 0,
     },

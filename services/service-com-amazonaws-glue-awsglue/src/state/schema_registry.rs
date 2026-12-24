@@ -332,11 +332,11 @@ pub const SCHEMA_VERSION_REQUIRES_ID_OR_NUMBER: &str =
 pub const SCHEMA_VERSION_NUMBER_REQUIRES_ONE: &str =
     "One of LatestVersion or VersionNumber has to be provided.";
 
-/// The sentence a refusal carries for an `UpdateSchema` that asks for neither of the two
-/// things it can change about a schema set. Stated by the operation: "If the value for the
-/// VersionNumber (checkpoint) is provided, Compatibility is optional and this can be used
-/// to set/reset a checkpoint for the schema", so one of the two has to say what the update
-/// is of.
+/// The sentence a refusal carries for an `UpdateSchema` that asks for NONE of the three
+/// things it can change about a schema set. The operation "updates the description,
+/// compatibility setting, or version checkpoint for a schema set", each of those members
+/// optional on its own, so a request carrying none of them names no change to make; one
+/// carrying any of them does, and is answered rather than refused.
 pub const SCHEMA_UPDATE_REQUIRES_ONE: &str =
     "One of VersionNumber or Compatibility has to be provided.";
 

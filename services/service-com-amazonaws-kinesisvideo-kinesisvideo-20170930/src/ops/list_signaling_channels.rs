@@ -212,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of this answer. That region's index is sorted by name, so the token resolves
         // against the live key set rather than a snapshot: a channel deleted between
         // pages simply is not there.
-        let mut matching = store
+        let matching = store
             .region(&region)
             .signaling_channels
             .values()
@@ -225,23 +225,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 prefix
                     .as_deref()
                     .is_none_or(|prefix| channel.channel_name.starts_with(prefix))
+            })
+            .map(crate::state::SignalingChannel::to_channel_info);
+
+        // The page and its token, taken under the ONE truncation rule every listing of
+        // this service shares ([`crate::state::PageTokenCodec::page`]): the token is
+        // emitted only when a channel is actually left over, so the last page carries
+        // none. This listing's resume key is the reported `ChannelName`.
+        let crate::state::Page { items, next_token } =
+            PAGE_TOKENS.page(matching, page_size, |channel: &ChannelInfo| {
+                channel.channel_name.as_deref()
             });
 
-        let page: Vec<ChannelInfo> = matching
-            .by_ref()
-            .take(page_size)
-            .map(crate::state::SignalingChannel::to_channel_info)
-            .collect();
-        // The token is emitted only when a channel is actually left over, so the last
-        // page carries none.
-        let next_token = matching.next().and_then(|_| {
-            page.last()
-                .and_then(|last| last.channel_name.as_deref())
-                .map(|name| PAGE_TOKENS.encode(name))
-        });
-
         Ok(Report::of(ListSignalingChannelsOutput {
-            channel_info_list: Some(page),
+            channel_info_list: Some(items),
             // Absent on the last page, where it reaches the wire as JSON `null` (see
             // [`Report`]) rather than as a missing key.
             next_token,

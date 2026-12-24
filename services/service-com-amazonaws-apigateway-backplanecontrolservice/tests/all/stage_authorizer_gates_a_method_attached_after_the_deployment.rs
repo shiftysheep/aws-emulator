@@ -9,7 +9,7 @@
 //! > `authorizerId` names from the moment the deployment holding that method is released,
 //! > however late the method itself was attached to the api, and EVERY call on it is answered
 //! > with a terminal status rather than left pending: a request to the deployed stage carrying
-//! > nothing at the authorizer's `identitySource` is refused `401` with `{"message":
+//! > nothing at the authorizer's OWN declared `identitySource` is refused `401` with `{"message":
 //! > "Unauthorized"}` without the function running, one carrying a value whose returned policy
 //! > explicitly denies the invoked method is refused `403` with `{"Message": "User is not
 //! > authorized to access this resource with an explicit deny in an identity-based policy"}`,
@@ -35,11 +35,15 @@
 //! it.
 //!
 //! The rows differ along what the rule generalises over: the HTTP method the gated method is
-//! attached under, the path part it sits on, the stage the api is redeployed to, the token the
-//! row's own authorizer accepts, and the content the method's integration response renders — so
-//! no row's gate can stand in for another's, and the answers cannot come from anything but that
-//! row's own records. Each row drives all five classes of call: the two simulated ones and the
-//! three the deployed stage answers.
+//! attached under, the path part it sits on, the stage the api is redeployed to, the request
+//! header the row's own authorizer declares as its identity source, the token that authorizer
+//! accepts, and the content the method's integration response renders — so no row's gate can
+//! stand in for another's, and the answers cannot come from anything but that row's own records.
+//! Each row drives all six classes of call: the two simulated ones and the four the deployed
+//! stage answers, the last of which presents the ACCEPTED token at a header the row's authorizer
+//! does NOT declare — refused `401` like any other call carrying nothing at the declared source,
+//! which is what makes the gate's reading of that declaration observable rather than a fixed
+//! `Authorization` lookup.
 //!
 //! Each call is made under a generous deadline, so a leg that answers NOTHING fails its own case
 //! with the status it never reached instead of holding the suite open. The deadline bounds an
@@ -62,9 +66,18 @@ use crate::test_invoke_method_lambda_permission::{
     accepted, emulator, lambda, member, package, wait_until_active, REGION,
 };
 
-/// The identity source every row's authorizer declares, and the request header it names.
-const IDENTITY_SOURCE: &str = "method.request.header.Authorization";
-const IDENTITY_HEADER: &str = "Authorization";
+/// The `location` an identity source is bound to: `Authorizer$identitySource` is "the request
+/// header mapping expression for the custom header holding the authorization token … For example,
+/// `method.request.header.Auth`", so a declaration is this prefix followed by the header NAME the
+/// authorizer chooses.
+pub(crate) const HEADER_SOURCE_PREFIX: &str = "method.request.header.";
+
+/// The identity source the sibling suite that varies the RETURNED POLICY declares, and the request
+/// header it names. Shared with it
+/// ([`crate::stage_authorizer_answers_every_returned_policy_form`]) rather than written twice; the
+/// rows below each declare a header of their own ([`Row::identity_header`]).
+pub(crate) const IDENTITY_SOURCE: &str = "method.request.header.Authorization";
+pub(crate) const IDENTITY_HEADER: &str = "Authorization";
 
 /// The role a created function names: a role of ANOTHER account, which this emulator's IAM is
 /// not the one to answer about, so Lambda's own create serves it rather than a record this suite
@@ -77,11 +90,11 @@ const HANDLER: &str = "lambda_function.lambda_handler";
 /// The envelope a call presenting nothing at the identity source is refused with. Entirely fixed
 /// text — no part of it is taken from the request or from stored state — and the lower-case
 /// member name is part of it.
-const UNAUTHORIZED: (u16, &str) = (401, r#"{"message":"Unauthorized"}"#);
+pub(crate) const UNAUTHORIZED: (u16, &str) = (401, r#"{"message":"Unauthorized"}"#);
 
 /// The envelope a call the returned policy explicitly DENIES is refused with: fixed text too,
 /// under the capitalised member name that refusal carries.
-const EXPLICIT_DENY: (u16, &str) = (
+pub(crate) const EXPLICIT_DENY: (u16, &str) = (
     403,
     concat!(
         r#"{"Message":"User is not authorized to access this resource with an explicit deny "#,
@@ -91,7 +104,7 @@ const EXPLICIT_DENY: (u16, &str) = (
 
 /// How long ONE call of this suite is given to come back with an answer at all. Generous: what is
 /// pinned is that an answer arrives, never the speed of the host.
-const ANSWERED_WITHIN: Duration = Duration::from_secs(60);
+pub(crate) const ANSWERED_WITHIN: Duration = Duration::from_secs(60);
 
 /// The placeholder method the api carries so it can be deployed before the gated method exists:
 /// an unauthenticated `GET` on the root resource behind a `MOCK` integration.
@@ -99,7 +112,7 @@ const PLACEHOLDER_BODY: &str = r#"{"placeholder":true}"#;
 
 /// The request template a `MOCK` integration needs to produce a result at all: it names the
 /// status the integration responses below are selected by.
-const MOCK_REQUEST_TEMPLATE: &str = r#"{"statusCode": 200}"#;
+pub(crate) const MOCK_REQUEST_TEMPLATE: &str = r#"{"statusCode": 200}"#;
 
 /// The authorizer handler a row deploys: it allows exactly the token that row accepts, on the
 /// very method the call addressed, and explicitly denies every other token. So each leg a client
@@ -141,6 +154,12 @@ struct Row {
     path_part: &'static str,
     /// The stage the api is deployed to, and redeployed to once the method is attached.
     stage: &'static str,
+    /// The request header this row's authorizer declares as its identity source — the only place
+    /// a call on this row's method can present an identity.
+    identity_header: &'static str,
+    /// A header this row's authorizer declares NOTHING about, which a call below presents the
+    /// accepted token at: an identity the gate must not read.
+    decoy_header: &'static str,
     /// The one token this row's authorizer returns an `Allow` for.
     accepted_token: &'static str,
     /// A token it returns an explicit `Deny` for.
@@ -158,6 +177,8 @@ const ROWS: &[Row] = &[
         verb: "GET",
         path_part: "echo",
         stage: "prod",
+        identity_header: "Authorization",
+        decoy_header: "X-Gate-Token",
         accepted_token: "allow-me",
         denied_token: "not-the-token",
         body: r#"{"message":"authorized"}"#,
@@ -168,6 +189,10 @@ const ROWS: &[Row] = &[
         verb: "POST",
         path_part: "items",
         stage: "staging",
+        // A header of the row's own choosing rather than the conventional one: the gate reads
+        // what the authorizer declares.
+        identity_header: "X-Gate-Token",
+        decoy_header: "Authorization",
         accepted_token: "Bearer second-caller",
         denied_token: "Bearer someone-else",
         body: r#"{"items":[1,2,3],"where":"items"}"#,
@@ -178,38 +203,40 @@ const ROWS: &[Row] = &[
         verb: "DELETE",
         path_part: "records",
         stage: "v1",
+        // A third header name again, declared in lower case: the declaration is a header FIELD
+        // name, so nothing about it is this suite's convention.
+        identity_header: "x-records-auth",
+        decoy_header: "Authorization",
         accepted_token: "third-token",
         denied_token: "a-stale-token",
         body: r#"{"removed":"records"}"#,
     },
 ];
 
-/// The `headers` member of a simulated request presenting `token` at the identity source.
-fn presented(token: &str) -> Value {
+/// The `headers` member of a simulated request presenting `token` at `header`.
+fn presented(header: &str, token: &str) -> Value {
     let mut headers = serde_json::Map::new();
-    headers.insert(
-        IDENTITY_HEADER.to_string(),
-        Value::String(token.to_string()),
-    );
+    headers.insert(header.to_string(), Value::String(token.to_string()));
     Value::Object(headers)
 }
 
 /// The compact JSON of an answer, so a body is compared by its CONTENT rather than by the
 /// whitespace one renderer happened to use. A body that is not JSON is its own text.
-fn compact(body: &str) -> String {
+pub(crate) fn compact(body: &str) -> String {
     serde_json::from_str::<Value>(body).map_or_else(|_| body.to_string(), |value| value.to_string())
 }
 
-/// One request to the api's own invoke endpoint, carrying the row's token at the identity source
-/// or nothing there at all — and no credential, as a client of a custom-authorized method sends
-/// none. `None` for `token` is the request that presents NO identity source.
-async fn stage_call(
+/// One request to the api's own invoke endpoint, carrying `headers` — a token at the header the
+/// authorizer declares, the same token at one it does not, or nothing at all — and no credential,
+/// as a client of a custom-authorized method sends none. An EMPTY slice is the request that
+/// presents no identity source.
+pub(crate) async fn stage_call(
     router: &MultiServiceRouter,
     api: &str,
     stage: &str,
     verb: &str,
     path_part: &str,
-    token: Option<&str>,
+    headers: &[(&str, &str)],
 ) -> (u16, String) {
     let host = format!("{api}.execute-api.{REGION}.amazonaws.com");
     let mut builder = http::Request::builder()
@@ -217,8 +244,8 @@ async fn stage_call(
         .uri(format!("https://{host}/{stage}/{path_part}"))
         .header("host", host.as_str())
         .header("content-type", "application/json");
-    if let Some(token) = token {
-        builder = builder.header(IDENTITY_HEADER, token);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
     }
     let response = router
         .dispatch(builder.body(Bytes::new()).expect("a well-formed request"))
@@ -230,43 +257,55 @@ async fn stage_call(
     )
 }
 
-/// Create the row's authorizer function and answer its ARN, once Lambda reports it `Active`.
-async fn authorizer_function(router: &MultiServiceRouter, row: &Row) -> String {
+/// Create the authorizer function `function` from `source` and answer its ARN, once Lambda
+/// reports it `Active`. Shared with the sibling suite that deploys an authorizer handler of its
+/// own ([`crate::stage_authorizer_answers_every_returned_policy_form`]) rather than written
+/// twice, so it is named the function and the source rather than assuming this suite's rows.
+pub(crate) async fn authorizer_function(
+    router: &MultiServiceRouter,
+    case: &str,
+    function: &str,
+    source: &str,
+) -> String {
     let (status, created) = lambda(
         router,
         "POST",
         "/2015-03-31/functions",
         Some(json!({
-            "FunctionName": row.function,
+            "FunctionName": function,
             "Role": ROLE,
             "Runtime": "python3.12",
             "Handler": HANDLER,
             "Timeout": 10,
             "Code": {
-                "ZipFile": base64::engine::general_purpose::STANDARD
-                    .encode(package(&authorizer_source(row.accepted_token))),
+                "ZipFile": base64::engine::general_purpose::STANDARD.encode(package(source)),
             },
         })),
     )
     .await;
     assert_eq!(
-        status,
-        201,
-        "case {:?}: expected HTTP 201 from CreateFunction({}), got {status} with {created}",
-        row.case,
-        row.function
+        status, 201,
+        "case {case:?}: expected HTTP 201 from CreateFunction({function}), got {status} with \
+         {created}"
     );
-    wait_until_active(router, row.function).await;
+    wait_until_active(router, function).await;
     member("CreateFunction", &created, "FunctionArn")
 }
 
-/// Grant `apigateway.amazonaws.com` the invocation of the row's function, scoped to the
-/// authorizer itself — the `aws:SourceArn` API Gateway invokes an authorizer's function under.
-async fn grant_authorizer_invocation(router: &MultiServiceRouter, row: &Row, source_arn: &str) {
+/// Grant `apigateway.amazonaws.com` the invocation of `function`, scoped to `source_arn` — the
+/// `aws:SourceArn` API Gateway invokes an authorizer's function under. Shared with the sibling
+/// suite that grants the same invocation
+/// ([`crate::stage_authorizer_answers_every_returned_policy_form`]) rather than written twice.
+pub(crate) async fn grant_authorizer_invocation(
+    router: &MultiServiceRouter,
+    case: &str,
+    function: &str,
+    source_arn: &str,
+) {
     let (status, granted) = lambda(
         router,
         "POST",
-        &format!("/2015-03-31/functions/{}/policy", row.function),
+        &format!("/2015-03-31/functions/{function}/policy"),
         Some(json!({
             "StatementId": "apigateway-invoke-authorizer",
             "Action": "lambda:InvokeFunction",
@@ -277,13 +316,14 @@ async fn grant_authorizer_invocation(router: &MultiServiceRouter, row: &Row, sou
     .await;
     assert_eq!(
         status, 201,
-        "case {:?}: expected HTTP 201 from AddPermission, got {status} with {granted}",
-        row.case
+        "case {case:?}: expected HTTP 201 from AddPermission, got {status} with {granted}"
     );
 }
 
-/// Give the method at `method_path` a `MOCK` integration answering `body` at `200`.
-async fn mock_integration(
+/// Give the method at `method_path` a `MOCK` integration answering `body` at `200`. Shared with
+/// the sibling suite that wires the same integration
+/// ([`crate::stage_authorizer_answers_every_returned_policy_form`]) rather than written twice.
+pub(crate) async fn mock_integration(
     router: &MultiServiceRouter,
     case: &str,
     method_path: &str,
@@ -326,7 +366,13 @@ async fn mock_integration(
 /// stage redeployed. Answers the api id and the id of the resource the gated method sits on.
 async fn deployed_with_a_late_method(router: &MultiServiceRouter, row: &Row) -> (String, String) {
     let case = row.case;
-    let function_arn = authorizer_function(router, row).await;
+    let function_arn = authorizer_function(
+        router,
+        case,
+        row.function,
+        &authorizer_source(row.accepted_token),
+    )
+    .await;
 
     let api = accepted(
         router,
@@ -366,7 +412,7 @@ async fn deployed_with_a_late_method(router: &MultiServiceRouter, row: &Row) -> 
                 "arn:aws:apigateway:{REGION}:lambda:path/2015-03-31/functions/\
                  {function_arn}/invocations"
             ),
-            "identitySource": IDENTITY_SOURCE,
+            "identitySource": format!("{HEADER_SOURCE_PREFIX}{}", row.identity_header),
             // "If it equals 0, authorization caching is disabled", so every call below reaches
             // the function with its own value and no leg is decided by another's held result.
             "authorizerResultTtlInSeconds": 0,
@@ -377,7 +423,8 @@ async fn deployed_with_a_late_method(router: &MultiServiceRouter, row: &Row) -> 
     let authorizer = member("CreateAuthorizer", &authorizer, "id");
     grant_authorizer_invocation(
         router,
-        row,
+        case,
+        row.function,
         &format!(
             "arn:aws:execute-api:{REGION}:{account}:{api}/authorizers/{authorizer}",
             account = engine::emulator_account_id()
@@ -468,7 +515,10 @@ async fn a_late_attached_custom_method_answers_every_call_once_the_stage_is_rede
         // with the identity source presented and without it alike.
         for (which, headers) in [
             ("no headers at all", Value::Object(serde_json::Map::new())),
-            ("the accepted token", presented(row.accepted_token)),
+            (
+                "the accepted token",
+                presented(row.identity_header, row.accepted_token),
+            ),
         ] {
             let simulated = tokio::time::timeout(
                 ANSWERED_WITHIN,
@@ -510,25 +560,32 @@ async fn a_late_attached_custom_method_answers_every_call_once_the_stage_is_rede
             );
         }
 
-        // The deployed stage applies the gate: each of the three values a client can present at
-        // the identity source is answered with its own terminal status and envelope.
-        for (which, token, expected) in [
-            ("no identity source", None, UNAUTHORIZED),
+        // The deployed stage applies the gate: each value a client can present at the identity
+        // source is answered with its own terminal status and envelope, and a token presented
+        // anywhere else is no identity at all.
+        let nothing: &[(&str, &str)] = &[];
+        for (which, headers, expected) in [
+            ("no identity source", nothing, UNAUTHORIZED),
             (
                 "a denied token",
-                Some(row.denied_token),
+                &[(row.identity_header, row.denied_token)][..],
                 EXPLICIT_DENY,
             ),
             (
+                "the accepted token at a header the authorizer does not declare",
+                &[(row.decoy_header, row.accepted_token)][..],
+                UNAUTHORIZED,
+            ),
+            (
                 "the accepted token",
-                Some(row.accepted_token),
+                &[(row.identity_header, row.accepted_token)][..],
                 (200, row.body),
             ),
         ] {
             let (expected_status, expected_body) = expected;
             let (status, answered) = tokio::time::timeout(
                 ANSWERED_WITHIN,
-                stage_call(&router, &api, row.stage, row.verb, row.path_part, token),
+                stage_call(&router, &api, row.stage, row.verb, row.path_part, headers),
             )
             .await
             .unwrap_or_else(|_| {

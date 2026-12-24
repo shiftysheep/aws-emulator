@@ -1,28 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The domain-name grammar ACM's model declares, enforced over the wire (`POST /`,
+//! The domain-name grammar ACM enforces, over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE: a string member's modelled `@pattern` is a requirement on every request, whatever
-//! regular-expression constructs the model spells it with — a value outside it is refused
-//! `400 ValidationException` with the constraint clause naming that position and the
+//! RULE: a string member is a requirement on every request, whatever regular-expression
+//! constructs it is spelled with — a value outside the grammar ACM holds that member to is
+//! refused `400 ValidationException` with the constraint clause naming that position and the
 //! expression the whole value must satisfy, and one inside it is served and persisted.
 //!
-//! The two domain-name shapes of this model spell a label with a NEGATIVE LOOKAHEAD, so the
-//! requirement is the interesting case: the framework's constraint walk compiles a
-//! `@pattern` with an engine that has no look-around and treats an expression it cannot
-//! compile as matching, so without the service applying it itself every name outside that
-//! grammar would be served as though it were inside it.
+//! Both domain-name shapes of this model spell a label with a NEGATIVE LOOKAHEAD, so the
+//! certificate surface's requirement is the interesting case: the framework's constraint walk
+//! compiles a `@pattern` with an engine that has no look-around and treats an expression it
+//! cannot compile as matching, so without the service applying it itself every name outside
+//! that grammar would be served as though it were inside it.
 //!
-//! The rows are read off the MODEL this crate ships beside — the expression, and the
-//! positions that target the shapes declaring it — so the suite asserts the rule rather than
-//! a copy of the answer, and a model update changes both together. They span:
+//! The CERTIFICATE surface's names are held to the expression its shape declares, read off
+//! the MODEL this crate ships beside — the expression, and the positions that target the
+//! shape declaring it — so those rows assert the rule rather than a copy of the answer. The
+//! ACME surface's domain name is held to ACM's GENERAL domain-name grammar
+//! ([`APPLIED_ACME_DOMAIN_NAME_EXPRESSION`]), which the published model narrows at that
+//! member, so its rows state that grammar instead. They span:
 //!
 //! * the text classes the grammar excludes (an underscore, upper case where the shape is
 //!   lower-case only, a non-ASCII character, a label opening or closing with a hyphen, a
 //!   wildcard label in a position the shape does not admit) and the label bounds it states
 //!   (a label at 63 characters and one past it, a name of one label, a name closing with the
-//!   root's empty label);
+//!   root's empty label) — each decided by the grammar the surface in question applies;
 //! * both layers this service words a refusal in — the ACME surface, whose clause quotes the
 //!   value as submitted, and the certificate surface, whose clause states the position alone
 //!   — and therefore both shapes, since each surface declares its own;
@@ -74,6 +77,17 @@ fn target_shape(shape: &str, member: &str) -> String {
         .to_string()
 }
 
+/// ACM's GENERAL domain-name grammar: the expression its validator holds a domain name of
+/// the ACME surface to, and the one a refusal of that member quotes — labels of lower-case
+/// letters and digits that may carry interior hyphens, joined by dots, with no bound on a
+/// label's length and no second label required.
+///
+/// Stated here rather than read off the model: the published model narrows that member to an
+/// ACME-specific expression, so the grammar the service applies is the answer this suite
+/// asserts rather than something it reads from the same place the code reads it.
+pub(crate) const APPLIED_ACME_DOMAIN_NAME_EXPRESSION: &str =
+    r"^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$";
+
 /// The clause a refusal of the position `path` states, in the layer that QUOTES the value
 /// the request carried there (this service's ACME operations).
 fn quoting_clause(path: &str, submitted: &str, expression: &str) -> String {
@@ -107,8 +121,8 @@ fn requirement(expression: &str) -> String {
 /// One row: what it exercises, the domain name, and whether the grammar admits it.
 type NameCase = (&'static str, String, bool);
 
-/// The names the ACME surface's shape (`com.amazonaws.acm#DomainName`, lower case, no
-/// wildcard) is driven over.
+/// The names the ACME surface's applied grammar ([`APPLIED_ACME_DOMAIN_NAME_EXPRESSION`],
+/// lower case, no wildcard) is driven over.
 fn acme_names() -> Vec<NameCase> {
     vec![
         ("an apex domain", "example.com".to_string(), true),
@@ -128,14 +142,19 @@ fn acme_names() -> Vec<NameCase> {
             true,
         ),
         (
-            "a label at the longest the expression admits",
+            "a label of 63 characters, the longest the published expression admits",
             format!("{}.example.com", "a".repeat(63)),
             true,
         ),
         (
-            "a label one character longer than that",
+            "a label of 64 characters, which the applied grammar bounds no label at",
             format!("{}.example.com", "a".repeat(64)),
-            false,
+            true,
+        ),
+        (
+            "a final label of one character",
+            "short.c".to_string(),
+            true,
         ),
         (
             "a domain name carrying an underscore",
@@ -153,7 +172,7 @@ fn acme_names() -> Vec<NameCase> {
             false,
         ),
         (
-            "a label opening with the hyphen the lookahead excludes",
+            "a label opening with a hyphen",
             "-leading.example.com".to_string(),
             false,
         ),
@@ -163,9 +182,9 @@ fn acme_names() -> Vec<NameCase> {
             false,
         ),
         (
-            "a single label, with no dot at all",
+            "a single label, with no dot at all, which the applied grammar admits",
             "localhost".to_string(),
-            false,
+            true,
         ),
         (
             "a name closing with the root's empty label",
@@ -173,7 +192,7 @@ fn acme_names() -> Vec<NameCase> {
             false,
         ),
         (
-            "a wildcard label, which this shape does not admit",
+            "a wildcard label, which this grammar does not admit",
             "*.example.com".to_string(),
             false,
         ),
@@ -240,11 +259,11 @@ fn certificate_names() -> Vec<NameCase> {
 }
 
 /// RULE on the ACME surface: `CreateAcmeDomainValidation` serves a `DomainName` inside the
-/// grammar its shape declares and refuses one outside it with the clause that layer words —
+/// grammar ACM applies to it and refuses one outside it with the clause that layer words —
 /// the position and the value as submitted — leaving no validation behind.
 #[tokio::test]
-async fn an_acme_domain_name_is_held_to_the_grammar_its_shape_declares() {
-    let expression = declared_pattern("com.amazonaws.acm#DomainName");
+async fn an_acme_domain_name_is_held_to_the_grammar_acm_applies_to_it() {
+    let expression = APPLIED_ACME_DOMAIN_NAME_EXPRESSION.to_string();
     let router = router();
     let endpoint = create_endpoint(&router, "the domain grammar").await;
 
@@ -515,7 +534,7 @@ async fn every_position_a_certificate_request_names_a_domain_at_is_held_to_it() 
 /// beside it.
 #[tokio::test]
 async fn a_value_breaking_a_bound_and_the_expression_states_both() {
-    let expression = declared_pattern("com.amazonaws.acm#DomainName");
+    let expression = APPLIED_ACME_DOMAIN_NAME_EXPRESSION.to_string();
     let router = router();
     let endpoint = create_endpoint(&router, "both requirements").await;
 

@@ -324,7 +324,13 @@ impl ObjectEncryption {
     /// record names none of them: what a caller is told it may not combine with another
     /// algorithm. An S3 Bucket Key counts only when it is switched ON — "Setting this
     /// header to true causes Amazon S3 to use an S3 Bucket Key"
-    /// (`PutObjectRequest$BucketKeyEnabled`), so `false` asks for nothing KMS-only.
+    /// (`PutObjectRequest$BucketKeyEnabled`), so `false` asks for nothing KMS-only — and only
+    /// beside an algorithm the request NAMED: a write that names none asks for the encryption
+    /// its bucket's default settles, which may be an SSE-KMS one, so the member contradicts
+    /// nothing and is ignored rather than refused
+    /// ([`Self::ignoring_an_unqualified_bucket_key`] is where it is dropped). The two members
+    /// that carry a VALUE S3 would have to encrypt with — the key id and the encryption context
+    /// — are refused without that header whatever the bucket's default is (recorded behaviour).
     pub fn kms_only_member(&self) -> Option<&'static str> {
         if self.kms_key_id.is_some() {
             return Some("x-amz-server-side-encryption-aws-kms-key-id");
@@ -332,10 +338,29 @@ impl ObjectEncryption {
         if self.kms_encryption_context.is_some() {
             return Some("x-amz-server-side-encryption-context");
         }
-        if self.bucket_key_enabled == Some(true) {
+        if self.bucket_key_enabled == Some(true) && self.sse_algorithm.is_some() {
             return Some("x-amz-server-side-encryption-bucket-key-enabled");
         }
         None
+    }
+
+    /// This record with an S3 Bucket Key that qualifies NO encryption of its own dropped — what
+    /// a write ASKED for, read the way [`Self::kms_only_member`] judges it.
+    ///
+    /// The member "causes Amazon S3 to use an S3 Bucket Key for object encryption with SSE-KMS"
+    /// (`PutObjectRequest$BucketKeyEnabled`), so it qualifies an SSE-KMS encryption and states
+    /// nothing on its own: a write that names no algorithm at all has asked for the encryption
+    /// its bucket's default settles, and this ask is dropped so that such a write inherits that
+    /// default ([`Self::names_no_member`]) and the object records no bucket key of its own —
+    /// which is what the answer reports ([`Self::reported_bucket_key_enabled`]). Recorded
+    /// behaviour: such a write is SERVED, and its answer states the bucket's own encryption and
+    /// no bucket key.
+    #[must_use]
+    pub fn ignoring_an_unqualified_bucket_key(mut self) -> Self {
+        if self.sse_algorithm.is_none() {
+            self.bucket_key_enabled = None;
+        }
+        self
     }
 
     /// WHAT an object stored under this configuration is SEALED with, when it is sealed with a
@@ -861,9 +886,12 @@ impl RequestedObjectLock {
 /// Why the Object Lock a write asked for cannot be recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectLockRequestRejection {
-    /// One of `x-amz-object-lock-mode` and `x-amz-object-lock-retain-until-date` without the
-    /// other: a retention runs in a mode TO a date, so half of one describes no period.
-    IncompleteRetention,
+    /// A retention mode with no date for it to run to: a retention runs in a mode TO a date,
+    /// so half of one describes no period, and what the caller has to add is the DATE.
+    RetainUntilDateMissing,
+    /// The same pair with the other half absent: a date with no mode for the period it names
+    /// to run in, so what the caller has to add is the MODE.
+    ModeMissing,
     /// A `x-amz-object-lock-retain-until-date` outside the range of instants this platform
     /// can hold, which no period a version is locked for can run to.
     UnrepresentableRetainUntilDate,
@@ -974,7 +1002,9 @@ pub fn requested_object_lock(
                 retain_until,
             })
         }
-        _ => return Err(ObjectLockRequestRejection::IncompleteRetention),
+        // Half a pair, named by the half that is ABSENT — the field the caller has to add.
+        (Some(_), None) => return Err(ObjectLockRequestRejection::RetainUntilDateMissing),
+        (None, Some(_)) => return Err(ObjectLockRequestRejection::ModeMissing),
     };
     Ok(RequestedObjectLock {
         retention,
@@ -1128,6 +1158,15 @@ impl DefaultRetentionPeriod {
         }
     }
 
+    /// The COUNT the period is stated in, whichever of the two units states it — the figure
+    /// S3's refusal of a period it cannot use echoes as the value the element carried.
+    pub fn count(self) -> i32 {
+        match self {
+            Self::Days(days) => days,
+            Self::Years(years) => years,
+        }
+    }
+
     /// How many days the period runs for — a year counted as [`DAYS_PER_RETENTION_YEAR`] of
     /// them — or `None` when that product leaves the range this type can hold.
     pub(super) fn days(self) -> Option<i64> {
@@ -1179,11 +1218,32 @@ impl BucketDefaultRetention {
     /// rather than a property of the bucket.
     pub fn retention_at(&self, written_at: SystemTime) -> Option<ObjectRetention> {
         let seconds = u64::try_from(self.period.seconds()?).ok()?;
+        // Counted from the object's creation time as the service RECORDS it — a whole second,
+        // the resolution every answer reports that instant at — so the date the version is
+        // locked to is one S3 could have reported, rather than one carrying the sub-second
+        // the clock happened to be read at.
+        let written_at = recorded_instant(written_at)?;
         Some(ObjectRetention {
             mode: self.mode.clone(),
             retain_until: written_at.checked_add(std::time::Duration::from_secs(seconds))?,
         })
     }
+}
+
+/// `instant` at the resolution S3 RECORDS one: the whole second it falls in — `None` for an
+/// instant before the epoch, which no object this store holds was written at.
+///
+/// An object's creation instant is recorded at one-second resolution, which is the resolution
+/// every answer reports it at, so an instant DERIVED from it — the end of the period a
+/// bucket's default retention locks a new version for — is derived from that second rather
+/// than from the sub-second the clock happened to be read at. A date a CALLER supplies is
+/// kept as the caller spelled it ([`instant_of`]), because that value is the caller's own.
+fn recorded_instant(instant: SystemTime) -> Option<SystemTime> {
+    let seconds = instant
+        .duration_since(::std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(::std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
 }
 
 /// The RULE a bucket's Object Lock configuration carries: what every new object placed in
@@ -1824,6 +1884,20 @@ impl Object {
             first += size;
         }
         None
+    }
+
+    /// Whether a part-scoped read of `position` addresses this object's bytes AS A WHOLE.
+    ///
+    /// "An object stored by ONE write has a single part — the whole object"
+    /// ([`Self::part_span_at`]), so the one number such a read addresses names that object
+    /// entire. The distinction matters for an object holding NO bytes: its single part is
+    /// there to be read, but it spans no window a `Content-Range` can state, so the read is
+    /// served the whole (empty) representation rather than refused for a part the object does
+    /// have ([`crate::state::INVALID_PART_NUMBER_CODE`] states the number names no part at
+    /// all). Recorded behaviour: a part-scoped read of a zero-byte object is served with the
+    /// object's own headers and no `Content-Range`.
+    pub fn part_at_is_the_whole_object(&self, position: i32) -> bool {
+        self.parts.is_empty() && position == MIN_PART_NUMBER
     }
 
     /// The checksum a response carrying `span` of this object reports — `None` for a span

@@ -69,15 +69,36 @@ fn authorization() -> String {
 
 /// One emulator: the shared engine plus a router carrying only this service.
 pub(crate) fn emulator() -> MultiServiceRouter {
+    emulator_with_engine().0
+}
+
+/// The same emulator, handing the shared engine back as well, for a suite that reads this
+/// service's own store out of it (its pagination-cursor secret, say).
+pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(
         service_com_amazonaws_docdbelastic_chimeradblionfishservicelambda::EmulatedService::new(
-            engine,
+            Arc::clone(&engine),
         ),
     );
-    router
+    (router, engine)
+}
+
+/// The secret the store behind `engine` authenticates its OWN pagination cursors under.
+///
+/// A cursor is a position in the walk of the store answering the read, so a suite that mints
+/// one, or that has an oracle for the one a listing issued, reads that store's key off it
+/// rather than minting a key of its own. One definition here, for every suite of this crate
+/// that needs it.
+pub(crate) fn store_token_key(
+    engine: &engine::InMemoryEngine,
+) -> service_com_amazonaws_docdbelastic_chimeradblionfishservicelambda::state::PageTokenKey {
+    service_com_amazonaws_docdbelastic_chimeradblionfishservicelambda::state::service_state(engine)
+        .expect("this service's store in the shared engine")
+        .lock()
+        .page_token_key()
 }
 
 /// Percent-encode one value the way an AWS SDK encodes a single path segment or one

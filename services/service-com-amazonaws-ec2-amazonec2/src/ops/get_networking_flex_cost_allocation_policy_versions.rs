@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetNetworkingFlexCostAllocationPolicyVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetNetworkingFlexCostAllocationPolicyVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the versions of the flex cost allocation policy the request names,
+//! read out of [`crate::state`] — the policy's own document history, oldest version first. This
+//! is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetNetworkingFlexCostAllocationPolicyVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A REPORTING operation: it writes nothing at all, so two calls report one policy's versions
+//! identically. A value that is not a policy id at all is refused before any lookup
+//! (`InvalidFlexCostAllocationPolicyID.Malformed`), an id the account holds no policy for is
+//! refused as absent, and `VersionsToInclude` narrows the report to the versions it names — a
+//! version the policy does not have is reported as nothing, the way a describe narrowed to an
+//! absent member reports nothing for it.
 //!
 //! ## Shape of an operation
 //!
@@ -135,20 +136,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetNetworkingFlexCostAllocationPolicyVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetNetworkingFlexCostAllocationPolicyVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetNetworkingFlexCostAllocationPolicyVersions"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            flex_cost_allocation_policy_id_is_well_formed,
+            flex_cost_allocation_policy_id_not_found, invalid_flex_cost_allocation_policy_id,
+            require_service_state,
+        };
+
+        // "The ID of the flex cost allocation policy" (`$FcaPolicyId`): a value outside the id's
+        // own published form is not an id this account was ever issued, so it is refused before
+        // anything is looked up — which is what lets a caller tell "not a policy id" from "no
+        // such policy".
+        if !flex_cost_allocation_policy_id_is_well_formed(&input.fca_policy_id) {
+            return Err(invalid_flex_cost_allocation_policy_id(&input.fca_policy_id));
+        }
+
+        let state = require_service_state(&*self.engine)?;
+        let store = state.lock();
+        let policy = store
+            .flex_cost_allocation_policy(&input.fca_policy_id)
+            .ok_or_else(|| flex_cost_allocation_policy_id_not_found(&input.fca_policy_id))?;
+
+        // "The policy versions to include in the results" (`$VersionsToInclude`): a request that
+        // names none asks for every version the policy has. The report keeps the policy's own
+        // order, oldest version first, whichever order the request named them in.
+        let requested = input.versions_to_include.as_deref().unwrap_or_default();
+        let versions: Vec<FlexCostAllocationPolicyVersion> = policy
+            .versions
+            .iter()
+            .filter(|version| {
+                requested.is_empty()
+                    || version
+                        .version
+                        .is_some_and(|number| requested.contains(&number))
+            })
+            .cloned()
+            .collect();
+
+        // DryRun sits after the request has been read and the policy resolved, and this
+        // operation writes nothing either way: the flag asks whether the request WOULD have
+        // worked, so one that would have been refused is refused with that reason instead.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        Ok(GetNetworkingFlexCostAllocationPolicyVersionsOutput {
+            fca_policy_versions: Some(versions),
+        })
     }
 }

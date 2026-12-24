@@ -28,17 +28,18 @@
 //! still runs and still answers its own refusal.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::PACKAGE_NOT_FOUND_MESSAGE;
 
 use crate::harness::{call_in, router, Answer};
 
 /// The Region every call is signed for.
 const REGION: &str = "us-east-1";
 
-/// The error class a refused input carries, and the one an absent resource carries.
+/// The error class a refused input carries, and the one an absent DOMAIN carries.
 const VALIDATION: &str = "ValidationException";
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The status a refused input is answered with, and the one an absent resource is.
+/// The status a refused input is answered with, and the one an absent DOMAIN is.
 const BAD_REQUEST: u16 = 400;
 const NOT_FOUND_STATUS: u16 = 404;
 
@@ -189,7 +190,11 @@ async fn a_malformed_package_id_is_refused_as_invalid_input_before_any_lookup() 
 }
 
 /// The other half of the rule: a well-formed id passes the constraint, so the LOOKUP runs
-/// and answers its own refusal — the ordering is a precedence, not a replacement.
+/// and answers its own refusal — the ordering is a precedence, not a replacement. Both
+/// refusals are this operation's invalid-input one, so what separates them is the
+/// MESSAGE: the syntax refusal quotes the member, the value and the expression, and the
+/// lookup's refusal is the service's fixed sentence for an id that resolves to nothing,
+/// which carries no value of the request at all.
 #[tokio::test]
 async fn a_well_formed_but_absent_package_id_still_answers_not_found() {
     let router = router();
@@ -199,20 +204,24 @@ async fn a_well_formed_but_absent_package_id_still_answers_not_found() {
             let case = format!("{} with {label} ({package_id:?})", call.operation);
             let answer = call_package(&router, &call, package_id).await;
             assert_eq!(
-                answer.status, NOT_FOUND_STATUS,
-                "case {case:?}: an absent package must answer HTTP {NOT_FOUND_STATUS}, got {} {}",
+                answer.status, BAD_REQUEST,
+                "case {case:?}: an absent package must answer HTTP {BAD_REQUEST}, got {} {}",
                 answer.status, answer.body
             );
             assert!(
-                answer.error_type.contains(NOT_FOUND),
-                "case {case:?}: the error must be {NOT_FOUND}, got {:?} / {}",
+                answer.error_type.contains(VALIDATION),
+                "case {case:?}: the error must be {VALIDATION}, got {:?} / {}",
                 answer.error_type,
                 answer.body
             );
             let message = answer.text(&case, "/message");
+            assert_eq!(
+                message, PACKAGE_NOT_FOUND_MESSAGE,
+                "case {case:?}: expected {PACKAGE_NOT_FOUND_MESSAGE:?}, got {message:?}"
+            );
             assert!(
-                message.contains(package_id),
-                "case {case:?}: the refusal must name the id it could not resolve, got \
+                !message.contains(PACKAGE_ID_EXPRESSION),
+                "case {case:?}: an id the syntax ADMITS must not be refused by the syntax, got \
                  {message:?}"
             );
         }

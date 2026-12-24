@@ -148,11 +148,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the caller's mistake rather than a missing resource — the same character and
         // length rule every operation taking a `ConfigurationSetName` applies.
         if let Some(set_name) = input.configuration_set_name.as_deref() {
-            if !crate::state::configuration_set_name_is_valid(set_name) {
+            if let Some(refusal) = crate::state::configuration_set_name_refusal(set_name) {
                 return Err(
                     PutEmailIdentityConfigurationSetAttributesErrorModeled::BadRequestException(
                         BadRequestException {
-                            message: Some(crate::state::configuration_set_name_invalid(set_name)),
+                            message: Some(refusal),
                         },
                     )
                     .into(),

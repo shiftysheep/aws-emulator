@@ -328,8 +328,11 @@ async fn a_rollback_the_record_does_not_allow_is_declined_and_deploys_nothing() 
         );
     }
 
-    // And the record a fresh domain carries, which the first row was declined on: it
-    // runs the current release with nothing deploying and nothing to cancel.
+    // And the record a fresh domain carries, which the first row was declined on: it runs
+    // the release the service provisioned it with, is eligible for the later build the
+    // catalog publishes for that line (which [`super::service_software_eligibility`] is
+    // where the catalog rule itself is asserted), and has nothing deploying and nothing to
+    // cancel — so there is no landed deployment to return to.
     let fresh = reported_software(&emulator, "never-deployed").await;
     assert_eq!(
         (
@@ -340,8 +343,8 @@ async fn a_rollback_the_record_does_not_allow_is_declined_and_deploys_nothing() 
         ),
         (
             Some(BASELINE_SERVICE_SOFTWARE),
-            Some("COMPLETED"),
-            Some(false),
+            Some("ELIGIBLE"),
+            Some(true),
             Some(false),
         ),
         "case DescribeDomain(never-deployed): expected a settled service software record, got \

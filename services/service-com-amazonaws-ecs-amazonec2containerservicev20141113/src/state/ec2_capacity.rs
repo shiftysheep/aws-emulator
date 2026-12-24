@@ -24,6 +24,19 @@
 //! instance's registration is deregistered, which is the `INACTIVE` status a deregistration
 //! leaves ("the instance then transitions to an `INACTIVE` status").
 //!
+//! TWO things can name the cluster a machine reports into, and the agent's own configuration is
+//! only the first. The second is the CAPACITY PROVIDER: a provider is the binding onto one Auto
+//! Scaling group (`AutoScalingGroupProvider$autoScalingGroupArn`), associating it with a cluster
+//! is what states which cluster the capacity that group runs belongs to
+//! (`CapacityProviderStrategyItem`: "capacity providers that are already associated with a
+//! cluster"), and `ContainerInstance$capacityProviderName` is that same association read off the
+//! registration. So a machine an associated provider's group launched is capacity of that
+//! provider's cluster wherever its own launch does not put it in one of the account's
+//! ([`provided_cluster`]) — the launch configured no cluster, or configured one this account
+//! holds no active cluster for in the machine's Region. A machine NO such group launched is its
+//! own configuration's to place, so one configured for a cluster the account does not hold
+//! registers nowhere, exactly as its agent would be refused.
+//!
 //! The registration is owed by the CLOCK and not by any call: the agent registers on its
 //! own, with no client request between the launch and the cluster reporting the capacity, so
 //! the pass that materialises it ([`settle_ec2_capacity`]) is run by the operations that
@@ -33,18 +46,19 @@
 //! What is NOT read here is the image the instance boots: the agent ships in the
 //! ECS-optimized AMI, but which AMI id that is per Region is not a fact this emulator
 //! publishes, whereas the cluster in an instance's user data is a fact the launch itself
-//! carried. An instance configured for a cluster the account does not hold registers
-//! nowhere, exactly as its agent would be refused.
+//! carried.
 //!
 //! What IS read, beside the cluster, is WHOSE call the registration is: the agent makes it with
 //! the credentials of the instance profile its machine runs as, so a host whose role may not
 //! perform `ecs:RegisterContainerInstance` on that cluster is refused and never becomes capacity
 //! ([`super::instance_registration_authorization`]).
 //!
-//! LOCK ORDER: the Amazon EC2 store's lock is taken first and RELEASED before the IAM store's,
-//! which is released before this service's, so no two store locks are ever held at once — the
-//! same contract [`super::evaluate_image_pulls`] has, which is what keeps a lock cycle between
-//! the stores unreachable.
+//! LOCK ORDER: no two store locks are ever held at once — each is RELEASED before the next is
+//! taken, which is what keeps a lock cycle between the stores unreachable, the same contract
+//! [`super::evaluate_image_pulls`] has. The pass takes them in the order it needs them: the
+//! Amazon EC2 store's for what the account's instances say, then this service's for the cluster
+//! an associated provider's group names ([`provided_capacity_clusters`]), then IAM's for whose
+//! call each registration is, then this service's again for the write.
 
 use super::*;
 
@@ -114,8 +128,12 @@ struct AgentRegistration {
     /// The instance the agent runs on: "For Amazon EC2 instances, this value is the Amazon
     /// EC2 instance ID" (`ContainerInstance$ec2InstanceId`).
     ec2_instance_id: String,
-    /// The cluster the instance's user data configured the agent with.
-    cluster_name: String,
+    /// The cluster the agent on this machine checks into: the one the instance's user data
+    /// configured it with, and — for a machine whose launch configured none — the cluster the
+    /// capacity provider binding the machine's Auto Scaling group is associated with
+    /// ([`provided_cluster`]). `None` while neither has named one, which is a machine that is
+    /// capacity of no cluster and registers nowhere.
+    cluster_name: Option<String>,
     /// The Auto Scaling group the machine belongs to, as Amazon EC2 holds it on the instance:
     /// the group tags every instance it launches with its own name
     /// ([`auto_scaling_group_of`]). `None` for a machine no group launched.
@@ -170,6 +188,12 @@ pub fn settle_ec2_capacity<Eng: Send + Sync + 'static>(engine: &Eng, now: System
     if registrations.is_empty() && departed.is_empty() {
         return;
     }
+    // Which cluster a machine whose launch configured the agent with none is capacity of is this
+    // store's own fact — the capacity provider binding its group, and the cluster that provider
+    // is associated with ([`provided_capacity_clusters`]) — so it is resolved before the
+    // registration can be judged or written. Read under this store's lock alone, with the
+    // Amazon EC2 store's already released.
+    let registrations = provided_capacity_clusters(engine, registrations);
     // The registration is an Amazon ECS call the agent makes AS the role its machine runs as, so
     // a host whose role the account's IAM shows may not make it never becomes capacity
     // ([`authorized_registrations`]). Decided under the IAM store's lock alone, with neither of
@@ -201,6 +225,11 @@ fn authorized_registrations<Eng: Send + Sync + 'static>(
     };
     let store = iam_state.lock();
     registrations.retain(|registration| {
+        let Some(cluster_name) = registration.cluster_name.as_deref() else {
+            // A registration that still names no cluster addresses nothing for IAM to judge;
+            // the write is what drops it ([`apply_registrations`]).
+            return true;
+        };
         registration
             .instance_profile_arn
             .as_deref()
@@ -210,18 +239,102 @@ fn authorized_registrations<Eng: Send + Sync + 'static>(
                     profile_arn,
                     // The resource a registration is judged against: the cluster it addresses,
                     // in the Region the machine runs in.
-                    &cluster_arn(&registration.region, &registration.cluster_name),
+                    &cluster_arn(&registration.region, cluster_name),
                 )
             })
     });
     registrations
 }
 
+/// The registrations of `registrations` that name a cluster the account HOLDS, with the ones
+/// whose launch named none — or named one this account holds no active cluster for in the
+/// machine's Region — resolved against the capacity provider their machine's Auto Scaling group
+/// is bound by ([`provided_cluster`]).
+///
+/// A machine that is capacity of no cluster at all — one no provider's group launched, or one
+/// whose provider is associated with no cluster of its Region — reports in nowhere, so a
+/// registration left naming nothing this account holds is carried on unchanged and dropped by
+/// the write that cannot resolve it ([`apply_registrations`]).
+///
+/// LOCK ORDER: takes THIS store's lock and holds no other while it does, and hands back owned
+/// values — the same contract every cross-store step of this pass has (see the module's note).
+/// An engine carrying no store of this service holds no provider to resolve against.
+fn provided_capacity_clusters<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    mut registrations: Vec<AgentRegistration>,
+) -> Vec<AgentRegistration> {
+    if !registrations
+        .iter()
+        .any(|registration| registration.auto_scaling_group_name.is_some())
+    {
+        return registrations;
+    }
+    if let Some(state) = service_state(engine) {
+        let store = state.lock();
+        for registration in &mut registrations {
+            // The agent's own configuration stands wherever it names a cluster this account
+            // holds in the machine's Region: that is the cluster it checks into, and nothing of
+            // the group it came up in overrules it.
+            if registration
+                .cluster_name
+                .as_deref()
+                .is_some_and(|named| store.has_active_cluster(&registration.region, named))
+            {
+                continue;
+            }
+            let Some(group_name) = registration.auto_scaling_group_name.as_deref() else {
+                continue;
+            };
+            if let Some(provided) = provided_cluster(&store, &registration.region, group_name) {
+                registration.cluster_name = Some(provided);
+            }
+        }
+    }
+    registrations.retain(|registration| registration.cluster_name.is_some());
+    registrations
+}
+
+/// The cluster an instance of the Auto Scaling group `group_name` is capacity OF: the cluster
+/// the capacity provider that binds that group is ASSOCIATED WITH, in `region`.
+///
+/// `CapacityProviderStrategyItem` is about "capacity providers that are already associated with
+/// a cluster", and `AutoScalingGroupProvider` is the binding onto the group that runs that
+/// capacity: creating the provider is what makes the group Amazon ECS's to manage
+/// ([`MANAGED_GROUP_TAG_KEY`]), and associating the provider with a cluster is what states
+/// WHICH cluster the capacity it holds belongs to. So a machine that group launched is capacity
+/// of that cluster wherever its own launch does not put it in one of the account's — the launch
+/// configured the agent with no cluster, or with one this account holds none of in the
+/// machine's Region — which is the registration this resolves. A launch that named a cluster of
+/// the account is not resolved here at all: the agent checks into the cluster its own
+/// configuration names.
+///
+/// `None` for a group no live provider binds ([`capacity_provider_of_group`]) and for a
+/// provider no cluster of the Region has associated, since neither names a cluster the machine
+/// could be capacity of. A provider associated with more than one cluster of the Region is read
+/// by name order, so two passes answer identically.
+fn provided_cluster(
+    store: &ComAmazonawsEcsAmazonec2containerservicev20141113State,
+    region: &str,
+    group_name: &str,
+) -> Option<String> {
+    let provider = capacity_provider_of_group(store, group_name)?;
+    store
+        .clusters_of_region(region)
+        .filter(|cluster| cluster.status != CLUSTER_INACTIVE)
+        .filter(|cluster| cluster.capacity_providers.contains(&provider))
+        .min_by(|left, right| left.name.cmp(&right.name))
+        .map(|cluster| cluster.name.clone())
+}
+
 /// Read what the account's instances say about the clusters' capacity: the registrations
 /// the agents on the RUNNING ones have made, and the instances that are no longer running.
 ///
-/// An instance whose user data names no cluster is not one the agent joins anywhere, and
-/// one whose registration is not due yet is not capacity yet — neither is reported.
+/// A RUNNING instance reports in where its launch configured the agent, and — for a launch that
+/// configured no cluster — where the capacity provider binding its Auto Scaling group says it
+/// is capacity ([`provided_capacity_clusters`], which resolves that half against this service's
+/// own store). An instance that names no cluster and belongs to no group is not one the agent
+/// joins anywhere, and one whose registration is not due yet is not capacity yet — neither is
+/// reported.
 fn read_launched_capacity(
     store: &::service_com_amazonaws_ec2_amazonec2::ComAmazonawsEc2Amazonec2State,
     now: SystemTime,
@@ -237,9 +350,15 @@ fn read_launched_capacity(
                 // second one. Read before the cluster, which an ARN-form reference resolves
                 // against this Region.
                 let region = ec2::region_of_zone_name(&instance.placement_az).to_string();
-                let Some(cluster_name) = joined_cluster(store, instance, &region) else {
+                let cluster_name = joined_cluster(store, instance, &region);
+                // Which group brought the machine up, which is the other thing that can name
+                // the cluster it is capacity of ([`provided_cluster`]): a machine whose launch
+                // configured no cluster and that belongs to no group reports in nowhere, so it
+                // is left out here rather than carried through the pass.
+                let auto_scaling_group_name = auto_scaling_group_of(instance);
+                if cluster_name.is_none() && auto_scaling_group_name.is_none() {
                     continue;
-                };
+                }
                 let registered_at = machine_up_at(instance);
                 if registered_at > now {
                     continue;
@@ -247,7 +366,7 @@ fn read_launched_capacity(
                 registrations.push(AgentRegistration {
                     ec2_instance_id: instance.instance_id.clone(),
                     cluster_name,
-                    auto_scaling_group_name: auto_scaling_group_of(instance),
+                    auto_scaling_group_name,
                     // Which profile the machine runs as is Amazon EC2's own record of the
                     // association, read here beside the rest of the instance so this store's
                     // lock is taken once for it.
@@ -647,11 +766,18 @@ fn attribute(name: &str, value: String) -> Attribute {
 ///
 /// A registration already `INACTIVE` is left as it is: it has nothing left to lose, and a
 /// caller that deregistered an instance of its own accord is not overruled here.
+///
+/// The TASKS placed on such an instance stop with it ([`stop_tasks_of_departed_hosts`]): the
+/// containers of a task run on that machine, so a machine that is no longer running is running
+/// none of them.
 fn apply_departures(
     store: &mut ComAmazonawsEcsAmazonec2containerservicev20141113State,
     departed: &DepartedInstances,
     now: SystemTime,
 ) {
+    // The registrations this pass is the first to see the machine gone under, collected while
+    // the instance map is borrowed and acted on once it is not.
+    let mut hosts_gone: Vec<(String, String, bool)> = Vec::new();
     for instance in store.container_instances.values_mut() {
         let Some(gone) = departed.get(&instance.ec2_instance_id).copied() else {
             continue;
@@ -679,6 +805,66 @@ fn apply_departures(
         }
         if changed {
             instance.version += 1;
+            hosts_gone.push((
+                instance.arn.clone(),
+                instance.ec2_instance_id.clone(),
+                gone,
+            ));
+        }
+    }
+    stop_tasks_of_departed_hosts(store, &hosts_gone, now);
+}
+
+/// `Task$stopCode` for a task whose HOST is no longer running: `TerminationNotice`, the
+/// `TaskStopCode` value for a task Amazon ECS took down because the instance under it is going
+/// away (`smithy_query` query="shape" shape="TaskStopCode"), rather than one the service
+/// scheduler took out of a set it maintains or one whose own container exited.
+pub const STOP_CODE_TERMINATION_NOTICE: &str = "TerminationNotice";
+
+/// `Task$stoppedReason` for a task whose host machine is no longer running: Amazon ECS's own
+/// sentence for that stop, naming the instance it was running on — `Host EC2 (instance
+/// <id>) stopped.` while the machine is stopped and `… terminated.` once it is gone for good
+/// (the `Host EC2*` class of stopped-task reason, which is what AWS Batch's own
+/// `EvaluateOnExit$onStatusReason` examples match on).
+///
+/// The instance id is the one value the sentence carries, read off the machine the task was
+/// placed on; the rest is fixed text.
+fn departed_host_reason(ec2_instance_id: &str, terminated: bool) -> String {
+    let ending = if terminated { "terminated" } else { "stopped" };
+    format!("Host EC2 (instance {ec2_instance_id}) {ending}.")
+}
+
+/// Stop every task still wanted RUNNING on a container instance whose machine has just gone.
+///
+/// A task's containers run ON the machine the placement put them on, so a machine that has
+/// stopped or been terminated is running none of them: Amazon ECS stops those tasks and says
+/// so ([`departed_host_reason`], [`STOP_CODE_TERMINATION_NOTICE`]). Owed by the CLOCK at the
+/// instant the host's departure was materialised at, like the deregistration beside it, so a
+/// caller that reads a cluster after its Auto Scaling group has taken its machines away sees
+/// the tasks those machines ran stopping rather than still running on nothing — and the
+/// cluster can be deleted once they have stopped, which is what `ClusterContainsTasksException`
+/// holds off while they have not.
+///
+/// A task the caller has ALREADY released (`desiredStatus` `STOPPED`) is on its way out under
+/// the stop it was given and is not stopped again under another reason.
+fn stop_tasks_of_departed_hosts(
+    store: &mut ComAmazonawsEcsAmazonec2containerservicev20141113State,
+    hosts_gone: &[(String, String, bool)],
+    now: SystemTime,
+) {
+    for (instance_arn, ec2_instance_id, terminated) in hosts_gone {
+        let reason = departed_host_reason(ec2_instance_id, *terminated);
+        let placed: Vec<String> = store
+            .tasks
+            .values()
+            .filter(|task| {
+                task.container_instance_arn.as_deref() == Some(instance_arn.as_str())
+                    && task.desired_status == STATUS_RUNNING
+            })
+            .map(|task| task.task_arn.clone())
+            .collect();
+        for task_arn in placed {
+            store.stop_task_under(&task_arn, now, &reason, STOP_CODE_TERMINATION_NOTICE);
         }
     }
 }
@@ -701,11 +887,15 @@ fn apply_registrations(
     let mut registered_into: Vec<String> = Vec::new();
     for registration in registrations {
         // An agent configured for a cluster the account does not hold in the instance's own
-        // Region registers nowhere: a cluster belongs to the Region it was created in.
-        if !store.has_active_cluster(&registration.region, &registration.cluster_name) {
+        // Region, and whose group names none either, registers nowhere: a cluster belongs to
+        // the Region it was created in.
+        let Some(cluster_name) = registration.cluster_name.as_deref() else {
+            continue;
+        };
+        if !store.has_active_cluster(&registration.region, cluster_name) {
             continue;
         }
-        register_one(store, registration, &mut registered_into);
+        register_one(store, registration, cluster_name, &mut registered_into);
     }
     // The capacity a task parked on a capacity provider was waiting for has just arrived,
     // so Amazon ECS has somewhere to place it — the same placement the agent's own
@@ -724,13 +914,14 @@ fn apply_registrations(
 fn register_one(
     store: &mut ComAmazonawsEcsAmazonec2containerservicev20141113State,
     registration: &AgentRegistration,
+    cluster_name: &str,
     registered_into: &mut Vec<String>,
 ) {
     let existing = store
         .container_instances
         .values()
         .find(|instance| {
-            instance.cluster_name == registration.cluster_name
+            instance.cluster_name == cluster_name
                 && instance.ec2_instance_id == registration.ec2_instance_id
         })
         .map(|instance| instance.arn.clone());
@@ -757,13 +948,9 @@ fn register_one(
     }
     let instance_id = store.next_container_instance_id();
     let record = ContainerInstanceRecord {
-        arn: container_instance_arn(
-            &registration.region,
-            &registration.cluster_name,
-            &instance_id,
-        ),
+        arn: container_instance_arn(&registration.region, cluster_name, &instance_id),
         instance_id,
-        cluster_name: registration.cluster_name.clone(),
+        cluster_name: cluster_name.to_string(),
         ec2_instance_id: registration.ec2_instance_id.clone(),
         // The group that brought the machine up, which is what the capacity provider this
         // instance belongs to is resolved from.

@@ -264,7 +264,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     ///
     /// The third is the attempt a service whose launches keep being lost is being held back to
     /// ([`super::service_launch_throttle`]): the scheduler owes that service a launch at that
-    /// instant and nothing else is there to make it.
+    /// instant and nothing else is there to make it. The fourth is the attempt owed to a
+    /// service whose placement found no capacity at all ([`UnplaceableLaunches`]) — the same
+    /// owed attempt, for a launch the scheduler could not place rather than one it lost, which
+    /// is what makes such a rollout accumulate failures with no caller.
     pub(super) fn next_scheduler_step_due_at(&self, now: SystemTime) -> Option<SystemTime> {
         let scheduling: Vec<&ServiceRecord> = self
             .services
@@ -301,10 +304,20 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             })
             .filter(|due| *due > now)
             .min();
-        [armed, clearing, self.next_launch_attempt_due_at(now)]
-            .into_iter()
-            .flatten()
-            .min()
+        let unplaceable = scheduling
+            .iter()
+            .filter_map(|service| service.unplaceable_launches.next_attempt_due_at())
+            .filter(|due| *due > now)
+            .min();
+        [
+            armed,
+            clearing,
+            unplaceable,
+            self.next_launch_attempt_due_at(now),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Whether the scheduler has just cleared capacity for `service` and so owes the

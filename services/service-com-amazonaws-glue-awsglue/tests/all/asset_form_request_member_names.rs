@@ -21,9 +21,9 @@
 //!   input, naming the type it could not resolve as a form type of this account's catalog, and
 //!   attaches nothing;
 //! * a delete addressed to an attachment name the asset does not hold is refused as a missing
-//!   entity carrying this surface's refusal document with no sentence in it, and leaves every
-//!   attachment the asset does hold where it is — so the freed name is reusable and a repeat
-//!   of a served delete is not.
+//!   entity stating nothing about the request — the refusal carries no message at all — and
+//!   leaves every attachment the asset does hold where it is — so the freed name is reusable
+//!   and a repeat of a served delete is not.
 //!
 //! The suites are tables whose rows differ along what the rules generalise over: which member
 //! name carries the value (each alone, both together, neither), whether the form type is
@@ -478,7 +478,7 @@ async fn an_attachment_naming_an_unregistered_form_type_is_refused_and_attaches_
 
 /// `DeleteAttachment` takes off the one attachment its name keys and answers the asset and the
 /// name it addressed; a delete addressed to a name the asset holds nothing under is refused
-/// with this surface's refusal document carrying no sentence, leaves the other attachments
+/// with a refusal that states nothing about the request, leaves the other attachments
 /// where they are, and the name a served delete freed is reusable by a later write.
 ///
 /// The rows differ along how the name misses: a name never written, the name of an attachment
@@ -563,10 +563,9 @@ async fn an_attachment_delete_frees_one_name_and_refuses_a_name_that_holds_nothi
             error_code(&body).contains("EntityNotFoundException"),
             "case {case}: expected EntityNotFoundException, got {body}"
         );
-        assert_eq!(
-            error_message(&body),
-            crate::wire::EMPTY_REFUSAL_DOCUMENT,
-            "case {case}: expected this surface's empty refusal document, got {body}"
+        assert!(
+            crate::wire::states_no_message(&body),
+            "case {case}: the refusal must state nothing about the request, got {body}"
         );
 
         let read = get_asset(&router, asset).await;

@@ -3,8 +3,9 @@
 //! WHEN a metric alarm may reach an evaluated verdict, end to end over the wire.
 //!
 //! ONE rule, asserted over a table: **a datapoint in the period the clock is IN decides nothing
-//! yet — an evaluation grades only the periods of its range that have CLOSED ("the evaluated
-//! range advances each time the alarm is evaluated, forming a rolling time window",
+//! yet where the series can still hold another value inside that period — an evaluation grades the
+//! periods of its range that have CLOSED ("the evaluated range advances each time the alarm is
+//! evaluated, forming a rolling time window",
 //! `smithy_query(query="doc",shape="SlidingWindow")`) — so the verdict over that datapoint is the
 //! one the evaluation whose range REACHES it computes, and the decision record the alarm then
 //! reports names it. What the alarm reports MEANWHILE is its missing-data arm's to say over the
@@ -29,10 +30,10 @@
 //! reaches.
 //!
 //! The second test is the recorded case at its own cadence: a one-minute metric-math alarm over
-//! two source metrics, created in the phase of the minute in which the period the client
-//! published into is still outside the evaluation's range, driven through both legs — the OK
-//! verdict over the computed ratio, and the `ALARM` one the raised numerator produces while
-//! every raw input stays below the threshold — and read back out of `DescribeAlarmHistory`.
+//! two source metrics, whose sources are stored at the minute — so the minute the client published
+//! into can hold no further value and its range covers it at once — driven through both legs: the
+//! OK verdict over the computed ratio, and the `ALARM` one the raised numerator produces while
+//! every raw input stays below the threshold, read back out of `DescribeAlarmHistory`.
 
 use std::time::{Duration, Instant};
 
@@ -618,9 +619,11 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
     )
     .await;
 
-    // The first evaluation has run and reached none of the published data, so what the alarm
-    // reports is what its `notBreaching` arm makes of the closed minute of its range, which
-    // holds nothing: `OK`, over a window naming no datapoint at all.
+    // The first evaluation has run. The minute the client published into is the one the clock is
+    // in, and a regular-resolution series can hold no further value inside it — "CloudWatch stores
+    // at 1-minute resolution" — so this alarm's rolling range covers it and the verdict is already
+    // the one over the computed expression rather than what its `notBreaching` arm makes of a
+    // window holding nothing.
     wait_for_evaluation();
     let alarm = described_alarm(&router, AlarmKind::Metric, name)
         .await
@@ -628,14 +631,14 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
     assert_eq!(
         alarm.get("StateValue").and_then(Value::as_str),
         Some("OK"),
-        "case {case:?}: the arm that counts a period holding nothing as within the threshold \
-         must leave the alarm in OK while the minute it was published into is outside the \
-         evaluation's range, got {alarm}"
+        "case {case:?}: the computed ratio is under the threshold, so the alarm is in OK whether \
+         the verdict came from the expression or from the arm, got {alarm}"
     );
-    assert!(
-        cited_datapoints(case, &alarm).is_empty(),
-        "case {case:?}: an evaluation that graded nothing must report no record naming a \
-         datapoint, got {alarm}"
+    assert_eq!(
+        cited_datapoints(case, &alarm),
+        vec![25.0],
+        "case {case:?}: the first evaluation already grades the minute the sources were \
+         published into, so its record names the computed ratio over them, got {alarm}"
     );
 
     // The OK verdict over the expression replaces the one the arm had reached: one value per

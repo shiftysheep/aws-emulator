@@ -235,24 +235,51 @@ pub const RESPONSE_QUALITY_DIFFERENCE_STEP: f64 = 5.0;
 /// server-side bound no matter how many creates a caller issues.
 pub const MAX_PROMPT_ROUTERS_PER_ACCOUNT: usize = 500;
 
+/// What this service answers as its `ValidationException` message for a `CreatePromptRouter`
+/// asking for a router of its own under a `promptRouterName` another router of this account
+/// and region already holds.
+///
+/// A message built from THE REQUEST: the fixed text is `Failed to create the resource because
+/// the prompt router with name ` and ` already exists.`, and the ONE variable part is the name
+/// the request asked for, quoted verbatim. No id, no ARN, no instant and no count appears in
+/// it — the sentence reports the name the caller submitted and nothing of the state it
+/// collided with.
+///
+/// RECORDED behaviour, both for the wording and for the CLASS: the name "must be unique within
+/// your Amazon Web Services account in the current region"
+/// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
+/// and Amazon Bedrock reports a create that asks for a router the name cannot be given to as a
+/// fault of the submitted `promptRouterName` — `ValidationException` (HTTP 400,
+/// `smithy_query(query="operation",operation="CreatePromptRouter")`), the class a client's
+/// "that name is taken, pick another" path matches on. A create that instead re-submits the
+/// router the name already names is the resource-state conflict with it
+/// ([`prompt_router_already_exists_message`]).
+#[must_use]
+pub fn duplicate_prompt_router_message(prompt_router_name: &str) -> String {
+    format!(
+        "Failed to create the resource because the prompt router with name \
+         {prompt_router_name} already exists."
+    )
+}
+
 /// What this service answers as its `ConflictException` message for a `CreatePromptRouter`
-/// whose `promptRouterName` another router of this account and region already holds.
+/// that asks for the router another `promptRouterName` of this account and region ALREADY is
+/// — a create re-submitting a router that exists, rather than one asking for a different
+/// router under a name already taken ([`duplicate_prompt_router_message`]).
 ///
 /// A message built from THE REQUEST and from the STATE it collided with: the fixed text is
 /// `A router named `, ` already exists: ` and a closing `.`, the first variable part is the
 /// name the request asked for, and the second is the id of the router that already holds it
-/// — the resource half of that router's ARN ([`super::prompt_router_id_of`]), so a caller is
-/// told which router to read or delete rather than only that the name is taken. No instant
-/// and no ARN of this account's own appears in it.
+/// — the resource half of that router's ARN ([`super::prompt_router_id_of`]), so a caller
+/// re-submitting a router it already has is told which one to read or adopt. No instant and
+/// no ARN of this account's own appears in it.
 ///
-/// The name "must be unique within your Amazon Web Services account in the current region"
-/// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-/// which is the rule this refusal reports: a create that would duplicate a name collides with
-/// a router that already exists, which is the resource-state conflict
-/// `ConflictException` (HTTP 400) is modelled for
-/// (`smithy_query(query="operation",operation="CreatePromptRouter")`).
+/// RECORDED behaviour: a create whose every other member is the one the holding router was
+/// created with is the resource-state conflict `ConflictException` (HTTP 400) is modelled for
+/// (`smithy_query(query="operation",operation="CreatePromptRouter")`), while a create asking
+/// for a different router under a taken name is reported against the name it submitted.
 #[must_use]
-pub fn duplicate_prompt_router_message(prompt_router_name: &str, held_by_id: &str) -> String {
+pub fn prompt_router_already_exists_message(prompt_router_name: &str, held_by_id: &str) -> String {
     format!("A router named {prompt_router_name} already exists: {held_by_id}.")
 }
 
@@ -1369,6 +1396,54 @@ pub const PROJECT_DATA_RETENTION_MODE_INHERIT: &str = "inherit";
 /// identifier, no account and no region — so every operation that resolves a project
 /// identifier answers with this one value rather than wording the miss itself.
 pub const PROJECT_NOT_FOUND: &str = "The requested project was not found.";
+
+/// What `UpdateProject` answers as its `ValidationException` message when the request sets
+/// `dataRetention` BESIDE `name`.
+///
+/// RECORDED behaviour, and the rule the member itself states: "The project's new
+/// data-retention mode. Must be set on its own"
+/// (`smithy_query(query="doc",shape="UpdateProjectRequest",member="dataRetention")`), the
+/// other half of which is `name`'s "Specify this field only when dataRetention is omitted".
+/// Amazon Bedrock words the refusal around the member that must stand alone and carries
+/// nothing else of the request.
+pub const PROJECT_UPDATE_RETENTION_NOT_ALONE: &str = "'dataRetention' must be set on its own";
+
+/// What `UpdateProject` answers as its `ValidationException` message when the request sets
+/// NEITHER mutable field.
+///
+/// The other side of [`PROJECT_UPDATE_RETENTION_NOT_ALONE`]: the operation documents
+/// "exactly one of name or dataRetention must be set"
+/// (`smithy_query(query="operation",operation="UpdateProject")`), so a request naming no
+/// field at all is refused naming the two it could have carried, worded the way this service
+/// words the member that must stand alone — the member names quoted, and nothing of the
+/// request beside them.
+pub const PROJECT_UPDATE_NO_FIELD: &str = "Either 'name' or 'dataRetention' must be set";
+
+/// What an update of the account's DEFAULT project is refused with.
+///
+/// `UpdateProject` documents it: "The default project and archived projects cannot be
+/// updated" (`smithy_query(query="operation",operation="UpdateProject")`). The project every
+/// account holds without having created it is not a project this call will mutate, which is
+/// a request to fix rather than a state to wait out — so a `ValidationException` carrying the
+/// documented rule and nothing of the request.
+pub const DEFAULT_PROJECT_NOT_UPDATABLE: &str = "The default project cannot be updated.";
+
+/// What an update of a project that has been ARCHIVED is refused with.
+///
+/// RECORDED behaviour, and the state `ProjectStatus` describes: an `archived` project
+/// "rejects new inference requests and mutations" and "archive is the terminal state"
+/// (`smithy_query(query="shape",shape="ProjectStatus")`). Amazon Bedrock reports it as the
+/// request being one it will not take on that project — a `ValidationException`, the class
+/// it refuses the other halves of this operation's own rule with — and the sentence carries
+/// nothing of the request: no identifier, no account, no region.
+pub const ARCHIVED_PROJECT_NOT_UPDATABLE: &str = "cannot update an archived project";
+
+/// What an archive of the account's DEFAULT project is refused with.
+///
+/// `ArchiveProject` documents it: "The default project cannot be archived"
+/// (`smithy_query(query="operation",operation="ArchiveProject")`) — the same class of refusal
+/// as [`DEFAULT_PROJECT_NOT_UPDATABLE`], worded for the call that reported it.
+pub const DEFAULT_PROJECT_NOT_ARCHIVABLE: &str = "The default project cannot be archived.";
 
 /// The most projects this account may hold at once, past which a create is refused with
 /// the `ServiceQuotaExceededException` the operation models.

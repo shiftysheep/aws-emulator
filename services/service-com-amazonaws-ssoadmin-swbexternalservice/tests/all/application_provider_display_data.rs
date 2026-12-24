@@ -10,9 +10,9 @@
 //!    the display name followed by ` Application` — for EVERY entry of the catalog,
 //!    whichever of the two id forms it carries (`catalog/<Name>` for a pre-integrated
 //!    application, a service slug for an Amazon Web Services managed one), and its
-//!    `DisplayData$IconUrl` is the address the published catalog serves the icon of the
+//!    `DisplayData$IconUrl` is the address THIS emulator serves the icon of the
 //!    entry's own asset at
-//!    (`https://static.global.sso.amazonaws.com/app-<asset id>/icons/default.png`),
+//!    (`<the endpoint this emulator is published on>/applicationProviders/app-<asset id>/icons/default.png`),
 //!    reported for EVERY entry.
 //!    `DescribeApplicationProvider` and
 //!    `ListApplicationProviders` compose both through the same builder, so they agree
@@ -47,7 +47,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ssoadmin_swbexternalservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::application_provider_published_icons::published_icon_url;
+use crate::application_provider_published_icons::{
+    assert_published_icon_address, at_icon_addresses,
+};
 use crate::application_providers::assert_display_data;
 use crate::ssoadmin_permission_sets::{call, error_code, router};
 
@@ -231,7 +233,8 @@ async fn every_provider_is_described_as_its_display_name_as_an_application() {
             .find(|entry| entry["ApplicationProviderArn"].as_str() == Some(arn.as_str()))
             .unwrap_or_else(|| panic!("case {case:?}: the enumeration must list {arn}"));
         assert_eq!(
-            entry["DisplayData"], body["DisplayData"],
+            at_icon_addresses(&entry["DisplayData"]),
+            at_icon_addresses(&body["DisplayData"]),
             "case {case:?}: the listed DisplayData must be the described one, got {} vs {}",
             entry["DisplayData"], body["DisplayData"]
         );
@@ -468,7 +471,8 @@ async fn a_published_entry_is_enumerated_at_its_published_position_with_its_publ
             "case {case:?}: a published entry must be describable, got {status} {described}"
         );
         assert_eq!(
-            described["DisplayData"], entry["DisplayData"],
+            at_icon_addresses(&described["DisplayData"]),
+            at_icon_addresses(&entry["DisplayData"]),
             "case {case:?}: the described DisplayData must be the listed one, got {} vs {}",
             described["DisplayData"], entry["DisplayData"]
         );
@@ -501,12 +505,10 @@ async fn a_published_entry_is_enumerated_at_its_published_position_with_its_publ
                 "case {case:?}: expected the published Description {description:?}, got {:?}",
                 display_data["Description"]
             );
-            assert_eq!(
-                display_data["IconUrl"].as_str(),
-                Some(published_icon_url(&expected_asset).as_str()),
-                "case {case:?}: expected the icon of asset {expected_asset:?}, got {:?}",
-                display_data["IconUrl"]
-            );
+            let icon_url = display_data["IconUrl"].as_str().unwrap_or_else(|| {
+                panic!("case {case:?}: expected a reported IconUrl, got {display_data}")
+            });
+            assert_published_icon_address(&case, icon_url, &expected_asset);
             // The modelled bounds of the two labels: `DisplayName` is a `Name` (1..100) and
             // `Description` 1..128.
             assert!(

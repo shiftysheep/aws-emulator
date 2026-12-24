@@ -155,8 +155,12 @@ fn declared_type(term: &[&TokenWithSpan]) -> Option<DeclaredType> {
 
 /// Where each LINE of the submitted text starts, so a position the lexer reports as a line
 /// and a column can be read as a byte offset into it.
+///
+/// `pub(super)` because every reading that REWRITES a span of the submitted text in place
+/// needs the same translation ([`super::iceberg_partition_transforms`]), and a statement's
+/// positions are read one way here.
 #[derive(Debug)]
-struct Offsets {
+pub(super) struct Offsets {
     /// The byte offset of each line's first character, in line order.
     lines: Vec<usize>,
     /// The text itself, for walking a line's characters to the column asked for.
@@ -165,7 +169,7 @@ struct Offsets {
 
 impl Offsets {
     /// The line offsets of `text`.
-    fn of(text: &str) -> Self {
+    pub(super) fn of(text: &str) -> Self {
         let mut lines = vec![0usize];
         for (at, character) in text.char_indices() {
             if character == '\n' {
@@ -183,7 +187,7 @@ impl Offsets {
     ///
     /// The lexer counts a column in CHARACTERS, so the offset is reached by walking the
     /// line's characters rather than by adding the column to the line's start.
-    fn byte_at(&self, at: (u64, u64)) -> Option<usize> {
+    pub(super) fn byte_at(&self, at: (u64, u64)) -> Option<usize> {
         let (line, column) = at;
         let start = *self.lines.get(usize::try_from(line).ok()?.checked_sub(1)?)?;
         let ahead = usize::try_from(column).ok()?.checked_sub(1)?;

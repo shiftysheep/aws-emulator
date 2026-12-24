@@ -9,7 +9,10 @@
 //! caller whose account is not opted in to the service is refused with
 //! `OptInRequiredException` (403) ahead of that lookup (see
 //! `crate::state::…::opt_in_required`). Implemented alongside
-//! `StartAutomationEvent`, which mints the events this reads back.
+//! `StartAutomationEvent`, which mints the events this reads back. The event it
+//! reports is the one projection every event reader answers through
+//! ([`crate::state::StoredEvent::to_automation_event`]), carried into this
+//! operation's own response shape by [`output_for`].
 //!
 //! ## Shape of an operation
 //!
@@ -220,22 +223,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        Ok(GetAutomationEventOutput {
-            event_id: Some(event.event_id.clone()),
-            event_description: event.event_description.clone(),
-            event_type: Some(event.event_type.clone()),
-            event_status: Some(event.event_status.clone()),
-            event_status_reason: event.event_status_reason.clone(),
-            resource_arn: event.resource_arn.clone(),
-            resource_id: event.resource_id.clone(),
-            recommended_action_id: event.recommended_action_id.clone(),
-            account_id: Some(event.account_id.clone()),
-            region: event.region.clone(),
-            rule_id: event.rule_id.clone(),
-            resource_type: Some(event.resource_type.clone()),
-            created_timestamp: Some(event.created_timestamp),
-            completed_timestamp: event.completed_timestamp,
-            estimated_monthly_savings: event.estimated_monthly_savings.clone(),
-        })
+        // The projection itself lives with the stored event, so this reader and
+        // the listing report one event the same way.
+        Ok(output_for(event.to_automation_event()))
+    }
+}
+
+/// The response for one stored automation event.
+///
+/// `GetAutomationEventResponse` declares exactly the members `AutomationEvent`
+/// declares, so this reader answers through the projection every event reader
+/// answers through ([`crate::state::StoredEvent::to_automation_event`]) and
+/// carries the member set across, one member to the member of the same name.
+/// Which stored field fills a member, and whether it is reported
+/// unconditionally, is therefore decided in that one place: a change there
+/// reaches this reader and the listing together, instead of leaving the two
+/// reporting one event differently.
+///
+/// The event is DESTRUCTURED rather than read field by field, so a member added
+/// to `AutomationEvent` stops this compiling instead of silently going missing
+/// from the get response.
+fn output_for(event: AutomationEvent) -> GetAutomationEventOutput {
+    let AutomationEvent {
+        event_id,
+        event_description,
+        event_type,
+        event_status,
+        event_status_reason,
+        resource_arn,
+        resource_id,
+        recommended_action_id,
+        account_id,
+        region,
+        rule_id,
+        resource_type,
+        created_timestamp,
+        completed_timestamp,
+        estimated_monthly_savings,
+    } = event;
+    GetAutomationEventOutput {
+        event_id,
+        event_description,
+        event_type,
+        event_status,
+        event_status_reason,
+        resource_arn,
+        resource_id,
+        recommended_action_id,
+        account_id,
+        region,
+        rule_id,
+        resource_type,
+        created_timestamp,
+        completed_timestamp,
+        estimated_monthly_savings,
     }
 }

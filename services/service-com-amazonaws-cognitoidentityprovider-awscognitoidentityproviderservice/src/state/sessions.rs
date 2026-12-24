@@ -49,6 +49,25 @@ pub enum SessionIssuer {
     SignUp,
 }
 
+/// Why the `Session` a call of the registration exchange presents is no session of
+/// THIS request
+/// ([`super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::sign_up_session`]).
+///
+/// The two facts a caller is told apart: a value that names no registration session
+/// of the named user of the named app client at the stage the call continues — a
+/// value this service never issued, one it issued for somebody else, one waiting on
+/// another stage, and one whose validity window has closed — and the REPLAY of a
+/// session of this very registration that has already been spent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignUpSessionRefusal {
+    /// The value names no outstanding registration session of this request's user
+    /// and app client at the stage this call continues.
+    NotForThisUser,
+    /// It names this request's own registration session, already spent: a sign-in
+    /// is completed on such a session once.
+    AlreadyUsed,
+}
+
 /// The stage a session [`SessionIssuer::SignUp`] handed out is waiting on: the
 /// registration's own confirmation.
 ///
@@ -207,40 +226,62 @@ impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderservice
         }
     }
 
-    /// Resolve the `Session` a confirmation of a registration presents: "the
-    /// optional session ID from a `SignUp` API request" (`ConfirmSignUp.Session` in
-    /// this service's model), for the app client `client_id` of the pool
-    /// `user_pool_id` and the user `username`, as of `now`.
+    /// Resolve the `Session` a call of the registration exchange presents — "the
+    /// optional session ID from a `SignUp` API request" (`ConfirmSignUp.Session`) and
+    /// "the optional session ID from a `ConfirmSignUp` API request"
+    /// (`InitiateAuth.Session`, both in this service's model) — for the app client
+    /// `client_id` of the pool `user_pool_id` and the user `username`, where the stage
+    /// the session has to be waiting on is `stage`, as of `now`.
     ///
-    /// Answers the session only where the presented value resolves to one THIS
-    /// registration's `SignUp` handed out ([`SessionIssuer::SignUp`]) and is still
-    /// outstanding inside its validity window: the member is OPTIONAL and carries
-    /// the option of an immediate sign-in rather than the confirmation itself —
-    /// which is decided by the code the request presents — so a value naming no such
-    /// session offers that option and nothing else.
+    /// A registration session is an AUTHENTICATION ARTIFACT: it is minted for ONE user
+    /// of ONE app client and carries the stage of that one registration
+    /// ([`SIGN_UP_CONFIRMATION_STAGE`], then [`SIGN_UP_CONFIRMED_STAGE`]), so a value
+    /// minted for anybody else — another user, another app client, another pool, another
+    /// stage — is no session of THIS request, and neither is one this service never
+    /// issued or one whose validity window has closed
+    /// ([`SignUpSessionRefusal::NotForThisUser`]). A session that IS this request's own
+    /// but has already been spent is a replay of it
+    /// ([`SignUpSessionRefusal::AlreadyUsed`]): the two owe different refusals, so they
+    /// are told apart here rather than in either caller.
+    ///
+    /// The user is matched the way every other session binding of this service matches
+    /// one ([`Self::challenge_session`]): on the pool's own storage key for the name, so
+    /// a name that resolves to the same user resolves the same session.
     ///
     /// A REPORTING resolution, like every other read of the session store: it moves
     /// nothing but the expiry sweep that store owes at this instant
-    /// ([`Self::session`]).
+    /// ([`Self::session`]), so no refusal spends the session it resolved.
     pub fn sign_up_session(
         &mut self,
         token: &str,
         user_pool_id: &str,
         client_id: &str,
         username: &str,
+        stage: &str,
         now: SystemTime,
-    ) -> Option<AuthSession> {
-        let session = match self.session(token, now) {
-            SessionLookup::Found(session) => session,
-            SessionLookup::Expired(_) | SessionLookup::Spent(_) | SessionLookup::Unknown => {
-                return None
+    ) -> Result<AuthSession, SignUpSessionRefusal> {
+        let (session, spent) = match self.session(token, now) {
+            SessionLookup::Found(session) => (session, false),
+            SessionLookup::Spent(session) => (session, true),
+            SessionLookup::Expired(_) | SessionLookup::Unknown => {
+                return Err(SignUpSessionRefusal::NotForThisUser)
             }
         };
+        let names_this_user = self.pool(user_pool_id).is_some_and(|pool| {
+            pool.user_storage_key(username) == pool.user_storage_key(&session.username)
+        });
         let of_this_registration = session.issued_by == SessionIssuer::SignUp
             && session.user_pool_id == user_pool_id
             && session.client_id == client_id
-            && session.username == username;
-        of_this_registration.then_some(session)
+            && session.challenge_name == stage
+            && names_this_user;
+        if !of_this_registration {
+            return Err(SignUpSessionRefusal::NotForThisUser);
+        }
+        if spent {
+            return Err(SignUpSessionRefusal::AlreadyUsed);
+        }
+        Ok(session)
     }
 
     /// Advance the stored session `token` to the challenge `challenge_name` that

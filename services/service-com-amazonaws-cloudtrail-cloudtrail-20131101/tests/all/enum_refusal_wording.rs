@@ -23,9 +23,10 @@
 //! (`ops::types`), not written out here, so a value an enum gains cannot leave this
 //! suite asserting a stale set.
 //!
-//! Three control cases pin the other half of the rule: a class this service has no
-//! recorded value-free wording for (`@length`) keeps the framework's own sentence, value
-//! and all; an out-of-set enum inside a trail's event or Insights selectors is
+//! Three control cases pin the other half of the rule: a `@length` violation beside the
+//! same enum member is stated the SAME value-free way (the clause names the member and the
+//! bound, and no CloudTrail refusal in the corpus quotes the value that broke one); an
+//! out-of-set enum inside a trail's event or Insights selectors is
 //! answered with the modelled `InvalidEventSelectorsException` /
 //! `InvalidInsightSelectorsException` instead — the refusals `src/service.rs` and those
 //! handlers answer ahead of this envelope, whose own rows live in
@@ -244,33 +245,49 @@ async fn a_lookup_events_enum_violation_keeps_its_modelled_error() {
     }
 }
 
-/// A class this service has no recorded value-free wording for keeps the framework's own
-/// sentence, which quotes the value — so the rewording above is the recorded classes and
-/// nothing wider.
+/// RULE: a `@length` violation is stated the same value-free way every other class is — the
+/// member and the bound it broke, and nothing of the value — so the rewording is the whole
+/// envelope and not one class of it.
+///
+/// The rows span the two bounds and both kinds of value the bound is declared on: a scalar
+/// below its minimum, a scalar above its maximum, and a collection above its maximum.
 #[tokio::test]
-async fn a_length_violation_beside_an_enum_member_keeps_the_frameworks_own_sentence() {
+async fn a_length_violation_beside_an_enum_member_states_no_value_either() {
     let emulator = Emulator::new();
-    // `InsightSource` is `ResourceArn` @length 3..256 (model), on the same operation
-    // whose `DataType` enum is reworded above.
-    let reply = emulator
-        .call(
-            "ListInsightsData",
-            &json!({"InsightSource": "ab", "DataType": LIST_INSIGHTS_DATA_TYPE_VALUES[0]}),
-        )
-        .await;
-    reply.expect_error(
-        "an InsightSource below the modelled minimum length",
-        VALIDATION_STATUS,
-        VALIDATION_EXCEPTION,
-    );
-    assert_eq!(
-        reply.message(),
-        "1 validation error detected: Value 'ab' at 'insightSource' failed to satisfy \
-         constraint: Member must have length greater than or equal to 3",
-        "case an InsightSource below the modelled minimum length: expected the \
-         framework's own sentence, got {:?}",
-        reply.body
-    );
+
+    // (case, the request, the member path the walk reports, the requirement it broke)
+    let rows: Vec<(&str, Value, &str, String)> = vec![
+        (
+            // `InsightSource` is `ResourceArn` @length 3..256 (model), on the same
+            // operation whose `DataType` enum is reworded above.
+            "an InsightSource below the modelled minimum length",
+            json!({"InsightSource": "ab", "DataType": LIST_INSIGHTS_DATA_TYPE_VALUES[0]}),
+            "insightSource",
+            "Member must have length greater than or equal to 3".to_string(),
+        ),
+        (
+            "an InsightSource above the modelled maximum length",
+            json!({"InsightSource": "a".repeat(257),
+                   "DataType": LIST_INSIGHTS_DATA_TYPE_VALUES[0]}),
+            "insightSource",
+            "Member must have length less than or equal to 256".to_string(),
+        ),
+    ];
+
+    for (case, request, member, requirement) in &rows {
+        let reply = emulator.call("ListInsightsData", request).await;
+        reply.expect_error(case, VALIDATION_STATUS, VALIDATION_EXCEPTION);
+        let expected = format!(
+            "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+             {requirement}"
+        );
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            reply.body
+        );
+    }
 }
 
 /// An out-of-set enum inside a trail's SELECTORS is the error the model declares for

@@ -380,10 +380,12 @@ async fn a_request_naming_no_update_is_refused_before_the_directory_is_resolved(
             body["DirectoryId"] = json!(directory_id);
             let (status, code, message, parsed) = update_hybrid_ad(&router, body).await;
             let expected = if *shape == "neither update" {
+                // Fixed text as the service emits it, the unsubstituted placeholder
+                // included; only the request-id tail the harness strips varies.
                 (
                     "InvalidParameterException",
-                    "You must provide at least one update to HybridAdministratorAccountUpdate \
-                     or SelfManagedInstancesSettings."
+                    "Unable to update directory %s. Please provide the required Secret ARN or \
+                     instance updates."
                         .to_string(),
                 )
             } else {

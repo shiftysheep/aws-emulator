@@ -9,6 +9,12 @@
 //! created is listed from then on. Nothing here writes, so a list cannot change what
 //! the next caller sees.
 //!
+//! The names come back in pages of [`PAGE_SIZE`], in the name order the store keeps
+//! them in: a page is followed by the `nextToken` the next page resumes at, the last
+//! page carries none, and so a caller that follows the token to the end sees every
+//! branch exactly once. A `nextToken` this operation never issued is refused with
+//! `InvalidContinuationTokenException` and no message.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -90,9 +96,11 @@ use super::types::*;
 /// no page size for it, so this is the EMULATOR's own page size; what the contract
 /// fixes is the paging behaviour (a token out while more remain, that token in
 /// resuming exactly where the page ended), not the number. It is the page size
-/// `ListRepositories` in this crate already uses, and it is far above the store's own
-/// `MAX_BRANCHES_PER_REPOSITORY`, so no repository a caller can build is ever handed
-/// back truncated. It is `pub` so this crate's tests page over a larger stored set
+/// `ListRepositories` in this crate already uses, and it is BELOW the store's own
+/// `crate::state::MAX_BRANCHES_PER_REPOSITORY`, so a repository holding the whole
+/// reference namespace of a mirrored repository is handed back over several pages
+/// and a client that does not follow `nextToken` sees that it has not seen
+/// everything. It is `pub` so this crate's tests page over a larger stored set
 /// without assuming the number.
 pub const PAGE_SIZE: usize = 1_000;
 
@@ -229,15 +237,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .parse::<usize>()
                 .ok()
                 .filter(|offset| *offset <= names.len())
-                .ok_or_else(|| {
-                    ListBranchesErrorModeled::InvalidContinuationTokenException(
-                        InvalidContinuationTokenException {
-                            message: Some(crate::state::invalid_continuation_token_message(
-                                token,
-                            )),
-                        },
-                    )
-                })?,
+                // This operation answers the class with the error TYPE ALONE: the
+                // body names the code and carries no `message` member, even though
+                // the shape models one — the same way the other unworded classes of
+                // this service are answered
+                // (`tests/all/unworded_refusal_classes.rs`). It is what a captured
+                // exchange of THIS operation shows, so the listings that do word the
+                // class keep their own wording
+                // (`crate::state::invalid_continuation_token_message`) and this one
+                // is not worded from theirs.
+                .ok_or(ListBranchesErrorModeled::InvalidContinuationTokenException(
+                    InvalidContinuationTokenException { message: None },
+                ))?,
         };
         let end = names.len().min(start.saturating_add(PAGE_SIZE));
 

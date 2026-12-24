@@ -371,11 +371,11 @@ pub struct DbEngineEndpoint {
     /// cluster's reader endpoint. `None` for a resource that opens only the one listener
     /// ([`EndpointRole`]).
     ///
-    /// The control plane publishes the NAME the cluster mints for its read path as its
-    /// `ReaderEndpoint` and ONE `Port` for both endpoints — its engine endpoint's — which is
-    /// all the modelled envelope carries for the pair
-    /// ([`crate::state::DbClusterRecord::reader_endpoint`]), so the two sockets are told apart
-    /// by the name a client dialled ([`DbEngineEndpoint::answer_at_announced_names`]).
+    /// The control plane publishes the authority of the socket each of a cluster's two paths is
+    /// answered on, its one `Port` member reporting the port the cluster's engine is CONFIGURED
+    /// on ([`crate::state::DbClusterRecord::published_port`]) rather than either socket's, so a
+    /// client is told the two paths apart by the addresses themselves
+    /// ([`DbEngineEndpoint::answer_at_announced_names`]).
     pub reader: Option<ServedEndpoint>,
     /// Which protocol the listener speaks.
     pub wire: EngineWire,
@@ -441,19 +441,21 @@ impl DbEngineEndpoint {
     }
 
     /// Also answer this endpoint's planes at the NAMES the control plane publishes for them:
-    /// `writer` is the pair a client composes from the cluster's `Endpoint` and its one `Port`,
-    /// and `reader` the pair it composes from `ReaderEndpoint` and that same `Port`
+    /// `writer` are the addresses a client reaches the WRITE path at beside the authority the
+    /// member itself carries — the pair it composes from the cluster's published host and its one
+    /// `Port` — and `reader` the same for the read path
     /// ([`crate::state::DbClusterRecord::endpoint`],
     /// [`crate::state::DbClusterRecord::reader_endpoint`]).
     ///
-    /// What needs it is the READ path: the core binds every listener of a resource on ONE
-    /// interface (`vendor/server/src/listeners.rs`) and the cluster publishes ONE `Port`, so the
-    /// port a client composes names the WRITE path's socket and the NAME is the only thing that
-    /// tells the two paths apart. Recording each name as an address its own plane answers at is
-    /// what makes the published pair reach that plane: an in-process client of this emulator
-    /// that read `ReaderEndpoint` out of the control plane opens its connection on the read-only
-    /// plane rather than on the writer's socket (`service_common::dialable_data_planes`, whose
-    /// register resolves an address as the client wrote it before any spelling of the interface).
+    /// What needs it is a published pair whose port is not one the core assigned: the cluster's
+    /// `Port` reports the port its engine is CONFIGURED on, and a client that composes the
+    /// published host with it would otherwise reach nothing, while a cluster that publishes the
+    /// NAMES it mints is reached at no address of this process at all. Recording each name
+    /// against its own plane is what makes the published pair reach the plane that name stands
+    /// for: an in-process client of this emulator that read `ReaderEndpoint` out of the control
+    /// plane opens its connection on the read-only plane rather than on the writer's socket
+    /// (`service_common::dialable_data_planes`, whose register resolves an address as the client
+    /// wrote it before any spelling of the interface).
     ///
     /// The records are held beside the listeners, so they are withdrawn when the endpoint is
     /// dropped exactly as the ports are closed, and a second call REPLACES them — which is what

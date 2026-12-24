@@ -42,7 +42,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_ebs_ebs::EmulatedService;
 
-use crate::refusal_messages_fit_the_modelled_length::{expected_denial, ERROR_MESSAGE_MAX_LENGTH};
+use crate::authorization_refusal_wording::expected_denial;
 use crate::snapshot_block_loop::{block_bytes, checksum, listed_blocks, member, Reply, BLOCK_SIZE};
 
 /// The Region every request below is signed for, which is the Region the snapshot ARN a
@@ -454,11 +454,11 @@ impl Refusal {
 }
 
 /// IAM's whole sentence for a refusal: who was refused, which action, on which resource, and
-/// which of IAM's rules refused it — held to the `@length` maximum of the `Message` member
-/// that carries it, since the sentence is worded around the caller's own principal and the
-/// ARN the request addressed. The rendering is the one the sibling suite spells out
-/// independently of the implementation, so a change to either half of the wording, or to the
-/// fit, fails this test.
+/// which of IAM's rules refused it — the principal ARN and the resource ARN stated in full,
+/// since the sentence is the identity layer's and AWS holds it to no length of this
+/// service's. The rendering is the one the sibling suite spells out independently of the
+/// implementation, so a change to either half of the wording, or any shortening of an ARN,
+/// fails this test.
 fn denial(principal: &str, action: &str, resource: &str, refusal: Refusal) -> String {
     expected_denial(principal, action, resource, &refusal.reason(action))
 }
@@ -481,12 +481,6 @@ fn assert_refused(
         String::from_utf8_lossy(&reply.body)
     );
     let stated = member(reply, "Message");
-    assert!(
-        stated.chars().count() <= ERROR_MESSAGE_MAX_LENGTH,
-        "case {case:?}: expected a Message of at most {ERROR_MESSAGE_MAX_LENGTH} characters, \
-         got {} characters: {stated:?}",
-        stated.chars().count()
-    );
     assert_eq!(
         stated,
         denial(principal, action, resource, refusal),

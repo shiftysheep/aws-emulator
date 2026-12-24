@@ -15,11 +15,13 @@
 //! agent is not enabled" from "the service said nothing".
 //!
 //! The rule is asserted over a TABLE whose rows differ along what it generalises over: whether
-//! a create ever registered the workgroup, whether the create carried a description or a
-//! configuration, which engine version it selected (both engine families), whether a later
-//! update moved the workgroup's state, and the Region the workgroup lives in — and over the
-//! PAGES of a listing, since the rule is about every summary a page carries rather than about
-//! the first one, and over whether the listing named a page size at all.
+//! a create ever registered the workgroup, whether the create carried a description, a
+//! configuration or tags, which engine version it selected (both engine families), whether a
+//! later update moved the workgroup's state, and the Region the workgroup lives in — and over
+//! the PAGES of a listing, since the rule is about every summary a page carries rather than
+//! about the first one, over whether the listing named a page size at all, and over the
+//! REGISTRY's lifecycle, since a listing taken after a delete and a re-registration reports the
+//! structure on every summary it then carries.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
@@ -28,7 +30,7 @@ use service_com_amazonaws_athena_amazonathena::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, call_in, router, rpc, SIGNING_REGION};
+use crate::harness::{call, call_in, create_work_group, router, rpc, SIGNING_REGION};
 
 /// The status AWS reports for a workgroup whose upgrade agent nothing enabled, written out
 /// here rather than taken from the code under test, so a changed token fails rather than
@@ -51,6 +53,10 @@ struct Row {
     configuration: Option<Value>,
     /// The `State` a later `UpdateWorkGroup` moved the workgroup to, if any.
     updated_state: Option<&'static str>,
+    /// The `Tags` the create carried, if any — a `CreateWorkGroup` member (`TagList`) the
+    /// summary projection reports nothing of, so one more thing the reported status must not
+    /// depend on.
+    tags: Option<Value>,
     /// The Region the workgroup is created in and listed from.
     region: &'static str,
     /// Whether a `CreateWorkGroup` call registers this row, or it is the workgroup the
@@ -68,6 +74,7 @@ fn rows() -> Vec<Row> {
             selected: None,
             configuration: None,
             updated_state: None,
+            tags: None,
             region: SIGNING_REGION,
             created: false,
         },
@@ -78,6 +85,7 @@ fn rows() -> Vec<Row> {
             selected: None,
             configuration: None,
             updated_state: None,
+            tags: None,
             region: SIGNING_REGION,
             created: true,
         },
@@ -88,6 +96,7 @@ fn rows() -> Vec<Row> {
             selected: Some(DEFAULT_EFFECTIVE_ENGINE_VERSION),
             configuration: None,
             updated_state: None,
+            tags: None,
             region: SIGNING_REGION,
             created: true,
         },
@@ -98,6 +107,7 @@ fn rows() -> Vec<Row> {
             selected: Some(PYSPARK_ENGINE_VERSION),
             configuration: None,
             updated_state: None,
+            tags: None,
             region: SIGNING_REGION,
             created: true,
         },
@@ -108,6 +118,7 @@ fn rows() -> Vec<Row> {
             selected: None,
             configuration: None,
             updated_state: Some(WORK_GROUP_STATE_DISABLED),
+            tags: None,
             region: SIGNING_REGION,
             created: true,
         },
@@ -118,6 +129,7 @@ fn rows() -> Vec<Row> {
             selected: None,
             configuration: None,
             updated_state: None,
+            tags: None,
             region: "eu-west-1",
             created: true,
         },
@@ -137,6 +149,20 @@ fn rows() -> Vec<Row> {
                 "BytesScannedCutoffPerQuery": 10_000_000,
             })),
             updated_state: None,
+            tags: None,
+            region: SIGNING_REGION,
+            created: true,
+        },
+        Row {
+            case: "a create carrying tags",
+            name: "upgrade-agent-tagged",
+            description: None,
+            selected: None,
+            configuration: None,
+            updated_state: None,
+            // `CreateWorkGroup$Tags` is a `TagList` of `Tag` (`Key`/`Value`): what a create
+            // labelled the workgroup with is not what decides the upgrade-agent status either.
+            tags: Some(json!([{ "Key": "team", "Value": "analytics" }])),
             region: SIGNING_REGION,
             created: true,
         },
@@ -159,6 +185,9 @@ async fn given_rows(router: &MultiServiceRouter, rows: &[Row]) {
             .is_some_and(|members| !members.is_empty())
         {
             request["Configuration"] = configuration;
+        }
+        if let Some(tags) = row.tags.clone() {
+            request["Tags"] = tags;
         }
         let (status, created) = call_in(router, row.region, "CreateWorkGroup", &request).await;
         assert_eq!(
@@ -342,6 +371,42 @@ async fn the_structure_is_reported_in_the_rpc_wire_form_too() {
     for summary in &summaries {
         let name = summary["Name"].as_str().unwrap_or("<unnamed>").to_string();
         assert_upgrade_agent_is_reported(&format!("the RPC form naming {name}"), summary);
+    }
+}
+
+/// The structure is on every summary of a listing taken at any point in the REGISTRY's life,
+/// not only right after a create: after a workgroup is deleted and another registered under the
+/// name it held, the listing still reports a status for every workgroup it carries.
+#[tokio::test]
+async fn a_listing_reports_the_structure_after_a_delete_and_a_recreate() {
+    let router = router();
+    for name in ["upgrade-agent-kept", "upgrade-agent-recycled"] {
+        create_work_group(&router, name).await;
+    }
+
+    let request = json!({ "WorkGroup": "upgrade-agent-recycled" });
+    let (status, deleted) = call(&router, "DeleteWorkGroup", &request).await;
+    assert_eq!(
+        status, 200,
+        "DeleteWorkGroup({request}) must answer 200, got {status} with {deleted:?}"
+    );
+    // Registered again under the same name: a different workgroup, with its own creation time.
+    create_work_group(&router, "upgrade-agent-recycled").await;
+
+    let (summaries, _) = page(&router, SIGNING_REGION, 50, None).await;
+    let listed: Vec<&str> = summaries
+        .iter()
+        .filter_map(|summary| summary["Name"].as_str())
+        .collect();
+    for name in [DEFAULT_WORK_GROUP, "upgrade-agent-kept", "upgrade-agent-recycled"] {
+        assert!(
+            listed.contains(&name),
+            "expected {name} among the listed workgroups, got {listed:?}"
+        );
+    }
+    for summary in &summaries {
+        let name = summary["Name"].as_str().unwrap_or("<unnamed>").to_string();
+        assert_upgrade_agent_is_reported(&format!("after the recycle, naming {name}"), summary);
     }
 }
 

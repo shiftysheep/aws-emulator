@@ -56,6 +56,13 @@ const OUTPUT_LOCATION: &str = "s3://athena-results/session-occupancy/";
 /// used the other way, nowhere near due — for as long as any test run takes.
 const WELL_PAST_ANY_RUN: Duration = Duration::from_secs(3_600);
 
+/// How long ago a calculation whose run has reported NOTHING is seeded as submitted: past the
+/// span a calculation is CREATED for ([`state::CALCULATION_CREATED`]) and far inside the span a
+/// run of it could still report ([`state::CALCULATION_RUN_REPORT_CEILING`]), so the record is
+/// work in flight for as long as any test run takes.
+const SUBMITTED_WHILE_IN_FLIGHT: Duration =
+    state::CALCULATION_CREATED.saturating_add(Duration::from_millis(500));
+
 /// The states a calculation no longer runs in, so the session that ran it is free again.
 const TERMINAL_CALCULATION_STATES: &[&str] = &[
     CALCULATION_STATE_COMPLETED,
@@ -147,19 +154,26 @@ fn reported_outcome(failed: bool) -> CalculationOutcome {
 ///
 /// The instants are placed so the state the row wants is the one the record's own projection
 /// reports for the whole row, however long it takes: a calculation still in flight has reported
-/// no outcome at all — which is what keeps it running — and one that settled reported its
-/// outcome, or was asked to stop, a span ago that is well past due.
+/// no outcome at all and was submitted recently enough that a run of it could still report —
+/// which is what keeps it running — and one that settled reported its outcome, or was asked to
+/// stop, a span ago that is well past due.
 fn given_calculation(engine: &engine::InMemoryEngine, session_id: &str, state: &str) -> String {
     let now = SystemTime::now();
     let long_ago = now
         .checked_sub(WELL_PAST_ANY_RUN)
         .expect("an instant this far back exists");
+    let submitted_at = if state == CALCULATION_STATE_RUNNING {
+        now.checked_sub(SUBMITTED_WHILE_IN_FLIGHT)
+            .expect("an instant this far back exists")
+    } else {
+        long_ago
+    };
     let mut record = CalculationRecord::submitted(
         state::new_calculation_execution_id(),
         session_id.to_string(),
         WORK_GROUP.to_string(),
         "print('seeded')".to_string(),
-        long_ago,
+        submitted_at,
     );
     match state {
         CALCULATION_STATE_RUNNING => {}

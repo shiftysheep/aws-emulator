@@ -692,3 +692,147 @@ pub(super) fn record_resource_manager_applications(steps: &mut [StepRecord], epo
             .push(resource_manager_application_id(epoch_millis, sequence));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every state a step is ever in, with whether a cancel may still act on a step in it.
+    ///
+    /// The catalog is `com.amazonaws.emr#StepState`
+    /// (`smithy_query(query="shape", shape="com.amazonaws.emr#StepState")`), every value of it,
+    /// so a state nothing else in this file mentions is decided here too. A cancel may act on a
+    /// step that has not finished — "you can cancel steps that are in a `PENDING` or `RUNNING`
+    /// state" (`CancelSteps` doc) — and on one whose cancel is already under way, since
+    /// "CancelSteps is idempotent" (`CancelSteps` doc); every other state is one the step never
+    /// leaves.
+    const EVERY_STEP_STATE: &[(&str, bool)] = &[
+        (step_state::PENDING, true),
+        (step_state::CANCEL_PENDING, true),
+        (step_state::RUNNING, true),
+        (step_state::COMPLETED, false),
+        (step_state::CANCELLED, false),
+        (step_state::FAILED, false),
+        (step_state::INTERRUPTED, false),
+    ];
+
+    /// When the step under test was submitted, and when the cancel of it arrives.
+    const SUBMITTED_AT: SystemTime = SystemTime::UNIX_EPOCH;
+    const CANCELLED_AT: Duration = Duration::from_secs(600);
+
+    /// A persisted step sitting in `state`, as its cluster would hold it: a step whose cancel is
+    /// already under way carries the stop that cancel owed it, and every other state carries
+    /// none.
+    fn step_in(state: &str) -> StepRecord {
+        let mut step =
+            StepRecord::from_config("s-STEPUNDERTEST".to_string(), StepConfig::default(), None, SUBMITTED_AT);
+        step.state = state.to_string();
+        if state == step_state::CANCEL_PENDING {
+            step.stop_due_at = Some(SUBMITTED_AT + TRANSITION_SPAN);
+            step.stop_state = Some(step_state::CANCELLED.to_string());
+            step.state_change_reason = Some(STEP_CANCELLED_BY_USER_REASON.to_string());
+        }
+        step
+    }
+
+    /// RULE: a cancel is decided against the state the step is in NOW — accepted for a step that
+    /// has not finished, and for one whose cancel is already under way, refused for every state a
+    /// step never leaves — and a refused one changes nothing about the step.
+    #[test]
+    fn a_cancel_is_decided_by_the_state_the_step_is_in() {
+        let now = SUBMITTED_AT + CANCELLED_AT;
+        for (case, cancellable) in EVERY_STEP_STATE.iter().copied() {
+            let mut step = step_in(case);
+            let accepted = step.begin_cancellation(now);
+            assert_eq!(
+                accepted, cancellable,
+                "case {case:?}: expected the cancel to be accepted={cancellable}, got {accepted}"
+            );
+            if cancellable {
+                assert_eq!(
+                    step.state,
+                    step_state::CANCEL_PENDING,
+                    "case {case:?}: an accepted cancel leaves the step cancelling, got {:?}",
+                    step.state
+                );
+                assert_eq!(
+                    step.stop_state.as_deref(),
+                    Some(step_state::CANCELLED),
+                    "case {case:?}: the stop it owes lands the step cancelled, got {:?}",
+                    step.stop_state
+                );
+                assert_eq!(
+                    step.state_change_reason.as_deref(),
+                    Some(STEP_CANCELLED_BY_USER_REASON),
+                    "case {case:?}: the move the caller asked for records its reason, got {:?}",
+                    step.state_change_reason
+                );
+                assert!(
+                    step.stop_due_at.is_some(),
+                    "case {case:?}: an accepted cancel owes the step a stop, got {:?}",
+                    step.stop_due_at
+                );
+            } else {
+                assert_eq!(
+                    step.state, case,
+                    "case {case:?}: a refused cancel changes nothing, got {:?}",
+                    step.state
+                );
+                assert_eq!(
+                    step.stop_due_at, None,
+                    "case {case:?}: a refused cancel owes the step nothing, got {:?}",
+                    step.stop_due_at
+                );
+                assert_eq!(
+                    step.state_change_reason, None,
+                    "case {case:?}: a refused cancel records no reason, got {:?}",
+                    step.state_change_reason
+                );
+            }
+        }
+    }
+
+    /// RULE: repeating the cancel of a step whose cancel is already under way reports the same
+    /// acceptance and does not push the stop it is owed out — "CancelSteps is idempotent but
+    /// asynchronous" (`CancelSteps` doc).
+    #[test]
+    fn repeating_a_cancel_does_not_push_the_stop_it_owes_out() {
+        let case = "a cancel asked for twice";
+        let mut step = step_in(step_state::PENDING);
+        assert!(
+            step.begin_cancellation(SUBMITTED_AT),
+            "case {case:?}: the first cancel of a queued step is accepted"
+        );
+        let owed = step.stop_due_at;
+        for later in [Duration::from_secs(1), CANCELLED_AT] {
+            let repeated = step.begin_cancellation(SUBMITTED_AT + later);
+            assert!(
+                repeated,
+                "case {case:?}: a repeated cancel reports the same submission, got {repeated}"
+            );
+            assert_eq!(
+                step.stop_due_at, owed,
+                "case {case:?}: the stop stays owed at the instant the first cancel set, got {:?}",
+                step.stop_due_at
+            );
+        }
+    }
+
+    /// RULE: the refusal a per-step entry carries is one fixed sentence whose single variable
+    /// part is the state that step is in now, read off the step rather than off the request.
+    #[test]
+    fn a_refused_cancel_explains_itself_with_the_state_the_step_is_in() {
+        for (case, cancellable) in EVERY_STEP_STATE.iter().copied() {
+            if cancellable {
+                continue;
+            }
+            let step = step_in(case);
+            let reason = step.cancellation_refusal_reason();
+            let expected = format!("Cannot cancel the step. It is already {case}.");
+            assert_eq!(
+                reason, expected,
+                "case {case:?}: expected {expected:?}, got {reason:?}"
+            );
+        }
+    }
+}

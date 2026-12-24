@@ -962,10 +962,17 @@ async fn a_solution_lookup_that_resolves_to_nothing_names_the_solution() {
         }
     }
 
-    // `CreateCampaign` resolves a `solutionVersionArn` as well, and words it the same way
-    // a read of that version would — whatever else the request carries.
+    // `CreateCampaign` resolves a `solutionVersionArn` as well, but it resolves it through
+    // the SOLUTION the version's ARN names: a reference whose solution was never created is
+    // refused as that missing solution, and only a version id a solution that EXISTS never
+    // minted reads the version's own Arn-generic sentence — whatever else the request
+    // carries.
     for (index, (case, arn)) in absent_versions.iter().enumerate() {
-        let expected = solution_version_not_found_message(arn);
+        let expected = if arn.starts_with(&format!("{present_solution}/")) {
+            solution_version_not_found_message(arn)
+        } else {
+            solution_not_found_message(arn)
+        };
         let (status, body) = emulator
             .call(
                 "CreateCampaign",

@@ -1635,6 +1635,16 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
 // lengths and every character class their modelled pattern permits), the KIND of resource
 // the ARN addresses (a dataset group, a dataset, an event tracker, and a schema, which
 // carries no tags at all), and the shape of an ARN that resolves to nothing.
+//
+// What a tag WRITE leaves for that listing to report is the child suite below.
+
+/// The tag MUTATIONS — `TagResource` and `UntagResource` — whose result the listing above
+/// reports. A child module of this suite rather than a suite of its own because this crate
+/// declares each suite by hand in `tests/all.rs`, a file a fix may not edit; the `#[path]`
+/// is what points it into this suite's own directory, since this file is itself reached
+/// through one.
+#[path = "dataset_group_lifecycle/tag_writes.rs"]
+mod tag_writes;
 
 /// The longest `tagKey` the model admits: `TagKey` is `len 1..128`
 /// (`smithy_query(query="shape", shape="Tag")`).
@@ -1644,13 +1654,13 @@ const LONGEST_TAG_KEY: usize = 128;
 const LONGEST_TAG_VALUE: usize = 256;
 
 /// A tag as the wire spells it.
-fn tag(key: &str, value: &str) -> Value {
+pub(crate) fn tag(key: &str, value: &str) -> Value {
     json!({ "tagKey": key, "tagValue": value })
 }
 
 /// Create a dataset group carrying `tags` — or carrying no `tags` member at all, for
 /// `None` — and return its ARN.
-async fn create_tagged_group(
+pub(crate) async fn create_tagged_group(
     emulator: &Emulator,
     name: &str,
     tags: Option<&[Value]>,
@@ -1673,7 +1683,12 @@ async fn create_tagged_group(
 
 /// Assert the tag listing of `arn` answers exactly `expected`, twice over: a report must
 /// not change what the next caller sees.
-async fn assert_lists_tags(emulator: &Emulator, arn: &str, expected: &[Value], case: &str) {
+pub(crate) async fn assert_lists_tags(
+    emulator: &Emulator,
+    arn: &str,
+    expected: &[Value],
+    case: &str,
+) {
     let (status, body) = emulator
         .call("ListTagsForResource", json!({ "resourceArn": arn }))
         .await;
@@ -1685,7 +1700,7 @@ async fn assert_lists_tags(emulator: &Emulator, arn: &str, expected: &[Value], c
     assert_eq!(
         reported,
         Value::Array(expected.to_vec()),
-        "case {case:?}: expected the tags the create persisted, got {reported:?}"
+        "case {case:?}: expected the tag set the store holds, got {reported:?}"
     );
     let (again_status, again) = emulator
         .call("ListTagsForResource", json!({ "resourceArn": arn }))
@@ -1905,7 +1920,10 @@ async fn a_tag_listing_refuses_an_arn_that_addresses_nothing() {
         (
             "a filter that was never created",
             arn("filter/absent"),
-            format!("Resource Arn {} does not exist.", arn("filter/absent")),
+            format!(
+                "The given filter does not exist: {}",
+                arn("filter/absent")
+            ),
         ),
         (
             "an event tracker that was never created",
@@ -2331,6 +2349,171 @@ async fn a_second_create_under_a_taken_name_is_refused_as_already_existing() {
             status, 200,
             "case {case:?}: expected the created {kind} to still be readable, got {status} \
              {read:?}"
+        );
+    }
+}
+
+/// The ARN a filter of `name` is minted under: the account's `filter/` prefix and the name
+/// the create asked for, as `state::pipeline::filter_arn` builds it.
+fn filter_arn(name: &str) -> String {
+    format!("arn:aws:personalize:{REGION}:{ACCOUNT}:filter/{name}")
+}
+
+/// Create a filter of `name` in `group` and return the ARN the create minted.
+async fn create_filter(emulator: &Emulator, group: &str, name: &str, case: &str) -> String {
+    let (status, body) = emulator
+        .call(
+            "CreateFilter",
+            json!({
+                "name": name,
+                "datasetGroupArn": group,
+                "filterExpression": EXPRESSION,
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateFilter to answer 200, got {status} {body:?}"
+    );
+    body["filterArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a filterArn, got {body:?}"))
+        .to_string()
+}
+
+/// RULE: a filter listing REPORTS the filters the account holds, in the store's own key
+/// order, narrowed to the dataset group its optional `datasetGroupArn` names, one page of
+/// `maxResults` entries at a time — so every created filter is listed exactly once and each
+/// summary carries what `DescribeFilter` reports for the same filter.
+///
+/// The rows vary what the rule generalises over: how many filters a group holds (none, one,
+/// several), whether the listing is narrowed and to which group, and the page size (absent,
+/// each size up to and past the collection's own length).
+#[tokio::test]
+async fn list_filters_reports_the_created_filters_of_each_dataset_group() {
+    let emulator = Emulator::new();
+    let case = "list filters";
+
+    // Three groups: one holding several filters, one holding a single filter, and one
+    // holding none at all, so the narrowing has something to exclude in both directions.
+    let several = create_group_holding_records(&emulator, "list-filters-several", case).await;
+    let single = create_group_holding_records(&emulator, "list-filters-single", case).await;
+    let empty = create_group_holding_records(&emulator, "list-filters-empty", case).await;
+
+    let mut of_several: Vec<String> = Vec::new();
+    // The names are deliberately not in the order they are created in, so an assertion on
+    // the order asserts the store's key order rather than the order the creates ran in.
+    for name in ["lf-charlie", "lf-alpha", "lf-bravo"] {
+        of_several.push(create_filter(&emulator, &several, name, case).await);
+    }
+    of_several.sort();
+    let of_single = vec![create_filter(&emulator, &single, "lf-delta", case).await];
+
+    let mut everything: Vec<String> = of_several.clone();
+    everything.extend(of_single.clone());
+    everything.sort();
+
+    // Every created ARN is the one minted from its own name, so the expectations below are
+    // written from the naming rule rather than read back off a reply.
+    for arn in &everything {
+        let name = arn.rsplit('/').next().unwrap_or_default();
+        assert_eq!(
+            *arn,
+            filter_arn(name),
+            "case {case:?}: expected the minted filter ARN for {name:?}, got {arn:?}"
+        );
+    }
+
+    let rows: Vec<(&str, Option<&str>, &Vec<String>)> = vec![
+        ("no dataset group named", None, &everything),
+        (
+            "the group holding several filters",
+            Some(several.as_str()),
+            &of_several,
+        ),
+        (
+            "the group holding one filter",
+            Some(single.as_str()),
+            &of_single,
+        ),
+    ];
+
+    for (row, group, expected) in rows {
+        // The page sizes span the class: one, a size the collection divides by, exactly its
+        // length, past it, and none at all (the listing's own default).
+        for max_results in [Some(1), Some(2), Some(3), Some(4), Some(100), None] {
+            let listed = list_all(
+                &emulator,
+                "ListFilters",
+                "Filters",
+                group.map(|group| ("datasetGroupArn", group)),
+                max_results,
+            )
+            .await;
+            let arns: Vec<String> = listed
+                .iter()
+                .map(|summary| summary["filterArn"].as_str().unwrap_or("").to_string())
+                .collect();
+            assert_eq!(
+                arns, *expected,
+                "case {case:?}/{row} with maxResults {max_results:?}: expected the created \
+                 filters {expected:?}, got {arns:?}"
+            );
+        }
+    }
+
+    // A group that holds no filter is reported as holding none, rather than refused.
+    let none = list_all(
+        &emulator,
+        "ListFilters",
+        "Filters",
+        Some(("datasetGroupArn", empty.as_str())),
+        None,
+    )
+    .await;
+    assert!(
+        none.is_empty(),
+        "case {case:?}: expected a group holding no filter to be listed as empty, got {none:?}"
+    );
+
+    // Each summary is a projection of the filter the describe reports, group ARN and status
+    // included.
+    let listed = list_all(&emulator, "ListFilters", "Filters", None, None).await;
+    for summary in &listed {
+        let arn = summary["filterArn"]
+            .as_str()
+            .expect("every summary names its filter");
+        let (status, described) = emulator
+            .call_with_arn("DescribeFilter", "filterArn", arn)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DescribeFilter to answer 200, got {status} {described:?}"
+        );
+        let filter = &described["filter"];
+        // The members `FilterSummary` declares (`smithy_query(query="shape",
+        // shape="FilterSummary")`), every one of them shared with `Filter`.
+        for member in [
+            "name",
+            "filterArn",
+            "creationDateTime",
+            "lastUpdatedDateTime",
+            "datasetGroupArn",
+            "failureReason",
+            "status",
+        ] {
+            assert_eq!(
+                summary.get(member).unwrap_or(&Value::Null),
+                filter.get(member).unwrap_or(&Value::Null),
+                "case {case:?}: expected the summary's {member} to be the described filter's \
+                 {:?}, got {:?}",
+                filter.get(member),
+                summary.get(member)
+            );
+        }
+        assert!(
+            summary.get("filterExpression").is_none(),
+            "case {case:?}: a summary carries no filterExpression, got {summary:?}"
         );
     }
 }

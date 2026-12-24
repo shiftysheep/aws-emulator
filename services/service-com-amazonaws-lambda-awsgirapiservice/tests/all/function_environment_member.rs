@@ -4,11 +4,13 @@
 //! end to end over HTTP.
 //!
 //! RULE: `FunctionConfiguration$Environment` reports "the function's environment variables":
-//! the member reports the variables the function HOLDS, so it is part of every answer about a
-//! function holding at least one and part of no answer about a function holding none —
-//! whether no call ever stated the member for it or a call stated the member naming no
-//! variable, which clears them. A set of no variable is no environment, so it is reported as
-//! no member rather than as a present structure over an empty map.
+//! the member is part of every answer about a function that HOLDS an environment, carrying
+//! `Variables` as the map that environment holds — empty for one naming no variable — and part
+//! of no answer about a function holding no environment at all. A create states the whole
+//! configuration of the function it makes, so an `Environment` it states is one the function
+//! holds whatever its map names, while an update REPLACES the variables a function holds and
+//! one naming no variable clears the environment, leaving the holding a create that stated no
+//! member leaves.
 //!
 //! The rows differ along what the rule generalises over: how the create states the member
 //! (absent, present with no member of its own, present with an empty map, present with
@@ -165,17 +167,21 @@ async fn reported(
 #[tokio::test]
 async fn a_configured_environment_is_reported_and_an_unconfigured_one_is_not() {
     // Each row: how the create states the member, and what every read must report for it —
-    // `None` meaning the member is part of no answer. What is reported is the variables the
-    // function HOLDS, and the structure's only member is the map, so a create stating no
-    // member of it and one stating an empty map leave the same holding as a create stating no
-    // member at all: no environment variable, and so no member in any answer.
+    // `None` meaning the member is part of no answer. A create states the configuration the
+    // function is MADE with, so a create stating the structure leaves the function holding an
+    // environment whatever its map names — the variables it named, and none where it named
+    // none — while a create stating no member leaves it holding no environment.
     let rows: [(&str, Option<Value>, Option<Value>); 4] = [
         ("no Environment member at all", None, None),
-        ("an Environment stating no variables", Some(json!({})), None),
+        (
+            "an Environment stating no variables",
+            Some(json!({})),
+            Some(json!({ VARIABLES: {} })),
+        ),
         (
             "an Environment stating an empty set of variables",
             Some(json!({ VARIABLES: {} })),
-            None,
+            Some(json!({ VARIABLES: {} })),
         ),
         (
             "an Environment stating variables",

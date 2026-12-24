@@ -95,6 +95,16 @@
 //! can only be about the AUTHORITY, so it is answered about it (`InvalidStateException`) — a
 //! state a caller waits out, by waiting the creation out or by restoring the CA. This is the
 //! same precedence `RevokeCertificate` reads a serial with.
+//!
+//! ## The order the two ARNs are read in
+//!
+//! The resources nest, so the values naming them are read in that order: the AUTHORITY the
+//! request names is resolved first — a value naming no private CA resource at all is the ARN
+//! refusal, and one naming an authority this service does not hold is the absent CA — and only
+//! a resolved authority judges the value naming the certificate. The id inside either value is
+//! opaque text of any width the modelled `Arn` bounds admit
+//! ([`crate::state::parse_certificate_authority_arn`]); those bounds are the request
+//! boundary's to apply, not this handler's.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -185,11 +195,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_arn(crate::state::INVALID_ARN_MESSAGE.to_string()));
         }
         let certificate_arn = input.certificate_arn;
-        let Some((issuing_ca_arn, _serial)) =
-            crate::state::parse_certificate_arn(&certificate_arn)
-        else {
-            return Err(invalid_arn(crate::state::INVALID_ARN_MESSAGE.to_string()));
-        };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetCertificateErrorModeled::RequestFailedException(
@@ -204,6 +209,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(record) = state.certificate_authority_mut(&ca_arn, now) else {
             return Err(not_found(crate::state::CA_NOT_FOUND_MESSAGE.to_string()));
+        };
+
+        // The AUTHORITY the request names is resolved before anything else the request
+        // carries is judged, so a CA that is not there is reported absent whatever the
+        // certificate ARN beside it says. Only once the authority resolves is the value
+        // naming the certificate read, and one that names no certificate OF a private CA at
+        // all addresses nothing to look for.
+        let Some((issuing_ca_arn, _serial)) = crate::state::parse_certificate_arn(&certificate_arn)
+        else {
+            return Err(invalid_arn(crate::state::INVALID_ARN_MESSAGE.to_string()));
         };
 
         // An authority that reaches none of the certificates it could hold answers for its

@@ -1033,9 +1033,9 @@ async fn a_listing_the_store_cannot_serve_is_refused() {
         );
     }
 
-    // A token this service can place no cursor for names no position of that listing, so it names
-    // the END of it and the EMPTY final page is answered rather than the first page or a
-    // refusal. Rows differ along how the token
+    // A token this service can place no cursor for names no position of that listing, so the
+    // member is read as ABSENT and the FIRST page is answered rather than the empty final page or
+    // a refusal. Rows differ along how the token
     // misses: text that is no token at all, a truncated one, and one with text appended.
     let minted = text(
         &ok(&router, "ListAlarmMuteRules", &json!({"MaxRecords": 1})).await,
@@ -1063,8 +1063,8 @@ async fn a_listing_the_store_cannot_serve_is_refused() {
         .await;
         assert_eq!(
             (status, listed_arns(&body), body.get("NextToken")),
-            (200, Vec::<String>::new(), None),
-            "case {case:?}: expected HTTP 200 with the empty final page of that listing, got \
+            (200, every_rule.clone(), None),
+            "case {case:?}: expected HTTP 200 with the first page of that listing, got \
              {status} with {body}"
         );
     }
@@ -1341,14 +1341,14 @@ async fn deleting_a_mute_rule_is_idempotent_and_reaches_only_its_own_region() {
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_place_a_position_for_asks_for_the_end() {
+async fn a_next_token_this_listing_cannot_place_a_position_for_asks_for_the_first_page() {
     // The rule: a `NextToken` names a POSITION the enumeration already reached — "The token
     // returned from a previous call to indicate where to continue retrieving results."
     // (`ListAlarmMuteRulesInput$NextToken`) — so a continuation carrying a cursor is served the
     // remainder from that position on and never a rule an earlier page of the same walk delivered,
     // while an absent or empty member asks for the beginning. A value this listing can place no
-    // cursor for is the continuation of a walk this process holds no enumeration for, so it names
-    // the END of the listing and the empty final page is answered.
+    // cursor for names no position of the enumeration at all, so it is IGNORED: the member is read
+    // as an absent one and the first page is answered.
     //
     // Rows differ along the FORM of the value offered: no token at all, the empty string, a token
     // this listing minted, and four shapes of value it cannot read a cursor out of (text that is
@@ -1388,22 +1388,22 @@ async fn a_next_token_this_listing_cannot_place_a_position_for_asks_for_the_end(
         (
             "text that is no cursor",
             Some("not-a-token".to_string()),
-            Vec::new(),
+            every_rule.clone(),
         ),
         (
             "an opaque blob of another service's form",
             Some("eyJuZXh0Ijoibm90aGluZyJ9".to_string()),
-            Vec::new(),
+            every_rule.clone(),
         ),
         (
             "a blob whose bytes are no text",
             Some("AAAA".to_string()),
-            Vec::new(),
+            every_rule.clone(),
         ),
         (
             "a minted cursor truncated",
             Some(truncated),
-            Vec::new(),
+            every_rule.clone(),
         ),
     ];
 

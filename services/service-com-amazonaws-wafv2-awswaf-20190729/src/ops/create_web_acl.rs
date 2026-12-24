@@ -404,6 +404,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
+        // An `AssociationConfig` keys its settings by RESOURCE TYPE, and a web ACL is only
+        // ever put in front of the types its own namespace covers, so an entry keyed for a
+        // type outside this scope configures a limit that could never apply and is refused
+        // before anything is written (`crate::state::association_config_refusal`).
+        if let Some(refusal) = crate::state::association_config_refusal(
+            &input.scope,
+            input.association_config.as_ref(),
+        ) {
+            crate::state::audit(
+                "CreateWebACL",
+                &input.scope,
+                &input.name,
+                "",
+                &format!(
+                    "WAFInvalidParameterException: {}",
+                    refusal.message.clone().unwrap_or_default()
+                ),
+            );
+            return Err(CreateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateWebACLErrorModeled::WAFInternalErrorException(
                 WAFInternalErrorException {

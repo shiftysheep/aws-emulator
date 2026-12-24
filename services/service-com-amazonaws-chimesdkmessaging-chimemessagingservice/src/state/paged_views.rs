@@ -8,19 +8,25 @@
 //! for a channel, a ban, a moderator, a membership, a message, a channel flow and a
 //! sub-channel alike:
 //!
-//! * a `NextToken` names the LAST row of the previous page, so the page resumes at the row
-//!   AFTER the cursor's position in THIS view;
+//! * a `NextToken` names the LAST row of the previous page AND the VIEW it was issued for,
+//!   so the page resumes at the row AFTER the cursor's position in THAT view;
 //! * a token no cursor can be read out of is refused as the pagination-token failure it is
-//!   ([`PageRefusal::Unresolvable`]), and a cursor this view no longer holds is refused on
-//!   the view ([`PageRefusal::NotInView`]) — a token that named a record since deleted, or
-//!   one issued for a view the request no longer asks for;
+//!   ([`PageRefusal::Unresolvable`]), and a token that names no position in the view it is
+//!   presented to is refused on the view ([`PageRefusal::NotInView`]) — a token that named
+//!   a record since deleted, or one issued for a view the request no longer asks for;
 //! * a page carries at most the requested number of rows, taken from the resume position;
 //! * a `NextToken` comes back exactly while rows remain beyond the page, and it names the
 //!   page's own LAST row, so the next call resumes where this one stopped and no row is
 //!   repeated or skipped.
 //!
-//! What each listing passes in is only what differs: the view, the page size, which field
-//! of a row is the cursor, and the noun its refusal names the row with.
+//! A cursor alone cannot carry that last promise: one row sits in every view that holds it,
+//! at a DIFFERENT position in each, so a token resumed against another view — the same rows
+//! in the other order, a different filter, another resource's collection — would resume at a
+//! position that view never offered and both repeat and skip rows. That is why a token
+//! carries the FINGERPRINT of its own view beside its cursor ([`view_identity`]).
+//!
+//! What each listing passes in is only what differs: the view, that view's identity, the page
+//! size, which field of a row is the cursor, and the noun its refusal names the row with.
 
 use super::{decode_next_token, encode_next_token, NextTokenRefusal};
 
@@ -41,19 +47,23 @@ pub enum PageRefusal {
     /// unwrapping it failed ([`NextTokenRefusal`]), which is the pagination-token refusal
     /// ([`super::pagination_token_exception`]) rather than anything about the view.
     Unresolvable(NextTokenRefusal),
-    /// A cursor WAS read, and this view no longer holds the row it names — this service's
-    /// own client-input refusal, worded with the noun the listing reports its rows as.
+    /// A cursor WAS read, and it names no position in this view — the row it carries has
+    /// left the view, or the token was issued for another view of this listing. This
+    /// service's own client-input refusal, worded with the noun the listing reports its rows
+    /// as ([`not_in_view_message`], [`not_this_view_message`]).
     NotInView(String),
 }
 
 /// The page of `view` that `next_token` resumes, at most `page_size` rows long.
 ///
-/// `cursor_of` is the field of a row the listing's tokens name — unique within the view, so
-/// a cursor names at most one position in it — and `record` is the noun the refusal calls a
-/// row ([`not_in_view_message`]). `key` is the issuing store's own key, so a token this
-/// store did not seal yields no cursor at all.
+/// `identity` is what tells this view from every other view of the same listing
+/// ([`view_identity`]), `cursor_of` is the field of a row the listing's tokens name — unique
+/// within the view, so a cursor names at most one position in it — and `record` is the noun
+/// the refusal calls a row ([`not_in_view_message`]). `key` is the issuing store's own key,
+/// so a token this store did not seal yields no cursor at all.
 pub fn page_of<'cursor, Item: Copy>(
     view: &[Item],
+    identity: &str,
     page_size: usize,
     key: ::service_common::page_tokens::PageTokenKey,
     next_token: Option<&str>,
@@ -62,16 +72,13 @@ pub fn page_of<'cursor, Item: Copy>(
 ) -> Result<Page<Item>, PageRefusal> {
     let start = match next_token {
         None => 0,
-        Some(token) => {
-            let cursor = decode_next_token(key, token).map_err(PageRefusal::Unresolvable)?;
-            // A token this store DID seal whose cursor is no longer in this view is a
-            // different failure from the three steps of unwrapping one: it is refused on
-            // the view rather than reported as a payload that failed to open.
-            view.iter()
-                .position(|item| cursor_of(*item) == cursor)
-                .ok_or_else(|| PageRefusal::NotInView(not_in_view_message(record)))?
-                + 1
-        }
+        Some(token) => resume_position(
+            &mut view.iter().map(|item| cursor_of(*item)),
+            identity,
+            key,
+            token,
+            record,
+        )?,
     };
 
     let items: Vec<Item> = view.iter().skip(start).take(page_size).copied().collect();
@@ -79,10 +86,132 @@ pub fn page_of<'cursor, Item: Copy>(
         .then(|| {
             items
                 .last()
-                .map(|item| encode_next_token(key, cursor_of(*item)))
+                .map(|item| encode_next_token(key, &sealed_payload(identity, cursor_of(*item))))
         })
         .flatten();
     Ok(Page { items, next_token })
+}
+
+/// The index the page resumes at, or why `token` resumes nothing — the whole TOKEN half of
+/// the rule, over the view's cursors alone.
+///
+/// Not generic over the kind of row a listing pages, so every listing shares one compiled
+/// copy of it rather than one per row type; what each listing hands in is its cursors in the
+/// view's own order.
+fn resume_position(
+    cursors: &mut dyn Iterator<Item = &str>,
+    identity: &str,
+    key: ::service_common::page_tokens::PageTokenKey,
+    token: &str,
+    record: &str,
+) -> Result<usize, PageRefusal> {
+    let sealed = decode_next_token(key, token).map_err(PageRefusal::Unresolvable)?;
+    // A payload this store sealed always splits back into the two values it was sealed
+    // from; one that does not is no payload of this store's.
+    let (issued_for, cursor) =
+        split_sealed(&sealed).ok_or(PageRefusal::Unresolvable(NextTokenRefusal::Decryption))?;
+    // A token this store DID seal that names no position in THIS view is a different
+    // failure from the three steps of unwrapping one: it is refused on the view rather than
+    // reported as a payload that failed to open. It names no position here either when the
+    // row it carries has left the view, or when the request asks for another view
+    // altogether — in which case the same row sits somewhere else in it, and resuming after
+    // it is exactly what repeats and skips rows.
+    if issued_for != view_fingerprint(identity) {
+        return Err(PageRefusal::NotInView(not_this_view_message(record)));
+    }
+    for (position, candidate) in cursors.enumerate() {
+        if candidate == cursor {
+            return Ok(position + 1);
+        }
+    }
+    Err(PageRefusal::NotInView(not_in_view_message(record)))
+}
+
+/// Order `view` by the cursor its rows are named by — the order every listing whose rows have
+/// no order of their own pages in, since a cursor is unique within the view and so makes
+/// successive pages agree.
+///
+/// The ordering itself runs over the cursors and their positions alone ([`sort_cursors`]), so
+/// every listing shares one compiled copy of the sort rather than one per row type.
+pub fn ordered_by_cursor<'cursor, Item: Copy>(
+    view: &mut Vec<Item>,
+    cursor_of: impl Fn(Item) -> &'cursor str,
+) {
+    let mut order: Vec<(&str, usize)> = view
+        .iter()
+        .enumerate()
+        .map(|(position, item)| (cursor_of(*item), position))
+        .collect();
+    sort_cursors(&mut order);
+    let ordered: Vec<Item> = order
+        .iter()
+        .filter_map(|(_, position)| view.get(*position).copied())
+        .collect();
+    *view = ordered;
+}
+
+/// Order cursors ascending, each beside the position it was read from. Not generic, so it is
+/// compiled once for every listing ([`ordered_by_cursor`]); unstable because a cursor is
+/// unique within a view, so no two entries compare equal.
+fn sort_cursors(order: &mut [(&str, usize)]) {
+    order.sort_unstable();
+}
+
+/// The identity of ONE ordered view of a listing: the request members that decide which rows
+/// the view holds and in which order, rendered so that no two different member lists render
+/// the same. What a token carries is this rendering's fingerprint, so the view a token was
+/// issued for can be told from the view it is presented to without the token carrying any of
+/// the request back out.
+///
+/// A present member is rendered with its byte length ahead of it, so a request can never
+/// spell another request's identity by splitting a value differently, and an ABSENT member
+/// (`None`) renders as itself — an omitted filter is a different view from one carrying any
+/// value, including the empty one. A listing whose view the request shapes in a nested way
+/// renders each part with this same function and hands the parts back in, which stays
+/// unambiguous for the same reason.
+pub fn view_identity(members: &[Option<&str>]) -> String {
+    let mut identity = String::new();
+    for member in members {
+        match member {
+            Some(value) => {
+                identity.push_str(&value.len().to_string());
+                identity.push(':');
+                identity.push_str(value);
+            }
+            // A length is always written as digits, so no present member can render as this.
+            None => identity.push('-'),
+        }
+    }
+    identity
+}
+
+/// The payload a `NextToken` seals: the FINGERPRINT of the view the token was issued for,
+/// then the cursor.
+///
+/// The fingerprint is a fixed width, so the two come apart again exactly as they went in
+/// whatever either contains, and a token stays the same size however long the ARNs and
+/// filters that shape the view are — well inside `NextToken`'s modelled 2048 characters.
+/// Nothing of the request is recoverable from it either, which a continuation token has no
+/// business carrying back out.
+fn sealed_payload(identity: &str, cursor: &str) -> String {
+    format!("{}{cursor}", view_fingerprint(identity))
+}
+
+/// The fixed-width fingerprint of a view identity: this service's one request fingerprint
+/// ([`super::request_fingerprint`]), which is what a sealed payload carries and what a
+/// presented token's own half is compared with.
+fn view_fingerprint(identity: &str) -> String {
+    super::request_fingerprint(identity)
+}
+
+/// How many characters of view fingerprint a sealed payload begins with: one SHA-256 digest,
+/// hex ([`view_fingerprint`]).
+const VIEW_FINGERPRINT_CHARS: usize = 64;
+
+/// The view fingerprint and the cursor a sealed payload carries, or `None` for a payload that
+/// is not one [`sealed_payload`] wrote.
+fn split_sealed(sealed: &str) -> Option<(&str, &str)> {
+    sealed.split_at_checked(VIEW_FINGERPRINT_CHARS)
 }
 
 /// The `Message` a `NextToken` whose cursor this view no longer holds is refused with,
@@ -92,6 +221,17 @@ pub fn page_of<'cursor, Item: Copy>(
 /// a channel, a ban, a moderator, a membership, a message, a channel flow, a sub-channel.
 pub fn not_in_view_message(record: &str) -> String {
     format!("NextToken does not resume this view: the {record} it names is no longer in it")
+}
+
+/// The `Message` a `NextToken` issued for ANOTHER view of the same listing is refused with,
+/// beside this service's own client-input error.
+///
+/// The row the token names may well be in this view — in the other order, under another
+/// filter, in another resource's collection — but not at the position the token named, so
+/// the token resumes nothing here either. Worded with the same noun as
+/// [`not_in_view_message`], since it is the same refusal on the same view.
+pub fn not_this_view_message(record: &str) -> String {
+    format!("NextToken does not resume this view: it was issued for a different {record} view")
 }
 
 /// The error a listing answers a [`PageRefusal`] with, in that listing's own error channel.
@@ -125,6 +265,12 @@ mod tests {
         ::service_common::page_tokens::PageTokenKey::new()
     }
 
+    /// The identity of the ONE view most cases below page: a listing whose view the request
+    /// shapes in no way at all still has an identity, and it is the same one every time.
+    fn identity() -> String {
+        view_identity(&[Some("rows")])
+    }
+
     /// RULE: walking a view page by page under the tokens it hands out reports the whole
     /// view exactly once, in the view's own order, whatever the page size — and the last
     /// page, and only the last page, carries no `NextToken`.
@@ -143,10 +289,18 @@ mod tests {
                 let mut walked: Vec<&str> = Vec::new();
                 let mut token: Option<String> = None;
                 loop {
-                    let page = page_of(&view, page_size, key, token.as_deref(), "row", |row| row)
-                        .unwrap_or_else(|refusal| {
-                            panic!("case {case}: expected a page, got {refusal:?}")
-                        });
+                    let page = page_of(
+                        &view,
+                        &identity(),
+                        page_size,
+                        key,
+                        token.as_deref(),
+                        "row",
+                        |row| row,
+                    )
+                    .unwrap_or_else(|refusal| {
+                        panic!("case {case}: expected a page, got {refusal:?}")
+                    });
                     assert!(
                         page.items.len() <= page_size,
                         "case {case}: a page holds at most {page_size} rows, got {:?}",
@@ -180,7 +334,7 @@ mod tests {
     fn a_token_that_names_no_position_in_the_view_is_refused() {
         let key = key();
         let view: Vec<&str> = vec!["a", "b", "c"];
-        let first = page_of(&view, 1, key, None, "row", |row| row)
+        let first = page_of(&view, &identity(), 1, key, None, "row", |row| row)
             .unwrap_or_else(|refusal| panic!("expected a first page, got {refusal:?}"));
         let issued = first
             .next_token
@@ -191,7 +345,7 @@ mod tests {
         // with the noun this listing calls its rows.
         let shrunk: Vec<&str> = vec!["b", "c"];
         assert_eq!(
-            page_of(&shrunk, 1, key, Some(&issued), "row", |row| row),
+            page_of(&shrunk, &identity(), 1, key, Some(&issued), "row", |row| row),
             Err(PageRefusal::NotInView(not_in_view_message("row"))),
             "case a cursor the view no longer holds: expected the view refusal"
         );
@@ -206,10 +360,132 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                page_of(&view, 1, key, Some(token), "row", |row| row),
+                page_of(&view, &identity(), 1, key, Some(token), "row", |row| row),
                 Err(PageRefusal::Unresolvable(refusal)),
                 "case {case}: expected the pagination-token refusal"
             );
+        }
+    }
+
+    /// RULE: a token resumes only the view it was ISSUED for, so one presented to any other
+    /// view of the same listing is refused on the view instead of resuming at a position
+    /// that view never offered — however the two views differ, and even when the row the
+    /// token names is in both of them.
+    ///
+    /// The cases span the ways one listing's views differ: the same rows in the other order,
+    /// a narrower and a wider row set under a filter, and the same filter over another
+    /// resource's collection.
+    #[test]
+    fn a_token_is_refused_by_every_view_but_the_one_it_was_issued_for() {
+        let key = key();
+        let rows: Vec<&str> = vec!["a", "b", "c", "d"];
+        let reversed: Vec<&str> = rows.iter().copied().rev().collect();
+        // (the case, the view, its identity) — the cursor "b" sits in every one of them.
+        let views: [(&str, Vec<&str>, String); 4] = [
+            (
+                "ascending",
+                rows.clone(),
+                view_identity(&[Some("hub"), Some("ASCENDING"), None]),
+            ),
+            (
+                "descending",
+                reversed,
+                view_identity(&[Some("hub"), Some("DESCENDING"), None]),
+            ),
+            (
+                "filtered",
+                vec!["a", "b", "c"],
+                view_identity(&[Some("hub"), Some("ASCENDING"), Some("c")]),
+            ),
+            (
+                "another collection",
+                rows.clone(),
+                view_identity(&[Some("other"), Some("ASCENDING"), None]),
+            ),
+        ];
+
+        for (issuing, view, identity) in &views {
+            let first = page_of(view, identity, 2, key, None, "row", |row| row)
+                .unwrap_or_else(|refusal| panic!("case {issuing}: expected a page, got {refusal:?}"));
+            let token = first.next_token.clone().unwrap_or_else(|| {
+                panic!("case {issuing}: a partial view hands out a NextToken, got {first:?}")
+            });
+
+            for (presented, other_view, other_identity) in &views {
+                let resumed = page_of(other_view, other_identity, 2, key, Some(&token), "row", |row| row);
+                if presented == issuing {
+                    // The view the token WAS issued for resumes it, after the row it names.
+                    let page = resumed.unwrap_or_else(|refusal| {
+                        panic!("case {issuing} resumed by itself: expected a page, got {refusal:?}")
+                    });
+                    assert_eq!(
+                        page.items,
+                        view.iter().copied().skip(2).take(2).collect::<Vec<&str>>(),
+                        "case {issuing} resumed by itself: the page must resume after the row \
+                         the token names"
+                    );
+                } else {
+                    assert_eq!(
+                        resumed,
+                        Err(PageRefusal::NotInView(not_this_view_message("row"))),
+                        "case a {issuing} token presented to the {presented} view: expected the \
+                         view refusal, got {resumed:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: ordering a view by its cursor puts its rows in ascending cursor order and keeps
+    /// every row, whatever order they arrived in — the order a listing whose rows have no
+    /// order of their own pages in.
+    #[test]
+    fn ordering_a_view_by_its_cursor_sorts_it_and_keeps_every_row() {
+        // (the case, the rows as the store hands them out) — spanning an empty view, one
+        // row, an already-ordered view, a reversed one and an arbitrary order.
+        let cases: [(&str, Vec<&str>); 5] = [
+            ("empty", Vec::new()),
+            ("one row", vec!["b"]),
+            ("already ordered", vec!["a", "b", "c"]),
+            ("reversed", vec!["c", "b", "a"]),
+            ("arbitrary", vec!["b", "d", "a", "c"]),
+        ];
+        for (case, rows) in &cases {
+            let mut view = rows.clone();
+            ordered_by_cursor(&mut view, |row| row);
+            let mut expected = rows.clone();
+            expected.sort_unstable();
+            assert_eq!(
+                view, expected,
+                "case {case}: ordering by the cursor must sort the view and keep every row"
+            );
+        }
+    }
+
+    /// RULE: two different member lists never render the same view identity, so no request
+    /// can spell another request's view — not by splitting a value differently, and not by
+    /// sending an empty value where another omits the member.
+    #[test]
+    fn every_distinct_member_list_renders_its_own_view_identity() {
+        let lists: [(&str, Vec<Option<&str>>); 6] = [
+            ("one value", vec![Some("ab")]),
+            ("the same characters, split", vec![Some("a"), Some("b")]),
+            ("an absent member", vec![None]),
+            ("an empty member", vec![Some("")]),
+            ("an absent member beside a value", vec![Some("a"), None]),
+            ("a value beside an absent member", vec![None, Some("a")]),
+        ];
+        for (case, members) in &lists {
+            for (other_case, other_members) in &lists {
+                let rendered = view_identity(members);
+                let other = view_identity(other_members);
+                assert_eq!(
+                    rendered == other,
+                    case == other_case,
+                    "case {case} against {other_case}: identities must differ exactly while the \
+                     member lists do, got {rendered:?} and {other:?}"
+                );
+            }
         }
     }
 }

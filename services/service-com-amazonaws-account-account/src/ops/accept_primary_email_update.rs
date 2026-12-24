@@ -193,19 +193,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller's own account and an account this emulator holds no record of
         // are the one rule's two refusals. The store-wide address question below
         // stands between the two halves of that rule, so the halves are called
-        // in order (`state::target_account_id`, then
+        // in order (the resolution, then
         // `state::ComAmazonawsAccountAccountState::accessible_account_mut`)
         // rather than as the whole `target_account_mut` composition, exactly as
         // every other handler that must read the store between them does: the
-        // rule, and its two refusals, are the same ones. This operation acts on
+        // rule, and its refusals, are the same ones. This operation acts on
         // an update that already exists, so the second half is the one that
         // creates NO account record, as on `DeleteAlternateContact`,
         // `SendPhoneNumberVerification` and `VerifyPhoneNumber`. The member is
-        // required here, so it always names an account — and the model's own
-        // `AccountId` documentation states that the management account can't
-        // specify its own `AccountId`, which is the half that refuses the
-        // caller's own.
-        let account_id = match crate::state::target_account_id(Some(&input.account_id)) {
+        // OPTIONAL, and left out the call "applies to the calling account",
+        // which the model's own `AccountId` documentation admits only "when the
+        // caller is the management account of an organization that has
+        // multi-party approval enabled" — the one place that states both halves
+        // (`state::ComAmazonawsAccountAccountState::protected_target_account_id`)
+        // is what decides them, including the half that refuses the caller's own
+        // id.
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // Materialise every completion and every approval decision the clock
+        // already owes before deciding, so the update this call acts on, the
+        // configuration that protects it and the addresses that count as in use
+        // are the settled ones.
+        store.settle_primary_email_updates(now);
+        store.settle_mpa_configurations(now);
+        let account_id = match store.protected_target_account_id(input.account_id.as_deref(), now) {
             Ok(account_id) => account_id,
             Err(denied) => {
                 return Err(
@@ -214,12 +225,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // Materialise every completion the clock already owes before deciding,
-        // so the update this call acts on and the addresses that count as in
-        // use are the settled ones.
-        store.settle_primary_email_updates(now);
         // Whether the presented address is already in use is read BEFORE the
         // target record is borrowed mutably, and it is a question about the
         // OTHER accounts in the store: an address another account holds, has an
@@ -229,6 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // taken from nobody, so re-affirming it is no change and no conflict.
         let address_in_use =
             store.primary_email_in_use_by_other(&input.primary_email, &account_id);
+        // The approval team protecting the organization, read in the same pass
+        // over the store: an account under multi-party approval has its primary
+        // email updates approved by that team, which is the session this
+        // acceptance starts below.
+        let approval_team = store.settled_approval_team(now);
 
         // The second half of the account-target rule, now that the store-wide
         // question is answered: the record this call acts on, borrowed mutably,
@@ -328,11 +338,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The passcode matched: the update is confirmed and the passcode is
         // consumed with it, so submitting it again finds nothing outstanding.
-        update.accept(now);
+        //
+        // On an account the organization protects with multi-party approval,
+        // confirming it is not the end of the change: the model states that
+        // accepting "starts an approval session and the status is
+        // PENDING_APPROVAL", and that "the primary email address changes only
+        // after the session is approved" — so the session is started here and
+        // the address change follows its decision. With no team associated,
+        // nothing gates the change and the acceptance owes the completion
+        // itself.
+        let mpa_session_arn = match approval_team {
+            Some(team) => {
+                let session_arn = team.new_session_arn();
+                update.accept_pending_approval(session_arn.clone(), now);
+                Some(session_arn)
+            }
+            None => {
+                update.accept(now);
+                None
+            }
+        };
         let status = update.settled_status(now).to_string();
 
         Ok(AcceptPrimaryEmailUpdateOutput {
             status: Some(status),
+            mpa_session_arn,
         })
     }
 }

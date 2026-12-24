@@ -310,8 +310,14 @@ async fn a_delete_that_identifies_no_stored_snapshot_is_refused() {
 /// The rows span the four operations that resolve a request against one application's
 /// snapshots and the forms `ApplicationName` admits (len 1..128, `^[a-zA-Z0-9_.-]+$`), and
 /// one application IS stored first, so what is asserted is absence and not a blanket
-/// refusal. All four word the miss with the one sentence this service states for it: neither
-/// the name nor the account is quoted, and there is no closing period.
+/// refusal.
+///
+/// The SENTENCE is each operation's own: this API words a refusal per operation, so the
+/// three that take or list snapshots state the miss plainly — neither value quoted, the
+/// account named as the `accountId` it is, no closing period — while the reader of ONE
+/// snapshot by name quotes both values, names the account as the account it is and closes
+/// the sentence. A client matches the message of the operation it called, so the two
+/// templates are asserted side by side rather than collapsed into one.
 #[tokio::test]
 async fn the_snapshot_operations_refuse_an_absent_application_as_an_invalid_argument() {
     let router = router();
@@ -344,7 +350,7 @@ async fn the_snapshot_operations_refuse_an_absent_application_as_an_invalid_argu
             (
                 "DescribeApplicationSnapshot",
                 json!({"ApplicationName": name, "SnapshotName": "snap-1"}),
-                format!("Application {name} does not exist under accountId {ACCOUNT}"),
+                format!("Application '{name}' does not exist under account '{ACCOUNT}'."),
             ),
             (
                 "DeleteApplicationSnapshot",
@@ -370,6 +376,68 @@ async fn the_snapshot_operations_refuse_an_absent_application_as_an_invalid_argu
                 message,
                 "case {operation}/{name:?}: expected the refusal to name the absent \
                  application, got {refused}"
+            );
+        }
+    }
+}
+
+/// The reader of ONE snapshot by name words the application miss in its own template, and the
+/// operations that take or list snapshots word it in theirs — so the two are never one sentence.
+///
+/// The rows span the forms `ApplicationName` admits (len 1..128, `^[a-zA-Z0-9_.-]+$`) and both
+/// templates, read off the one pair of operations that differ: the reader quotes the application
+/// name and the account it was resolved in and closes the sentence, while the create names both
+/// plainly, as the `accountId` it is, and closes nothing. An application that IS stored is served
+/// by the reader first, so what the rows report is absence.
+#[tokio::test]
+async fn the_snapshot_reader_words_the_application_miss_in_its_own_template() {
+    let router = router();
+    create_startable(&router, "stored-for-templates", "FLINK-1_20").await;
+    let (status, served) = call(
+        &router,
+        "ListApplicationSnapshots",
+        &json!({"ApplicationName": "stored-for-templates"}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case stored: an application that IS stored is served, got {status} {served}"
+    );
+
+    let longest = "n".repeat(128);
+    for name in ["q", "templates.app_9-absent", longest.as_str()] {
+        let quoted = format!("Application '{name}' does not exist under account '{ACCOUNT}'.");
+        let plain = format!("Application {name} does not exist under accountId {ACCOUNT}");
+        assert_ne!(
+            quoted, plain,
+            "case {name:?}: the two templates must differ, or the rows prove nothing"
+        );
+
+        // (the operation, the request, the sentence that operation words the miss with)
+        let rows: [(&str, Value, &String); 2] = [
+            (
+                "DescribeApplicationSnapshot",
+                json!({"ApplicationName": name, "SnapshotName": "snap-1"}),
+                &quoted,
+            ),
+            (
+                "CreateApplicationSnapshot",
+                json!({"ApplicationName": name, "SnapshotName": "snap-1"}),
+                &plain,
+            ),
+        ];
+        for (operation, request, expected) in rows {
+            let (status, refused) = call(&router, operation, &request).await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                (400, "InvalidArgumentException"),
+                "case {operation}/{name:?}: expected 400 InvalidArgumentException, got \
+                 {status} {refused}"
+            );
+            assert_eq!(
+                &error_message(&refused),
+                expected,
+                "case {operation}/{name:?}: expected {expected:?}, got {refused}"
             );
         }
     }

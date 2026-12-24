@@ -195,8 +195,11 @@ impl TargetKind {
     ///
     /// The target's own ARN for most kinds. An `ecs:RunTask` is performed on the TASK
     /// DEFINITION the run names — the resource type Amazon ECS publishes for that action —
-    /// with the cluster the task is placed in carried as a condition key instead
-    /// ([`ecs_task::run_resource`]). The two Systems Manager DOCUMENT kinds are performed on
+    /// with the cluster the task is placed in carried as a condition key instead; the run's
+    /// own decision is taken where the REVISION that reference resolves to is known
+    /// ([`ecs_task::run_authorization_refusal`]), so what is named here is the reference the
+    /// target pinned ([`ecs_task::pinned_reference`]). The two Systems Manager DOCUMENT kinds
+    /// are performed on
     /// the resource that service publishes for each of their actions: a command document
     /// without the version a target may pin, and an automation definition WITH the version
     /// this start runs ([`ssm_target::command_document_resource`],
@@ -209,7 +212,7 @@ impl TargetKind {
         handover: &Handover<'a>,
     ) -> ::std::borrow::Cow<'a, str> {
         match self {
-            Self::EcsTask => ::std::borrow::Cow::Borrowed(ecs_task::run_resource(handover)),
+            Self::EcsTask => ::std::borrow::Cow::Borrowed(ecs_task::pinned_reference(handover)),
             Self::RunCommandDocument => {
                 ::std::borrow::Cow::Borrowed(ssm_target::command_document_resource(handover))
             }
@@ -227,13 +230,18 @@ impl TargetKind {
     /// `None` when nothing of the kind can be shown.
     ///
     /// The shared decision for every kind AWS invokes under that role
-    /// ([`role_refusal`]), which an ECS task run takes with the cluster it places
-    /// into published as a condition key
-    /// ([`ecs_task::run_authorization_refusal`]) and which an invoke of an API
+    /// ([`role_refusal`]), which an invoke of an API
     /// Gateway stage REPORTS as the answer the endpoint gives an identity that may
     /// not invoke it ([`rest_api_stage::invoke_authorization_refusal`]) — as an
     /// AppSync field's execution reports it as the answer that API's endpoint gives
     /// such an identity ([`app_sync::invoke_authorization_refusal`]).
+    ///
+    /// An Amazon ECS task run answers nothing here: both halves of its authorization — the
+    /// `ecs:RunTask` on the revision the target's reference resolves to, and the hand-over of
+    /// the roles that revision declares — are decided against the revision Amazon ECS
+    /// resolved, which is read where the run is made ([`ecs_task::run`]). Deciding the run
+    /// here would take it against the reference TEXT instead, which refuses a grant written
+    /// against the revisions of the family a target named by family.
     pub(super) fn role_bars(
         self,
         stores: &Stores<'_>,
@@ -243,7 +251,7 @@ impl TargetKind {
     ) -> Option<(String, String)> {
         let iam = stores.iam;
         match self {
-            Self::EcsTask => ecs_task::run_authorization_refusal(iam, role_arn, handover, attempt),
+            Self::EcsTask => None,
             Self::RestApiStage => rest_api_stage::invoke_authorization_refusal(
                 iam,
                 role_arn,

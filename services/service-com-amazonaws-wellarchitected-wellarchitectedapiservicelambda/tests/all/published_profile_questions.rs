@@ -14,10 +14,10 @@
 //!    send exactly these. The ids, the order, the first question's title and its choices are
 //!    written out below rather than read back out of the table under test.
 //! 2. A PROFILE IS THAT TEMPLATE, ANSWERED. A read of a profile reports one row per question
-//!    the template asks — every one of them, answered or not — in the published order,
-//!    carrying that question's own title, description, choice catalog and selection bounds
-//!    — the very values `GetProfileTemplate` serves for it — beside the choices this
-//!    profile selected for it, which is nothing at all for a question it has not answered.
+//!    the profile has ANSWERED — in the published order, carrying that question's own title,
+//!    description, choice catalog and selection bounds (the very values `GetProfileTemplate`
+//!    serves for it) beside the choices this profile selected for it — and no row at all for
+//!    a question it has not answered, which a client discovers from the template instead.
 //!    Each row's text is cross-checked against the template response rather than against a
 //!    constant, so a projection that invented text for one reader and not the other cannot
 //!    pass.
@@ -41,17 +41,18 @@ use super::workload_harness::{member, minimal_profile, Client};
 ///
 /// SOURCE: the questionnaire the Well-Architected Tool publishes. Its first question asks
 /// for the organization's phase of cloud adoption (`org-cloud-adoption-phase`), followed by
-/// the questions about the profile's own workloads; the service names the questions a create
-/// must answer in the `ValidationException` it refuses an incomplete create with, and the
-/// question about where those workloads sit in their lifecycle is not among them.
+/// the questions about the profile's own workloads and, last, the one about the type of
+/// organization around them; the service names the questions a create must answer in the
+/// `ValidationException` it refuses an incomplete create with, and the question published
+/// last is not among them.
 ///
 /// (QuestionId, a create must answer it)
 const PUBLISHED_QUESTIONS: &[(&str, bool)] = &[
     ("org-cloud-adoption-phase", true),
     ("profile-business-priorities", true),
-    ("profile-industry-type", true),
+    ("profile-workload-lifecycle", true),
     ("profile-industry", true),
-    ("profile-workload-lifecycle", false),
+    ("profile-industry-type", false),
 ];
 
 /// The title the published template gives its first question.
@@ -121,6 +122,18 @@ fn choice_pairs(question: &Value) -> Vec<(String, String)> {
         .iter()
         .map(|choice| (text(choice, "ChoiceId"), text(choice, "ChoiceTitle")))
         .collect()
+}
+
+/// The `MaxSelectedChoices` the served template publishes for `question_id` — how many
+/// choices of it one answer may select.
+fn published_maximum(served: &[Value], question_id: &str) -> usize {
+    served
+        .iter()
+        .find(|question| text(question, "QuestionId") == question_id)
+        .and_then(|question| question.get("MaxSelectedChoices"))
+        .and_then(Value::as_i64)
+        .and_then(|maximum| usize::try_from(maximum).ok())
+        .unwrap_or(1)
 }
 
 /// An answer to `question_id` selecting `count` of the choices that question offers, read
@@ -248,7 +261,7 @@ async fn the_template_publishes_its_questions_and_choices_in_the_published_order
 /// choices each answer selects, so the reported catalog is pinned over a set of profiles
 /// rather than over one.
 #[tokio::test]
-async fn a_profile_reports_the_published_row_of_every_question_the_template_asks() {
+async fn a_profile_reports_the_published_row_of_every_question_it_answers() {
     let client = Client::new();
     let served = template_questions(&client).await;
     let required: Vec<&str> = PUBLISHED_QUESTIONS
@@ -269,9 +282,22 @@ async fn a_profile_reports_the_published_row_of_every_question_the_template_asks
         let mut answered = required.clone();
         answered.push(question_id);
         rows.push((format!("and-the-optional-{question_id}"), answered, 1));
-        let mut several = required.clone();
-        several.push(question_id);
-        rows.push((format!("several-choices-of-{question_id}"), several, 2));
+    }
+    // …and one that answers a question with as many choices as its published bound admits, so
+    // the reported row is pinned over a selection of several choices as well as of one.
+    let several: Vec<&str> = PUBLISHED_QUESTIONS
+        .iter()
+        .filter(|(question_id, must_answer)| {
+            *must_answer && published_maximum(&served, question_id) > 1
+        })
+        .map(|(question_id, _)| *question_id)
+        .collect();
+    for question_id in several {
+        rows.push((
+            format!("several-choices-of-{question_id}"),
+            required.clone(),
+            published_maximum(&served, question_id),
+        ));
     }
 
     for (case, answered, choices) in rows {
@@ -280,10 +306,10 @@ async fn a_profile_reports_the_published_row_of_every_question_the_template_asks
             answered
                 .iter()
                 .map(|question_id| {
-                    let count = if required.contains(question_id) {
-                        1
-                    } else {
+                    let count = if published_maximum(&served, question_id) >= choices {
                         choices
+                    } else {
+                        1
                     };
                     answer_to(&served, question_id, count)
                 })
@@ -311,12 +337,13 @@ async fn a_profile_reports_the_published_row_of_every_question_the_template_asks
             .cloned()
             .unwrap_or_default();
 
-        // The rows are the questions the TEMPLATE asks, in the PUBLISHED order — every one
-        // of them, not only the ones this profile answers, and not in the order the request
-        // listed them in or the order their ids sort in.
+        // The rows are the questions this profile ANSWERS, in the PUBLISHED order — not the
+        // questions it has left unanswered, not the order the request listed them in, and not
+        // the order their ids sort in.
         let expected_ids: Vec<String> = PUBLISHED_QUESTIONS
             .iter()
             .map(|(question_id, _)| (*question_id).to_string())
+            .filter(|question_id| answered.iter().any(|named| named == question_id))
             .collect();
         let reported_ids: Vec<String> = reported
             .iter()
@@ -324,9 +351,18 @@ async fn a_profile_reports_the_published_row_of_every_question_the_template_asks
             .collect();
         assert_eq!(
             reported_ids, expected_ids,
-            "case {case:?}: expected every published question in the published order, got \
-             {reported:?}"
+            "case {case:?}: expected every question this profile answers in the published \
+             order, got {reported:?}"
         );
+        // …so a question this profile has not answered is no answer of it and has no row.
+        for (question_id, _) in PUBLISHED_QUESTIONS {
+            assert!(
+                answered.contains(question_id)
+                    || !reported_ids.iter().any(|reported| reported == question_id),
+                "case {case:?}: {question_id:?} is unanswered by this profile and must not be \
+                 reported as one of its answers, got {reported:?}"
+            );
+        }
 
         for row in &reported {
             let question_id = text(row, "QuestionId");

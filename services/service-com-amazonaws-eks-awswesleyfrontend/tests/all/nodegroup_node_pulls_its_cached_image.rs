@@ -83,7 +83,11 @@ const NESTED_PREFIX: &str = "team/mirror";
 pub(crate) const CONTAINER: &str = "app";
 
 /// The node group every cluster of this suite runs its pods on.
-const NODEGROUP: &str = "runners";
+///
+/// Reachable from the sibling suites of this test binary, so a suite standing its estate up
+/// through [`cluster_with_a_ready_node`] names the group that helper created rather than a
+/// copy of that name.
+pub(crate) const NODEGROUP: &str = "runners";
 
 /// The emulator the rows drive: this service beside the two stores a pull is decided from
 /// — Amazon ECR, which holds the cache rules and the repositories, and IAM, which holds the
@@ -175,7 +179,10 @@ pub(crate) async fn described_repositories(router: &MultiServiceRouter) -> Vec<S
 }
 
 /// The tags `DescribeImages` reports for the images of `repository`.
-async fn described_tags(router: &MultiServiceRouter, repository: &str) -> Vec<String> {
+///
+/// Reachable from the sibling suites of this test binary, so a suite that reads what a pull
+/// left in the registry reads it through this one call rather than through a copy of it.
+pub(crate) async fn described_tags(router: &MultiServiceRouter, repository: &str) -> Vec<String> {
     let (status, body) = ecr(
         router,
         "DescribeImages",

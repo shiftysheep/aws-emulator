@@ -400,24 +400,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resources of, that service's own state is what is listed, so a resource it
         // holds is reported whichever API created it — and for a type that service answers
         // for through its OWN API, the window is that service's own read, taken with no
-        // store locked.
-        let mut examined = match crate::state::owning_api::page(
+        // store locked. For a type that service enumerates ON a resource rather than as an
+        // inventory of its own, that read is called with the model this request carried,
+        // which is the handler's input ([`crate::state::owning_api::scoped_page`]).
+        let scoped = crate::state::owning_api::scoped_page(
             ctx,
             &region,
             &input.type_name,
+            selector.as_ref(),
             resume_after.as_deref(),
             page_size + 1,
         )
-        .await
-        {
-            Some(owned) => owned,
-            None => state.lock().resolve_type(
+        .await;
+        let mut examined = match scoped {
+            Some(listed) => listed.map_err(|detail| {
+                ListResourcesErrorModeled::InvalidRequestException(InvalidRequestException {
+                    message: Some(detail),
+                })
+            })?,
+            None => match crate::state::owning_api::page(
                 &native,
+                ctx,
                 &region,
                 &input.type_name,
                 resume_after.as_deref(),
                 page_size + 1,
-            ),
+            )
+            .await
+            {
+                Some(owned) => owned,
+                None => state.lock().resolve_type(
+                    &native,
+                    &region,
+                    &input.type_name,
+                    resume_after.as_deref(),
+                    page_size + 1,
+                ),
+            },
         };
         // A window that came back full may have more behind it; one that came back short
         // reached the end of the type, which is what tells a client to stop.
@@ -433,11 +452,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the resources of the window whose own model carries every property the selector
         // names, so a narrowed page may be shorter than `MaxResults` ("the maximum number
         // of results to be returned with a single call") while a token still names where
-        // to go on.
+        // to go on. A type whose list handler is CALLED WITH that model has already been
+        // enumerated by it, so such a page is not narrowed a second time
+        // ([`crate::state::owning_api::listing_is_scoped_by_the_model`]).
+        let narrowing = selector.as_ref().filter(|_| {
+            !crate::state::owning_api::listing_is_scoped_by_the_model(&input.type_name)
+        });
         let page: Vec<crate::state::ResolvedResource> = examined
             .into_iter()
             .filter(|resolved| {
-                selector.as_ref().is_none_or(|selector| {
+                narrowing.is_none_or(|selector| {
                     crate::state::properties_match_selector(&resolved.properties, selector)
                 })
             })

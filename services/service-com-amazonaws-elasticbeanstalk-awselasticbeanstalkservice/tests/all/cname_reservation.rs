@@ -220,17 +220,8 @@ async fn create_under(emulator: &Emulator, name: &str, prefix: &str) -> Answer {
         .await
 }
 
-/// The NAME the environment `environment_id` CARRIES for the CNAME prefix
-/// `prefix` in [`TEST_REGION`]: the DNS name its launch minted for that prefix,
-/// which is the value a launch refused for the prefix is quoted — the refusal is
-/// about a DNS name, while what the environment PUBLISHES is the address this
-/// emulator answers that name at.
-fn carried_name(prefix: &str, environment_id: &str) -> String {
-    eb::state::published_environment_cname(TEST_REGION, prefix, environment_id)
-}
-
-/// Assert that a launch asking for `prefix` is refused, quoting the name `name`
-/// the environment holding that prefix carries.
+/// Assert that a launch asking for `prefix` is refused, quoting the value `name`
+/// the environment holding that prefix PUBLISHES as its own `CNAME`.
 async fn assert_launch_refused(
     emulator: &Emulator,
     case: &str,
@@ -351,16 +342,13 @@ async fn a_swap_leaves_both_prefixes_held_by_the_other_environment() {
         // reported unavailable is one a launch is refused for, quoting the name
         // the environment holding it carries now — for the two the swap exchanged
         // as much as for the one it never touched.
+        // The value a prefix is refused for travels WITH its name, so it is the
+        // one the environment that took the prefix published before the swap and
+        // the one the environment carrying that name publishes now.
         for (prefix, name) in [
-            (&source_prefix, carried_name(&source_prefix, &source_id)),
-            (
-                &destination_prefix,
-                carried_name(&destination_prefix, &destination_id),
-            ),
-            (
-                &untouched_prefix,
-                carried_name(&untouched_prefix, &untouched_id),
-            ),
+            (&source_prefix, source_cname.clone()),
+            (&destination_prefix, destination_cname.clone()),
+            (&untouched_prefix, untouched_cname.clone()),
         ] {
             assert_launch_refused(
                 &emulator,
@@ -449,7 +437,7 @@ async fn a_prefix_is_free_again_once_the_environment_carrying_its_name_is_termin
     let emulator = Emulator::new();
     let case = "a prefix released by a termination";
     create_application(&emulator, case).await;
-    let (environment_id, _old_cname, _old_reserved) =
+    let (environment_id, old_cname, _old_reserved) =
         create(&emulator, case, "cut-over-old", "cut-over-old-prefix").await;
     // Nothing has swapped this environment's name away, so it still carries the
     // name its launch took and a launch asking for that prefix is refused for the
@@ -464,7 +452,7 @@ async fn a_prefix_is_free_again_once_the_environment_carrying_its_name_is_termin
     assert_launch_refused(
         &emulator,
         case,
-        &carried_name("cut-over-old-prefix", &environment_id),
+        &old_cname,
         "cut-over-intruder",
         "cut-over-old-prefix",
     )

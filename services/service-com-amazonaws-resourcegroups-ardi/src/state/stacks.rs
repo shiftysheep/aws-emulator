@@ -16,8 +16,10 @@
 //! CloudFormation service records, per stack it holds, the resources it installed
 //! and the identifiers the services that OWN those resources minted for them, so a
 //! stack query runs over that record instead of a second copy assembled here. A
-//! stack CloudFormation no longer holds is absent from the view, so a group naming
-//! it resolves no member and reports the modelled query error instead.
+//! stack CloudFormation no longer holds is absent from the view, and one resting in
+//! a status that holds nothing ([`INACTIVE_STACK_STATUSES`]) is carried with that
+//! status, so a group naming either resolves no member and reports the modelled
+//! query error that says which it was.
 //!
 //! Reading the view locks the CloudFormation store, so a caller reads it BEFORE
 //! taking this service's own store lock: the two are then never locked in two
@@ -43,6 +45,20 @@ use service_com_amazonaws_cloudformation_cloudformation as cloudformation;
 /// not (a queue's url, a table's name).
 const ARN_PREFIX: &str = "arn:";
 
+/// The stack statuses a stack query resolves NO membership out of, in the order
+/// the refusal that reports them lists them.
+///
+/// A stack in one of these holds nothing a group could contain: its deletion has
+/// completed, its creation was rolled back, or its creation failed. A query naming
+/// such a stack is answered with the modelled inactive-stack query error rather than
+/// with an empty membership, so a client can tell a group that legitimately holds
+/// nothing from one whose stack can no longer be resolved.
+pub const INACTIVE_STACK_STATUSES: [&str; 3] = [
+    cloudformation::state::status::DELETE_COMPLETE,
+    cloudformation::state::status::ROLLBACK_COMPLETE,
+    cloudformation::state::status::CREATE_FAILED,
+];
+
 /// One resource of a stack a query can select: the ARN the service that owns it
 /// minted, and the CloudFormation-style type the stack records for it.
 #[derive(Debug, Clone)]
@@ -63,13 +79,32 @@ pub struct StackRecord {
     pub stack_id: String,
     /// The name the stack was created under.
     pub stack_name: String,
-    /// Whether the stack is still part of the LIVE set — the set a stack NAME
-    /// resolves within. A stack whose deletion has completed is addressable by its
-    /// id alone, exactly as CloudFormation addresses one.
-    pub live: bool,
+    /// The stack's own `StackStatus`, as CloudFormation records it.
+    ///
+    /// Two rules turn on it: which set a stack NAME resolves within
+    /// ([`StackRecord::is_live`]) and whether the stack holds a membership at all
+    /// ([`StackRecord::is_active`]).
+    pub status: String,
     /// The resources the stack holds right now, each with an ARN its owning service
     /// minted.
     pub resources: Vec<StackResource>,
+}
+
+impl StackRecord {
+    /// Whether this stack is still part of the LIVE set — the set a stack NAME
+    /// resolves within. A stack whose deletion has completed is addressable by its
+    /// id alone, exactly as CloudFormation addresses one
+    /// (`DescribeStacksInput$StackName`: "Deleted stacks: You must specify the
+    /// unique stack ID").
+    pub fn is_live(&self) -> bool {
+        self.status != cloudformation::state::status::DELETE_COMPLETE
+    }
+
+    /// Whether a query naming this stack resolves a membership out of it: a stack
+    /// resting in one of [`INACTIVE_STACK_STATUSES`] resolves none.
+    pub fn is_active(&self) -> bool {
+        !INACTIVE_STACK_STATUSES.contains(&self.status.as_str())
+    }
 }
 
 /// Every stack `region` holds, as a stack query addresses them.
@@ -87,7 +122,7 @@ pub fn stacks_in<Eng: Send + Sync + 'static>(engine: &Eng, region: &str) -> Vec<
         .map(|stack| StackRecord {
             stack_id: stack.stack_id.clone(),
             stack_name: stack.stack_name.clone(),
-            live: stack.is_live(),
+            status: stack.status.clone(),
             resources: held_resources(stack),
         })
         .collect()
@@ -109,7 +144,7 @@ pub fn resolve<'stacks>(
         .or_else(|| {
             stacks
                 .iter()
-                .find(|stack| stack.live && stack.stack_name == identifier)
+                .find(|stack| stack.is_live() && stack.stack_name == identifier)
         })
 }
 

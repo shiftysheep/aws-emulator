@@ -123,6 +123,41 @@ async fn refused(
     );
 }
 
+/// Assert that `query_string` is refused as a malformed query, mints nothing and says a sentence
+/// OPENING with `opening` — for a fault whose whole sentence closes with text the row does not
+/// pin.
+async fn refused_opening(
+    case: &str,
+    (status, body): (u16, Value),
+    query_string: &str,
+    opening: &str,
+) {
+    assert_eq!(
+        status, REFUSAL_STATUS,
+        "case {case:?}: expected HTTP {REFUSAL_STATUS} for {query_string:?}, got {status} with \
+         {body}"
+    );
+    let code = crate::harness::error_code(&body);
+    assert_eq!(
+        code, MALFORMED,
+        "case {case:?}: expected {MALFORMED} for {query_string:?}, got {code} with {body}"
+    );
+    assert!(
+        body.get("queryId").is_none(),
+        "case {case:?}: a refused query mints no queryId, got {body}"
+    );
+    let said = body["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a refusal carries a message, got {body}"))
+        .to_string();
+    let sentence = crate::harness::without_sdk_envelope(case, &said, REFUSAL_STATUS, MALFORMED);
+    assert!(
+        sentence.starts_with(opening),
+        "case {case:?}: expected a diagnostic opening {opening:?} for {query_string:?}, got \
+         {sentence:?}"
+    );
+}
+
 /// Assert that `query_string` compiles and is answered with a query id.
 fn accepted(case: &str, (status, body): (u16, Value), query_string: &str) {
     assert_eq!(
@@ -330,39 +365,66 @@ async fn a_period_counting_more_than_its_unit_compiles_no_query() {
     let logs = Logs::new();
     let window = group(&logs).await;
 
-    // (the unit as a period writes it, the greatest count that unit counts) — the units a period
-    // of this query language is written in, each counting a span inside the next larger one: a
-    // thousand milliseconds are a second, sixty seconds a minute, sixty minutes an hour,
-    // twenty-four hours a day and seven days a week.
-    let caps: [(&str, u32); 5] = [("ms", 1_000), ("s", 60), ("m", 60), ("h", 24), ("d", 7)];
-    for (unit, cap) in caps {
-        // AT the cap, which the unit counts, and one past it, which it does not.
-        for (case, count, compiles) in [
-            ("the greatest count the unit counts", cap, true),
-            ("one past it", cap + 1, false),
-        ] {
-            let case = format!("{case} for {unit}");
-            let query_string = format!("fields datefloor(@timestamp, {count}{unit}) as floored");
-            let answer = start(&logs, window, &query_string).await;
-            if compiles {
-                accepted(&case, answer, &query_string);
-            } else {
-                let expected = period_refusal(&format!("{SIGIL}timestamp, {count}{unit}"), unit, cap);
-                refused(&case, answer, &query_string, &expected).await;
-            }
-        }
+    // (the unit as a period writes it, the greatest count that unit counts, the unit that count
+    // stands for one of) — the units a period of this query language is written in, each counting
+    // a span inside the next larger one: a thousand milliseconds are a second, sixty seconds a
+    // minute, sixty minutes an hour, twenty-four hours a day and seven days a week.
+    let caps: [(&str, u32, &str); 5] = [
+        ("ms", 1_000, "s"),
+        ("s", 60, "m"),
+        ("m", 60, "h"),
+        ("h", 24, "d"),
+        ("d", 7, "w"),
+    ];
+    for (unit, cap, larger) in caps {
+        // AT the cap, which the unit counts.
+        let at_the_cap = format!("fields datefloor(@timestamp, {cap}{unit}) as floored");
+        accepted(
+            &format!("the greatest count {unit} counts"),
+            start(&logs, window, &at_the_cap).await,
+            &at_the_cap,
+        );
+        // ONE past it, which it does not: the refusal states the rule, whichever period the span
+        // is written as instead.
+        let past = format!("fields datefloor(@timestamp, {}{unit}) as floored", cap + 1);
+        refused_opening(
+            &format!("one past the greatest count {unit} counts"),
+            start(&logs, window, &past).await,
+            &past,
+            &period_rule(&format!("{SIGIL}timestamp, {}{unit}", cap + 1), unit, cap),
+        )
+        .await;
+        // TWICE the cap, which the next unit up counts as two of itself: the refusal names that
+        // very period as the one to write instead.
+        let twice = cap * 2;
+        let doubled = format!("fields datefloor(@timestamp, {twice}{unit}) as floored");
+        let expected = period_refusal(
+            &format!("{SIGIL}timestamp, {twice}{unit}"),
+            unit,
+            cap,
+            &format!("2{larger}"),
+        );
+        refused(
+            &format!("twice the greatest count {unit} counts"),
+            start(&logs, window, &doubled).await,
+            &doubled,
+            &expected,
+        )
+        .await;
     }
 
     // The same rule wherever a period is taken: a rounding up, and a bucketing written with the
     // span alone or with the field it is taken over beside it.
-    // (case, the query, the operands the diagnostic echoes, the unit, the greatest count it counts)
-    let elsewhere: [(&str, String, String, &str, u32); 3] = [
+    // (case, the query, the operands the diagnostic echoes, the unit, the greatest count it
+    // counts, the period the same span is written as in the unit that counts it)
+    let elsewhere: [(&str, String, String, &str, u32, &str); 3] = [
         (
             "a rounding up past its unit",
-            "fields dateceil(@timestamp, 90m) as ceiled".to_string(),
-            format!("{SIGIL}timestamp, 90m"),
+            "fields dateceil(@timestamp, 120m) as ceiled".to_string(),
+            format!("{SIGIL}timestamp, 120m"),
             "m",
             60,
+            "2h",
         ),
         (
             "a bucketing past its unit",
@@ -370,6 +432,7 @@ async fn a_period_counting_more_than_its_unit_compiles_no_query() {
             "1500ms".to_string(),
             "ms",
             1_000,
+            "1.5s",
         ),
         (
             "a bucketing over a field past its unit",
@@ -377,22 +440,29 @@ async fn a_period_counting_more_than_its_unit_compiles_no_query() {
             format!("{SIGIL}timestamp, 48h"),
             "h",
             24,
+            "2d",
         ),
     ];
-    for (case, query_string, inside, unit, cap) in elsewhere {
-        let expected = period_refusal(&inside, unit, cap);
+    for (case, query_string, inside, unit, cap, counted) in elsewhere {
+        let expected = period_refusal(&inside, unit, cap, counted);
         let answer = start(&logs, window, &query_string).await;
         refused(case, answer, &query_string, &expected).await;
     }
 }
 
-/// The refusal a call whose period counts more of its unit than that unit counts is answered
+/// What the refusal of a call whose period counts more of its unit than that unit counts OPENS
 /// with: the compile failure of the bucketing the period is read by, naming the operands the call
 /// wrote, the unit and the greatest count it counts.
-fn period_refusal(inside: &str, unit: &str, cap: u32) -> String {
+fn period_rule(inside: &str, unit: &str, cap: u32) -> String {
+    format!("Compile Error - Invalid bin({inside}): value exceeds the maximum for {unit} ({cap}).")
+}
+
+/// The whole refusal: that opening and then the period to write instead, which is the SAME span
+/// written in the unit that counts it.
+fn period_refusal(inside: &str, unit: &str, cap: u32, counted: &str) -> String {
     format!(
-        "Compile Error - Invalid bin({inside}): value exceeds the maximum for {unit} ({cap}). Use \
-         a larger time unit to express this duration."
+        "{} Use bin({counted}) instead.",
+        period_rule(inside, unit, cap)
     )
 }
 

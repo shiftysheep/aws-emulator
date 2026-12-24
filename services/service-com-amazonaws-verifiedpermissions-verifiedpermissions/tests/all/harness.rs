@@ -14,6 +14,8 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_verifiedpermissions_verifiedpermissions as service;
+
 /// The region every request this harness sends is SIGNED for. The emulator reads
 /// it out of the SigV4 credential scope, and a minted regional ARN names it, so
 /// the header below and a suite's ARN expectation share this one constant rather
@@ -253,6 +255,85 @@ pub async fn kms_in(
     let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
     assert_eq!(status, 200, "KMS {operation} in {region} failed: {parsed}");
     parsed
+}
+
+/// Seed ONE identity source straight into `store_id`'s state, and return the id
+/// it was minted under.
+///
+/// A policy store holds ONE identity source through `CreateIdentitySource` (the
+/// published quota `MAX_IDENTITY_SOURCES_PER_STORE`), so a suite whose rule needs
+/// a store holding SEVERAL — a paging or filtering rule over the listing, or
+/// which of several sources for one issuer reads a presented token — reaches that
+/// state here instead of through the create path. This is the ONE place this test
+/// crate shapes such a record, so the seeds cannot drift from the field set
+/// `CreateIdentitySource` writes; what each suite supplies is the provider
+/// description and the entity type, which is what its rows vary.
+pub fn seed_identity_source(
+    engine: &Arc<engine::InMemoryEngine>,
+    store_id: &str,
+    principal_entity_type: &str,
+    configuration: service::state::IdentitySourceConfiguration,
+) -> String {
+    let state = engine.state::<service::ComAmazonawsVerifiedpermissionsVerifiedpermissionsState>();
+    let mut state = state.lock();
+    let store = state
+        .policy_stores
+        .get_mut(store_id)
+        .expect("the store the suite created is in state");
+    let identity_source_id = store.mint_identity_source_id();
+    let stamped = service::state::now();
+    store.identity_sources.insert(
+        identity_source_id.clone(),
+        service::state::IdentitySource {
+            identity_source_id: identity_source_id.clone(),
+            policy_store_id: store_id.to_string(),
+            principal_entity_type: principal_entity_type.to_string(),
+            created_date: stamped,
+            last_updated_date: stamped,
+            configuration,
+        },
+    );
+    identity_source_id
+}
+
+/// A Cognito user-pool provider description as [`seed_identity_source`] takes it:
+/// the pool `pool_id` of [`SIGNING_REGION`], accepting `client_ids` and mapping
+/// its groups to `group_entity_type`.
+pub fn seeded_cognito_source(
+    pool_id: &str,
+    client_ids: &[&str],
+    group_entity_type: &str,
+) -> service::state::IdentitySourceConfiguration {
+    service::state::IdentitySourceConfiguration::CognitoUserPool(
+        service::state::CognitoUserPoolSource {
+            user_pool_arn: user_pool_arn(SIGNING_REGION, pool_id),
+            user_pool_id: pool_id.to_string(),
+            region: SIGNING_REGION.to_string(),
+            client_ids: client_ids.iter().map(|id| (*id).to_string()).collect(),
+            group_entity_type: group_entity_type.to_string(),
+        },
+    )
+}
+
+/// An OpenID Connect provider description that processes the IDENTITY token,
+/// as [`seed_identity_source`] takes it.
+pub fn seeded_oidc_identity_token_source(
+    issuer: &str,
+    entity_id_prefix: Option<&str>,
+    principal_id_claim: &str,
+    client_ids: &[&str],
+) -> service::state::IdentitySourceConfiguration {
+    service::state::IdentitySourceConfiguration::OpenIdConnect(
+        service::state::OpenIdConnectSource {
+            issuer: issuer.to_string(),
+            entity_id_prefix: entity_id_prefix.map(str::to_string),
+            group_configuration: None,
+            token_selection: service::state::OpenIdConnectTokens::IdentityToken {
+                principal_id_claim: principal_id_claim.to_string(),
+                client_ids: client_ids.iter().map(|id| (*id).to_string()).collect(),
+            },
+        },
+    )
 }
 
 /// A JSON object as an ordered `String -> String` map, so two tag sets compare

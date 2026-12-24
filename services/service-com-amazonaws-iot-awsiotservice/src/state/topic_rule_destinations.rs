@@ -1058,9 +1058,9 @@ mod tests {
     /// destination, so the dispatch's own step over the store leaves every client-visible
     /// member of the record exactly as the call that asked for the challenge left it.
     ///
-    /// Driven through [`outstanding_challenge`], the function the dispatch calls and the one
-    /// that used to re-word the record, against a store this service holds: the rows span the
-    /// shapes a confirmation URL takes, which the record does not depend on.
+    /// Driven through [`outstanding_challenge`], the function the dispatch calls, against a
+    /// store this service holds: the rows span the shapes a confirmation URL takes, which the
+    /// record does not depend on.
     #[test]
     fn taking_the_challenge_to_send_leaves_the_stored_record_alone() {
         let rows = [

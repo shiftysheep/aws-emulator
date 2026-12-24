@@ -703,16 +703,15 @@ async fn invalid_continuation_token_message_names_the_token() {
 /// The same template on the operations that carry their OWN cursor rather than
 /// paging through the shared rule: one code, one message, however the operation
 /// tracks its position.
+///
+/// `ListBranches` is NOT among them: it answers the class with the error type alone
+/// (see [`list_branches_refuses_an_unissued_token_without_a_message`]), so it is
+/// driven there rather than against this template.
 #[tokio::test]
 async fn invalid_continuation_token_message_names_the_token_on_cursor_operations() {
     let f = fixture("repo-for-cursor-tokens").await;
     let requests: Vec<(&str, &str, Value)> = vec![
         ("ListRepositories", "nextToken", json!({})),
-        (
-            "ListBranches",
-            "nextToken",
-            json!({"repositoryName": f.repository}),
-        ),
         (
             "ListFileCommitHistory",
             "nextToken",
@@ -743,14 +742,8 @@ async fn invalid_continuation_token_message_names_the_token_on_cursor_operations
     // These cursors are decimal offsets, so a value that IS an offset into the
     // current answer is a token they issued; the rows below are values that are not
     // — prose, hex, non-ASCII text, a very long value, and a position past the end.
-    let tokens = [
-        "not-a-real-continuation-token".to_string(),
-        "deadbeef".to_string(),
-        "Zażółć gęślą jaźń".to_string(),
-        "t".repeat(512),
-        "4294967296".to_string(),
-    ];
-    for token in tokens {
+    let tokens = unissued_tokens();
+    for token in &tokens {
         let expected = format!("Error parsing next token: {token}");
         for (operation, member, body) in &requests {
             let mut body = body.clone();
@@ -765,6 +758,56 @@ async fn invalid_continuation_token_message_names_the_token_on_cursor_operations
             assert_eq!(
                 message, expected,
                 "case ({operation}, {token:?}): expected message {expected:?}, got {message:?}"
+            );
+        }
+    }
+}
+
+/// Values that are not a continuation token any listing of this service issued:
+/// prose, hex, non-ASCII text, a very long value, and a position past the end of
+/// every sequence.
+fn unissued_tokens() -> Vec<String> {
+    vec![
+        "not-a-real-continuation-token".to_string(),
+        "deadbeef".to_string(),
+        "Zażółć gęślą jaźń".to_string(),
+        "t".repeat(512),
+        "4294967296".to_string(),
+    ]
+}
+
+/// `ListBranches` answers `InvalidContinuationTokenException` with the error TYPE
+/// ALONE — the body names the code and carries no `message` member, which
+/// [`error_with_message`] reads back as the empty string — whatever the shape of the
+/// value sent. That is this operation's own answer to the class, so it holds for a
+/// repository with branches to page and for one with none to list.
+#[tokio::test]
+async fn list_branches_refuses_an_unissued_token_without_a_message() {
+    let f = fixture("repo-for-branch-tokens").await;
+    ok(
+        &f.router,
+        "CreateRepository",
+        &json!({ "repositoryName": "repo-for-branch-tokens-empty" }),
+    )
+    .await;
+
+    for repository in [f.repository.as_str(), "repo-for-branch-tokens-empty"] {
+        for token in unissued_tokens() {
+            let (code, message) = error_with_message(
+                &f.router,
+                "ListBranches",
+                &json!({ "repositoryName": repository, "nextToken": token }),
+                CLIENT_ERROR_STATUS,
+            )
+            .await;
+            assert_eq!(
+                code, "InvalidContinuationTokenException",
+                "case ({repository}, {token:?}): expected code \
+                 InvalidContinuationTokenException, got {code:?}"
+            );
+            assert_eq!(
+                message, "",
+                "case ({repository}, {token:?}): the class carries no message, got {message:?}"
             );
         }
     }

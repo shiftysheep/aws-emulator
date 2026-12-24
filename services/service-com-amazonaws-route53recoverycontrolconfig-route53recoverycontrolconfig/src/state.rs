@@ -1408,11 +1408,12 @@ pub fn malformed_arn_message(arn: &str) -> String {
 /// Refuse a caller-supplied `arn` that does not name a resource of one of the kinds
 /// `addressed`, before anything resolves it.
 ///
-/// The stage between [`read_arn_format`] and the lookup, for an operation that addresses a
-/// resource of a particular KIND: an ARN whose resource path names another kind of resource
-/// — or no resource of this service at all — addresses nothing such an operation could act
-/// on however the account's state looks, so it is refused as malformed INPUT
-/// ([`malformed_arn_message`], `ValidationException`/400) rather than as an absent
+/// The stage between [`read_arn_format`] and the lookup, for an ARN member that names a
+/// resource of a particular KIND — the one an operation addresses, the parent a create
+/// attaches to, or the resource a list is scoped by: an ARN whose resource path names
+/// another kind of resource — or no resource of this service at all — names nothing such a
+/// member could stand for however the account's state looks, so it is refused as malformed
+/// INPUT ([`malformed_arn_message`], `ValidationException`/400) rather than as an absent
 /// resource. The not-found class ([`not_found_message`] and the sentences the routing
 /// control's own operations state) stays with an ARN of a kind the operation addresses that
 /// holds nothing, which is a statement about what this account holds.
@@ -1473,16 +1474,17 @@ pub fn read_resource_arn(action: &str, arn: &str) -> Result<(), ArnRefused> {
     authorize_resource_arn(action, arn).map_err(ArnRefused::Denied)
 }
 
-/// [`read_resource_arn`] for an operation that ADDRESSES a resource of one of the kinds
+/// [`read_resource_arn`] for an ARN member that names a resource of one of the kinds
 /// `addressed`: its FORM, then the KIND of resource it names ([`read_arn_naming`]), then
 /// whose it is ([`authorize_resource_arn`]).
 ///
 /// Both syntactic readings come before the question of whose the ARN is, for the same
-/// reason the form does: an ARN that cannot address the kind of resource the operation acts
-/// on names nothing to authorize the caller against. Which kinds an operation addresses is
-/// the operation's own — the one kind of resource it reads, writes or deletes — and nothing
-/// else differs from [`read_resource_arn`], which is what an operation addressing a
-/// resource of any kind keeps, so one refusal cannot be worded two ways.
+/// reason the form does: an ARN that cannot name the kind of resource the member stands for
+/// names nothing to authorize the caller against. Which kinds a member admits is the
+/// member's own — the kind of resource the operation reads, writes, deletes, scopes itself
+/// by, or attaches the resource it creates to — and nothing else differs from
+/// [`read_resource_arn`], which is what an operation taking a resource of ANY kind keeps,
+/// so one refusal cannot be worded two ways.
 pub fn read_resource_arn_naming(
     action: &str,
     arn: &str,

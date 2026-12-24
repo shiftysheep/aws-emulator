@@ -181,6 +181,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // elsewhere and therefore has no hosted version under any number, so it misses
         // here exactly as an unwritten number does; that is the reader's answer for the
         // same address.
+        //
+        // What a DEPLOYMENT of this version put in service is untouched: a deployment
+        // delivers the content of the version it names when its rollout starts and carries
+        // that content ([`crate::state::DeliveredConfiguration`]), so removing the version
+        // from this store takes it out of this store's own readers and listings while the
+        // environments it was deployed into keep serving what was delivered.
         let labels = (
             store.application_label(&input.application_id),
             store.configuration_profile_label(

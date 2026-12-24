@@ -36,6 +36,12 @@ aws-sdk-iam = { version = "1", default-features = false }
 # (`src/ops/start_export.rs`), through the tree's shared client construction. Only the
 # generated client is needed — the emulator supplies the transport.
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The AWS SDK for CloudFormation, driven over the same in-process callback: a network
+# migration deployment stands its target network up as CloudFormation stacks, which
+# CloudFormation owns, so the stacks `ListNetworkMigrationDeployedStacks` reports are created
+# and read there (`src/state/network_migration_deployed_stacks.rs`). Only the generated client
+# is needed — the emulator supplies the transport.
+aws-sdk-cloudformation = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # The tree's shared in-process IAM client and Region-label reading.
 service-common = { path = "../common" }
 # Hashes the segment artifacts a mapping run stores, so the checksum a mapper segment
@@ -67,6 +73,12 @@ proptest = { version = "1", default-features = false, features = ["std", "bit-se
 # from an object the test stages through Amazon S3's own front door, so what the import
 # places is grounded in what the object store serves.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Mounted beside this service in the deployed-stack suite, with Amazon EC2 behind it: a
+# network migration deployment stands its target network up as CloudFormation stacks, so what
+# the listing reports is grounded in the stacks CloudFormation holds and in the network Amazon
+# EC2 stood up for them.
+service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true

@@ -238,6 +238,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The instance's STATE MACHINE, asked once the address has resolved and every value
+        // the request carries has been judged: an accepted deletion leaves the instance, and
+        // everything addressed by it, on its way out of the store, so a create addressed to
+        // an instance whose deletion was accepted is refused (`ValidationException`, HTTP
+        // 400) instead of being served and then thrown away by the clock.
+        if let Some(message) = crate::service::instance_authorization::instance_mutation_refusal(
+            &store,
+            &input.instance_id,
+        ) {
+            return Err(CreateDataLakeDatasetErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // A namespace exists either because the instance comes with it
         // ([`crate::state::PREDEFINED_NAMESPACES`]) or because a caller created it; the
         // store holds both, so ONE predicate

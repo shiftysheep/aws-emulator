@@ -269,6 +269,7 @@ pub mod lake_formation;
 mod blueprint_layout;
 mod blueprints;
 mod catalog;
+mod catalog_discovery;
 mod catalog_entity_records;
 mod classifiers;
 mod clock_pump;
@@ -323,6 +324,7 @@ mod materialized_views;
 mod ml_labels;
 mod ml_transforms;
 mod pagination;
+mod partition_column_statistics;
 mod partition_predicate;
 mod policy_documents;
 mod registered_connection_types;
@@ -353,6 +355,7 @@ mod workflows;
 pub use blueprint_layout::*;
 pub use blueprints::*;
 pub use catalog::*;
+pub use catalog_discovery::*;
 pub use catalog_entity_records::*;
 pub use classifiers::*;
 pub use clock_pump::*;
@@ -407,6 +410,7 @@ pub use materialized_views::*;
 pub use ml_labels::*;
 pub use ml_transforms::*;
 pub use pagination::*;
+pub use partition_column_statistics::*;
 pub use partition_predicate::*;
 pub use policy_documents::*;
 pub use registered_connection_types::*;
@@ -565,6 +569,14 @@ pub const MAX_STORED_PARTITIONS: usize = 100_000;
 /// hold is bounded here. An entry for a further column is refused — per item, the way this
 /// write reports every entry it cannot store — rather than inserted.
 pub const MAX_COLUMN_STATISTICS_PER_TABLE: usize = 1_000;
+
+/// Ceiling on the COLUMNS of one PARTITION the store keeps statistics for, for the same
+/// reason as [`MAX_COLUMN_STATISTICS_PER_TABLE`]: a partition's statistics are their own set
+/// of records ([`PartitionEntry::column_statistics`]), written by a call any caller can make,
+/// so what one partition will hold is bounded here too. An entry for a further column is
+/// refused — per item, the way that write reports every entry it cannot store — rather than
+/// inserted.
+pub const MAX_COLUMN_STATISTICS_PER_PARTITION: usize = 1_000;
 
 /// Ceiling on the versions of ONE table the store keeps archived, for the same reason
 /// as [`MAX_DATABASES_PER_CATALOG`]: every update archives the definition it replaces,
@@ -1671,6 +1683,16 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// one is stored is therefore a duplicate rather than an overwrite, and a read, an
     /// update or a delete while none is stored is a miss.
     pub identity_center_configuration: Option<IdentityCenterConfigurationEntry>,
+    /// The CATALOG DISCOVERY mode of this account's Data Catalog — whether business context
+    /// and search is turned on for it — or `None` while no write has set one
+    /// ([`catalog_discovery`]).
+    ///
+    /// An ACCOUNT SINGLETON for the reason the Identity Center configuration above is one:
+    /// `PutCatalogDiscovery` carries its `Mode` and nothing else and `GetCatalogDiscovery`
+    /// carries nothing at all, so the account is the whole address of the setting. Read
+    /// through [`Self::reported_catalog_discovery_mode`], which answers the mode an account
+    /// no write has reached is in rather than storing one.
+    pub catalog_discovery_mode: Option<String>,
     /// The job-run state changes this store has observed and not published yet, oldest
     /// first ([`job_run_events`]).
     ///

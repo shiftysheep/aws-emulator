@@ -15,10 +15,10 @@
 //!
 //! What the stack then DOES with the declaration — the `CreatePlan`, `UpdatePlan`, `DeletePlan`
 //! and tagging calls, the plan a client reads back, its removal with the stack and the refusals
-//! it answers — needs ARC Region Switch mounted beside this one, so it lives in the router's own
-//! cross-service suite (`core/router/tests/all/cloudformation_provisions_arc_region_switch_\
-//! plans.rs`). This suite asserts admission and the per-type catalogue entries, which is what a
-//! client sees before any resource is attempted.
+//! it answers — needs ARC Region Switch mounted beside this one, so it lives in that service's
+//! own crate (`services/service-com-amazonaws-arcregionswitch-arcregionswitch/tests/all/\
+//! cloudformation_provisioned_plans.rs`). This suite asserts admission and the per-type
+//! catalogue entries, which is what a client sees before any resource is attempted.
 //!
 //! The rows differ along what the rule generalises over: which optional properties the
 //! declaration states, how many plans one body declares, the template spelling (JSON and YAML),

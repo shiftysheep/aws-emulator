@@ -346,7 +346,7 @@ async fn stage_jobs(
 /// the instant the execution it runs for owes its completion at, so a read reports the run
 /// as done. Rewinding the stored instants is the only way there: waiting for them would
 /// make the test's outcome depend on how fast the host runs.
-fn finish_mapping_job(mgn: &Mgn, job_id: &str, execution_id: &str) {
+pub(crate) fn finish_mapping_job(mgn: &Mgn, job_id: &str, execution_id: &str) {
     let store = mgn.store();
     let mut guard = store.lock();
     let settled = SystemTime::now() - Duration::from_secs(1);

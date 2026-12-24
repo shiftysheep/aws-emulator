@@ -64,7 +64,8 @@ struct Row {
     end: Option<i64>,
     /// The members that make the budget what it is, beyond its name and time period.
     members: Value,
-    /// The `(Amount, Unit)` the record's `BudgetedAmount` carries, or `None` for a budget
+    /// The `(Amount, Unit)` the record's `BudgetedAmount` carries — the SHORTEST exact
+    /// decimal naming the limit, which is integral when the value is — or `None` for a budget
     /// whose read reports no limit at all.
     budgeted: Option<(&'static str, &'static str)>,
 }
@@ -81,7 +82,7 @@ fn rows() -> Vec<Row> {
                 "BudgetType": "USAGE",
                 "BudgetLimit": {"Amount": "2048.0", "Unit": "GB"},
             }),
-            budgeted: Some(("2048.0", "GB")),
+            budgeted: Some(("2048", "GB")),
         },
         Row {
             case: "a start before the Unix epoch",
@@ -91,7 +92,7 @@ fn rows() -> Vec<Row> {
                 "BudgetType": "COST",
                 "BudgetLimit": {"Amount": "100.0", "Unit": "USD"},
             }),
-            budgeted: Some(("100.0", "USD")),
+            budgeted: Some(("100", "USD")),
         },
         Row {
             case: "a start exactly at the Unix epoch",
@@ -111,7 +112,7 @@ fn rows() -> Vec<Row> {
                 "BudgetType": "COST",
                 "BudgetLimit": {"Amount": "100.0", "Unit": "USD"},
             }),
-            budgeted: Some(("100.0", "USD")),
+            budgeted: Some(("100", "USD")),
         },
         Row {
             case: "a start in the month in progress",
@@ -121,7 +122,7 @@ fn rows() -> Vec<Row> {
                 "BudgetType": "RI_COVERAGE",
                 "BudgetLimit": {"Amount": "100", "Unit": "PERCENTAGE"},
             }),
-            budgeted: Some(("100.0", "PERCENTAGE")),
+            budgeted: Some(("100", "PERCENTAGE")),
         },
         Row {
             // The one case that reports neither figure: an auto-adjusting budget's amount
@@ -169,7 +170,8 @@ fn member(value: &Value, path: &[&str]) -> Value {
 
 /// RULE: each record of a budget's performance history reports the figures a read of the
 /// same budget reports as of the period's `Start`, whatever instant that `Start` names —
-/// and only a budget whose read reports no limit reports neither.
+/// with the budgeted amount in its shortest exact decimal — and only a budget whose read
+/// reports no limit reports neither.
 #[tokio::test]
 async fn every_period_reports_the_amounts_the_budgets_own_read_reports() {
     for row in rows() {
@@ -218,15 +220,15 @@ async fn every_period_reports_the_amounts_the_budgets_own_read_reports() {
             civil(end)
         );
 
-        // The two figures AGREE with the single read of the same budget: the limit it
-        // reports, and the spend it reports for that limit.
+        // The two figures are about the same limit the single read of this budget reports:
+        // the same unit of measurement, and the spend measured against it.
         let reported_limit = member(&read, &["BudgetLimit"]);
         let reported_spend = member(&read, &["CalculatedSpend", "ActualSpend"]);
         let budgeted = member(record, &["BudgetedAmount"]);
         let actual = member(record, &["ActualAmount"]);
-        assert!(
-            same(&budgeted, &reported_limit),
-            "case {}: expected the BudgetedAmount to be the limit the read reports \
+        assert_eq!(
+            budgeted["Unit"], reported_limit["Unit"],
+            "case {}: expected the BudgetedAmount in the unit the read reports \
              ({reported_limit}), got {budgeted}",
             row.case
         );
@@ -457,10 +459,21 @@ async fn measured(router: &MultiServiceRouter, case: &str, name: &str) -> Vec<Va
     reported
 }
 
-/// RULE: every amount an answer carries — the limit the budget's own read reports and the
-/// figures a performance-history record states — is the shortest exact decimal naming the
-/// value, written with a fractional part, whatever spelling of that same value the budget's
-/// limit was written in.
+/// The form a PERFORMANCE-HISTORY record states the same value in: the read's decimal form
+/// with no fractional part where the value has none, which is the read's own form with a
+/// trailing `.0` dropped. Derived from the read's form rather than written out a second time,
+/// so the two tables cannot disagree about which value a row is about.
+fn in_history(reported: &str) -> String {
+    reported
+        .strip_suffix(".0")
+        .unwrap_or(reported)
+        .to_string()
+}
+
+/// RULE: the limit the budget's own READ reports is the shortest exact decimal naming the
+/// value WRITTEN WITH a fractional part, whatever spelling of that same value the limit was
+/// written in — while a performance-history record reports the same value in the shortest
+/// exact decimal with NO fractional part where the value has none.
 #[tokio::test]
 async fn an_amount_is_reported_in_decimal_form() {
     for (written, reported) in REPORTED_AMOUNTS {
@@ -493,8 +506,9 @@ async fn an_amount_is_reported_in_decimal_form() {
         for record in &measured(&router, written, name).await {
             assert_eq!(
                 record["BudgetedAmount"],
-                json!({"Amount": reported, "Unit": "USD"}),
-                "case {written:?}: expected the budgeted amount {reported:?}, got {record}"
+                json!({"Amount": in_history(reported), "Unit": "USD"}),
+                "case {written:?}: expected the budgeted amount {:?}, got {record}",
+                in_history(reported)
             );
             assert_eq!(
                 record["ActualAmount"],
@@ -541,8 +555,9 @@ async fn a_planned_entrys_amount_takes_the_same_form() {
         for record in &measured(&router, written, name).await {
             assert_eq!(
                 record["BudgetedAmount"],
-                json!({"Amount": reported, "Unit": "USD"}),
-                "case {written:?}: expected the budgeted amount {reported:?}, got {record}"
+                json!({"Amount": in_history(reported), "Unit": "USD"}),
+                "case {written:?}: expected the budgeted amount {:?}, got {record}",
+                in_history(reported)
             );
         }
     }

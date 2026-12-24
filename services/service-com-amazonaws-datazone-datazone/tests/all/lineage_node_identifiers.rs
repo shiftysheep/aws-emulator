@@ -41,6 +41,15 @@ const DATASET_NODE_TYPE: &str = "amazon.datazone.DatasetLineageNodeType";
 const JOB_NODE_TYPE: &str = "amazon.datazone.JobLineageNodeType";
 const JOB_RUN_NODE_TYPE: &str = "amazon.datazone.JobRunLineageNodeType";
 
+/// The revision each of those MANAGED node types stands at, which is what a node of the type
+/// reports as its `typeRevision` (smithy_query query="operation"
+/// operation="GetLineageNode": `typeRevision` targets `Revision`): the service has taken the
+/// dataset type further than the other two, and a node reports its TYPE's revision rather
+/// than anything of its own.
+const DATASET_NODE_TYPE_REVISION: &str = "5";
+const JOB_NODE_TYPE_REVISION: &str = "1";
+const JOB_RUN_NODE_TYPE_REVISION: &str = "1";
+
 /// The instant every event in this suite states, and the same instant as epoch seconds —
 /// which is how the wire reports a timestamp here.
 const EVENT_TIME: &str = "2026-05-06T07:08:09Z";
@@ -269,34 +278,39 @@ async fn each_node_kind_is_named_and_typed_by_its_own_rule() {
 
     for row in rows() {
         // One expectation per thing the event named: the identifier that addresses the node
-        // (RULE 1), the type it must carry (RULE 2) and the name the event gave the thing.
-        let expected: [(&str, String, &str, &str); 4] = [
+        // (RULE 1), the type it must carry (RULE 2), the name the event gave the thing and the
+        // revision that type stands at.
+        let expected: [(&str, String, &str, &str, &str); 4] = [
             (
                 "the dataset the run read",
                 row.input.dataset_identifier(),
                 DATASET_NODE_TYPE,
                 row.input.name,
+                DATASET_NODE_TYPE_REVISION,
             ),
             (
                 "the dataset the run wrote",
                 row.output.dataset_identifier(),
                 DATASET_NODE_TYPE,
                 row.output.name,
+                DATASET_NODE_TYPE_REVISION,
             ),
             (
                 "the job the run belongs to",
                 row.job.job_identifier(),
                 JOB_NODE_TYPE,
                 row.job.name,
+                JOB_NODE_TYPE_REVISION,
             ),
             (
                 "the run itself",
                 row.job.run_identifier(row.run_id),
                 JOB_RUN_NODE_TYPE,
                 row.run_id,
+                JOB_RUN_NODE_TYPE_REVISION,
             ),
         ];
-        for (kind, identifier, type_name, name) in expected {
+        for (kind, identifier, type_name, name, type_revision) in expected {
             let case = format!("{}: {kind}", row.case);
             let node = await_node(&dz, &domain, &case, &identifier).await;
             assert_eq!(
@@ -310,7 +324,7 @@ async fn each_node_kind_is_named_and_typed_by_its_own_rule() {
                     identifier.clone(),
                     type_name.to_string(),
                     name.to_string(),
-                    "1".to_string(),
+                    type_revision.to_string(),
                 ),
                 "case {case:?}: expected the node the event named, got {node:?}"
             );
@@ -444,7 +458,7 @@ async fn a_node_read_names_the_node_and_its_neighbours_by_the_same_identifiers()
                     JOB_NODE_TYPE.to_string(),
                     row.job.name.to_string(),
                     member(&job_node, "id"),
-                    "1".to_string(),
+                    JOB_NODE_TYPE_REVISION.to_string(),
                 ),
                 "case {case:?}: addressed by {addressed_by}: expected the stored node, got {:?}",
                 read.body

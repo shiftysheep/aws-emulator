@@ -3,9 +3,12 @@
 //! @op DeleteChannelBan
 //!
 //! Removes a ban from the stored channel, which is what the model says has to happen
-//! before a banned member can be added back by `CreateChannelMembership`. Removing a ban
-//! is a moderator's action, one of the capabilities the model lists on
-//! `CreateChannelModerator`.
+//! before a banned member can be added back by `CreateChannelMembership`. Removing a ban is
+//! one of the capabilities the model lists on `CreateChannelModerator`, so the
+//! `x-amz-chime-bearer` must MODERATE the channel or ADMINISTER its app instance, exactly as
+//! it must for every other action the moderator role carries
+//! ([`crate::state::ChannelRecord::moderation_refusal`]); any other caller is refused the
+//! modelled `ForbiddenException` and the channel keeps every ban it holds.
 //!
 //! ## Shape of an operation
 //!
@@ -216,11 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
 
-        // Deleting a ban is a MODERATOR's action, and a caller the channel itself bans
-        // holds none of a moderator's capabilities while that ban stands — least of all the
-        // one that would lift its own ban. An administrator of the channel's app instance
-        // holds the action as a moderator of the channel does
-        // ([`crate::state::ChannelRecord::moderation_refusal`]).
+        // Lifting a ban is one of the actions this service reserves to the channel's
+        // moderators, so the two roles that carry it decide the call
+        // ([`crate::state::ChannelRecord::moderation_refusal`]): a moderator of the channel,
+        // which a caller the channel itself bans is not for as long as that ban stands —
+        // least of all over its own ban — and an administrator of the channel's app
+        // instance, an authority held over the app instance that no record of the channel
+        // withdraws.
         let administers = admin_directory
             .lock()
             .administers(&channel.app_instance_arn, &input.chime_bearer);

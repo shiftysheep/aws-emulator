@@ -89,7 +89,7 @@ const REPORTED_NAMESPACES: &[(&str, &str)] = &[
     ("a4b", "Alexa for Business"),
     ("batch", "AWS Batch"),
     ("braket", "Amazon Braket"),
-    ("cassandra", "Amazon Keyspaces"),
+    ("cassandra", "Amazon Keyspaces (for Apache Cassandra)"),
     ("execute-api", "Amazon API Gateway"),
 ];
 

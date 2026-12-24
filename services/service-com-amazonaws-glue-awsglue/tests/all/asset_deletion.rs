@@ -96,12 +96,11 @@ async fn assert_asset_misses(router: &MultiServiceRouter, case: &str, identifier
         error_code(&body).contains("EntityNotFoundException"),
         "case {case}: expected EntityNotFoundException for {identifier:?}, got {body}"
     );
-    // The refusal's `Message` member, pinned exactly: this surface's refusal text is itself
-    // a JSON document carrying the sentence under a `Message` key, with the identifier from
-    // the request as its one variable part.
+    // The refusal's `Message` member, pinned exactly: this surface carries the sentence itself
+    // in that member, with the identifier from the request as its one variable part.
     assert_eq!(
         error_message(&body),
-        format!(r#"{{"Message":"Asset not found: {identifier}"}}"#),
+        format!("Asset not found: {identifier}"),
         "case {case}: expected the asset surface's own miss wording, got {body}"
     );
 }

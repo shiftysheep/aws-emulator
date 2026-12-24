@@ -33,9 +33,9 @@
 //! What the neighbours pin and this one does not repeat: the AppConfig crate's
 //! `rollout_percentage_gates_serving` tables the gate over `GetConfiguration` for a HOSTED
 //! profile, the AppConfigData crate's `rollout_percentage_splits_sessions` and
-//! `zz_growth_schedule_gates_sessions` do the same for sessions over a hosted profile, and
-//! this file's own neighbour `appconfig_external_source_configuration` follows an external
-//! source through rollouts it waits out COMPLETELY. None of them reads a fleet while a rollout
+//! `zz_growth_schedule_gates_sessions` do the same for sessions over a hosted profile, and the
+//! AppConfig crate's `parameter_sourced_configuration_selector` follows an external source
+//! through rollouts it waits out COMPLETELY. None of them reads a fleet while a rollout
 //! of an externally stored configuration is part-way through, and none of them asserts that
 //! the share the CONTROL plane reports and the share the two readers serve at are the same
 //! one.

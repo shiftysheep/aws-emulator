@@ -229,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(role_arn) = input.execution_role_arn.as_deref() {
             if crate::state::execution_role_is_unassumable(ctx, &region, role_arn).await {
                 return Err(CreateBrowserErrorModeled::ValidationException(
-                    crate::state::browser_execution_role_validation_failed(role_arn),
+                    crate::state::browser_role_validation_failed(role_arn),
                 )
                 .into());
             }

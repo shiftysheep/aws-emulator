@@ -66,6 +66,52 @@ pub struct DnsConfig {
     pub dns_records: Vec<DnsRecord>,
 }
 
+/// A service's `DnsConfig` as a READ reports it: the stored configuration for a service
+/// that registers Route 53 records, and a `DnsConfig` carrying no member at all for a
+/// service that registers none.
+///
+/// `DnsConfig$DnsRecords` is modelled `@required`, so [`DnsConfig`] — the form a REQUEST
+/// carries — holds the record list as a bare `Vec` and a request that states no list is
+/// refused for the member it left out. A service that registers no record has no list to
+/// report, and an empty one is not a value that member can hold, so the reported form
+/// keeps the structure and reports none of its members.
+#[derive(Debug, Clone, Default)]
+pub struct ReportedDnsConfig {
+    /// The configuration the service stores, or `None` for a service that registers no
+    /// record.
+    pub configured: Option<DnsConfig>,
+}
+
+impl ReportedDnsConfig {
+    /// The reported form of a stored configuration.
+    pub fn new(configured: Option<DnsConfig>) -> Self {
+        Self { configured }
+    }
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for ReportedDnsConfig {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        match self.configured.as_ref() {
+            Some(configured) => ::aws_smithy_schema::serde::SerializableStruct::serialize_members(
+                configured, serializer,
+            ),
+            None => Ok(()),
+        }
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for ReportedDnsConfig {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        <DnsConfig as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(deserializer)
+            .map(|configured| Self::new(Some(configured)))
+    }
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.servicediscovery#DnsRecord")]
 #[derive(Debug, Clone, Default)]
 pub struct DnsRecord {
@@ -97,7 +143,7 @@ pub struct Service {
     pub namespace_id: Option<String>,
     pub description: Option<String>,
     pub instance_count: Option<i32>,
-    pub dns_config: Option<DnsConfig>,
+    pub dns_config: Option<ReportedDnsConfig>,
     pub r#type: Option<String>,
     pub health_check_config: Option<HealthCheckConfig>,
     pub health_check_custom_config: Option<HealthCheckCustomConfig>,

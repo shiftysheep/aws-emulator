@@ -403,10 +403,10 @@ async fn a_transactional_action_list_outside_its_cap_quotes_the_list_at_its_memb
             json!({"TransactItems": Value::Array(actions.clone())}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
+        let expected = crate::transact_items_cap_refusal::expected_cap_message();
         assert_eq!(
             stated, expected,
-            "case {case:?} ({operation}): expected the quoted list at its member, got {stated:?}"
+            "case {case:?} ({operation}): expected the member and the bound alone, got {stated:?}"
         );
         // What the emulator COUNTED about the request does not reach the clause: the walk's
         // own summary of the collection above all.

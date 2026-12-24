@@ -40,6 +40,12 @@ hex = { workspace = true }
 # identity its `nextToken` carries, so a token issued for one set of filters is refused
 # under another without the token outgrowing the modelled `InstanceNextToken` length.
 sha2 = { workspace = true }
+# The Amazon S3 client this service WRITES a flow run's data through: the object a flow whose
+# target is an S3 one leaves under `s3://<bucketName>/<prefix>/`
+# (`state::flow_target_write`), put over the emulator's own in-process transport — the same
+# seam the shared source listing reads through. Only the generated client is needed: the
+# emulator supplies the transport, so the SDK's own HTTPS stack is left out.
+aws-sdk-s3 = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -61,12 +67,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # ... and the Amazon S3 object store, mounted beside this one by the S3-source ingestion
 # suite: an object put under a flow source's prefix is what triggers that flow's ingestion,
-# so the suite stages the objects where S3 holds them.
+# so the suite stages the objects where S3 holds them — and reads back the object a flow's
+# target was written. The SDK client the suites drive it through is a normal dependency of
+# this crate (`aws-sdk-s3` above), the service itself writing those objects.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
-# ... through Amazon S3's own SDK client, driven over the in-process callback — the same seam
-# the ingestion lists those objects through. Only the generated client is needed: the
-# emulator supplies the transport.
-aws-sdk-s3 = { version = "1", default-features = false }
 
 [lints]
 workspace = true

@@ -259,8 +259,7 @@ use crate::ops::types::{
 use crate::state::{
     managed_cache_policy, matches_path_pattern, same_domain, CachedEdgeResponse,
     ComAmazonawsCloudfrontCloudfront20200531State, StoredDistribution, DEFAULT_ALLOWED_METHODS,
-    DEFAULT_COMPRESS, DEFAULT_ORIGIN_READ_TIMEOUT, GEO_RESTRICTION_BLACKLIST,
-    GEO_RESTRICTION_WHITELIST,
+    DEFAULT_COMPRESS, GEO_RESTRICTION_BLACKLIST, GEO_RESTRICTION_WHITELIST,
 };
 
 /// The reserved path segment that names a DATA plane on the one endpoint this emulator
@@ -567,7 +566,7 @@ const METHOD_NOT_ALLOWED_DETAIL: &str =
 /// against the representation it is about to serve ([`conditional`]), so one viewer's
 /// revalidation never becomes what the cache holds for the object and every later viewer —
 /// conditional or not — is answered from the one entry.
-const HEADERS_NEVER_FORWARDED: [&str; 15] = [
+const HEADERS_NEVER_FORWARDED: [&str; 17] = [
     "authorization",
     "connection",
     "keep-alive",
@@ -588,6 +587,12 @@ const HEADERS_NEVER_FORWARDED: [&str; 15] = [
     // origin request carries it. The VALUE is the viewer's `Origin`, and it travels under that
     // header where the behaviour's policies name it ([`viewer_origin`]).
     response_headers::VIEWER_ORIGIN,
+    // The reserved names the viewer's own TLS fingerprints reach this data plane under, for
+    // the same reason: they are this emulator's plumbing between a distribution's own address
+    // and this service, and what they carry is a property of the viewer's HANDSHAKE, which no
+    // origin request of the edge's own states.
+    super::web_acl::VIEWER_JA3_FINGERPRINT,
+    super::web_acl::VIEWER_JA4_FINGERPRINT,
 ];
 
 /// The response headers an answer the edge serves does NOT carry over from the origin's own
@@ -1600,6 +1605,7 @@ pub async fn serve<Eng: Send + Sync + 'static>(
         Some(served) => super::web_acl::refusal(
             engine,
             &served.web_acl_id,
+            &served.id,
             req,
             &served.viewer_path,
             &served.query,
@@ -2073,16 +2079,22 @@ fn refused_signed_access(refusal: signed_access::Refusal, cf_id: &str) -> RtResp
 /// through: the status, headers and body WAF decided, under the edge's own request id and
 /// reported as an answer CloudFront produced itself rather than one an origin did.
 ///
+/// A refusal WAF worded no response for is CLOUDFRONT's own answer
+/// ([`super::web_acl::Refusal::generated`]): "CloudFront responds to requests either with the
+/// requested content or with an HTTP 403 status code (Forbidden)", and that answer is the
+/// edge's generated error page — the same document every other request CloudFront refuses
+/// itself is answered with, carrying `text/html` and the detail line for a blocked request.
+/// Every response the web ACL DID configure is served exactly as WAF composed it.
+///
 /// It NAMES the edge in its `Server` for that same reason ([`SERVER`]): no origin was asked, so
 /// the refusal is CloudFront's own answer and a client reads which layer refused it off that
 /// header — stated after the refusal's own headers, so one answer names one server.
 fn refused_by_web_acl(refusal: super::web_acl::Refusal, cf_id: &str) -> RtResponse {
-    let mut response = served(
-        refusal.status,
-        refusal.body,
-        CACHE_ERROR,
-        cf_id,
-    );
+    let mut response = if refusal.generated {
+        generated(refusal.status, REQUEST_BLOCKED_DETAIL, cf_id)
+    } else {
+        served(refusal.status, refusal.body, CACHE_ERROR, cf_id)
+    };
     if let Some(content_type) = refusal.content_type {
         let _ = response
             .headers_mut()
@@ -2096,6 +2108,11 @@ fn refused_by_web_acl(refusal: super::web_acl::Refusal, cf_id: &str) -> RtRespon
         .try_insert("server", SERVER.to_string());
     response
 }
+
+/// The detail line CloudFront's generated page carries for a viewer request the web ACL in
+/// front of the distribution blocked without wording a response of its own: the request was
+/// blocked, which is what the edge has to say about it.
+const REQUEST_BLOCKED_DETAIL: &str = "Request blocked.";
 
 /// The distribution one viewer request resolved to, and everything about it the edge still
 /// needs once the store's lock is released: the id its series is counted under, whether its
@@ -3255,30 +3272,12 @@ const MAX_ORIGIN_READ_TIMEOUT_SECONDS: u64 = 120;
 
 /// How long the edge waits for the origin's response.
 ///
-/// `CustomOriginConfig$OriginReadTimeout` / `S3OriginConfig$OriginReadTimeout` /
-/// `VpcOriginConfig$OriginReadTimeout`, in seconds — each the same "how long, in seconds,
-/// CloudFront waits for a response from the origin" on the configuration the origin carries —
-/// and [`DEFAULT_ORIGIN_READ_TIMEOUT`] for an origin that names none, clamped to the range
-/// those members document.
+/// The seconds the origin is read under, as the configuration states them or as the service
+/// supplies them ([`crate::state::origin_read_timeout_seconds`] — the one reading of that
+/// member the refusal of an inconsistent completion timeout takes too), clamped to the range
+/// the member documents.
 fn origin_read_timeout(origin: &Origin) -> Duration {
-    let seconds = origin
-        .custom_origin_config
-        .as_ref()
-        .and_then(|custom| custom.origin_read_timeout)
-        .or_else(|| {
-            origin
-                .s3_origin_config
-                .as_ref()
-                .and_then(|s3| s3.origin_read_timeout)
-        })
-        .or_else(|| {
-            origin
-                .vpc_origin_config
-                .as_ref()
-                .and_then(|vpc| vpc.origin_read_timeout)
-        })
-        .unwrap_or(DEFAULT_ORIGIN_READ_TIMEOUT);
-    let seconds = u64::try_from(seconds).unwrap_or(0);
+    let seconds = u64::try_from(crate::state::origin_read_timeout_seconds(origin)).unwrap_or(0);
     Duration::from_secs(seconds.clamp(1, MAX_ORIGIN_READ_TIMEOUT_SECONDS))
 }
 

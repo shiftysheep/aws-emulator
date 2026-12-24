@@ -265,13 +265,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|c| c.app_instance_arn == input.app_instance_arn)
             .filter(|c| c.privacy == wanted_privacy)
             .collect();
-        view.sort_by(|left, right| left.arn.cmp(&right.arn));
+        crate::state::ordered_by_cursor(&mut view, |channel| channel.arn.as_str());
 
-        // A `NextToken` names the last channel of the previous page, so this page
-        // resumes at the one after it in THIS ordered view — the one paging rule every
-        // listing of this service cuts its page by ([`crate::state::page_of`]).
+        // A `NextToken` names the last channel of the previous page AND the view it was
+        // issued for — the app instance's channels of the requested privacy — so this page
+        // resumes at the one after it in THAT ordered view, and a token presented to another
+        // of this listing's views is refused instead ([`crate::state::page_of`]).
+        let identity = crate::state::view_identity(&[
+            Some(input.app_instance_arn.as_str()),
+            Some(wanted_privacy),
+        ]);
         let page = crate::state::page_of(
             &view,
+            &identity,
             page_size,
             token_key,
             input.next_token.as_deref(),

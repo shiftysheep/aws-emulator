@@ -2018,11 +2018,11 @@ pub fn service_deployment_not_found_to_stop_message(arn: &str) -> String {
 /// waiting for an action at — one of its hooks that has already run, a hook of another rollout,
 /// and an id nothing was minted under alike.
 ///
-/// RECORDED wording: ONE fixed sentence covering every way a WELL-FORMED `hookId`
-/// ([`is_lifecycle_hook_id`]) fails to name a hook this call can act on, echoing neither the id
-/// nor the rollout the request named. A value spelled as no id this API hands out never reaches
-/// it: that one is refused for its SPELLING, naming the form a hookId is written in
-/// ([`invalid_lifecycle_hook_id_message`]).
+/// RECORDED wording: ONE fixed sentence covering every way a `hookId` SPELLED as an id this API
+/// hands out ([`is_lifecycle_hook_id`]) fails to name a hook this call can act on, echoing
+/// neither the id nor the rollout the request named. A value spelled as no id of that kind
+/// never reaches it: that one is refused for its SPELLING, naming the form a hookId is written
+/// in ([`invalid_lifecycle_hook_id_message`]).
 pub const LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE: &str =
     "Provided hookId is either completed, unavailable, or not associated with the given \
      Resource ARN";
@@ -2049,8 +2049,7 @@ pub const SERVICE_DEPLOYMENT_TERMINAL_MESSAGE: &str =
 pub const DAEMON_TASK_DEFINITION_ALL_STATUS_MESSAGE: &str =
     "ALL status can only be used with LAST_REGISTERED revision";
 
-/// The literal first segment of every lifecycle hook id, as the format
-/// [`LIFECYCLE_HOOK_ID_FORMAT`] spells it.
+/// The literal first segment of every lifecycle hook id this service mints.
 pub(super) const LIFECYCLE_HOOK_ID_PREFIX: &str = "ecs";
 
 /// The form a `DeploymentLifecycleHookDetail$hookId` is MINTED in: the literal `ecs`, the
@@ -2063,10 +2062,15 @@ pub(super) const LIFECYCLE_HOOK_ID_PREFIX: &str = "ecs";
 /// ([`invalid_lifecycle_hook_id_message`]) rather than reported as a hook that is unavailable.
 pub const LIFECYCLE_HOOK_ID_FORMAT: &str = "ecs-{hookType}-{id}";
 
+/// How many characters the IDENTIFIER segment of a hook id carries: the width of the UUID
+/// Amazon ECS spells an identifier of this kind in ([`is_uuid`]), which is what
+/// [`is_lifecycle_hook_id`] holds that segment to.
+const LIFECYCLE_HOOK_IDENTIFIER_CHARS: usize = 36;
+
 /// Whether `hook_id` is SPELLED as an id this API hands out ([`LIFECYCLE_HOOK_ID_FORMAT`]): the
-/// literal [`LIFECYCLE_HOOK_ID_PREFIX`], a non-empty hook-type segment behind it, and behind that
-/// an id spelled as the UUID Amazon ECS spells an identifier of this kind in
-/// ([`is_uuid`], the reading every member of this service whose id is a UUID is checked by).
+/// literal [`LIFECYCLE_HOOK_ID_PREFIX`], a non-empty hook-type segment behind it, and behind
+/// that an identifier spelled the way Amazon ECS spells one of this kind
+/// ([`is_lifecycle_hook_identifier`]).
 ///
 /// The hook TYPE is read as any non-empty segment rather than against the
 /// `DeploymentLifecycleHookTargetType` values: the form states that the segment names a hook
@@ -2079,7 +2083,30 @@ pub fn is_lifecycle_hook_id(hook_id: &str) -> bool {
         .strip_prefix(LIFECYCLE_HOOK_ID_PREFIX)
         .and_then(|rest| rest.strip_prefix('-'))
         .and_then(|rest| rest.split_once('-'))
-        .is_some_and(|(hook_type, id)| !hook_type.is_empty() && is_uuid(id))
+        .is_some_and(|(hook_type, id)| {
+            !hook_type.is_empty() && is_lifecycle_hook_identifier(id)
+        })
+}
+
+/// Whether `id` is SPELLED as the identifier segment of a hook id: the CHARACTERS an
+/// identifier of this kind is written with — the hexadecimal digits of a UUID and the hyphens
+/// between its groups — at the WIDTH one has
+/// ([`LIFECYCLE_HOOK_IDENTIFIER_CHARS`]), and no clause on where those hyphens fall.
+///
+/// Those two clauses are what separates the two sentences this operation words, and they are
+/// the ones its recorded refusals draw: an identifier the caller altered inside its own width
+/// — the groups regrouped, a digit moved — is of this spelling and is answered about the HOOK
+/// it names none of ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]), while a segment carrying letters
+/// no hexadecimal digit uses, or of another width, is spelled as no identifier of this kind at
+/// all and is answered about the FORM ([`invalid_lifecycle_hook_id_message`]). The GROUPING a
+/// minted id carries ([`is_uuid`], which [`uuid_from_sequence`] writes) is therefore not asked
+/// here: holding a request's id to it answers the form for values the service is recorded
+/// answering the hook for.
+fn is_lifecycle_hook_identifier(id: &str) -> bool {
+    id.len() == LIFECYCLE_HOOK_IDENTIFIER_CHARS
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
 }
 
 /// The `InvalidParameterException` message for a `hookId` whose SPELLING is not the form this

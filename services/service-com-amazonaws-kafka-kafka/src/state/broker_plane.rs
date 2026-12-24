@@ -621,9 +621,11 @@ pub fn max_message_bytes(configuration: &BTreeMap<String, String>) -> usize {
 /// whose resolver answers no name minted under that zone. What a method requires of
 /// a client is its scheme's: the plaintext one encrypts nothing, the TLS one encrypts
 /// and authenticates no client, and each SASL one requires the exchange its mechanism
-/// defines before anything else is served. The PORT a client dials is the core's, not
-/// MSK's: the core owns the socket and assigns its port, and the control plane
-/// publishes the one it assigned.
+/// defines before anything else is served. The PORT a PUBLISHED PAIR carries is the core's,
+/// not MSK's: the core owns the socket and assigns its port, and the control plane publishes
+/// the one it assigned — and a broker also answers its own name on the port Amazon MSK
+/// documents for the method ([`Self::port`], [`node_authorities`]), which is the pair a client
+/// configured for that method carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AccessPath {
     /// Unencrypted, unauthenticated access.
@@ -666,6 +668,33 @@ impl AccessPath {
             Self::SaslIam | Self::PublicSaslIam | Self::VpcSaslIam => {
                 &[sasl::Mechanism::AwsMskIam, sasl::Mechanism::OAuthBearer]
             }
+        }
+    }
+
+    /// The PORT Amazon MSK answers this access method's Apache Kafka connections on, from
+    /// "Port information for Amazon MSK": the port is a property of the METHOD, so a client
+    /// configuration, a security-group rule or a hard-coded broker address written for a
+    /// method names this number.
+    ///
+    /// It is NOT the port a pair this service publishes carries — the core owns the socket and
+    /// assigns its port, and the control plane publishes the one it assigned
+    /// ([`AccessPath`]) — but it IS a port a broker of the cluster answers at: a node is
+    /// reachable under its OWN name at this port as well, because that name resolves to that
+    /// node for every client of this emulator that can reach an MSK broker at all
+    /// ([`node_authorities`]).
+    #[must_use]
+    pub fn port(self) -> u16 {
+        match self {
+            Self::Plaintext => super::PORT_PLAINTEXT,
+            Self::Tls => super::PORT_TLS,
+            Self::SaslScram => super::PORT_SASL_SCRAM,
+            Self::SaslIam => super::PORT_SASL_IAM,
+            Self::PublicTls => super::PORT_PUBLIC_TLS,
+            Self::PublicSaslScram => super::PORT_PUBLIC_SASL_SCRAM,
+            Self::PublicSaslIam => super::PORT_PUBLIC_SASL_IAM,
+            Self::VpcTls => super::PORT_VPC_TLS,
+            Self::VpcSaslScram => super::PORT_VPC_SASL_SCRAM,
+            Self::VpcSaslIam => super::PORT_VPC_SASL_IAM,
         }
     }
 }
@@ -915,10 +944,11 @@ struct ServedMethod<'a> {
     path: AccessPath,
 }
 
-/// Every address ONE broker node of an endpoint is reachable at, all of them on `port`, the
-/// one port its access method is published on: the node's OWN name, the address its interface
-/// holds in the client VPC where Amazon EC2 assigned one, and — for the node the method's
-/// socket answers as — the address the method is published at.
+/// Every address ONE broker node of an endpoint is reachable at: the node's OWN name, the
+/// address its interface holds in the client VPC where Amazon EC2 assigned one, and — for the
+/// node the method's socket answers as — the address the method is published at, each on
+/// `port`, the one port its access method is published on; plus the node's own name on the
+/// PORT Amazon MSK documents for that method ([`AccessPath::port`]).
 ///
 /// A node's own name first: that is the node's identity, answered as this node by the DNS of
 /// the cluster's client VPC and by the register of the planes this emulator serves in process,
@@ -931,22 +961,43 @@ struct ServedMethod<'a> {
 /// that socket answers as — since one address cannot stand for two nodes, and it is the only
 /// address a cluster holding no broker node of its own (which has no per-node name) is
 /// reachable at.
+///
+/// A node answers its own name on TWO ports, which is what lets a client reach a broker at the
+/// address Amazon MSK documents for it. The port of a PUBLISHED pair is the core's, because the
+/// core owns the socket and assigns its port — but a client that reaches an MSK broker at all
+/// is one inside the cluster's VPC, and inside a VPC a broker answers `b-<id>.<cluster>` on the
+/// access method's own published port (9092 in the clear, 9094 over TLS, 9096 for SASL/SCRAM,
+/// 9098 for SASL/IAM and the public and multi-VPC siblings of each): that pair is the one every
+/// client configuration, every security-group rule and every hard-coded broker address carries,
+/// so a client that dials a node's name there reaches that node rather than an address nothing
+/// answers at. The documented port is recorded under the node's own NAME alone and never under
+/// an address of a network: a name carries the cluster's own DNS suffix and so names one node
+/// of one cluster, while two clusters placed in two networks of the same range hold the same
+/// private addresses, which one port shared by every cluster could not tell apart. A method the
+/// cluster does not offer has no endpoint at all, so nothing is recorded at its documented port
+/// either.
 fn node_authorities(
     node: &PublishedNode,
     served_host: &str,
     port: u16,
+    path: AccessPath,
     leading: bool,
 ) -> Vec<String> {
-    let pair = |host: &str| ::service_common::data_plane_addressing::host_port_authority(host, port);
+    let at = |host: &str, port: u16| {
+        ::service_common::data_plane_addressing::host_port_authority(host, port)
+    };
     let mut authorities = Vec::new();
     if !node.host.is_empty() {
-        authorities.push(pair(&node.host));
+        authorities.push(at(&node.host, port));
+        if path.port() != port {
+            authorities.push(at(&node.host, path.port()));
+        }
     }
     if leading || node.host.is_empty() {
-        authorities.push(pair(served_host));
+        authorities.push(at(served_host, port));
     }
     if let Some(address) = node.address.as_deref() {
-        authorities.push(pair(address));
+        authorities.push(at(address, port));
     }
     authorities
 }
@@ -1094,7 +1145,7 @@ fn publish_node<Eng: Send + Sync + 'static>(
                 state,
                 &planes,
                 node.id,
-                node_authorities(node, &served_host, port, leading),
+                node_authorities(node, &served_host, port, served_method.path, leading),
             )
         },
     );

@@ -153,7 +153,10 @@ const STOPPED_ONLY: &[Asked] = &[
     Asked {
         case: "its Nitro Enclaves support",
         action: "ModifyInstanceAttribute",
-        fields: &[("EnclaveOptions.Value", "true")],
+        // `EnclaveOptions` carries its flag as `Enabled` rather than as the `Value` every
+        // attribute of the `AttributeBooleanValue` kind carries
+        // (`smithy_query(query="shape",shape="EnclaveOptionsRequest")`).
+        fields: &[("EnclaveOptions.Enabled", "true")],
         admitted_when_stopped: false,
     },
     Asked {

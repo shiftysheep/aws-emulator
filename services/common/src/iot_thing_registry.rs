@@ -19,14 +19,15 @@
 //!   parse and held to the IoT family's own `ThingName` grammar
 //!   ([`crate::iot_job_executions::is_modeled_thing_name`]), because a name outside it is one
 //!   no `/things/{thingName}` request can address at all;
-//! * whether that plane HOLDS it ([`thing_is_absent`]) — `true` for ONE case: the plane
-//!   ANSWERED that it holds no such record (its modelled `ResourceNotFoundException`, HTTP
-//!   404). Everything else is a non-answer and refuses nothing: a request that could not be
-//!   built or signed, an answer that could not be read, another answer about the thing, and
-//!   an assembly with no IoT mounted to ask (whose 404 is the front door's own
-//!   `UnknownService`, told apart by the error shape the answer names). That asymmetry is
-//!   the one [`crate::iam_role`] and [`crate::s3_uri`] take: a refusal is grounded in what
-//!   the owning plane said, never in this process's silence.
+//! * what that plane ANSWERS about it ([`thing_record`], and [`thing_is_absent`] for a caller
+//!   that only asks whether it is gone) — it HOLDS the record, carrying the identity it minted
+//!   for that one creation of the name; it ANSWERED that it holds none (its modelled
+//!   `ResourceNotFoundException`, HTTP 404); or it answered NOTHING. The last is every other
+//!   case: a request that could not be built or signed, an answer that could not be read,
+//!   another answer about the thing, and an assembly with no IoT mounted to ask (whose 404 is
+//!   the front door's own `UnknownService`, told apart by the error shape the answer names).
+//!   That asymmetry is the one [`crate::iam_role`] and [`crate::s3_uri`] take: a refusal is
+//!   grounded in what the owning plane said, never in this process's silence.
 //!
 //! Each calling service keeps only the envelope its own API refuses with (the status, the
 //! error shape and the wording); nothing about which things exist is decided per service.
@@ -111,11 +112,78 @@ pub fn registry_region<'value>(
 /// states. A name outside the grammar [`thing_name_of_arn`] holds one to is never asked
 /// about, because no reader of that plane addresses it.
 pub async fn thing_is_absent(callback: &EmbeddedEmulator, region: &str, thing_name: &str) -> bool {
-    if !crate::iot_job_executions::is_modeled_thing_name(thing_name) {
-        return false;
-    }
-    record_is_absent(callback, region, &format!("{THINGS_SPACE}/{thing_name}")).await
+    thing_record(callback, region, thing_name).await == ThingRecord::Absent
 }
+
+/// What the AWS IoT control plane ANSWERS about one thing: it holds that record, it answered
+/// that it holds none, or it answered nothing at all.
+///
+/// The third case is a fact about this process rather than about the record — the question
+/// could not be put, signed or read, or no such plane is mounted to ask — and grounds nothing,
+/// which is the asymmetry the module header states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThingRecord {
+    /// That plane holds the thing, carrying the IDENTITY it minted for that record
+    /// (`DescribeThing$thingId`) when its answer spells one. The identity belongs to one
+    /// CREATION of the name: a thing deleted and created again under the same name is another
+    /// record and carries another identity, which is how a caller that stored the identity can
+    /// tell the two apart.
+    Held { thing_id: Option<String> },
+    /// That plane answered that it holds no such record (its modelled
+    /// `ResourceNotFoundException`, HTTP 404).
+    Absent,
+    /// Nothing was answered.
+    Unanswered,
+}
+
+/// What that plane answers about the thing named `thing_name` in `region`, read through the
+/// reader the IoT model binds for one (`DescribeThing`, `GET /things/{thingName}`).
+///
+/// A name outside the IoT family's own `ThingName` grammar is never asked about, because no
+/// reader of that plane addresses it, and neither is a `region` that is no Region label.
+pub async fn thing_record(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    thing_name: &str,
+) -> ThingRecord {
+    if !crate::iot_job_executions::is_modeled_thing_name(thing_name) {
+        return ThingRecord::Unanswered;
+    }
+    let Some(region) = crate::arn::region_label(region) else {
+        return ThingRecord::Unanswered;
+    };
+    let Some(answer) = signed_get(callback, region, &format!("{THINGS_SPACE}/{thing_name}")).await
+    else {
+        return ThingRecord::Unanswered;
+    };
+    if answered_absent(&answer) {
+        return ThingRecord::Absent;
+    }
+    if !answer.status().is_success() {
+        // Another answer ABOUT the thing (a throttle, a fault, another plane's 404): it says
+        // nothing about whether the record is there.
+        return ThingRecord::Unanswered;
+    }
+    ThingRecord::Held {
+        thing_id: described_thing_id(&answer),
+    }
+}
+
+/// The identity that plane reports for the thing it just answered with
+/// (`DescribeThing$thingId`), or `None` when its answer spells none.
+fn described_thing_id(answer: &::aws_smithy_runtime_api::http::Response) -> Option<String> {
+    Some(
+        ::serde_json::from_slice::<::serde_json::Value>(answer.body().bytes()?)
+            .ok()?
+            .get(THING_ID_MEMBER)?
+            .as_str()?
+            .to_string(),
+    )
+}
+
+/// The member that reader reports the thing's own identity under (`DescribeThing$thingId`,
+/// "The ID of the thing to describe").
+const THING_ID_MEMBER: &str = "thingId";
 
 /// Whether the AWS IoT control plane ANSWERED, at `reader_path` in `region`, that it holds no
 /// such record: its modelled `ResourceNotFoundException` (HTTP 404), and nothing else.
@@ -137,8 +205,18 @@ pub async fn record_is_absent(
     let Some(answer) = signed_get(callback, region, reader_path).await else {
         return false;
     };
+    answered_absent(&answer)
+}
+
+/// Whether one answer of that plane is its ANSWER that it holds no such record: the status its
+/// readers refuse a missing record with and the error shape that refusal names, which is what
+/// separates it from any other 404 the in-process hop may answer.
+///
+/// One predicate, so every reading of that plane's answer here tells an absence apart from a
+/// non-answer the same way.
+fn answered_absent(answer: &::aws_smithy_runtime_api::http::Response) -> bool {
     answer.status().as_u16() == NOT_FOUND_STATUS
-        && named_error_shape(&answer).as_deref() == Some(RESOURCE_NOT_FOUND)
+        && named_error_shape(answer).as_deref() == Some(RESOURCE_NOT_FOUND)
 }
 
 /// `GET path` on the AWS IoT control plane in `region`, put in-process and answered as that
@@ -175,25 +253,14 @@ async fn signed_get(
 
 /// The error SHAPE a rendered failure names, read from the two places a JSON failure carries
 /// it — the header a REST client resolves the shape from, and the body's own discriminator —
-/// through this crate's one reading of them ([`crate::error_type_locator`]).
+/// through this crate's one reading of them
+/// ([`crate::error_type_locator::answered_error_shape`]).
 ///
 /// The header may carry the shape followed by `:<url>`, and either place may carry it
 /// namespaced; neither the suffix nor the namespace is part of the shape's name, and no SDK
 /// reads them as one.
 fn named_error_shape(answer: &::aws_smithy_runtime_api::http::Response) -> Option<String> {
-    let raw = match answer
-        .headers()
-        .get(crate::error_type_locator::ERROR_TYPE_HEADER)
-    {
-        Some(header) => header.to_string(),
-        None => ::serde_json::from_slice::<::serde_json::Value>(answer.body().bytes()?)
-            .ok()?
-            .get(crate::error_type_locator::SHAPE_DISCRIMINATOR)?
-            .as_str()?
-            .to_string(),
-    };
-    let without_suffix = raw.split(':').next().unwrap_or(&raw);
-    Some(crate::error_type_locator::shape_named(without_suffix).to_string())
+    crate::error_type_locator::answered_error_shape(answer)
 }
 
 #[cfg(test)]

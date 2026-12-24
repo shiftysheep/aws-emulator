@@ -43,7 +43,9 @@
 use serde_json::{json, Value};
 
 use super::queue_policy_authorization::{Emulator, OWNER_KEY};
-use super::support::{account, error_code, expected_arn, message_of, xml_element};
+use super::support::{
+    account, error_code, expected_arn, message_of, xml_element, QUERY_API_VERSION,
+};
 
 /// The class this endpoint names a credential that resolves to no principal by on its JSON
 /// request form: the class an `awsJson` front door gives a credential that is not valid where
@@ -141,27 +143,32 @@ async fn credential(emulator: &Emulator, row: &CredentialRow) -> String {
         Kind::AssumedRole => {
             let session = assumed_role_session(emulator, row.case, row.name).await;
             if row.standing == Standing::Deleted {
-                emulator
-                    .iam(
-                        row.case,
-                        "DeleteRolePolicy",
-                        &[
-                            ("RoleName", row.name.to_string()),
-                            ("PolicyName", "granted".to_string()),
-                        ],
-                    )
-                    .await;
-                emulator
-                    .iam(
-                        row.case,
-                        "DeleteRole",
-                        &[("RoleName", row.name.to_string())],
-                    )
-                    .await;
+                withdraw_role(emulator, row.case, row.name, true).await;
             }
             session
         }
     }
+}
+
+/// Delete the role `role_name`, with the inline policy it carries when `inline` says it has
+/// one: the two calls a client has to make, in the order `DeleteRole` requires ("you must
+/// delete the items attached to the role manually, or the deletion fails").
+async fn withdraw_role(emulator: &Emulator, case: &str, role_name: &str, inline: bool) {
+    if inline {
+        emulator
+            .iam(
+                case,
+                "DeleteRolePolicy",
+                &[
+                    ("RoleName", role_name.to_string()),
+                    ("PolicyName", "granted".to_string()),
+                ],
+            )
+            .await;
+    }
+    emulator
+        .iam(case, "DeleteRole", &[("RoleName", role_name.to_string())])
+        .await;
 }
 
 /// Bring the IAM user `row.name` to the row's standing: its key deactivated, or the user (and
@@ -371,6 +378,300 @@ async fn a_credential_that_resolves_to_nobody_is_refused_before_any_operation() 
                 row.case
             );
         }
+    }
+}
+
+/// The REQUEST FORM a row presents the credential in. This endpoint serves one api on two of
+/// them — the JSON wire a current SDK sends and the AWS Query form an older one still does —
+/// and the refusal is a fact of the credential rather than of the form, so both must state it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestForm {
+    /// `awsJson1_0`: the class in the body's `__type`, with the legacy query code reported
+    /// beside it for a caller that asked for that report.
+    Json,
+    /// The AWS Query form: the same class stated as the legacy `<Code>` of its XML envelope,
+    /// which is the only name a query-era client knows it by.
+    Query,
+}
+
+/// One probe of the form table: the request form, and the operation it names.
+struct FormRow {
+    case: &'static str,
+    form: RequestForm,
+    operation: &'static str,
+}
+
+/// The legacy query code this endpoint names an unresolved credential by, which is the name
+/// the AWS Query form's `<Code>` states and the JSON wire reports beside the class above.
+/// Spelled out rather than imported, because the NAME is the requirement.
+const INVALID_CLIENT_TOKEN_ID: &str = "InvalidClientTokenId";
+
+/// Make the call `row` names with `access_key_id`, in the row's own request form, and answer
+/// its status, the class it named and the sentence it carried.
+async fn probed(
+    emulator: &Emulator,
+    row: &FormRow,
+    access_key_id: &str,
+    url: &str,
+) -> (u16, String, String) {
+    match row.form {
+        RequestForm::Json => {
+            let body = match row.operation {
+                "SendMessage" => json!({"QueueUrl": url, "MessageBody": "probe"}),
+                "GetQueueAttributes" => json!({"QueueUrl": url, "AttributeNames": ["QueueArn"]}),
+                other => panic!("case {:?}: no request body is written for {other}", row.case),
+            };
+            let (status, answered) = emulator.sqs(access_key_id, row.operation, &body).await;
+            (status, error_code(&answered), message_of(&answered))
+        }
+        RequestForm::Query => {
+            let fields: Vec<(&str, String)> = match row.operation {
+                "SendMessage" => vec![
+                    ("QueueUrl", url.to_string()),
+                    ("MessageBody", "probe".to_string()),
+                ],
+                "GetQueueAttributes" => vec![
+                    ("QueueUrl", url.to_string()),
+                    ("AttributeName.1", "QueueArn".to_string()),
+                ],
+                other => panic!("case {:?}: no form body is written for {other}", row.case),
+            };
+            let (status, body) = emulator
+                .query_as(
+                    access_key_id,
+                    "sqs",
+                    QUERY_API_VERSION,
+                    row.operation,
+                    &fields,
+                )
+                .await;
+            (
+                status,
+                xml_element(&body, "Code").unwrap_or_default(),
+                xml_element(&body, "Message").unwrap_or_default(),
+            )
+        }
+    }
+}
+
+/// RULE: a credential that resolves to no principal of this account is refused for what the
+/// CREDENTIAL is, so the refusal is stated in whichever request form presented it — the JSON
+/// wire's class and the AWS Query form's legacy `<Code>` for the same class, both with the
+/// sentence AWS's credential-resolution stage carries and the same status — while the very same
+/// calls are served in both forms while the principal stands.
+#[tokio::test]
+async fn an_unresolved_credential_is_refused_in_either_request_form() {
+    let rows = [
+        FormRow {
+            case: "a data-plane send on the JSON wire",
+            form: RequestForm::Json,
+            operation: "SendMessage",
+        },
+        FormRow {
+            case: "an attribute read on the JSON wire",
+            form: RequestForm::Json,
+            operation: "GetQueueAttributes",
+        },
+        FormRow {
+            case: "a data-plane send on the AWS Query form",
+            form: RequestForm::Query,
+            operation: "SendMessage",
+        },
+        FormRow {
+            case: "an attribute read on the AWS Query form",
+            form: RequestForm::Query,
+            operation: "GetQueueAttributes",
+        },
+    ];
+
+    let role_name = "withdrawn-either-form";
+    for row in &rows {
+        let emulator = Emulator::new();
+        let url = emulator.queue(row.case, "withdrawn-either-form").await;
+        let key = assumed_role_session(&emulator, row.case, role_name).await;
+
+        // The positive control: the very same call, in the very same form, is served while the
+        // account still holds the role the session was assumed from.
+        let served = probed(&emulator, row, &key, &url).await;
+        assert_eq!(
+            served.0, 200,
+            "case {:?}: the live session's call must be served, got {served:?}",
+            row.case
+        );
+
+        // The role goes, so the session speaks for nobody.
+        withdraw_role(&emulator, row.case, role_name, true).await;
+
+        let refused = probed(&emulator, row, &key, &url).await;
+        let expected = match row.form {
+            RequestForm::Json => UNRECOGNIZED_CLIENT,
+            RequestForm::Query => INVALID_CLIENT_TOKEN_ID,
+        };
+        assert_eq!(
+            (refused.0, refused.1.as_str(), refused.2.as_str()),
+            (FORBIDDEN, expected, INVALID_TOKEN_SENTENCE),
+            "case {:?}: expected the unresolved-credential refusal, got {refused:?}",
+            row.case
+        );
+    }
+}
+
+/// One row of the path table: the path the account holds the role under, and which spelling the
+/// statement names it by.
+struct PathRow {
+    case: &'static str,
+    role_name: &'static str,
+    path: &'static str,
+    /// Whether the statement names the ARN of a SESSION of the role rather than the role's own.
+    names_the_session: bool,
+}
+
+/// The session name every row of that table assumes its role under.
+const PATH_SESSION: &str = "pathed";
+
+/// RULE: a saved statement binds to the ENTITY the account holds at the ARN it names, whatever
+/// path that role is held under and whichever spelling names it — the role's own ARN carries the
+/// path and the ARN of a session of it does not ("the ARN of the temporary security credentials
+/// that are returned from the AssumeRole action", `AssumedRoleUser$Arn`) — so the statement admits
+/// a session of that role while the account holds it, the credential is refused once the role is
+/// gone, and the statement then reads back as that role's unique id, with the session's own name
+/// after it where the statement named the session.
+#[tokio::test]
+async fn a_statement_naming_a_role_binds_it_whatever_path_holds_it() {
+    let rows = [
+        PathRow {
+            case: "a role at the default path, named by its ARN",
+            role_name: "withdrawn-path-default",
+            path: "/",
+            names_the_session: false,
+        },
+        PathRow {
+            case: "a role at the default path, named by its session ARN",
+            role_name: "withdrawn-path-default-session",
+            path: "/",
+            names_the_session: true,
+        },
+        PathRow {
+            case: "a role under a nested path, named by its ARN",
+            role_name: "withdrawn-path-nested",
+            path: "/teams/platform/",
+            names_the_session: false,
+        },
+        PathRow {
+            case: "a role under a nested path, named by its session ARN",
+            role_name: "withdrawn-path-nested-session",
+            path: "/teams/platform/",
+            names_the_session: true,
+        },
+    ];
+
+    for row in &rows {
+        let emulator = Emulator::new();
+        let url = emulator.queue(row.case, "withdrawn-pathed-role").await;
+        // The role carries NO identity grant at all, so the queue's own statement is the only
+        // thing that can admit a session of it.
+        let created = emulator
+            .iam(
+                row.case,
+                "CreateRole",
+                &[
+                    ("RoleName", row.role_name.to_string()),
+                    ("Path", row.path.to_string()),
+                    ("AssumeRolePolicyDocument", trust_policy().to_string()),
+                ],
+            )
+            .await;
+        let role_arn = xml_element(&created, "Arn")
+            .unwrap_or_else(|| panic!("case {:?}: CreateRole answered {created}", row.case));
+        let role_id = xml_element(&created, "RoleId")
+            .unwrap_or_else(|| panic!("case {:?}: CreateRole answered no RoleId", row.case));
+        assert!(
+            role_arn.ends_with(&format!(":role{}{}", row.path, row.role_name)),
+            "case {:?}: the role must be held at the path it was created under, got {role_arn:?}",
+            row.case
+        );
+        // Which spelling the statement names the principal by, and the value a read must report
+        // once the role is gone: a session's ARN omits the role's path (`AssumedRoleUser$Arn`)
+        // and binds to the role's id with the session's own name after it.
+        let session_arn = format!(
+            "arn:aws:sts::{}:assumed-role/{}/{PATH_SESSION}",
+            account(),
+            row.role_name
+        );
+        let (named, expected) = match row.names_the_session {
+            true => (session_arn, format!("{role_id}:{PATH_SESSION}")),
+            false => (role_arn.clone(), role_id.clone()),
+        };
+        emulator
+            .set_policy(
+                row.case,
+                &url,
+                &json!({
+                    "Version": POLICY_VERSION,
+                    "Statement": [statement("Principal", json!(named))],
+                }),
+            )
+            .await;
+
+        let (status, body) = emulator
+            .query_as(
+                OWNER_KEY,
+                "sts",
+                "2011-06-15",
+                "AssumeRole",
+                &[
+                    ("RoleArn", role_arn.clone()),
+                    ("RoleSessionName", PATH_SESSION.to_string()),
+                ],
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected AssumeRole to succeed, got {status} {body}",
+            row.case
+        );
+        let key = xml_element(&body, "AccessKeyId")
+            .unwrap_or_else(|| panic!("case {:?}: AssumeRole answered no AccessKeyId", row.case));
+
+        // The statement alone admits the session while the role stands.
+        emulator
+            .sqs_ok(
+                row.case,
+                &key,
+                "SendMessage",
+                json!({"QueueUrl": url, "MessageBody": "probe"}),
+            )
+            .await;
+
+        withdraw_role(&emulator, row.case, row.role_name, false).await;
+
+        let (status, answered) = emulator
+            .sqs(
+                &key,
+                "SendMessage",
+                &json!({"QueueUrl": url, "MessageBody": "probe"}),
+            )
+            .await;
+        let refused = (status, error_code(&answered), message_of(&answered));
+        assert_eq!(
+            (refused.0, refused.1.as_str(), refused.2.as_str()),
+            (FORBIDDEN, UNRECOGNIZED_CLIENT, INVALID_TOKEN_SENTENCE),
+            "case {:?}: expected the unresolved-credential refusal, got {refused:?} with \
+             {answered}",
+            row.case
+        );
+
+        let reported = emulator.attributes(row.case, &url).await;
+        let document = reported
+            .get("Policy")
+            .unwrap_or_else(|| panic!("case {:?}: the queue must report its Policy", row.case));
+        let named = principal_values(document);
+        assert_eq!(
+            named,
+            vec![expected.clone()],
+            "case {:?}: expected the deleted role's unique id {expected:?}, got {named:?}",
+            row.case
+        );
     }
 }
 

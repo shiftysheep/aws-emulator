@@ -214,6 +214,14 @@ impl crate::state::push_refusal::PushRefusal for SendSSHPublicKeyErrorModeled {
     fn ec2_instance_state_invalid(error: EC2InstanceStateInvalidException) -> Self {
         Self::EC2InstanceStateInvalidException(error)
     }
+
+    fn throttling(error: ThrottlingException) -> Self {
+        Self::ThrottlingException(error)
+    }
+
+    fn service_exception(error: ServiceException) -> Self {
+        Self::ServiceException(error)
+    }
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
@@ -295,10 +303,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store is locked: nothing of this service is held while another service answers,
         // and the hop stays in the Region this request was signed for. What EC2 answered is
         // what decides the push, and this service's own registry is read only when no EC2
-        // could be asked at all — that rule is applied in one place for both pushes
+        // could be asked at all — a call EC2 REFUSED is an answer too, and one no registry of
+        // this service stands in for. That rule is applied in one place for both pushes
         // (`crate::state::ec2::InstanceLookup::resolve`).
         let owner_says = crate::state::ec2::instance(ctx, &region, &input.instance_id).await;
         let found = owner_says.resolve(&input.instance_id, &store);
+        // What the condition context can carry about the instance: the record EC2 answered
+        // with, where it answered with one at all. A hop EC2 refused is surfaced BELOW, after
+        // the policy decision, so a caller holding no grant learns nothing it would not
+        // otherwise learn — not even that the hop was refused.
+        let reported = found.as_ref().ok().and_then(Option::as_ref);
 
         // The second step of IAM's decision: the principal's identity-based policies, taken in
         // the request's condition context — which carries the TAGS of the instance the push
@@ -311,7 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stay undeclared, so a clause over one of them leaves its statement undecided.
         let conditions = crate::state::authorization::Conditions::new(
             Some(&input.instance_os_user),
-            found.as_ref().and_then(crate::state::Instance::known_tags),
+            reported.and_then(crate::state::Instance::known_tags),
         );
         if let Some(refusal) = crate::state::authorization::withheld(
             &caller,
@@ -328,6 +342,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One instant for the whole call, so the record's `pushed_at`, its expiry and the
         // pruning cutoff cannot disagree with each other.
         let now = ::std::time::Instant::now();
+
+        // A hop EC2 refused decides nothing about the instance, so the push is answered with
+        // that refusal rather than from this service's own registry — which answer each
+        // refusal becomes is stated once for both pushes in
+        // `crate::state::push_refusal::hop_refused`.
+        let found = found.map_err(crate::state::push_refusal::hop_refused)?;
 
         // The instance must exist: `EC2InstanceNotFoundException`, for an id its owner holds
         // no instance under.

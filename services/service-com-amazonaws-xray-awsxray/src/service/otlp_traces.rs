@@ -23,17 +23,21 @@
 //!   caller whose identity-based policies do not grant that action is refused
 //!   `AccessDeniedException` (HTTP 403) here, before anything is read or written
 //!   ([`crate::service::authorization`], the one decision every operation of this service is
-//!   served behind);
+//!   served behind). An export that NAMES a destination log group performs CloudWatch Logs'
+//!   own ingestion into it besides, so the actions that ingestion asks for are decided against
+//!   the same policies before the export is taken ([`OtlpTraces::may_write_spans`]) and an
+//!   export the caller may not write there is refused as a bad request;
 //! * it answers in the PROTOCOL's own terms: HTTP 200 with an `ExportTraceServiceResponse`,
 //!   carrying the partial success an exporter reconciles its batch against when some of the
 //!   spans were refused — the count of spans the ingest did not take, which is what the OTLP
 //!   specification has a receiver report rather than failing the whole export — and a REFUSED
 //!   export with the `google.rpc.Status` that protocol states a rejection in, carrying the
-//!   canonical code of the class and the sentence stating it. An OTLP exporter decodes a
-//!   rejection as that message to learn whether to retry or to re-authenticate, and an AWS
-//!   JSON envelope decodes to nothing under it. Both messages are written through CloudWatch
-//!   Logs' own OTLP encoding (`state::open_telemetry`), which is where this tree already
-//!   states them, so the two endpoints that serve this protocol cannot answer it two ways.
+//!   sentence stating the refusal while the classification travels in the HTTP status and the
+//!   error-type header. An OTLP exporter decodes a rejection as that message to learn whether
+//!   to retry or to re-authenticate, and an AWS JSON envelope decodes to nothing under it.
+//!   Both messages are written through CloudWatch Logs' own OTLP encoding
+//!   (`state::open_telemetry`), which is where this tree already states them, so the two
+//!   endpoints that serve this protocol cannot answer it two ways.
 //!
 //! The span-to-segment reading is the one X-Ray documents for a W3C trace id: "a W3C trace ID
 //! 4efaaf4d1e8720b39541901950019ee5 should be formatted as 1-4efaaf4d-1e8720b39541901950019ee5
@@ -56,6 +60,8 @@ use opentelemetry_proto::tonic::trace::v1::Span;
 use prost::Message as _;
 use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 use std::marker::PhantomData;
+
+mod span_event;
 
 /// The method and path the protocol's HTTP trace export is posted to
 /// (OpenTelemetry protocol, OTLP/HTTP: "the default URL path for `/v1/traces`").
@@ -170,24 +176,55 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OtlpTraces<Eng> {
                 EXPORT_ACTION,
                 &addressed,
             ) {
-                return refused(ACCESS_DENIED_STATUS, &denial.message);
+                return refused(
+                    ACCESS_DENIED_STATUS,
+                    Some(ACCESS_DENIED_EXCEPTION),
+                    &denial.message,
+                );
+            }
+
+            // An export that NAMES a destination log group has the caller's spans written into
+            // that group, so the caller's own grant to write there is part of what this export
+            // asks for and is decided here — before anything is read or written, as IAM decides
+            // every action a call performs.
+            let destination = destination_log_group(req);
+            if let Some(destination) = &destination {
+                if !self.may_write_spans(ctx, destination) {
+                    return refused(
+                        BAD_REQUEST_STATUS,
+                        Some(INVALID_REQUEST_EXCEPTION),
+                        LOG_GROUP_WRITE_DENIED_MESSAGE,
+                    );
+                }
             }
 
             let Some(export) = decoded_export(req) else {
-                return refused(BAD_REQUEST_STATUS, UNREADABLE_EXPORT_MESSAGE);
+                return refused(
+                    BAD_REQUEST_STATUS,
+                    Some(INVALID_REQUEST_EXCEPTION),
+                    UNREADABLE_EXPORT_MESSAGE,
+                );
             };
 
-            // Each span as the segment document it records; a span this service can hold no
-            // entity for is counted rather than stored. At most ONE span past what the
-            // ingest takes in a batch is read: a batch past that maximum is refused whole, so
-            // nothing past it has to be seen and no export can grow this walk without bound.
+            // Each span as the segment document it records, beside the event it is delivered
+            // as; a span this service can hold no entity for is counted rather than stored. At
+            // most ONE span past what the ingest takes in a batch is read: a batch past that
+            // maximum is refused whole, so nothing past it has to be seen and no export can
+            // grow this walk without bound. The events are built under one budget for the whole
+            // export ([`DeliveryBudget`]), so neither can an export grow what is built by the
+            // spans it carries times the size of the resource they share.
+            let mut budget = DeliveryBudget::for_delivery(destination.is_some());
             let mut documents: Vec<Written> = Vec::new();
             let mut rejected: i64 = 0;
-            for (span, service_name) in
+            for (span, resource_attributes) in
                 spans_of(&export, crate::state::MAX_SEGMENT_DOCUMENTS_PER_CALL.saturating_add(1))
             {
+                let service_name = attribute(resource_attributes, SERVICE_NAME_ATTRIBUTE);
                 match segment_document(span, service_name.as_deref()) {
-                    Some(written) => documents.push(written),
+                    Some(segment) => documents.push(Written {
+                        event: budget.event_for(span, resource_attributes),
+                        segment,
+                    }),
                     None => rejected = rejected.saturating_add(1),
                 }
             }
@@ -201,23 +238,27 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OtlpTraces<Eng> {
 
             let submitted: Vec<String> = documents
                 .iter()
-                .map(|written| written.document.clone())
+                .map(|written| written.segment.document.clone())
                 .collect();
             let answered = self.ingest(svc, req, ctx, &submitted).await;
             let Some(answered) = answered else {
-                return refused(UNSERVED_STATUS, UNSERVED_EXPORT_MESSAGE);
+                return refused(UNSERVED_STATUS, None, UNSERVED_EXPORT_MESSAGE);
             };
             if answered.status != 200 {
                 // The ingest refused the batch as a whole and said why; the exporter is told
-                // that — the ingest's own status and sentence — in the protocol's rejection
-                // message rather than in this service's envelope, which an exporter cannot
-                // read.
-                return refused(answered.status, &answered.refusal);
+                // that — the ingest's own status, class and sentence — in the protocol's
+                // rejection message rather than in this service's envelope, which an exporter
+                // cannot read.
+                return refused(
+                    answered.status,
+                    answered.error_type.as_deref(),
+                    &answered.refusal,
+                );
             }
 
             // An export that NAMES its destination log group has its accepted spans delivered
             // there as well, through the one delivery this service writes a span with.
-            if let Some(destination) = destination_log_group(req) {
+            if let Some(destination) = destination {
                 let refused_ids: ::std::collections::BTreeSet<&str> = answered
                     .unprocessed
                     .iter()
@@ -225,10 +266,12 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OtlpTraces<Eng> {
                     .collect();
                 let accepted: Vec<crate::state::span_delivery::Span> = documents
                     .iter()
-                    .filter(|written| !refused_ids.contains(written.id.as_str()))
-                    .map(|written| crate::state::span_delivery::Span {
-                        document: written.document.clone(),
-                        start_time: written.start_time,
+                    .filter(|written| !refused_ids.contains(written.segment.id.as_str()))
+                    .filter_map(|written| {
+                        Some(crate::state::span_delivery::Span {
+                            document: written.event.clone()?,
+                            start_time: written.segment.start_time,
+                        })
                     })
                     .collect();
                 crate::state::span_delivery::deliver_to(
@@ -264,6 +307,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OtlpTraces<Eng> {
 /// did not process.
 struct Ingested {
     status: u16,
+    /// The error shape the ingest classified a refusal as, where it refused one — the class
+    /// its own answer carried, so the export reports the ingest's classification rather than
+    /// one of its own.
+    error_type: Option<String>,
     /// The sentence the ingest refused the batch with, where it refused one.
     refusal: String,
     /// One entry per document the ingest did not process: which document it is about, and
@@ -283,10 +330,76 @@ struct Unprocessed {
 
 /// One span written as the document it records: the document, the entity id it is keyed
 /// under, and the instant it started — which is what a delivered event carries.
-struct Written {
+struct Segment {
     id: String,
     document: String,
     start_time: f64,
+}
+
+/// One span as everything this endpoint writes it as: the segment it records
+/// ([`segment_document`]), and the event an export addressed at a log group delivers it as
+/// ([`span_event::span_event`]) — `None` for a span no event was built for, which is every span
+/// of an export that addresses no log group, and one past the delivery's own budget
+/// ([`DeliveryBudget`]).
+struct Written {
+    segment: Segment,
+    event: Option<String>,
+}
+
+/// How many bytes of delivered events ONE export builds, at most.
+///
+/// An export delivers its spans into the named group as one batch of log events, so what it may
+/// build is what CloudWatch Logs takes in one such batch
+/// ([`logs::MAX_LOG_EVENT_BATCH_BYTES`](::service_com_amazonaws_cloudwatchlogs_logs_20140328::state::MAX_LOG_EVENT_BATCH_BYTES)).
+/// The budget is over the TOTAL rather than per event, and the first span that would take the
+/// delivery past it ends the building: an export carries many spans of ONE resource, so a
+/// per-event bound alone would leave what is built to grow as the spans times the size of the
+/// resource they share. A span the budget delivers nothing for is still ingested as the segment
+/// it records — what the budget bounds is the delivery, which the owning service's own ingest
+/// would refuse past this size anyway.
+struct DeliveryBudget {
+    /// How many more bytes of events may be built.
+    remaining: usize,
+}
+
+impl DeliveryBudget {
+    /// The budget of an export that does (`deliver`) or does not address a log group: an export
+    /// that addresses none delivers nothing, so it builds no event at all.
+    fn for_delivery(deliver: bool) -> Self {
+        let remaining = if deliver {
+            usize::try_from(
+                ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state::MAX_LOG_EVENT_BATCH_BYTES,
+            )
+            .unwrap_or(usize::MAX)
+        } else {
+            0
+        };
+        Self { remaining }
+    }
+
+    /// The event `span` is delivered as, taken out of this budget, or `None` where the budget
+    /// has nothing left for it.
+    fn event_for(&mut self, span: &Span, resource_attributes: &[KeyValue]) -> Option<String> {
+        if self.remaining == 0 {
+            return None;
+        }
+        let event = span_event::span_event(span, resource_attributes);
+        let Some(left) = self.remaining.checked_sub(event.len()) else {
+            // The spans of this export do not fit one batch of log events. Nothing further is
+            // built: the delivery is already at the size the owning service's own ingest
+            // refuses a batch at, so it is reported where an operator can see it.
+            ::tracing::warn!(
+                bytes = event.len(),
+                remaining = self.remaining,
+                "the exported spans are larger than one batch of log events; the rest of the \
+                 batch was not delivered"
+            );
+            self.remaining = 0;
+            return None;
+        };
+        self.remaining = left;
+        Some(event)
+    }
 }
 
 /// The destination a request NAMES for the spans it exports.
@@ -351,6 +464,12 @@ impl<Eng: Send + Sync + 'static> OtlpTraces<Eng> {
         let operation = svc.definition().routing_table().get(EXPORT_ACTION)?;
         let answered = operation.run(svc, &ingest, ctx).await;
         let status = answered.status().as_u16();
+        // The class the ingest's own answer named the refusal as, which is the one the export
+        // reports: the endpoint reclassifies nothing the ingest decided.
+        let error_type = answered
+            .headers()
+            .get("x-amzn-errortype")
+            .map(str::to_string);
         let body: Option<::serde_json::Value> = answered
             .body()
             .bytes()
@@ -388,8 +507,61 @@ impl<Eng: Send + Sync + 'static> OtlpTraces<Eng> {
             .to_string();
         Some(Ingested {
             status,
+            error_type,
             refusal,
             unprocessed,
+        })
+    }
+
+    /// Whether the caller may write the spans of this export into the destination it named.
+    ///
+    /// An export addressed at a log group has its spans written into that group as log events,
+    /// so it performs CloudWatch Logs' own ingestion on the caller's behalf, and AWS decides
+    /// every action a call performs against the SAME identity-based policies: the put itself —
+    /// `logs:PutLogEvents` ("Uploads a batch of log events to the specified log stream") on the
+    /// stream the export named — and, for a stream the account does not hold yet, the creation
+    /// that has to open it, `logs:CreateLogStream` ("Creates a log stream for the specified log
+    /// group"). Both are decided against the STREAM's ARN, which is the resource that service
+    /// decides its own signed calls against ([`logs::log_stream_creation`]), so a grant written
+    /// for the group covers them exactly as it covers that service's own calls.
+    ///
+    /// An engine carrying no CloudWatch Logs store holds no stream, so such an export is
+    /// decided as the creation it would have to make.
+    fn may_write_spans(&self, ctx: &OperationContext<'_>, destination: &Destination) -> bool {
+        use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
+
+        let region = crate::state::request_region(ctx.parts());
+        let stream_arn = logs::log_stream_arn(&region, &destination.log_group, &destination.log_stream);
+        let addressed = crate::service::authorization::Addressed {
+            resource: stream_arn.clone(),
+            stated: Some(stream_arn),
+        };
+        let mut actions = vec![logs::log_stream_creation::PUT_LOG_EVENTS_ACTION];
+        if !self.holds_stream(destination) {
+            actions.push(logs::log_stream_creation::CREATE_LOG_STREAM_ACTION);
+        }
+        actions.into_iter().all(|action| {
+            crate::service::authorization::authorize_action(
+                &*self.engine,
+                ctx,
+                &logs::identity_authorization::action_for(action),
+                &addressed,
+            )
+            .is_ok()
+        })
+    }
+
+    /// Whether the account already holds the stream `destination` names, read through the store
+    /// that owns it.
+    fn holds_stream(&self, destination: &Destination) -> bool {
+        use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
+
+        logs::service_state(&*self.engine).is_some_and(|state| {
+            state
+                .lock()
+                .log_groups
+                .get(&destination.log_group)
+                .is_some_and(|group| group.streams.contains_key(&destination.log_stream))
         })
     }
 }
@@ -405,8 +577,26 @@ const UNREADABLE_EXPORT_MESSAGE: &str =
     "The request body is not an OTLP ExportTraceServiceRequest";
 const BAD_REQUEST_STATUS: u16 = 400;
 
-/// The status an authorization failure carries, the one IAM answers one at.
+/// The error shape a request this endpoint refuses on its own terms is classified as: the
+/// shape this service names a bad request by (`smithy_query(query="operation",
+/// operation="PutTraceSegments")` declares `InvalidRequestException`).
+const INVALID_REQUEST_EXCEPTION: &str = "InvalidRequestException";
+
+/// The error shape an authorization failure is classified as, and the status IAM answers one
+/// at.
+const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// What an export naming a destination log group its caller may not write to is refused with.
+///
+/// The whole sentence is fixed text for this class: it states the header the destination was
+/// named in and the actions that have to be allowed on it, and nothing in it comes from the
+/// request — so a caller reading it is told what to add to its identity-based policies rather
+/// than what it sent.
+const LOG_GROUP_WRITE_DENIED_MESSAGE: &str =
+    "The caller is not authorized to write to the log group in x-aws-log-group. Allow \
+     logs:PutLogEvents on the log group and log stream in the caller's identity-based \
+     policies, and retry.";
 
 /// What an export is refused with when this emulator cannot reach its own ingest for it,
 /// which is a misconfiguration of the emulator rather than anything about the request — so it
@@ -414,27 +604,31 @@ const ACCESS_DENIED_STATUS: u16 = 403;
 const UNSERVED_EXPORT_MESSAGE: &str = "The trace ingest is unavailable on this emulator engine";
 const UNSERVED_STATUS: u16 = 503;
 
-/// Every span of the export, with the service its resource names, and at most `limit` of
-/// them.
+/// Every span of the export, with the attributes its resource describes the producing service
+/// with, and at most `limit` of them.
 ///
 /// The encoding nests the spans two levels deep — `resource_spans[].scope_spans[].spans[]` —
 /// so one export ships the spans of several resources and scopes together; what is read is
 /// every span of all of them, because each one is one segment, bounded by `limit` so that an
-/// export cannot grow this walk, or what it builds, past what the ingest takes.
-fn spans_of(export: &ExportTraceServiceRequest, limit: usize) -> Vec<(&Span, Option<String>)> {
+/// export cannot grow this walk, or what it builds, past what the ingest takes. A resource
+/// that describes nothing carries no attribute.
+fn spans_of(
+    export: &ExportTraceServiceRequest,
+    limit: usize,
+) -> Vec<(&Span, &[KeyValue])> {
     export
         .resource_spans
         .iter()
         .flat_map(|resource_spans| {
-            let service_name = resource_spans
+            let attributes: &[KeyValue] = resource_spans
                 .resource
                 .as_ref()
-                .and_then(|resource| attribute(&resource.attributes, SERVICE_NAME_ATTRIBUTE));
+                .map_or(&[], |resource| resource.attributes.as_slice());
             resource_spans
                 .scope_spans
                 .iter()
                 .flat_map(|scope| scope.spans.iter())
-                .map(move |span| (span, service_name.clone()))
+                .map(move |span| (span, attributes))
         })
         .take(limit)
         .collect()
@@ -460,7 +654,7 @@ fn attribute(attributes: &[KeyValue], key: &str) -> Option<String> {
 ///
 /// `service_name` is what the exporter's resource names the service as; a span whose resource
 /// names none is recorded under the span's own name, which is the only name it carries.
-fn segment_document(span: &Span, service_name: Option<&str>) -> Option<Written> {
+fn segment_document(span: &Span, service_name: Option<&str>) -> Option<Segment> {
     let trace_id = xray_trace_id(&span.trace_id)?;
     let id = entity_id(&span.span_id)?;
     let name = service_name
@@ -492,7 +686,7 @@ fn segment_document(span: &Span, service_name: Option<&str>) -> Option<Written> 
         members.insert("parent_id".to_string(), ::serde_json::json!(parent));
         members.insert("type".to_string(), ::serde_json::json!(SUBSEGMENT_TYPE));
     }
-    Some(Written {
+    Some(Segment {
         id,
         document: document.to_string(),
         start_time,
@@ -565,17 +759,20 @@ fn accepted(rejected: i64, reasons: &[String]) -> RtResponse {
 }
 
 /// A REFUSED export, in the message the protocol states a rejection in: the HTTP status the
-/// class carries, and the `google.rpc.Status` of the canonical code that status maps onto
-/// with `message` as its sentence.
+/// class carries, the error shape `error_type` names it as, and the `google.rpc.Status` whose
+/// `message` is the sentence stating it.
 ///
-/// Both the mapping and the message are CloudWatch Logs' own OTLP encoding
-/// (`state::open_telemetry`), which is where this tree already states them for its other
-/// endpoint of this protocol — so an exporter decodes a rejection from either endpoint the
-/// same way, and nothing about the encoding is written twice.
-fn refused(status: u16, message: &str) -> RtResponse {
+/// The CLASSIFICATION of a refusal travels in the answer's own HTTP status and in the
+/// `x-amzn-errortype` header this endpoint's service names an error shape in — not in the
+/// body, which carries the sentence alone. So the body is the message-only `google.rpc.Status`
+/// of CloudWatch Logs' own OTLP encoding (`state::open_telemetry`), which is where this tree
+/// already states that message, and an exporter reads the sentence at the field the protocol
+/// assigns the message with nothing ahead of it. A refusal of a class no error shape of this
+/// service names states none.
+fn refused(status: u16, error_type: Option<&str>, message: &str) -> RtResponse {
     use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state::open_telemetry as otlp;
 
-    let body = otlp::status_body(otlp::rpc_code_for_status(status), message);
+    let body = otlp::status_message_body(message);
     let mut response = RtResponse::new(
         StatusCode::try_from(status).expect("the status is a constant of this module"),
         SdkBody::from(body),
@@ -583,6 +780,11 @@ fn refused(status: u16, message: &str) -> RtResponse {
     response
         .headers_mut()
         .insert("content-type", PROTOBUF_CONTENT_TYPE);
+    if let Some(error_type) = error_type {
+        response
+            .headers_mut()
+            .insert("x-amzn-errortype", error_type.to_string());
+    }
     response
 }
 
@@ -758,7 +960,7 @@ mod tests {
         };
         let read: Vec<Option<String>> = spans_of(&export, usize::MAX)
             .into_iter()
-            .map(|(_, service_name)| service_name)
+            .map(|(_, resource_attributes)| attribute(resource_attributes, SERVICE_NAME_ATTRIBUTE))
             .collect();
         assert_eq!(
             read,
@@ -768,6 +970,45 @@ mod tests {
                 None
             ],
             "expected every span of every resource and scope, got {read:?}"
+        );
+    }
+
+    /// RULE: the events one export delivers are built under one budget for the whole export —
+    /// CloudWatch Logs' own maximum for a batch of log events — so the first span that would
+    /// take the delivery past it, and every span after it, is delivered nothing; and an export
+    /// that addresses no log group builds no event at all.
+    #[test]
+    fn the_events_one_export_delivers_are_bounded() {
+        // One resource attribute large enough that two of its events pass the batch maximum,
+        // which is what an export carrying many spans of ONE resource would copy per span.
+        let bulky = vec![KeyValue {
+            key: "deployment.note".to_string(),
+            value: Some(AnyValue {
+                value: Some(any_value::Value::StringValue("x".repeat(600_000))),
+            }),
+            ..KeyValue::default()
+        }];
+        let exported = span(
+            (0u8..16).collect(),
+            vec![0x9a, 0xb0, 0, 0, 0, 0, 0, 1],
+            Vec::new(),
+            1_700_000_101_000_000_000,
+        );
+
+        let mut budget = DeliveryBudget::for_delivery(true);
+        let built: Vec<bool> = (0..3)
+            .map(|_| budget.event_for(&exported, &bulky).is_some())
+            .collect();
+        assert_eq!(
+            built,
+            vec![true, false, false],
+            "expected the batch maximum to end the building, got {built:?}"
+        );
+
+        let mut undelivered = DeliveryBudget::for_delivery(false);
+        assert!(
+            undelivered.event_for(&exported, &[]).is_none(),
+            "an export addressing no log group builds no event at all"
         );
     }
 
@@ -916,7 +1157,10 @@ mod tests {
             );
             let documents: Vec<String> = spans_of(&read, usize::MAX)
                 .into_iter()
-                .filter_map(|(span, service_name)| segment_document(span, service_name.as_deref()))
+                .filter_map(|(span, resource_attributes)| {
+                    let service_name = attribute(resource_attributes, SERVICE_NAME_ATTRIBUTE);
+                    segment_document(span, service_name.as_deref())
+                })
                 .map(|written| written.document)
                 .collect();
             assert_eq!(

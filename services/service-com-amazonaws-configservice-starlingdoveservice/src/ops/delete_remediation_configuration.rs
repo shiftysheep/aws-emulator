@@ -146,17 +146,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The NAME is held to the member's OWN rule and to nothing beyond it
-        // ([`crate::state::config_rule_name_refusal`]: a non-whitespace character inside
-        // the modelled length), which the request boundary has already applied — so every
-        // value that reaches here goes to the lookup below, whatever characters it is
-        // written with. What this call resolves is the rule's REMEDIATION CONFIGURATION,
-        // and a value this account holds none under is the precondition the model
-        // documents for it (`NoSuchRemediationConfigurationException`, below) rather than
-        // a malformed request.
-        if let Some(message) = crate::state::config_rule_name_refusal(&input.config_rule_name) {
-            return Err(crate::scaffolded::Scaffolded::validation(message));
-        }
+        // The NAME is held to the member's OWN rule and to nothing beyond it, which the
+        // request boundary has already applied — so every value that reaches here goes to the
+        // lookup below, whatever characters it is written with. What this call resolves is the
+        // rule's REMEDIATION CONFIGURATION, and a value this account holds none under is the
+        // precondition the model documents for it
+        // (`NoSuchRemediationConfigurationException`, below) rather than a malformed request —
+        // the same reading `StartRemediationExecution` takes of the same member.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;

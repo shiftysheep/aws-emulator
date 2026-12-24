@@ -95,7 +95,7 @@ fn state_source() -> PathBuf {
 
 /// The source of one operation, comment lines dropped, so what is read off it is what the
 /// handler DOES rather than what its documentation says about it.
-fn handler_code(source: &str) -> String {
+pub(crate) fn handler_code(source: &str) -> String {
     let text = fs::read_to_string(ops_dir().join(source))
         .unwrap_or_else(|error| panic!("case {source:?}: the file must be readable, got {error}"));
     text.lines()
@@ -226,7 +226,7 @@ fn every_entry_for_an_answered_shape_names_the_code_and_the_status() {
 /// kind it names outright, and — for an operation whose one member takes ANY resource this
 /// service holds — every kind that member accepts, since the refusal is read off the kind the
 /// ARN itself named.
-fn kinds_the_handler_can_miss(code: &str) -> BTreeSet<&'static str> {
+pub(crate) fn kinds_the_handler_can_miss(code: &str) -> BTreeSet<&'static str> {
     let mut kinds = BTreeSet::new();
     for kind in [
         MissingResource::Gateway,

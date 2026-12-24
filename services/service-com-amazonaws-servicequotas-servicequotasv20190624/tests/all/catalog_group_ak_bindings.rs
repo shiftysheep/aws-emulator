@@ -298,7 +298,7 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
     (
         "sns",
         "L-7E62C088",
-        "GetSMSSandboxAccountStatus Transactions per Second",
+        "DeletePlatformApplication Transactions per Second",
     ),
     (
         "sns",

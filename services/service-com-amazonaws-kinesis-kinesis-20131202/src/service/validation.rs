@@ -34,8 +34,9 @@
 //!    that share a bucket first — which is neither the order the model declares its members
 //!    in nor lexicographic;
 //! 5. the clause of a member whose value this front door WITHHOLDS states NO value at all
-//!    ([`WITHHELD_VALUE_MEMBERS`], and [`WITHHELD_VALUE_INPUTS`] for an input shape whose
-//!    every member it withholds), whatever the class of constraint the value broke — an
+//!    ([`WITHHELD_VALUE_MEMBERS`], [`WITHHELD_VALUE_INPUTS`] for an input shape whose
+//!    every member it withholds, and [`WITHHELD_VALUE_SUBTREES`] for a configuration whose
+//!    every NESTED member it withholds), whatever the class of constraint the value broke — an
 //!    expression, a range, a length or a value set — because which half a clause states follows
 //!    the MEMBER as its own INPUT SHAPE declares it, so the same member name in another
 //!    operation's input is a different member and may state the value. So does the clause of a
@@ -99,11 +100,15 @@ use ::smithy_server_runtime::{Refusal, Refused};
 /// violation names a list ELEMENT, so a refusal that has none never reads the request again,
 /// and the request-less seam passes one that yields nothing: a clause then keeps the
 /// framework's own echo rather than a value the caller never sent.
+///
+/// Both closures are taken as REFERENCES to trait objects rather than as generic parameters:
+/// an emulator links every operation of every service at once, so a generic here would be one
+/// copy of this body, and of everything it calls, per operation of this service.
 pub(super) fn refusal(
     input: Option<&Schema>,
     violations: &[Violation],
-    lists: impl FnOnce() -> HashMap<String, String>,
-    map_values: impl FnOnce() -> HashMap<String, String>,
+    lists: &dyn Fn() -> HashMap<String, String>,
+    map_values: &dyn Fn() -> HashMap<String, String>,
 ) -> Option<Refused> {
     // The value set of an enumerated type is re-ordered BEFORE the clauses are rendered, so
     // the clause itself — the member path, the echoed value and the requirement's wording —
@@ -171,7 +176,7 @@ fn names_a_map_entry(path: &str) -> bool {
 /// cannot be worded two ways depending on which layer found it. A handler states the member it
 /// collected the violation on, so there is no request to read a list or a map off here.
 pub(crate) fn stated_message(input: &Schema, violations: &[Violation]) -> Option<String> {
-    refusal(Some(input), violations, HashMap::new, HashMap::new).map(|refused| refused.message)
+    refusal(Some(input), violations, &HashMap::new, &HashMap::new).map(|refused| refused.message)
 }
 
 /// The requirement the clause stated at the list member `collection` nests: every constraint
@@ -348,12 +353,14 @@ const WITHHELD_VALUE_INPUTS: &[&str] = &[
 /// Whether the clause for `violation`, found against the input shape named `input`, states no
 /// value.
 ///
-/// THREE rules, and none of them is about the class of constraint that was broken:
+/// FOUR rules, and none of them is about the class of constraint that was broken:
 ///
 /// * the member is one this front door withholds the value of
 ///   ([`WITHHELD_VALUE_MEMBERS`]);
 /// * the violation was found against an input shape every member of which this front door
 ///   withholds the value of ([`WITHHELD_VALUE_INPUTS`]);
+/// * the member sits INSIDE a configuration every nested member of which this front door
+///   withholds the value of ([`WITHHELD_VALUE_SUBTREES`]);
 /// * the member's value has no TEXT rendering at all — a BLOB, read off the MODEL
 ///   ([`BLOB_MEMBERS`]) rather than off what the walk stored, so a caller's own string can
 ///   never be taken for one. A clause about one states the member and the requirement alone,
@@ -364,6 +371,41 @@ fn withholds_value(input: Option<&str>, violation: &Violation) -> bool {
     blob_member(&violation.path)
         || withheld_input(input)
         || withheld_member(input, &violation.path)
+        || inside_withheld_subtree(&violation.path)
+}
+
+/// The collection members every member NESTED INSIDE an element of which states no value,
+/// whatever that member's own name and whatever the class of constraint it broke.
+///
+/// The same rule as [`WITHHELD_VALUE_MEMBERS`] read over a WHOLE CONFIGURATION rather than over
+/// one member: a streaming table destination's table configurations are a description of a
+/// table this service creates in another service — the table bucket it goes in, the namespace
+/// and name it is created under, and the source column each of its partition fields is built
+/// from — and a refusal of any of them names the member path and the requirement alone, so
+/// nothing a caller spelled inside that configuration comes back in error text. Both halves of
+/// the configuration this service is recorded refusing read that way (the ARN of the table
+/// bucket, which also carries an account identifier, and a partition field's source name), and
+/// the rule is the configuration's rather than those two members'.
+///
+/// A constraint broken by the LIST ITSELF keeps rule 5a's value half: the rule here is about
+/// what sits INSIDE an element of it ([`inside_withheld_subtree`]), so a list member's own
+/// `@length` is still quoted with the list the request carried.
+///
+/// Spelled as the validating walk spells a path segment — lowerCamel, the member's own name.
+const WITHHELD_VALUE_SUBTREES: &[&str] = &["s3TablesConfigurationList"];
+
+/// Whether `path` reaches a member INSIDE one of [`WITHHELD_VALUE_SUBTREES`] — the segment
+/// naming the collection is followed by at least one more step, which is the element position
+/// and whatever the element's own structure nests under it.
+///
+/// The collection's OWN clause (the path ending at that segment) is not inside it, so it keeps
+/// the value half every other collection member's clause carries.
+fn inside_withheld_subtree(path: &str) -> bool {
+    let segments: Vec<&str> = path.split('.').collect();
+    segments
+        .iter()
+        .position(|segment| WITHHELD_VALUE_SUBTREES.contains(segment))
+        .is_some_and(|at| at + 1 < segments.len())
 }
 
 /// Whether `input` names an input shape [`WITHHELD_VALUE_INPUTS`] names, every member of which
@@ -506,7 +548,7 @@ mod tests {
     /// The message [`refusal`] states for one violation found against the input shape `input`
     /// (`None` where the seam holds no operation), with no request to read a list off.
     fn stated_in(input: Option<&Schema>, violation: Violation) -> String {
-        refusal(input, &[violation], HashMap::new, HashMap::new)
+        refusal(input, &[violation], &HashMap::new, &HashMap::new)
             .expect("a constraint refusal is stated")
             .message
     }
@@ -747,7 +789,7 @@ mod tests {
 
         // (case, the input shape the violation was found against, member path, the value the
         // walk recorded, the clause's subject half)
-        let rows: [(&str, &'static Schema, &str, Option<&str>, &str); 20] = [
+        let rows: [(&str, &'static Schema, &str, Option<&str>, &str); 27] = [
             (
                 "a stream name",
                 t::CREATE_STREAM_INPUT_SCHEMA,
@@ -899,6 +941,73 @@ mod tests {
                 Some("{k=v}"),
                 "Value '{k=v}' at 'tags'",
             ),
+            (
+                // Every member NESTED inside a streaming table destination's table
+                // configurations states no value, whatever its own name and however deep the
+                // configuration nests it: the source column a partition field is built from,
+                // reached through the list element and the partitioning specification.
+                "a partition field's source name",
+                t::CREATE_CHANNEL_INPUT_SCHEMA,
+                "s3TablesDestinationConfiguration.s3TablesConfigurationList.1.member.\
+                 partitionSpec.partitionFields.1.member.sourceName",
+                Some("written at"),
+                "Value at 's3TablesDestinationConfiguration.s3TablesConfigurationList.1.member.\
+                 partitionSpec.partitionFields.1.member.sourceName'",
+            ),
+            (
+                "another partition field's source name",
+                t::CREATE_CHANNEL_INPUT_SCHEMA,
+                "s3TablesDestinationConfiguration.s3TablesConfigurationList.1.member.\
+                 partitionSpec.partitionFields.2.member.sourceName",
+                Some("written at"),
+                "Value at 's3TablesDestinationConfiguration.s3TablesConfigurationList.1.member.\
+                 partitionSpec.partitionFields.2.member.sourceName'",
+            ),
+            (
+                "the destination table's namespace",
+                t::CREATE_CHANNEL_INPUT_SCHEMA,
+                "s3TablesDestinationConfiguration.s3TablesConfigurationList.1.member.namespace",
+                Some("Events"),
+                "Value at 's3TablesDestinationConfiguration.s3TablesConfigurationList.1.member.\
+                 namespace'",
+            ),
+            (
+                "the destination table's name",
+                t::CREATE_CHANNEL_INPUT_SCHEMA,
+                "s3TablesDestinationConfiguration.s3TablesConfigurationList.1.member.tableName",
+                Some("Records"),
+                "Value at 's3TablesDestinationConfiguration.s3TablesConfigurationList.1.member.\
+                 tableName'",
+            ),
+            (
+                "the destination table bucket's ARN",
+                t::CREATE_CHANNEL_INPUT_SCHEMA,
+                "s3TablesDestinationConfiguration.s3TablesConfigurationList.1.member.\
+                 tableBucketARN",
+                Some("not-a-table-bucket-arn"),
+                "Value at 's3TablesDestinationConfiguration.s3TablesConfigurationList.1.member.\
+                 tableBucketARN'",
+            ),
+            (
+                // The contrast at the COLLECTION itself: a constraint the LIST broke is not a
+                // constraint a member inside it broke, so it keeps the value half every other
+                // collection member's clause carries (rule 5a).
+                "the table configuration list itself",
+                t::CREATE_CHANNEL_INPUT_SCHEMA,
+                "s3TablesDestinationConfiguration.s3TablesConfigurationList",
+                Some("[]"),
+                "Value '[]' at 's3TablesDestinationConfiguration.s3TablesConfigurationList'",
+            ),
+            (
+                // The contrast at the OTHER destination: a general purpose bucket's own ARN
+                // sits in no withheld configuration, so it is echoed as submitted.
+                "a general purpose destination's bucket ARN",
+                t::CREATE_CHANNEL_INPUT_SCHEMA,
+                "s3DestinationConfiguration.storageConfiguration.bucketARN",
+                Some("not-a-bucket-arn"),
+                "Value 'not-a-bucket-arn' at \
+                 's3DestinationConfiguration.storageConfiguration.bucketARN'",
+            ),
         ];
 
         for (case, input, path, value, subject) in rows {
@@ -963,7 +1072,7 @@ mod tests {
             /// How the framework separates a clause's member half from its requirement.
             const SEPARATOR: &str = "failed to satisfy constraint: ";
 
-            let message = refusal(None, violations, HashMap::new, HashMap::new)
+            let message = refusal(None, violations, &HashMap::new, &HashMap::new)
                 .expect("a constraint refusal is stated")
                 .message;
             message
@@ -1131,7 +1240,7 @@ mod tests {
     #[test]
     fn a_refusal_this_service_does_not_word_keeps_the_frameworks_wording() {
         assert!(
-            refusal(None, &[], HashMap::new, HashMap::new).is_none(),
+            refusal(None, &[], &HashMap::new, &HashMap::new).is_none(),
             "case no violations: expected the framework's own wording"
         );
         assert!(

@@ -131,7 +131,7 @@ const PARAMETER_ROWS: [ParameterFamilyRow; 8] = [
         &["redis6.x"],
     ),
     (
-        "propagation-error-behavior",
+        "cluster-preferred-endpoint-type",
         "7.0.0",
         &[("redis7", "7.0.0"), ("valkey9", "9.0.0")],
         &["redis6.x", "memcached1.6"],

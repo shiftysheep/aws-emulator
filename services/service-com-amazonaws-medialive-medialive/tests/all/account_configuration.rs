@@ -13,7 +13,7 @@
 //!   never a 404, and never a key of this service's own invention — and a
 //!   describe changes nothing a later caller would have seen. What a read reports
 //!   where KMS IS mounted beside this service is pinned by
-//!   `core/router/tests/all/medialive_account_configuration_managed_key.rs`.
+//!   `crate::account_configuration_managed_key_with_kms`.
 //! * An update applies the parameters the request carries and leaves the ones it
 //!   omits as they stood ("List of account configuration parameters to update",
 //!   `smithy_query(query="shape", shape="UpdateAccountConfigurationRequest")`),

@@ -9,8 +9,21 @@
 //! CRATE as well as of the field, so `engine::InMemoryEngine::new()` inside a handler
 //! COMPILES — and hands that request a private store that is dropped when it returns.
 //! The write looks like it succeeded and the next call sees nothing.
+//!
+//! The other half of that contract is what a handler answers when the reach finds no
+//! store at all, which the two tables at the end of this file pin: an engine that carries
+//! no store of this service's type is a fault on the SERVER side, so it is answered in
+//! this service's server-fault class — `InternalServerException` (500) — by every
+//! operation alike, and the engine this emulator does mount reaches the store in every one
+//! of them.
 
 use std::sync::Arc;
+
+use serde_json::{json, Value};
+use service_com_amazonaws_route53recoverycontrolconfig_route53recoverycontrolconfig::EmulatedService;
+use smithy_server_runtime::MultiServiceRouter;
+
+use super::common::{answered, enc, error_code, router};
 
 /// A probe type owned by this test. `state::<T>()` is keyed by TYPE, so a test can use
 /// its own without touching `ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState`.
@@ -45,4 +58,308 @@ async fn state_written_by_one_request_is_visible_to_the_next() {
         0,
         "a hand-built engine is a private store — never construct one in a handler"
     );
+}
+
+/// An engine kind this emulator never mounts, so it carries no store of any service's
+/// type: the `None` arm of every handler's store reach, which no request through the
+/// production router can take.
+#[derive(Debug)]
+struct StorelessEngine;
+
+/// A router with only this service mounted, over an engine that carries no store.
+fn storeless_router() -> MultiServiceRouter {
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::new(StorelessEngine)));
+    router
+}
+
+/// The error code a store-less engine earns: this service's server-fault shape, which the
+/// service models (`smithy_query(query="shape",shape="InternalServerException")`) and 23
+/// of its 25 operations declare.
+const UNAVAILABLE_CODE: &str = "InternalServerException";
+
+/// The HTTP status that shape's own `smithy.api#httpError` declares, restated here so a
+/// change to the class a handler states this condition in fails this suite.
+const UNAVAILABLE_STATUS: u16 = 500;
+
+/// The sentence that refusal carries: this service's own fixed store-unavailable string,
+/// which echoes nothing from the request. Restated here independently of the service's
+/// own code.
+const UNAVAILABLE_MESSAGE: &str =
+    "the route53-recovery-control-config store is unavailable on this engine";
+
+/// The ARN prefix this service's resources carry: an empty Region segment, the caller's
+/// own account (another account's would be refused by the authorization check ahead of
+/// the store reach).
+const ARN_PREFIX: &str = "arn:aws:route53-recovery-control::000000000000:";
+
+/// One request that reaches this service's store, as the operation it drives.
+struct StoreReaching {
+    label: &'static str,
+    method: &'static str,
+    path: String,
+    body: Option<Value>,
+}
+
+/// Every implemented operation of this service, each with a request well formed enough
+/// that the request boundary passes it to the handler and the handler's own store reach is
+/// what decides the answer.
+///
+/// The table spans the whole surface the rule generalises over — read, list, create,
+/// update, delete and the tagging and policy surface, at all four resource levels — and
+/// the ARNs differ in which level they address, so no row can be answering for another.
+fn store_reaching_requests() -> Vec<StoreReaching> {
+    let cluster = format!("{ARN_PREFIX}cluster/store-reach");
+    let panel = format!("{ARN_PREFIX}controlpanel/store-reach");
+    let control = format!("{ARN_PREFIX}controlpanel/store-reach/routingcontrol/one");
+    let rule = format!("{ARN_PREFIX}controlpanel/store-reach/safetyrule/one");
+    vec![
+        StoreReaching {
+            label: "DescribeSafetyRule",
+            method: "GET",
+            path: format!("/safetyrule/{}", enc(&rule)),
+            body: None,
+        },
+        StoreReaching {
+            label: "DescribeRoutingControl",
+            method: "GET",
+            path: format!("/routingcontrol/{}", enc(&control)),
+            body: None,
+        },
+        StoreReaching {
+            label: "DescribeControlPanel",
+            method: "GET",
+            path: format!("/controlpanel/{}", enc(&panel)),
+            body: None,
+        },
+        StoreReaching {
+            label: "DescribeCluster",
+            method: "GET",
+            path: format!("/cluster/{}", enc(&cluster)),
+            body: None,
+        },
+        StoreReaching {
+            label: "ListClusters",
+            method: "GET",
+            path: "/cluster".to_string(),
+            body: None,
+        },
+        StoreReaching {
+            label: "ListControlPanels",
+            method: "GET",
+            path: "/controlpanels".to_string(),
+            body: None,
+        },
+        StoreReaching {
+            label: "ListRoutingControls",
+            method: "GET",
+            path: format!("/controlpanel/{}/routingcontrols", enc(&panel)),
+            body: None,
+        },
+        StoreReaching {
+            label: "ListSafetyRules",
+            method: "GET",
+            path: format!("/controlpanel/{}/safetyrules", enc(&panel)),
+            body: None,
+        },
+        StoreReaching {
+            label: "ListAssociatedRoute53HealthChecks",
+            method: "GET",
+            path: format!(
+                "/routingcontrol/{}/associatedRoute53HealthChecks",
+                enc(&control)
+            ),
+            body: None,
+        },
+        StoreReaching {
+            label: "GetResourcePolicy",
+            method: "GET",
+            path: format!("/resourcePolicy/{}", enc(&cluster)),
+            body: None,
+        },
+        StoreReaching {
+            label: "ListTagsForResource",
+            method: "GET",
+            path: format!("/tags/{}", enc(&panel)),
+            body: None,
+        },
+        StoreReaching {
+            label: "TagResource",
+            method: "POST",
+            path: format!("/tags/{}", enc(&panel)),
+            body: Some(json!({ "Tags": { "team": "recovery" } })),
+        },
+        StoreReaching {
+            label: "UntagResource",
+            method: "DELETE",
+            path: format!("/tags/{}?TagKeys=team", enc(&panel)),
+            body: None,
+        },
+        StoreReaching {
+            label: "CreateCluster",
+            method: "POST",
+            path: "/cluster".to_string(),
+            body: Some(json!({ "ClusterName": "store-reach-cluster" })),
+        },
+        StoreReaching {
+            label: "CreateControlPanel",
+            method: "POST",
+            path: "/controlpanel".to_string(),
+            body: Some(json!({
+                "ClusterArn": cluster,
+                "ControlPanelName": "store-reach-panel"
+            })),
+        },
+        StoreReaching {
+            label: "CreateRoutingControl",
+            method: "POST",
+            path: "/routingcontrol".to_string(),
+            body: Some(json!({
+                "ClusterArn": cluster,
+                "ControlPanelArn": panel,
+                "RoutingControlName": "store-reach-control"
+            })),
+        },
+        StoreReaching {
+            label: "CreateSafetyRule",
+            method: "POST",
+            path: "/safetyrule".to_string(),
+            body: Some(json!({
+                "AssertionRule": {
+                    "AssertedControls": [control],
+                    "ControlPanelArn": panel,
+                    "Name": "store-reach-rule",
+                    "RuleConfig": { "Inverted": false, "Threshold": 1, "Type": "ATLEAST" },
+                    "WaitPeriodMs": 5000
+                }
+            })),
+        },
+        StoreReaching {
+            label: "UpdateCluster",
+            method: "PUT",
+            path: "/cluster".to_string(),
+            body: Some(json!({ "ClusterArn": cluster, "NetworkType": "DUALSTACK" })),
+        },
+        StoreReaching {
+            label: "UpdateControlPanel",
+            method: "PUT",
+            path: "/controlpanel".to_string(),
+            body: Some(json!({
+                "ControlPanelArn": panel,
+                "ControlPanelName": "store-reach-renamed"
+            })),
+        },
+        StoreReaching {
+            label: "UpdateRoutingControl",
+            method: "PUT",
+            path: "/routingcontrol".to_string(),
+            body: Some(json!({
+                "RoutingControlArn": control,
+                "RoutingControlName": "store-reach-renamed"
+            })),
+        },
+        StoreReaching {
+            label: "UpdateSafetyRule",
+            method: "PUT",
+            path: "/safetyrule".to_string(),
+            body: Some(json!({
+                "AssertionRuleUpdate": {
+                    "SafetyRuleArn": rule,
+                    "Name": "store-reach-renamed",
+                    "WaitPeriodMs": 5000
+                }
+            })),
+        },
+        StoreReaching {
+            label: "DeleteSafetyRule",
+            method: "DELETE",
+            path: format!("/safetyrule/{}", enc(&rule)),
+            body: None,
+        },
+        StoreReaching {
+            label: "DeleteRoutingControl",
+            method: "DELETE",
+            path: format!("/routingcontrol/{}", enc(&control)),
+            body: None,
+        },
+        StoreReaching {
+            label: "DeleteControlPanel",
+            method: "DELETE",
+            path: format!("/controlpanel/{}", enc(&panel)),
+            body: None,
+        },
+        StoreReaching {
+            label: "DeleteCluster",
+            method: "DELETE",
+            path: format!("/cluster/{}", enc(&cluster)),
+            body: None,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn an_engine_carrying_no_store_earns_one_refusal_from_every_operation() {
+    let router = storeless_router();
+    let expected = (UNAVAILABLE_STATUS, UNAVAILABLE_CODE, UNAVAILABLE_MESSAGE);
+
+    // Each answer is collected as well as asserted, so the table states both "it is this
+    // refusal" and "it is the SAME refusal whichever operation reached for the store".
+    let mut answers: Vec<(&str, (u16, String, String))> = Vec::new();
+    for case in store_reaching_requests() {
+        let (status, _error_type, body) =
+            answered(&router, case.method, &case.path, case.body.clone()).await;
+        let code = error_code(&body);
+        let message = body["message"].as_str().unwrap_or_default().to_string();
+        let actual = (status, code.as_str(), message.as_str());
+        assert_eq!(
+            actual,
+            expected,
+            "case {:?} ({} {}): expected {expected:?}, got {actual:?}",
+            case.label,
+            case.method,
+            case.path
+        );
+        answers.push((case.label, (status, code, message)));
+    }
+
+    let (first_label, first) = &answers[0];
+    for (label, refusal) in &answers[1..] {
+        assert_eq!(
+            refusal, first,
+            "case {label:?}: an engine carrying no store must earn exactly what \
+             {first_label:?} earns, got {refusal:?} against {first:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_engine_this_emulator_mounts_reaches_the_store_in_every_operation() {
+    // The other half of the reach-or-refuse step: on the engine the router mounts, each
+    // row above gets PAST the store reach — it is served, or refused on what the request
+    // asked for — so no row can be passing above because its handler stopped earlier.
+    let router = router();
+    for case in store_reaching_requests() {
+        let (status, _error_type, body) =
+            answered(&router, case.method, &case.path, case.body.clone()).await;
+        let code = error_code(&body);
+        assert_ne!(
+            code,
+            UNAVAILABLE_CODE,
+            "case {:?} ({} {}): the store must be reached on the mounted engine, got \
+             {status} {body:?}",
+            case.label,
+            case.method,
+            case.path
+        );
+        assert_ne!(
+            status,
+            UNAVAILABLE_STATUS,
+            "case {:?} ({} {}): the store must be reached on the mounted engine, got \
+             {status} {body:?}",
+            case.label,
+            case.method,
+            case.path
+        );
+    }
 }

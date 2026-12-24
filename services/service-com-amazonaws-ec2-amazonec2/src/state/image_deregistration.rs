@@ -31,15 +31,18 @@
 
 use super::*;
 
-/// The code EC2 answers for a well-formed AMI id whose image THIS account has deregistered:
-/// the image is not gone as far as the id is concerned, it is no longer usable.
+/// The code EC2 answers for a well-formed AMI id whose image is no longer USABLE: one THIS
+/// account has deregistered, or one its owner has DISABLED
+/// ([`ComAmazonawsEc2Amazonec2State::disable_image`]) that a launch names. The image is not gone
+/// as far as the id is concerned, it is no longer usable.
 ///
 /// Kept apart from [`INVALID_AMI_ID_NOT_FOUND`] (a well-formed id no image of this account was
 /// ever stored under) and [`INVALID_AMI_ID_MALFORMED`] (a value that is no AMI id at all), so
 /// a caller retrying a deregistration can tell "already done" from "your id is wrong".
 pub const INVALID_AMI_ID_UNAVAILABLE: &str = "InvalidAMIID.Unavailable";
 
-/// Refuse an operation on an AMI this account has already deregistered: HTTP 400
+/// Refuse an operation on an AMI that is no longer usable — one this account has already
+/// deregistered, or a launch from one its owner has disabled: HTTP 400
 /// [`INVALID_AMI_ID_UNAVAILABLE`], `The image ID '<id>' is no longer available`.
 ///
 /// The fixed text is EC2's; its one variable part is the id the REQUEST carried, echoed under

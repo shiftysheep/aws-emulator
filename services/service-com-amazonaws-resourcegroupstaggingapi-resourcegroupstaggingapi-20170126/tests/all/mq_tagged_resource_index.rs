@@ -633,9 +633,10 @@ async fn resource_type_filters_select_mq_resources() {
 }
 
 /// An ARN of this namespace that Amazon MQ holds no resource for is answered per RESOURCE,
-/// with that service's own refusal: its `NotFoundException`, its 404 and the sentence it words
-/// a missing resource in. The other ARNs of the same batch are tagged, nothing is created for
-/// the failed entry, and the same holds for `UntagResources`.
+/// with that service's own refusal: its tagging path classifies such an ARN as a bad request
+/// naming the ARN, so its `BadRequestException`, its 400 and that sentence. The other ARNs of
+/// the same batch are tagged, nothing is created for the failed entry, and the same holds for
+/// `UntagResources`.
 #[tokio::test]
 async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
     let router = emulator();
@@ -689,14 +690,19 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
     ];
 
     for (case, arn) in cases {
-        // Amazon MQ's own not-found sentence, as its own refusal words it.
-        let (status, code, refused) =
-            mq_with_code(&router, "GET", &format!("/v1/tags/{arn}"), None).await;
+        // Amazon MQ's own refusal for such an ARN, as its own tag mutation words it.
+        let (status, code, refused) = mq_with_code(
+            &router,
+            "POST",
+            &format!("/v1/tags/{arn}"),
+            Some(json!({"tags": tag_object(&[("probe", "sim2real")])})),
+        )
+        .await;
         assert_eq!(
             (status, code.as_str()),
-            (404, "NotFoundException"),
-            "case {case:?}: mq:ListTags must report the resource missing, got {status} with \
-             body {refused}"
+            (400, "BadRequestException"),
+            "case {case:?}: mq:CreateTags must refuse the ARN as a bad request, got {status} \
+             with body {refused}"
         );
         let sentence = error_message(&refused);
 
@@ -730,20 +736,34 @@ async fn an_unknown_mq_arn_in_a_batch_carries_mqs_own_refusal() {
                     failure["ErrorCode"].clone(),
                     failure["ErrorMessage"].clone(),
                 ),
-                (json!(404), json!("NotFoundException"), json!(sentence)),
-                "case {case:?} ({operation}): expected the owning service's own 404 refusal \
+                (
+                    json!(400),
+                    json!("BadRequestException"),
+                    json!(sentence)
+                ),
+                "case {case:?} ({operation}): expected the owning service's own refusal \
                  for {arn}, got {failure}"
             );
         }
 
-        // Nothing was created for the failed entry: that service still reports the resource
-        // missing, with the same sentence, and no mapping answers to the ARN.
-        let (status, code, after) =
-            mq_with_code(&router, "GET", &format!("/v1/tags/{arn}"), None).await;
+        // Nothing was created for the failed entry: that service still refuses the ARN,
+        // with the same sentence, holds no tag for it, and no mapping answers to it.
+        let (status, code, after) = mq_with_code(
+            &router,
+            "POST",
+            &format!("/v1/tags/{arn}"),
+            Some(json!({"tags": tag_object(&[("probe", "sim2real")])})),
+        )
+        .await;
         assert_eq!(
             (status, code.as_str(), error_message(&after)),
-            (404, "NotFoundException", sentence.clone()),
+            (400, "BadRequestException", sentence.clone()),
             "case {case:?}: a failed entry must create nothing, got {status} with body {after}"
+        );
+        assert_eq!(
+            mq_tags(&router, &arn).await,
+            BTreeMap::new(),
+            "case {case:?}: an ARN naming no resource must hold no tag"
         );
         let page = resources_for(&router, &arn).await;
         let arns = page_arns(&page);

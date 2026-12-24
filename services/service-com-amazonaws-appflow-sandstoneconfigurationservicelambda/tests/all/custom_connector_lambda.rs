@@ -71,7 +71,7 @@ const ZIP_FILE: &str = "UEsDBAoAAAAAAAAAAAA=";
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/connector-exec";
 
 /// AppFlow and Lambda on ONE engine.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let (mut router, engine) = appflow_with_engine();
     router.register_service(
         service_com_amazonaws_lambda_awsgirapiservice::EmulatedService::new(Arc::clone(&engine)),
@@ -80,7 +80,7 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// One request addressed to Lambda.
-async fn lambda_request(
+pub(crate) async fn lambda_request(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,

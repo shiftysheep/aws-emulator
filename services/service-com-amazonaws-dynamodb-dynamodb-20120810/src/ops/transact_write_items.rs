@@ -1914,6 +1914,9 @@ fn resolve_element(
         None,
         substitutions,
         before.as_ref(),
+        // No legacy map, so no expectation clause can be stated at all; the form is the one
+        // every write that hands over a payload states such a clause in.
+        crate::state::ExpectationClauseForm::Counted,
     )
     .map_err(crate::state::refused_in_element)
     .map_err(refused_call)?;

@@ -61,7 +61,10 @@ async fn update_policy(router: &MultiServiceRouter, id: &str, body: &str, if_mat
 
 /// A `ResponseHeadersPolicyConfig` whose `Server-Timing` group states `rate` VERBATIM, so a
 /// row controls the text the request writes the number in rather than only its value.
-fn config_with_rate(name: &str, rate: &str) -> String {
+///
+/// `pub(crate)` so the sibling suite that reads such a rate BACK off a response submits it
+/// with this one writer rather than growing a copy of it.
+pub(crate) fn config_with_rate(name: &str, rate: &str) -> String {
     format!(
         "<ResponseHeadersPolicyConfig \
          xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\"><Name>{name}</Name>\
@@ -246,10 +249,14 @@ async fn a_rate_outside_the_range_states_both_numbers_as_doubles_on_the_update()
 async fn each_published_bound_is_accepted_and_stored() {
     let router = emulator();
 
-    // The two ends of the modelled range, and one value between them.
+    // The two ends of the modelled range, and one value between them. The STORED rate is
+    // reported the way this API writes a floating-point member — always with a fractional
+    // part — which is the sibling suite's rule
+    // (`crate::floating_point_member_rendering`); the point of these rows is that a value
+    // inside the range is stored rather than refused.
     for (case, submitted, stored) in [
-        ("the lower bound", "0", "0"),
-        ("the upper bound", "100", "100"),
+        ("the lower bound", "0", "0.0"),
+        ("the upper bound", "100", "100.0"),
         ("a value between the bounds", "0.0001", "0.0001"),
     ] {
         let name = format!("bound-{}", submitted.replace(['.', '-'], "_"));

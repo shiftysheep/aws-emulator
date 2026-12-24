@@ -274,8 +274,10 @@ pub struct AnalyzedTable {
 /// hold it, or it was stored with no column list at all.
 ///
 /// The columns belong to GLUE, which owns the table definition, so they are read from its
-/// store in the shared engine. Call this BEFORE locking this service's store: it takes
-/// Glue's lock itself, and never holds the two at the same time.
+/// store in the shared engine — through [`super::recorded_table_columns`], the one reading of
+/// a table's columns this store makes, which a data cells filter's column lists are checked
+/// against too. Call this BEFORE locking this service's store: it takes Glue's lock itself,
+/// and never holds the two at the same time.
 pub fn catalog_table_columns<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
@@ -284,27 +286,13 @@ pub fn catalog_table_columns<Eng: Send + Sync + 'static>(
     let Some(table) = analyzed_table(resource) else {
         return Vec::new();
     };
-    let Some(catalog) = glue_state::service_state(engine) else {
-        return Vec::new();
-    };
-    let catalog = catalog.lock();
-    let Some(database) = catalog.database(region, &table.catalog_id, &table.database_name) else {
-        return Vec::new();
-    };
-    let Some(stored) = database.tables.get(&glue_state::fold_name(&table.name)) else {
-        return Vec::new();
-    };
-    stored
-        .storage_descriptor
-        .as_ref()
-        .and_then(|descriptor| descriptor.columns.as_ref())
-        .map(|columns| {
-            columns
-                .iter()
-                .map(|column| column.name.clone())
-                .collect::<Vec<String>>()
-        })
-        .unwrap_or_default()
+    super::recorded_table_columns(
+        engine,
+        region,
+        &table.catalog_id,
+        &table.database_name,
+        &table.name,
+    )
 }
 
 /// What a column SELECTION admits of a table's columns.
@@ -326,12 +314,16 @@ pub enum AdmittedColumns {
 /// admits every column the table has except the ones it excludes — which can be named only
 /// where the Data Catalog records the table's columns, since the excluded names alone do not
 /// say what is left.
+///
+/// An EMPTY list is the wildcard's: a list naming no column at all is not a naming of columns
+/// ([`super::validate_column_choice`] refuses one), and it is how a stored filter that names
+/// its columns by the wildcard reports the member ([`super::stored_data_cells_filter`]).
 pub fn admitted_columns(
     column_names: Option<&[String]>,
     column_wildcard: Option<&ColumnWildcard>,
     table_columns: &[String],
 ) -> AdmittedColumns {
-    if let Some(named) = column_names {
+    if let Some(named) = column_names.filter(|named| !named.is_empty()) {
         return AdmittedColumns::Named(named.to_vec());
     }
     let excluded = column_wildcard

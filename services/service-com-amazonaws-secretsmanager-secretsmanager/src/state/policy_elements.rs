@@ -13,10 +13,10 @@
 //!
 //! * a document that is no policy document AT ALL — text that is not JSON, a policy that is
 //!   not an object, a policy-language version that does not exist, something that is not a
-//!   statement where a statement belongs — failed the language's SYNTAX
-//!   ([`super::MALFORMED_POLICY_MESSAGE`]);
-//! * a document that IS a policy, whose statements leave out an element they are made of, is
-//!   refused for the ELEMENT ([`MISSING_POLICY_ELEMENT_MESSAGE`]);
+//!   statement where a statement belongs, a statement naming no principal at all — failed the
+//!   language's SYNTAX ([`super::MALFORMED_POLICY_MESSAGE`]);
+//! * a document that IS a policy, whose statements leave out another element they are made of,
+//!   is refused for the ELEMENT ([`MISSING_POLICY_ELEMENT_MESSAGE`]);
 //! * a document whose statements name a principal the language reads but this service cannot
 //!   grant to is refused for the PRINCIPAL
 //!   ([`names_an_unsupported_attached_principal`], worded by
@@ -166,17 +166,22 @@ fn every_statement_names_a_resource(policy: &Value) -> bool {
 fn refusal_for(defect: ::service_common::iam_policy::PolicyDefect) -> &'static str {
     use ::service_common::iam_policy::PolicyDefect;
     match defect {
-        // There is no policy document here to leave an element out of.
+        // There is no policy document here to leave an element out of — and a statement
+        // naming no principal at all is such a document: a resource policy IS a grant to
+        // principals, so a statement naming none describes no grant the language can read,
+        // which is the sentence the validating channel states for the same condition
+        // ([`super::parse_resource_policy`]) and what the recorded refusal of such an attach
+        // carries.
         PolicyDefect::NotJson
         | PolicyDefect::NotAnObject
         | PolicyDefect::UnsupportedVersion
-        | PolicyDefect::StatementNotAnObject => super::MALFORMED_POLICY_MESSAGE,
+        | PolicyDefect::StatementNotAnObject
+        | PolicyDefect::MissingPrincipal => super::MALFORMED_POLICY_MESSAGE,
         // A policy document whose statements are incomplete: the statements themselves, the
-        // effect one states, the actions it covers or the principals it applies to.
-        PolicyDefect::NoStatement
-        | PolicyDefect::MissingEffect
-        | PolicyDefect::MissingAction
-        | PolicyDefect::MissingPrincipal => MISSING_POLICY_ELEMENT_MESSAGE,
+        // effect one states or the actions it covers.
+        PolicyDefect::NoStatement | PolicyDefect::MissingEffect | PolicyDefect::MissingAction => {
+            MISSING_POLICY_ELEMENT_MESSAGE
+        }
     }
 }
 
@@ -402,7 +407,7 @@ mod tests {
                     }],
                 })
                 .to_string(),
-                Some(MISSING_POLICY_ELEMENT_MESSAGE),
+                Some(super::super::MALFORMED_POLICY_MESSAGE),
             ),
             (
                 "a statement whose principal element names nobody",
@@ -415,7 +420,7 @@ mod tests {
                     }],
                 })
                 .to_string(),
-                Some(MISSING_POLICY_ELEMENT_MESSAGE),
+                Some(super::super::MALFORMED_POLICY_MESSAGE),
             ),
             (
                 "a statement naming no resource",

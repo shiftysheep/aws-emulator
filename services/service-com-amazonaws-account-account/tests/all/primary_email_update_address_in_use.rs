@@ -650,9 +650,10 @@ async fn an_account_may_ask_again_for_the_address_it_holds() {
 /// account.
 const UNTOUCHED_ACCOUNTS: [&str; 3] = ["000000000001", "123456789012", "999999999999"];
 
-/// The address `account_id` reports. `GetPrimaryEmail` models `AccountId` as
-/// required and the member may not name the caller's OWN account, so that one
-/// record's address is read where it is persisted instead.
+/// The address `account_id` reports. `GetPrimaryEmail`'s `AccountId` may not
+/// name the caller's OWN account, and the standalone call that would reach it is
+/// admitted only under multi-party approval, so that one record's address is
+/// read where it is persisted instead.
 async fn held_address(router: &Emulator, account_id: &str) -> String {
     if account_id == default_account_id() {
         return router

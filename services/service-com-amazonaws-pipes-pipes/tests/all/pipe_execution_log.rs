@@ -23,8 +23,10 @@
 //!
 //! A record per STAGE is a record per stage the execution HANDS A BATCH TO — the enrichment
 //! and the target — and it is named FOR that stage and what became of it
-//! (`TargetStageEntered`, `TargetStageSucceeded`, `TargetStageFailed`); what the source poll
-//! took is the `ExecutionStarted` record's own payload, and a stage that failed the execution
+//! (`TARGET_STAGE_ENTERED`, `TARGET_STAGE_SUCCEEDED`, `TARGET_STAGE_FAILED`); inside a stage
+//! is the CALL it makes (`TARGET_INVOCATION_STARTED`, `TARGET_INVOCATION_SUCCEEDED`), which
+//! only the finest level carries; what the source poll
+//! took is the `EXECUTION_STARTED` record's own payload, and a stage that failed the execution
 //! is named by its failure record whichever stage it was.
 //!
 //! The rows differ along what the rule generalises over — the configured level, whether the
@@ -80,7 +82,8 @@ const BUDGET: Duration = Duration::from_secs(60);
 /// its condition holds, so a row whose work the pipe did spends none of this.
 const REFUSAL_BUDGET: Duration = Duration::from_secs(150);
 
-/// The record kinds a pipe writes, named as the records themselves name them.
+/// The record kinds a pipe writes, named as the records themselves name them: the service's
+/// own PascalCase event names, which is the text a record's `messageType` carries.
 const EXECUTION_STARTED: &str = "ExecutionStarted";
 const EXECUTION_SUCCEEDED: &str = "ExecutionSucceeded";
 const EXECUTION_FAILED: &str = "ExecutionFailed";
@@ -90,6 +93,10 @@ const EXECUTION_FAILED: &str = "ExecutionFailed";
 const TARGET_STAGE_ENTERED: &str = "TargetStageEntered";
 const TARGET_STAGE_SUCCEEDED: &str = "TargetStageSucceeded";
 const TARGET_STAGE_FAILED: &str = "TargetStageFailed";
+/// The kinds that report the CALL a stage makes, which a `TRACE` pipe carries and an `INFO`
+/// one does not.
+const TARGET_INVOCATION_STARTED: &str = "TargetInvocationStarted";
+const TARGET_INVOCATION_SUCCEEDED: &str = "TargetInvocationSucceeded";
 /// The kinds that report the INVOCATION a stage made being refused by the service it was
 /// made to, one per stage that makes one.
 const ENRICHMENT_INVOCATION_FAILED: &str = "EnrichmentInvocationFailed";
@@ -281,15 +288,17 @@ fn admitted_levels(level: &str) -> &'static [&'static str] {
     }
 }
 
-/// The level one record KIND is written at: a failure is an `ERROR` record, and everything
-/// else an execution reports about itself — its start, its verdict, and the entry and success
-/// of each stage it reached — is an `INFO` one.
+/// The level one record KIND is written at: a failure is an `ERROR` record, the CALL a stage
+/// makes is a `TRACE` one — the finest thing an execution reports — and everything else an
+/// execution reports about itself (its start, its verdict, and the entry and success of each
+/// stage it reached) is an `INFO` one.
 fn level_of(kind: &str) -> &'static str {
     match kind {
         EXECUTION_FAILED
         | TARGET_STAGE_FAILED
         | ENRICHMENT_INVOCATION_FAILED
         | TARGET_INVOCATION_FAILED => "ERROR",
+        TARGET_INVOCATION_STARTED | TARGET_INVOCATION_SUCCEEDED => "TRACE",
         _ => "INFO",
     }
 }
@@ -631,6 +640,8 @@ async fn a_trace_pipe_asking_for_the_execution_data_logs_every_stage_with_the_pa
         expect: &[
             EXECUTION_STARTED,
             TARGET_STAGE_ENTERED,
+            TARGET_INVOCATION_STARTED,
+            TARGET_INVOCATION_SUCCEEDED,
             TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
@@ -657,7 +668,14 @@ async fn an_info_pipe_logs_the_executions_own_records_and_each_stage_it_reached(
             TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
-        forbid: &[TARGET_STAGE_FAILED, EXECUTION_FAILED],
+        // The CALL the stage made is the record this level does NOT carry: a pipe logging at
+        // `INFO` reports the stages its execution reached without the calls inside them.
+        forbid: &[
+            TARGET_INVOCATION_STARTED,
+            TARGET_INVOCATION_SUCCEEDED,
+            TARGET_STAGE_FAILED,
+            EXECUTION_FAILED,
+        ],
     })
     .await;
 }
@@ -677,6 +695,8 @@ async fn a_trace_pipe_asking_for_no_execution_data_logs_every_stage_without_the_
         expect: &[
             EXECUTION_STARTED,
             TARGET_STAGE_ENTERED,
+            TARGET_INVOCATION_STARTED,
+            TARGET_INVOCATION_SUCCEEDED,
             TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
@@ -701,6 +721,8 @@ async fn an_error_pipe_logs_nothing_for_an_execution_that_succeeds() {
             EXECUTION_STARTED,
             EXECUTION_SUCCEEDED,
             TARGET_STAGE_ENTERED,
+            TARGET_INVOCATION_STARTED,
+            TARGET_INVOCATION_SUCCEEDED,
             TARGET_STAGE_SUCCEEDED,
             TARGET_STAGE_FAILED,
             EXECUTION_FAILED,
@@ -726,6 +748,8 @@ async fn an_error_pipe_logs_the_stage_that_failed_its_execution() {
             EXECUTION_STARTED,
             EXECUTION_SUCCEEDED,
             TARGET_STAGE_ENTERED,
+            TARGET_INVOCATION_STARTED,
+            TARGET_INVOCATION_SUCCEEDED,
             TARGET_STAGE_SUCCEEDED,
         ],
     })
@@ -748,6 +772,8 @@ async fn a_pipe_whose_logging_is_off_writes_nothing() {
             EXECUTION_STARTED,
             EXECUTION_SUCCEEDED,
             TARGET_STAGE_ENTERED,
+            TARGET_INVOCATION_STARTED,
+            TARGET_INVOCATION_SUCCEEDED,
             TARGET_STAGE_SUCCEEDED,
             TARGET_STAGE_FAILED,
             EXECUTION_FAILED,
@@ -997,7 +1023,7 @@ async fn no_invocation_failure_in(router: &MultiServiceRouter, case: &str, group
 
 /// RULE: when the service a pipe's enrichment or target stage CALLS refuses that call, the
 /// pipe writes one `ERROR`-level record for the stage whose invocation failed —
-/// `EnrichmentInvocationFailed` or `TargetInvocationFailed` — whose `error` attributes the
+/// `ENRICHMENT_INVOCATION_FAILED` or `TARGET_INVOCATION_FAILED` — whose `error` attributes the
 /// refusal to the service that answered it: `awsService` the namespace that service signs
 /// under, `httpStatusCode` the status it answered, `exceptionType` that status's class,
 /// `resourceArn` the resource the call named, `requestId` the identifier of that answer, and
@@ -1608,7 +1634,7 @@ async fn the_bucket_holds_for(row: Delivered) {
         );
     }
     // The execution DATA: `IncludeExecutionData` carries `ALL`, so the record the source poll
-    // took travels in the `ExecutionStarted` record's own payload — the batch envelope, whose
+    // took travels in the `EXECUTION_STARTED` record's own payload — the batch envelope, whose
     // `Records` name the very message the pipe moved.
     let started = records
         .iter()
@@ -1710,6 +1736,8 @@ async fn a_trace_pipe_delivers_under_a_nested_prefix() {
         expect: &[
             EXECUTION_STARTED,
             TARGET_STAGE_ENTERED,
+            TARGET_INVOCATION_STARTED,
+            TARGET_INVOCATION_SUCCEEDED,
             TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],

@@ -100,6 +100,38 @@ pub fn account_ids_refusal(member: &str, submitted: &[String]) -> Option<String>
         .then(|| account_id_entries_message(member, submitted))
 }
 
+/// The member a clause names when the id addressing ONE member ACCOUNT does
+/// not carry an account id's form. The operations that address such an account
+/// bind the id to a `{id}` label, and what that label holds is the id of an
+/// Amazon Web Services account, so a clause about its form is stated at the
+/// account id it is.
+pub const MEMBER_ACCOUNT_ID_MEMBER: &str = "accountId";
+
+/// The grammar of an account id as a clause stating it as ONE requirement
+/// quotes the expression: exactly [`ACCOUNT_ID_DIGITS`] decimal digits. The
+/// length that expression repeats is checked against that constant by this
+/// module's own test, so the two cannot drift apart.
+///
+/// This is the same form [`::service_common::arn::is_account_id`] reads, worded
+/// as the single pattern a clause about ONE such value quotes — whereas
+/// [`ACCOUNT_ID_PATTERN`] is the digits half of the three requirements a clause
+/// about a LIST of them states together with the two length bounds.
+const MEMBER_ACCOUNT_ID_PATTERN: &str = "[0-9]{12}";
+
+/// The refusal an id addressing ONE member account earns when it is not spelled
+/// as an account id, or `None` when it is.
+///
+/// WHAT an account id is comes from the tree's one reading of that form,
+/// [`::service_common::arn::is_account_id`], the way
+/// [`account_ids_refusal`] reads the entries of a list; only the clause is
+/// worded here, and it quotes the value as sent.
+#[must_use]
+pub fn member_account_id_refusal(id: &str) -> Option<String> {
+    (!::service_common::arn::is_account_id(id)).then(|| {
+        pattern_refusal_message(MEMBER_ACCOUNT_ID_MEMBER, id, MEMBER_ACCOUNT_ID_PATTERN)
+    })
+}
+
 /// The refusal `value` earns at `member` when it is above the `ceiling` the
 /// operation documents for that member, or `None` when it is not.
 #[must_use]
@@ -202,8 +234,9 @@ pub fn account_id_entries_message(member: &str, submitted: &[String]) -> String 
 mod tests {
     use super::{
         account_id_entries_message, account_ids_refusal, boolean_query_value, is_allow_list_id,
-        over_ceiling_message, pattern_refusal_message, unconvertible_as_boolean_message,
-        ALLOW_LIST_ID_PATTERN,
+        member_account_id_refusal, over_ceiling_message, pattern_refusal_message,
+        unconvertible_as_boolean_message, ACCOUNT_ID_DIGITS, ALLOW_LIST_ID_PATTERN,
+        MEMBER_ACCOUNT_ID_PATTERN,
     };
 
     /// An id is an allow list's exactly when it is 22 lowercase letters and
@@ -258,6 +291,58 @@ mod tests {
                 "case {case:?} ({submitted:?}): expected a refusal == {refused}, got {actual:?}"
             );
         }
+    }
+
+    /// An id addressing ONE member account is refused exactly when it is not
+    /// twelve digits, and the clause quotes the value as sent at the account id
+    /// it is. The rows vary along length, the characters a digit is not, and
+    /// where in the value they sit.
+    #[test]
+    fn a_member_account_id_is_refused_exactly_when_it_is_not_twelve_digits() {
+        for (case, id, refused) in [
+            ("twelve digits", "111122223333", false),
+            ("twelve zeroes", "000000000000", false),
+            ("ten digits", "1234567890", true),
+            ("eleven digits", "11112222333", true),
+            ("thirteen digits", "1111222233334", true),
+            ("a trailing letter", "11112222333x", true),
+            ("a leading letter", "x11112222333", true),
+            ("a hyphenated id", "1111-2222-333", true),
+            ("a word", "not-an-account", true),
+            ("nothing", "", true),
+            ("twelve non-ASCII digits", "１１１１２２２２３３３３", true),
+        ] {
+            let actual = member_account_id_refusal(id);
+            assert_eq!(
+                actual.is_some(),
+                refused,
+                "case {case:?} ({id:?}): expected a refusal == {refused}, got {actual:?}"
+            );
+            if refused {
+                let expected = format!(
+                    "1 validation error detected: Value '{id}' at 'accountId' failed to satisfy \
+                     constraint: Member must satisfy regular expression pattern: [0-9]{{12}}"
+                );
+                assert_eq!(
+                    actual.as_deref(),
+                    Some(expected.as_str()),
+                    "case {case:?} ({id:?}): expected {expected:?}, got {actual:?}"
+                );
+            }
+        }
+    }
+
+    /// The expression a clause about one account id quotes repeats exactly the
+    /// number of digits an account id carries, so the sentence and the check
+    /// cannot state different lengths.
+    #[test]
+    fn the_quoted_account_id_expression_repeats_the_digits_an_account_id_carries() {
+        let expected = format!("[0-9]{{{ACCOUNT_ID_DIGITS}}}");
+        assert_eq!(
+            MEMBER_ACCOUNT_ID_PATTERN, expected,
+            "the quoted expression must repeat {ACCOUNT_ID_DIGITS} digits, \
+             got {MEMBER_ACCOUNT_ID_PATTERN:?}"
+        );
     }
 
     /// A query value converts to a Boolean exactly for the two words that spell

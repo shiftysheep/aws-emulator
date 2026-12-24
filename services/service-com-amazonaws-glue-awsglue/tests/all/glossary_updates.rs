@@ -537,13 +537,12 @@ async fn updating_a_glossary_the_store_does_not_hold_is_refused() {
                 "case {case} with {members_case}: expected EntityNotFoundException for \
                  {identifier:?}, got {body}"
             );
-            // The refusal's `Message` member, pinned exactly: this surface's refusal text is
-            // a JSON document carrying the sentence under a `Message` key, with the
-            // identifier from the request as its one variable part — the same sentence
-            // `GetGlossary` words the same miss with.
+            // The refusal's `Message` member, pinned exactly: this surface carries the
+            // sentence itself in that member, with the identifier from the request as its one
+            // variable part — the same sentence `GetGlossary` words the same miss with.
             assert_eq!(
                 error_message(&body),
-                format!(r#"{{"Message":"Business glossary {identifier} not found."}}"#),
+                format!("Business glossary {identifier} not found."),
                 "case {case} with {members_case}: unexpected refusal wording for \
                  {identifier:?}, got {body}"
             );

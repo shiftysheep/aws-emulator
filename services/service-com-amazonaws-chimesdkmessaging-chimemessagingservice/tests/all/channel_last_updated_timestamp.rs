@@ -11,9 +11,10 @@
 //! The rows span what the rule generalises over: which operation carries the write
 //! (`UpdateChannel`, `PutChannelExpirationSettings`, `AssociateChannelFlow`,
 //! `DisassociateChannelFlow`), which projection member it lands on (`Name`, `Metadata`,
-//! `ExpirationSettings` written and cleared, `ChannelFlowArn` associated, replaced and
-//! removed), and both ways a write is refused (a channel flow that is not the channel's, and
-//! a caller holding no role on the channel).
+//! `ExpirationSettings` written and cleared, `ChannelFlowArn` associated, re-associated,
+//! replaced and removed), and every way a write is refused (a channel flow that is not the
+//! one the channel carries, a channel flow held under another app instance, and a caller
+//! holding no role on the channel).
 //!
 //! No case waits for a clock: the stored channel's own stamp is placed at a fixed past
 //! instant before each write (nothing in the API writes it), which is the store the service
@@ -44,11 +45,18 @@ const SAME_INSTANT_TOLERANCE: f64 = 0.000_5;
 /// function a processor invokes.
 const PROCESSOR_LAMBDA: &str = "arn:aws:lambda:us-east-1:111122223333:function:redact-profanity";
 
-/// Which of a row's two channel flows a write names.
+/// A second app instance of the same account, so a row can name a channel flow held
+/// somewhere OTHER than the channel's app instance — a flow this service holds, but not one
+/// the channel under test can be associated with.
+const OTHER_APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai2";
+
+/// Which of a row's channel flows a write names.
 #[derive(Clone, Copy, Debug)]
 enum Flow {
     First,
     Second,
+    /// A flow held under [`OTHER_APP_INSTANCE`] rather than the channel's own app instance.
+    Foreign,
 }
 
 /// The write under test, as the operation that carries it.
@@ -64,8 +72,12 @@ enum Write {
     /// `PUT /channels/{ChannelArn}/expiration-settings`, writing the day count the row
     /// names and clearing the settings when it names none.
     PutChannelExpirationSettings { days: Option<i64> },
-    /// `PUT /channels/{ChannelArn}/channel-flow`.
-    AssociateChannelFlow { flow: Flow },
+    /// `PUT /channels/{ChannelArn}/channel-flow`, made as the bearer the row names.
+    AssociateChannelFlow {
+        flow: Flow,
+        /// The `x-amz-chime-bearer` the request is made as.
+        bearer: &'static str,
+    },
     /// `DELETE /channels/{ChannelArn}/channel-flow/{ChannelFlowArn}`.
     DisassociateChannelFlow { flow: Flow },
 }
@@ -92,15 +104,20 @@ impl Case {
     }
 }
 
-/// `CreateChannelFlow` under [`APP_INSTANCE`] with one processor, answering the minted ARN.
-async fn channel_flow(emulator: &Emulator, case: &str, token: &str) -> String {
+/// `CreateChannelFlow` under `app_instance` with one processor, answering the minted ARN.
+async fn channel_flow(
+    emulator: &Emulator,
+    case: &str,
+    app_instance: &str,
+    token: &str,
+) -> String {
     let reply = emulator
         .call(
             CREATOR,
             "POST",
             "/channel-flows",
             Some(&json!({
-                "AppInstanceArn": APP_INSTANCE,
+                "AppInstanceArn": app_instance,
                 "Name": token,
                 "ClientRequestToken": token,
                 "Processors": [{
@@ -227,16 +244,54 @@ async fn every_accepted_write_to_a_channel_member_stamps_its_last_update() {
         Case {
             label: "AssociateChannelFlow on a channel carrying none",
             associated_before: None,
-            write: Write::AssociateChannelFlow { flow: Flow::First },
+            write: Write::AssociateChannelFlow {
+                flow: Flow::First,
+                bearer: CREATOR,
+            },
             expected_status: 200,
             expected_flow_after: Some(Flow::First),
         },
         Case {
             label: "AssociateChannelFlow replacing the flow the channel carried",
             associated_before: Some(Flow::First),
-            write: Write::AssociateChannelFlow { flow: Flow::Second },
+            write: Write::AssociateChannelFlow {
+                flow: Flow::Second,
+                bearer: CREATOR,
+            },
             expected_status: 200,
             expected_flow_after: Some(Flow::Second),
+        },
+        Case {
+            label: "AssociateChannelFlow naming the flow the channel already carries",
+            associated_before: Some(Flow::First),
+            write: Write::AssociateChannelFlow {
+                flow: Flow::First,
+                bearer: CREATOR,
+            },
+            expected_status: 200,
+            expected_flow_after: Some(Flow::First),
+        },
+        Case {
+            label: "AssociateChannelFlow naming a flow held under another app instance",
+            associated_before: Some(Flow::First),
+            write: Write::AssociateChannelFlow {
+                flow: Flow::Foreign,
+                bearer: CREATOR,
+            },
+            // A flow this service holds, but not under the channel's app instance, is an
+            // absent dependency of the association.
+            expected_status: 404,
+            expected_flow_after: Some(Flow::First),
+        },
+        Case {
+            label: "AssociateChannelFlow from a caller holding no role on the channel",
+            associated_before: Some(Flow::First),
+            write: Write::AssociateChannelFlow {
+                flow: Flow::Second,
+                bearer: OUTSIDER,
+            },
+            expected_status: 403,
+            expected_flow_after: Some(Flow::First),
         },
         Case {
             label: "DisassociateChannelFlow removing the flow the channel carried",
@@ -267,6 +322,9 @@ async fn every_accepted_write_to_a_channel_member_stamps_its_last_update() {
     ];
 
     let emulator = Emulator::new();
+    // The second app instance the foreign-flow row needs is one the family HOLDS, exactly as
+    // the harness publishes the app instance every channel here is created under.
+    emulator.publish_app_instance(OTHER_APP_INSTANCE);
     for (index, case) in cases.iter().enumerate() {
         let channel = emulator
             .channel(
@@ -276,11 +334,31 @@ async fn every_accepted_write_to_a_channel_member_stamps_its_last_update() {
                 "PRIVATE",
             )
             .await;
-        let first = channel_flow(&emulator, case.label, &format!("first-flow-{index}")).await;
-        let second = channel_flow(&emulator, case.label, &format!("second-flow-{index}")).await;
+        let first = channel_flow(
+            &emulator,
+            case.label,
+            APP_INSTANCE,
+            &format!("first-flow-{index}"),
+        )
+        .await;
+        let second = channel_flow(
+            &emulator,
+            case.label,
+            APP_INSTANCE,
+            &format!("second-flow-{index}"),
+        )
+        .await;
+        let foreign = channel_flow(
+            &emulator,
+            case.label,
+            OTHER_APP_INSTANCE,
+            &format!("foreign-flow-{index}"),
+        )
+        .await;
         let flow_arn = |flow: Flow| match flow {
             Flow::First => first.clone(),
             Flow::Second => second.clone(),
+            Flow::Foreign => foreign.clone(),
         };
 
         if let Some(flow) = case.associated_before {
@@ -344,8 +422,8 @@ async fn every_accepted_write_to_a_channel_member_stamps_its_last_update() {
                     )
                     .await
             }
-            Write::AssociateChannelFlow { flow } => {
-                associate(&emulator, CREATOR, &channel, &flow_arn(flow)).await
+            Write::AssociateChannelFlow { flow, bearer } => {
+                associate(&emulator, bearer, &channel, &flow_arn(flow)).await
             }
             Write::DisassociateChannelFlow { flow } => {
                 emulator

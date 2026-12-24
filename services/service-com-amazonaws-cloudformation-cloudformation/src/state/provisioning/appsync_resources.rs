@@ -96,14 +96,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use super::{applicable_tags, call_rest_json, percent_encoded, Created, Readiness, Refusal, Removal};
-use crate::state::provisioner::{attribute_text, lower_camel_members, tags_as_map, tags_of};
+use super::{call_rest_json, percent_encoded, storable_tags, Created, Readiness, Refusal, Removal};
+use crate::state::provisioner::{attribute_text, lower_camel_members, tags_as_map};
 use crate::state::template::{
-    appsync_declared_type_name, appsync_schema_api_id, appsync_schema_identifier,
+    appsync_declared_type_name, appsync_schema_api_id, appsync_schema_physical_id,
     APPSYNC_API_CACHE, APPSYNC_API_ID_PROPERTY, APPSYNC_API_KEY, APPSYNC_ARN_NAMESPACE,
     APPSYNC_DATA_SOURCE, APPSYNC_FIELD_NAME_PROPERTY, APPSYNC_FUNCTION_CONFIGURATION,
-    APPSYNC_GRAPHQL_API, APPSYNC_GRAPHQL_SCHEMA, APPSYNC_RESOLVER, APPSYNC_TYPE,
-    APPSYNC_TYPE_DEFINITION_PROPERTY, APPSYNC_TYPE_NAME_PROPERTY,
+    APPSYNC_GRAPHQL_API, APPSYNC_GRAPHQL_SCHEMA, APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY,
+    APPSYNC_RESOLVER, APPSYNC_TYPE, APPSYNC_TYPE_DEFINITION_PROPERTY, APPSYNC_TYPE_NAME_PROPERTY,
 };
 use crate::state::StoredResource;
 
@@ -182,7 +182,11 @@ const TAGS: &str = "Tags";
 const TAGS_MEMBER: &str = "tags";
 
 /// The property carrying the environment variables of an API, which no create takes.
-const ENVIRONMENT_VARIABLES: &str = "EnvironmentVariables";
+///
+/// `pub(in crate::state)` because the stage that holds a declaration to the keys that property
+/// admits reads the property name from here ([`crate::state::property_validation::pattern_keyed_maps`]),
+/// so the two cannot drift about which property is judged.
+pub(in crate::state) const ENVIRONMENT_VARIABLES: &str = "EnvironmentVariables";
 
 /// The property carrying the schema document a GraphQL API serves.
 const DEFINITION: &str = "Definition";
@@ -255,9 +259,17 @@ const GRAPHQL_API_NUMBERS: &[&str] = &["QueryDepthLimit", "ResolverCountLimit"];
 /// The members of an API AppSync models as a BOOLEAN, read the same way.
 const GRAPHQL_API_FLAGS: &[&str] = &["XrayEnabled"];
 
-/// Every property `AWS::AppSync::GraphQLSchema` publishes.
-const GRAPHQL_SCHEMA_PROPERTIES: &[&str] =
-    &[APPSYNC_API_ID_PROPERTY, DEFINITION, "DefinitionS3Location"];
+/// Every property `AWS::AppSync::GraphQLSchema` publishes: the API the schema is installed on,
+/// the document it installs — inline or in Amazon S3 — and the schema's own `Id`, which is the
+/// type's primary identifier and therefore a value a declaration may STATE
+/// ([`APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY`] records what that means for the identity the stack
+/// publishes).
+const GRAPHQL_SCHEMA_PROPERTIES: &[&str] = &[
+    APPSYNC_API_ID_PROPERTY,
+    DEFINITION,
+    "DefinitionS3Location",
+    APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY,
+];
 
 /// Every property `AWS::AppSync::DataSource` publishes.
 const DATA_SOURCE_PROPERTIES: &[&str] = &[
@@ -533,7 +545,7 @@ async fn create_graphql_api(
     carry(&mut request, properties, GRAPHQL_API_MEMBERS)?;
     carry_numbers(&mut request, properties, resource, GRAPHQL_API_NUMBERS)?;
     carry_flags(&mut request, properties, resource, GRAPHQL_API_FLAGS)?;
-    let tags = tags_as_map(&tags_of(properties, &applicable_tags(propagated)));
+    let tags = tags_as_map(&storable_tags(properties, propagated));
     if !tags.is_empty() {
         request.insert(TAGS_MEMBER.to_string(), Value::Object(tags));
     }
@@ -603,8 +615,9 @@ const REALTIME_ENDPOINT: &str = "REALTIME";
 /// "Adds a new schema to your GraphQL API. This operation is asynchronous" — the call answers
 /// the schema `PROCESSING`, so the resource's creation is held open until that service reports
 /// the creation finished ([`readiness`]). AppSync holds one schema per API and addresses it by
-/// that API alone, so what identifies this resource is that API's id with the type's own
-/// segment appended ([`appsync_schema_identifier`]).
+/// that API alone, so what identifies this resource is the `Id` the declaration states and
+/// otherwise that API's id with the type's own segment appended
+/// ([`appsync_schema_physical_id`]).
 async fn start_schema_creation(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -625,10 +638,47 @@ async fn start_schema_creation(
         Some(&request),
     )
     .await?;
+    let identifier = declared_schema_identifier(properties, &api_id);
     Ok(Created {
-        physical_resource_id: Some(appsync_schema_identifier(&api_id)),
-        attributes: BTreeMap::new(),
+        physical_resource_id: Some(identifier.clone()),
+        attributes: schema_attributes(&identifier),
     })
+}
+
+/// The identifier a schema resource is recorded and published under, read off the declaration
+/// the deployment carried: the `Id` it states, and the one built on the API it names otherwise.
+fn declared_schema_identifier(properties: &Value, api_id: &str) -> String {
+    appsync_schema_physical_id(
+        &stated_text(properties, APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY),
+        api_id,
+    )
+}
+
+/// The one attribute a schema publishes: its own identifier, which is also what its `Ref`
+/// returns — so both resolve to the same value whether the declaration stated it or not.
+fn schema_attributes(identifier: &str) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::new();
+    attributes.insert(
+        APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY.to_string(),
+        identifier.to_string(),
+    );
+    attributes
+}
+
+/// The API a schema resource the stack already holds belongs to: the `ApiId` its own record
+/// states, which is what every call on a schema is addressed by, and the id its physical
+/// identifier carries for a record that states none.
+///
+/// The identifier itself is not that API where the declaration stated an `Id` of its own
+/// ([`APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY`]), so the declaration is read first and the
+/// identifier only where it carries one ([`appsync_schema_api_id`]).
+fn schema_api_id(resource: &StoredResource) -> String {
+    let stated = stated_text(&resource.properties, APPSYNC_API_ID_PROPERTY);
+    if stated.is_empty() {
+        appsync_schema_api_id(&resource.physical_resource_id).to_string()
+    } else {
+        stated
+    }
 }
 
 /// Create the data source an `AWS::AppSync::DataSource` declares, under the API its `ApiId`
@@ -897,11 +947,16 @@ fn type_attributes(declared: &Value, arn: &str) -> BTreeMap<String, String> {
 /// is currently creating"), and only the status AppSync reports says when it is serving, so
 /// that arm reads it back as well and fails the resource on the status that service reports an
 /// instance it could not bring up in.
+///
+/// A schema's creation is read back on the API it was installed on, which its own declaration
+/// names: the resource's identifier is that API only where the declaration stated no `Id` of
+/// its own ([`schema_api_id`]).
 pub(super) async fn readiness(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     kind: Kind,
     physical_resource_id: &str,
+    declared: Option<&Value>,
 ) -> Result<Readiness, Refusal> {
     if kind == Kind::ApiCache {
         return cache_readiness(ctx, region, physical_resource_id).await;
@@ -909,14 +964,11 @@ pub(super) async fn readiness(
     if kind != Kind::GraphqlSchema {
         return Ok(Readiness::Ready);
     }
-    let answered = call_appsync(
-        ctx,
-        region,
-        "GET",
-        &schema_creation_uri(appsync_schema_api_id(physical_resource_id)),
-        None,
-    )
-    .await?;
+    let api_id = declared
+        .map(|declared| stated_text(declared, APPSYNC_API_ID_PROPERTY))
+        .filter(|api_id| !api_id.is_empty())
+        .unwrap_or_else(|| appsync_schema_api_id(physical_resource_id).to_string());
+    let answered = call_appsync(ctx, region, "GET", &schema_creation_uri(&api_id), None).await?;
     let status = answered
         .get("status")
         .and_then(Value::as_str)
@@ -1104,10 +1156,15 @@ fn identity_moved(kind: Kind, resource: &StoredResource, declared: &Value) -> bo
     if kind == Kind::ApiCache {
         return stated_text(declared, APPSYNC_API_ID_PROPERTY) != resource.physical_resource_id;
     }
-    // A schema's identity is the API it belongs to, which is what its physical id carries.
+    // A schema's identity is the API it belongs to and the `Id` its declaration states: both
+    // are fixed when the resource is made — the API is the URI label of every call on a schema
+    // and the `Id` is what addresses the resource — so a declaration restating either asks for
+    // a different schema.
     if kind == Kind::GraphqlSchema {
-        return stated_text(declared, APPSYNC_API_ID_PROPERTY)
-            != appsync_schema_api_id(&resource.physical_resource_id);
+        let declared_api = stated_text(declared, APPSYNC_API_ID_PROPERTY);
+        return declared_api != schema_api_id(resource)
+            || declared_schema_identifier(declared, &declared_api)
+                != resource.physical_resource_id;
     }
     // A TYPE is addressed by the API and by the NAME its definition declares, which AppSync
     // reads off that definition rather than from a property of its own: a declaration whose
@@ -1212,11 +1269,13 @@ async fn install_schema(
         ctx,
         region,
         "POST",
-        &schema_creation_uri(appsync_schema_api_id(&resource.physical_resource_id)),
+        &schema_creation_uri(&schema_api_id(resource)),
         Some(&request),
     )
     .await?;
-    Ok(Created::attributes(BTreeMap::new()))
+    Ok(Created::attributes(schema_attributes(
+        &resource.physical_resource_id,
+    )))
 }
 
 /// Apply a changed declaration of a data source, through `UpdateDataSource` — which addresses

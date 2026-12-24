@@ -1854,36 +1854,30 @@ const SOURCE_TYPES: [(&str, &str); 3] = [
     ("App::Service", "App::ServiceGroup"),
 ];
 
-/// Create an identity source for `pool` in `store` that accepts `client_ids`, generates
+/// Put an identity source for `pool` in `store` that accepts `client_ids`, generates
 /// principals of `principal_type` and maps the pool's groups to `group_type`; prove the
 /// store persisted it by reading it back, and return its id.
+///
+/// The record is SEEDED straight into state rather than created over the wire: a policy
+/// store holds ONE identity source through `CreateIdentitySource` (the published quota
+/// `MAX_IDENTITY_SOURCES_PER_STORE`), and what this suite is about is which of SEVERAL
+/// sources for one issuer a presented token is judged under. The record is shaped exactly
+/// as that handler writes one, and it is read back through `GetIdentitySource`, so the
+/// decisions below are made against state a reader of this service really resolves.
 async fn typed_source(
     router: &MultiServiceRouter,
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
     store: &str,
     pool: &str,
     client_ids: &[&str],
     (principal_type, group_type): (&str, &str),
 ) -> String {
-    let created = harness::ok(
-        router,
-        "CreateIdentitySource",
-        &json!({
-            "policyStoreId": store,
-            "principalEntityType": principal_type,
-            "configuration": {
-                "cognitoUserPoolConfiguration": {
-                    "userPoolArn": harness::user_pool_arn(harness::SIGNING_REGION, pool),
-                    "clientIds": client_ids,
-                    "groupConfiguration": { "groupEntityType": group_type },
-                }
-            },
-        }),
-    )
-    .await;
-    let identity_source_id = created["identitySourceId"]
-        .as_str()
-        .expect("a minted identitySourceId")
-        .to_string();
+    let identity_source_id = harness::seed_identity_source(
+        engine,
+        store,
+        principal_type,
+        harness::seeded_cognito_source(pool, client_ids, group_type),
+    );
     let read_back = harness::ok(
         router,
         "GetIdentitySource",
@@ -1956,7 +1950,7 @@ enum Judged {
 /// two different answers to one row.
 #[tokio::test]
 async fn a_token_is_judged_by_the_source_for_its_issuer_that_accepts_its_client() {
-    let (router, _engine) = harness::router_with_engine();
+    let (router, engine) = harness::router_with_engine();
     let pool = harness::user_pool(&router, "avp-shared-issuer-pool").await;
 
     // One app client per source, plus one no source lists at all.
@@ -1996,6 +1990,7 @@ async fn a_token_is_judged_by_the_source_for_its_issuer_that_accepts_its_client(
         for index in order {
             typed_source(
                 &router,
+                &engine,
                 &store,
                 &pool,
                 &[clients[index].as_str()],
@@ -2202,7 +2197,7 @@ const SHARED_ISSUER_SOURCES: [OidcSource; 2] = [
 /// the token's audience, a client neither accepts, and a member neither source processes.
 #[tokio::test]
 async fn an_oidc_token_is_judged_by_the_source_for_its_issuer_that_accepts_its_audience() {
-    let router = harness::router();
+    let (router, engine) = harness::router_with_engine();
     let store = harness::store_with_validation_off(&router).await;
 
     // The subject and the preferred username of ONE identity, so what differs between the
@@ -2212,27 +2207,21 @@ async fn an_oidc_token_is_judged_by_the_source_for_its_issuer_that_accepts_its_a
 
     let mut permits: Vec<String> = Vec::new();
     for source in &SHARED_ISSUER_SOURCES {
-        harness::ok(
-            &router,
-            "CreateIdentitySource",
-            &json!({
-                "policyStoreId": store,
-                "principalEntityType": source.principal_type,
-                "configuration": {
-                    "openIdConnectConfiguration": {
-                        "issuer": SHARED_OIDC_ISSUER,
-                        "entityIdPrefix": source.prefix,
-                        "tokenSelection": {
-                            "identityTokenOnly": {
-                                "principalIdClaim": source.principal_claim,
-                                "clientIds": [source.client_id],
-                            }
-                        },
-                    }
-                },
-            }),
-        )
-        .await;
+        // SEEDED straight into state, for the reason `typed_source` states: a policy
+        // store holds ONE identity source through `CreateIdentitySource` (the published
+        // quota), and this rule is about which of SEVERAL sources for one issuer reads a
+        // presented token.
+        harness::seed_identity_source(
+            &engine,
+            &store,
+            source.principal_type,
+            harness::seeded_oidc_identity_token_source(
+                SHARED_OIDC_ISSUER,
+                Some(source.prefix),
+                source.principal_claim,
+                &[source.client_id],
+            ),
+        );
         let claimed = if source.principal_claim == "sub" {
             subject
         } else {

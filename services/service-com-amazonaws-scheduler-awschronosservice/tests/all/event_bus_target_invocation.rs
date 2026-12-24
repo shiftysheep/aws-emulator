@@ -503,6 +503,95 @@ async fn a_bus_target_publishes_the_occurrence_onto_the_bus_it_names() {
     }
 }
 
+/// Both templated blocks that state a `Source`/`DetailType` pair for an event bus —
+/// `Target.EventBridgeParameters` and `Target.EventBridgePutEventsV2Parameters`, "the
+/// templated target type for the EventBridge event bus v2 `PutEvents` API operation" —
+/// describe the SAME `PutEvents` call, so an occurrence of a schedule stating either of them
+/// publishes an event carrying the pair that block states onto the bus the target names.
+///
+/// The rows differ along which block the target states it in and along the pair itself, so
+/// neither block is read as the other's special case.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn either_put_events_block_publishes_the_pair_it_states() {
+    /// The member a target states the v2 `PutEvents` parameters at.
+    const V2_MEMBER: &str = "EventBridgePutEventsV2Parameters";
+    /// The member a target states the `PutEvents` parameters modelled before them at.
+    const V1_MEMBER: &str = "EventBridgeParameters";
+
+    let emulator = emulator();
+    // (case, the member the target states the block at, the Source, the DetailType)
+    let rows: [(&str, &str, &str, &str); 2] = [
+        (
+            "the PutEvents block modelled first",
+            V1_MEMBER,
+            "parcels.v1",
+            "Parcel Sorted",
+        ),
+        (
+            "the event bus v2 PutEvents block",
+            V2_MEMBER,
+            "parcels.v2",
+            "Parcel Dispatched",
+        ),
+    ];
+
+    // Each row is WRITTEN first, so every schedule is in place before any occurrence is
+    // waited on, exactly as the table above this one is driven.
+    let mut prepared: Vec<(&str, &str, &str, String)> = Vec::new();
+    for (index, (case, member, source, detail_type)) in rows.iter().enumerate() {
+        let bus_arn = given_bus(&emulator, case, &format!("either-block-bus-{index}")).await;
+        let bus = bus_name_of(&bus_arn);
+        let (queue_url, queue_arn) =
+            given_queue(&emulator, case, &format!("either-block-queue-{index}")).await;
+        given_rule_to_queue(
+            &emulator,
+            case,
+            &bus,
+            &format!("either-block-rule-{index}"),
+            &json!({ "source": [source], "detail-type": [detail_type] }),
+            &queue_url,
+            &queue_arn,
+        )
+        .await;
+        let role_name = format!("either-block-role-{index}");
+        let role = given_execution_role_for(&emulator, case, &role_name, &[]).await;
+        given_grant(&emulator, case, &role_name, PUT_EVENTS_ACTION, &bus_arn).await;
+        let mut target = json!({
+            "Arn": bus_arn,
+            "RoleArn": role,
+            "Input": json!({ "probe": case }).to_string(),
+        });
+        target[*member] = json!({ "Source": source, "DetailType": detail_type });
+        given_bus_schedule(
+            &emulator,
+            case,
+            &format!("either-block-{index}"),
+            seconds_from_now(OCCURRENCE_IN),
+            target,
+        )
+        .await;
+        prepared.push((case, source, detail_type, queue_url));
+    }
+
+    for (case, source, detail_type, queue_url) in &prepared {
+        let held = bodies_once(&emulator, queue_url, 1, PATIENCE).await;
+        let first = held.first().unwrap_or_else(|| {
+            panic!("case {case:?}: no event reached the rule's queue of this block")
+        });
+        let envelope: Value = serde_json::from_str(first).unwrap_or_else(|error| {
+            panic!("case {case:?}: the delivered body is not JSON ({error}): {first:?}")
+        });
+        assert_eq!(
+            (
+                envelope["source"].as_str(),
+                envelope["detail-type"].as_str()
+            ),
+            (Some(*source), Some(*detail_type)),
+            "case {case:?}: expected the pair the block states, got {envelope}"
+        );
+    }
+}
+
 /// A bus target reaches only the rules the published envelope MATCHES: the event carries
 /// the source and detail type the target's parameters state, so a rule of the same bus
 /// whose pattern names another source is handed nothing, while the rule that matches is

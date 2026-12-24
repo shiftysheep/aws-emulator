@@ -245,10 +245,12 @@ fn assert_written_as_encoded(case: &str, element: &str, written: &str, stored: &
 const INVALID_ARGUMENT: &str = "InvalidArgument";
 const INVALID_ARGUMENT_STATUS: u16 = 400;
 
-/// The sentence a version listing refuses a version marker that anchors to no key with, and
-/// the query parameter its `<ArgumentName>` names — the field the caller has to change.
+/// The sentence a version listing refuses a version marker that anchors to no key with, the
+/// one it refuses a marker stated with NO value with, and the query parameter their
+/// `<ArgumentName>` names — the field the caller has to change.
 const UNANCHORED_VERSION_MARKER_MESSAGE: &str =
     "A version-id marker cannot be specified without a key marker.";
+const EMPTY_VERSION_MARKER_MESSAGE: &str = "A version-id marker cannot be empty.";
 const VERSION_ID_MARKER_PARAMETER: &str = "version-id-marker";
 
 /// The keys the refusal walk's bucket holds; the first is written twice, so the bucket holds
@@ -373,13 +375,6 @@ async fn a_version_marker_without_a_key_marker_names_no_position_and_is_refused(
             // With both, the listing begins with the version immediately after the one named.
             reported: expected[1..].to_vec(),
         },
-        Served {
-            case: "a version marker stated with no value",
-            query: "&version-id-marker=".to_string(),
-            // A marker stated empty states no position at all, so the listing is the one a
-            // request that left the parameter out is answered with.
-            reported: expected.clone(),
-        },
     ];
     for Served {
         case,
@@ -402,6 +397,74 @@ async fn a_version_marker_without_a_key_marker_names_no_position_and_is_refused(
             "case {case:?}: expected the versions after the position the request named, \
              {reported:?}, got {:?}",
             listing.entries()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_version_marker_stated_with_no_value_names_no_version_and_is_refused() {
+    let router = router();
+    let name = "version-empty-marker";
+    let stored = stored_versions(&router, name, UNANCHORED_KEYS).await;
+    let anchor_key = stored
+        .keys()
+        .next()
+        .cloned()
+        .unwrap_or_else(|| panic!("the bucket must hold a version to anchor a marker to"));
+
+    // A marker stated with no value names no version to start from, whatever else the request
+    // states: the rows differ along what anchors it — no key marker at all, one stated empty,
+    // and one naming a key the bucket really holds — because the value is refused for being
+    // empty rather than for the key it has nothing to anchor to.
+    let rows: [(&str, String); 3] = [
+        ("no key-marker at all", String::new()),
+        ("key-marker stated empty", "&key-marker=".to_string()),
+        (
+            "a key-marker naming a stored key",
+            format!("&key-marker={}", in_path(&anchor_key)),
+        ),
+    ];
+    for (case, key_marker) in rows {
+        let answer = list_object_versions(
+            &router,
+            name,
+            &format!("{key_marker}&version-id-marker="),
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            INVALID_ARGUMENT_STATUS,
+            "case {case:?}: expected HTTP {INVALID_ARGUMENT_STATUS}, got {} with body {:?}",
+            answer.status,
+            text(&answer)
+        );
+        assert_eq!(
+            answer.error_code(),
+            INVALID_ARGUMENT,
+            "case {case:?}: expected the {INVALID_ARGUMENT:?} code, got {:?}",
+            answer.error_code()
+        );
+        assert_eq!(
+            answer.error_message(),
+            EMPTY_VERSION_MARKER_MESSAGE,
+            "case {case:?}: expected the published sentence {EMPTY_VERSION_MARKER_MESSAGE:?}, \
+             got {:?}",
+            answer.error_message()
+        );
+        assert_eq!(
+            answer.element("ArgumentName").as_deref(),
+            Some(VERSION_ID_MARKER_PARAMETER),
+            "case {case:?}: the envelope must name the parameter it rejected, got {:?} in {:?}",
+            answer.element("ArgumentName"),
+            text(&answer)
+        );
+        assert_eq!(
+            answer.element("ArgumentValue").as_deref(),
+            Some(""),
+            "case {case:?}: the envelope must echo the empty value the request carried, got \
+             {:?} in {:?}",
+            answer.element("ArgumentValue"),
+            text(&answer)
         );
     }
 }

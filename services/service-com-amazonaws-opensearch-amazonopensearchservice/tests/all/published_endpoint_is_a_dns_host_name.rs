@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The FORM of every endpoint a domain's descriptor publishes, and that the published one is
-//! answered.
+//! The FORM of every endpoint a domain's descriptor publishes, that the published one is
+//! answered, and the NAMES this emulator answers the same domain at beside it.
 //!
-//! RULE, one level above the recorded case: **the member that publishes the endpoint a client
+//! RULE, one level above the recorded case: **every member that publishes an endpoint a client
 //! SENDS its index, search and data-upload requests to carries an address that client can open
 //! a connection to on this emulator — the `host:port` of the listener this emulator opened for
-//! that one domain — and that address is
-//! ANSWERED by the domain it names. A host published BESIDE it, for an address of the domain
-//! AWS gives a name of its own (`$EndpointV2` and every host of `$Endpoints`), carries that
-//! name: a DNS HOST NAME, two or more dotted labels with no port, no path and no address
-//! literal, as `ServiceUrl` documents it ("the domain endpoint to which index and search
-//! requests are submitted. For example,
-//! `search-imdb-movies-oopcnjfn6ugo.eu-west-1.es.amazonaws.com`",
-//! `smithy_query(query="shape",shape="ServiceUrl")`). What is never published is a name
+//! that one domain, whichever version of the endpoint or access mode the member stands for —
+//! and that address is ANSWERED by the domain it names. What is never published is a name
 //! nothing on the client's machine resolves to a port this emulator bound: a client that does
-//! exactly what the API tells it to would reach no data plane at all.**
+//! exactly what the API tells it to would reach no data plane at all. The names AWS gives those
+//! endpoints are answered BESIDE the published address, for a client that resolves AWS's own
+//! hosts, and each of them is a DNS HOST NAME — two or more dotted labels with no port, no path
+//! and no address literal, as `ServiceUrl` documents it ("the domain endpoint to which index
+//! and search requests are submitted. For example,
+//! `search-imdb-movies-oopcnjfn6ugo.eu-west-1.es.amazonaws.com`",
+//! `smithy_query(query="shape",shape="ServiceUrl")`).**
 //!
 //! The rows span what the rule generalises over: every access mode a domain publishes an
 //! endpoint in (public, public dual-stack, inside a VPC, dual-stack inside a VPC), so every
 //! member that carries one is covered; the domain name at both ends of its modelled length
 //! (`DomainName`, 3..28); and every reader of a descriptor (the single-domain read and the
-//! batch read). The per-domain suffix label and the Region are values, not part of the
-//! contract, so what a case asserts is the form and the labels.
+//! batch read). The per-domain suffix label, the Region and the port are values, not part of
+//! the contract, so what a case asserts is the derivation and the form.
 //!
 //! Every case drives the real wire path — a `restJson1` request through the multi-service
 //! router into the mounted service — so what is asserted is what a client sees. The
@@ -36,11 +36,12 @@ use serde_json::{json, Value};
 
 use super::domain_lifecycle::{settled_domain, Emulator, DEFAULT_ACCESS_KEY_ID, PREFIX, REGION};
 use super::published_domain_address::{
-    addresses_the_domains_plane, at_address, names_a_host, published_endpoint,
+    at_address, names_a_host, published_endpoint, served_endpoint_address, split_address,
 };
 
-/// How many labels a host published BESIDE the public endpoint carries: the resource label,
-/// the Region and the two of this service's own domain, or the three of its dual-stack one.
+/// How many labels a NAME this emulator answers a domain at beside its published address
+/// carries: the resource label, the Region and the two of this service's own domain, or the
+/// three of its dual-stack one.
 const PUBLISHED_HOST_LABELS: [usize; 2] = [4, 5];
 
 /// One access mode to publish an endpoint in: how the domain is created, and which members of
@@ -114,11 +115,11 @@ fn create_body(row: &Row) -> Value {
     body
 }
 
-/// Every member of `status` that carries an endpoint host, as `(member, host)` sorted by
-/// member: the public endpoint, its dual-stack twin, and each host of the VPC-access map.
+/// Every member of `status` that carries an endpoint, as `(member, address)` sorted by
+/// member: the public endpoint, its version 2 twin, and each entry of the VPC-access map.
 ///
 /// A member present but not a string fails the case rather than being skipped, so a malformed
-/// answer cannot read as an absent host.
+/// answer cannot read as an absent endpoint.
 fn published_hosts(status: &Value, case: &str) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = Vec::new();
     for member in ["Endpoint", "EndpointV2"] {
@@ -144,6 +145,41 @@ fn published_hosts(status: &Value, case: &str) -> Vec<(String, String)> {
     found
 }
 
+/// The NAMES AWS gives the endpoints this domain publishes, as `(which name, host)` — the
+/// hosts this emulator ANSWERS the domain at beside the address its control plane publishes.
+///
+/// Read out of the store the way the data plane reads them, because none of them is published:
+/// what a case asserts is that the name the record really holds is a DNS host name and is
+/// answered, rather than a shape spelled out here. A public domain is named by its endpoint
+/// host and, when it is `dualstack`, by the version 2 host beside it; a VPC-access domain by
+/// the hosts of its own endpoints.
+fn announced_aws_hosts(emulator: &Emulator, domain: &str) -> Vec<(String, String)> {
+    let store = emulator.store();
+    let held = store.lock();
+    let record = held
+        .domains
+        .get(domain)
+        .unwrap_or_else(|| panic!("expected the store to hold the domain {domain:?}"));
+    match record.vpc_access_hosts() {
+        Some(hosts) => hosts
+            .into_iter()
+            .map(|(key, host)| (format!("the host AWS names the {key} endpoint by"), host))
+            .collect(),
+        None => [
+            Some((
+                "the host AWS names the endpoint by".to_string(),
+                record.endpoint.clone(),
+            )),
+            record
+                .endpoint_v2_host()
+                .map(|host| ("the host AWS names the version 2 endpoint by".to_string(), host)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+    }
+}
+
 /// `DescribeDomains` over one domain — the BATCH reader of a descriptor, so a case can hold
 /// both readers to the same rule.
 async fn described_in_batch(emulator: &Emulator, domain: &str) -> Value {
@@ -162,13 +198,14 @@ async fn described_in_batch(emulator: &Emulator, domain: &str) -> Value {
     answer.body["DomainStatusList"][0].clone()
 }
 
-/// RULE: the member that publishes the endpoint a client sends to carries an address this
-/// emulator answers, every host published beside it carries a DNS host name, and both are the
-/// same value on every reader and on every read.
+/// RULE: every member that publishes an endpoint carries the address this emulator answers the
+/// domain at, the names AWS gives those endpoints are DNS host names this emulator answers
+/// beside it, and what is published is the same value on every reader and on every read.
 #[tokio::test]
 async fn every_published_endpoint_is_an_address_a_client_of_this_emulator_reaches() {
     let emulator = Emulator::new();
     let table = rows();
+    let account = ::engine::emulator_account_id();
 
     // Every domain is created before the one wait below, so the provisioning spans the clock
     // owes the rows overlap instead of running end to end.
@@ -181,7 +218,7 @@ async fn every_published_endpoint_is_an_address_a_client_of_this_emulator_reache
         );
     }
 
-    let mut public_endpoints: BTreeSet<String> = BTreeSet::new();
+    let mut published_addresses: BTreeSet<String> = BTreeSet::new();
     for row in &table {
         let case = row.case;
         settled_domain(&emulator, row.domain).await;
@@ -191,80 +228,89 @@ async fn every_published_endpoint_is_an_address_a_client_of_this_emulator_reache
         let members: Vec<&str> = published.iter().map(|(member, _)| member.as_str()).collect();
         assert_eq!(
             members, row.members,
-            "case {case:?}: expected the members {:?} to publish a host, got {published:?}",
+            "case {case:?}: expected the members {:?} to publish an endpoint, got {published:?}",
             row.members
         );
 
+        // Every published member carries an address this emulator answers THAT endpoint of the
+        // domain at — the listener it opened for the domain for the endpoint reached over
+        // IPv4, and its own endpoint with the version 2 endpoint's own host in the reserved
+        // path for the one beside it — because a client opens a connection to the value it was
+        // handed.
         for (member, host) in &published {
-            if member == "Endpoint" {
-                // The PUBLISHED public endpoint: the `host:port` of the listener this emulator
-                // opened for the domain, because a client opens a connection to the value it
-                // was handed.
-                assert!(
-                    addresses_the_domains_plane(&emulator, host, row.domain),
-                    "case {case:?}: expected the address this emulator answers the domain at, \
-                     got {host:?}"
-                );
-                assert!(
-                    !::service_common::data_plane_addressing::addresses_an_aws_endpoint(host),
-                    "case {case:?}: a zone Amazon Web Services serves is never published, got \
-                     {host:?}"
-                );
-                public_endpoints.insert(host.clone());
-                continue;
-            }
+            assert_eq!(
+                host,
+                &served_endpoint_address(&emulator, row.domain, member),
+                "case {case:?} ({member}): expected the address this emulator answers that \
+                 endpoint at, got {host:?}"
+            );
+            let (authority, _) = split_address(host);
             assert!(
-                names_a_host(host),
-                "case {case:?} ({member}): expected a dotted DNS host name with no port and no \
+                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(authority),
+                "case {case:?} ({member}): a zone Amazon Web Services serves is never \
+                 published, got {host:?}"
+            );
+            published_addresses.insert(host.clone());
+        }
+
+        // …and the names AWS gives those endpoints are DNS host names this emulator answers the
+        // same domain at, for a client that resolves AWS's own hosts.
+        for (which, host) in announced_aws_hosts(&emulator, row.domain) {
+            assert!(
+                names_a_host(&host),
+                "case {case:?} ({which}): expected a dotted DNS host name with no port and no \
                  path, got {host:?}"
             );
             assert!(
                 !host.contains(':') && !host.contains('/') && !host.contains("://"),
-                "case {case:?} ({member}): a host name carries no port, no path and no scheme, \
+                "case {case:?} ({which}): a host name carries no port, no path and no scheme, \
                  got {host:?}"
-            );
-            assert!(
-                host.parse::<std::net::IpAddr>().is_err(),
-                "case {case:?} ({member}): a host name is no address literal, got {host:?}"
             );
             let labels: Vec<&str> = host.split('.').collect();
             assert!(
                 PUBLISHED_HOST_LABELS.contains(&labels.len()),
-                "case {case:?} ({member}): expected <label>.<region>.<service domain>, got \
+                "case {case:?} ({which}): expected <label>.<region>.<service domain>, got \
                  {host:?}"
             );
             assert!(
                 !labels[0].is_empty(),
-                "case {case:?} ({member}): expected a resource label, got {host:?}"
+                "case {case:?} ({which}): expected a resource label, got {host:?}"
+            );
+            let banner = at_address(&emulator, &host, DEFAULT_ACCESS_KEY_ID, "GET", "/", None).await;
+            assert_eq!(
+                (banner.status, banner.body["cluster_name"].as_str()),
+                (200, Some(format!("{account}:{}", row.domain).as_str())),
+                "case {case:?} ({which}): expected the name to be answered by this domain's own \
+                 cluster, got {} with {:?}",
+                banner.status,
+                banner.body
             );
         }
 
-        // A read does not move the value, and the batch reader publishes the same hosts: a
-        // caller that stored what one reader told it keeps a name that still resolves.
+        // A read does not move the value, and the batch reader publishes the same endpoints: a
+        // caller that stored what one reader told it keeps an address that still answers.
         let again = emulator.describe(row.domain).await;
         assert_eq!(
             published_hosts(&again.body["DomainStatus"], case),
             published,
-            "case {case:?}: expected two reads to publish the same hosts"
+            "case {case:?}: expected two reads to publish the same endpoints"
         );
         assert_eq!(
             published_hosts(&described_in_batch(&emulator, row.domain).await, case),
             published,
             "case {case:?} (DescribeDomains): expected the batch reader to publish the same \
-             hosts"
+             endpoints"
         );
     }
 
-    // And no two domains publish one address: the address names the domain it reaches.
-    let publishing: Vec<&Row> = table
-        .iter()
-        .filter(|row| row.members.contains(&"Endpoint"))
-        .collect();
+    // And no two endpoints of this store share one address: the address names the endpoint it
+    // reaches, and a domain with two endpoints publishes two addresses.
+    let endpoints: usize = table.iter().map(|row| row.members.len()).sum();
     assert_eq!(
-        public_endpoints.len(),
-        publishing.len(),
-        "case \"every public domain\": expected one address per domain, got \
-         {public_endpoints:?}"
+        published_addresses.len(),
+        endpoints,
+        "case \"every domain\": expected one address per published endpoint, got \
+         {published_addresses:?}"
     );
 }
 

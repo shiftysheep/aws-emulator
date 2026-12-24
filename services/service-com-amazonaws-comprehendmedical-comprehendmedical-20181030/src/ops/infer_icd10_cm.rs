@@ -255,6 +255,26 @@ pub(crate) const SUBTYPE_NUMERALS: &[&str] = &["i", "ii", "iii", "iv", "v"];
 /// The words a cue is written with in front of the mention it introduces.
 pub(crate) const CUE_FUNCTION_WORDS: &[&str] = &["of", "for", "with", "on", "a", "an", "the"];
 
+/// The further words that only JOIN what stands either side of them: the prepositions a
+/// record writes the reach of a finding with ("radiating to the left arm", "rash over the
+/// back").
+///
+/// Source: the prepositions of English, which carry no clinical content of their own — each
+/// states how the words it stands between are related — which is why a span rule of this
+/// pass reads ACROSS them rather than ending at them.
+pub(crate) const PHRASE_PREPOSITIONS: &[&str] = &[
+    "to", "into", "in", "onto", "at", "over", "under", "toward", "towards", "through", "across",
+    "along", "down", "up", "from", "around", "between", "near", "behind", "beneath", "above",
+    "below",
+];
+
+/// Whether `word` only JOINS what stands either side of it — one of the words a cue is
+/// written with ([`CUE_FUNCTION_WORDS`]) or one of the prepositions a phrase is joined by
+/// ([`PHRASE_PREPOSITIONS`]) — so no span rule of this pass is ended by it.
+pub(crate) fn joins_phrase(word: &str) -> bool {
+    CUE_FUNCTION_WORDS.contains(&word) || PHRASE_PREPOSITIONS.contains(&word)
+}
+
 /// The alphanumeric runs `text` is written in — the parts of a written form, as the text
 /// itself separates them: what [`written_groups`] counts and [`concept_words`] collects,
 /// stated once so the two cannot drift on what a part of a written form is.
@@ -2369,7 +2389,7 @@ pub(crate) fn age_spans(text: &str, tokens: &[Token], covered: &mut [bool]) -> V
     placed
 }
 
-/// The `Id` every span of one response carries, keyed by the span's byte start.
+/// The `Id` every span of one response carries, keyed by the span's byte start and end.
 ///
 /// Every modelled `Id` member is "a monotonically increasing id unique within this
 /// response rather than a global unique identifier", and the analysis numbers the spans
@@ -2377,16 +2397,25 @@ pub(crate) fn age_spans(text: &str, tokens: &[Token], covered: &mut [bool]) -> V
 /// entity it belongs to therefore carries the LOWER id, and a span the pass placed but
 /// this operation's entity vocabulary does not report still takes its place in the
 /// sequence, which is why the id of a reported entity can skip.
-pub(crate) fn span_ids(starts: impl IntoIterator<Item = usize>) -> HashMap<usize, i32> {
-    let mut starts: Vec<usize> = starts.into_iter().collect();
-    starts.sort_unstable();
-    starts.dedup();
-    starts
+///
+/// A span is the stretch of text it covers rather than the character it begins at, so an
+/// attribute written INSIDE the mention it modifies — a body site a condition's own written
+/// form names — is numbered on its own rather than sharing that entity's id.
+pub(crate) fn span_ids(
+    spans: impl IntoIterator<Item = (usize, usize)>,
+) -> HashMap<(usize, usize), i32> {
+    let mut spans: Vec<(usize, usize)> = spans.into_iter().collect();
+    // Written order is where a span BEGINS; where two spans begin at the same character,
+    // the one that reaches further is numbered first, since the shorter of the two is
+    // written inside it.
+    spans.sort_unstable_by(|left, right| left.0.cmp(&right.0).then(right.1.cmp(&left.1)));
+    spans.dedup();
+    spans
         .into_iter()
         .enumerate()
-        .map(|(rank, start)| {
+        .map(|(rank, span)| {
             (
-                start,
+                span,
                 i32::try_from(rank)
                     .unwrap_or(i32::MAX)
                     .saturating_add(FIRST_ID),
@@ -2573,15 +2602,106 @@ fn cue_traits(
         .collect()
 }
 
-/// The attributes of the mention at `span`: the modifiers standing within
-/// [`ATTRIBUTE_WINDOW_TOKENS`] tokens of it, in its own clause, that no other span has
-/// taken. Mentions are served in document order, so a modifier between two mentions
-/// belongs to the first that reaches it.
-fn modifier_attributes(tokens: &[Token], span: &Span, covered: &mut [bool]) -> Vec<Attribute> {
+/// One modifier of a mention that the shared modifier rule placed: the stretch of text it
+/// is written as, which modelled attribute type it reports, and how many tokens stand
+/// between it and the mention it modifies.
+#[derive(Debug)]
+pub(crate) struct Modifier {
+    pub(crate) span: Span,
+    pub(crate) attribute_type: &'static str,
+    pub(crate) distance: usize,
+}
+
+/// Where the phrase headed by the modifier at `head` ends, as the token index one past its
+/// last token.
+///
+/// A modifier that states HOW a finding presents is written over the phrase it governs
+/// rather than as the one word that heads it: a record states a finding's quality as where
+/// the finding reaches ("radiating to the left arm"), and the modelled `Text` of an
+/// attribute is "the segment of input text which contains the detected attribute", which is
+/// that whole segment. The phrase is the words that only JOIN what stands either side of
+/// them ([`joins_phrase`]) followed by the run of modifier words they introduce, so it ends
+/// at the first word that is neither — and a modifier NOTHING is joined to is written as the
+/// one word it is.
+fn phrase_end<Classify>(
+    tokens: &[Token],
+    covered: &[bool],
+    head: usize,
+    clause: usize,
+    modifier_type: &Classify,
+) -> usize
+where
+    Classify: Fn(&Token) -> Option<&'static str>,
+{
+    let in_clause = |index: usize| index < tokens.len() && tokens[index].clause == clause;
+    let mut joined = head + 1;
+    while in_clause(joined) && !covered[joined] && joins_phrase(tokens[joined].lower.as_str()) {
+        joined += 1;
+    }
+    if joined == head + 1 {
+        return head + 1;
+    }
+    // A word of the phrase another rule of the pass already placed — a body structure an
+    // ontology lexicon of this service names — is still part of the phrase: the phrase is
+    // the segment of text this attribute is written as, and the spans one response reports
+    // may lie inside one another.
+    let mut end = joined;
+    while in_clause(end) && modifier_type(&tokens[end]).is_some() {
+        end += 1;
+    }
+    if end == joined {
+        head + 1
+    } else {
+        end
+    }
+}
+
+/// The modifiers of the mention at `span`, as the ONE modifier rule of this service reads
+/// them — `modifier_type` is the pass's own modifier vocabulary, which answers which
+/// modelled attribute type a word reports.
+///
+/// A modifier modifies the mention it is written WITH, which a record writes three ways,
+/// and each of them is reported as an attribute of that mention:
+///
+/// * standing within [`ATTRIBUTE_WINDOW_TOKENS`] tokens of the mention, in its own clause,
+///   over a token no other span has taken — mentions are served in document order, so a
+///   modifier between two mentions belongs to the first that reaches it;
+/// * written INSIDE the mention's own written form — the body site a condition's name states
+///   ("chest pain" names the chest) — which is the relationship both ontologies' modelled
+///   relationship-type enums carry `OVERLAP` for: the attribute's span lies inside its
+///   entity's rather than beside it. A mention written as nothing BUT the modifier is that
+///   mention itself, so it carries no such attribute;
+/// * written inside the PHRASE a modifier of the mention governs ([`phrase_end`]) — the
+///   laterality and the site of "radiating to the left arm" are the laterality and the site
+///   of the finding that radiates — so the phrase and the words written inside it are each
+///   reported, as an attribute list reports every stretch of text that says something about
+///   the mention.
+pub(crate) fn modifier_spans<Classify>(
+    tokens: &[Token],
+    span: &Span,
+    covered: &mut [bool],
+    modifier_type: Classify,
+) -> Vec<Modifier>
+where
+    Classify: Fn(&Token) -> Option<&'static str>,
+{
     let clause = tokens[span.tokens.start].clause;
+    let mut modifiers: Vec<Modifier> = Vec::new();
+    if span.tokens.len() > 1 {
+        for index in span.tokens.clone() {
+            if let Some(attribute_type) = modifier_type(&tokens[index]) {
+                modifiers.push(Modifier {
+                    span: Span::of(tokens, index..index + 1),
+                    attribute_type,
+                    // The modifier is written inside the mention, so no token stands
+                    // between the two.
+                    distance: 0,
+                });
+            }
+        }
+    }
     let before = span.tokens.start.saturating_sub(ATTRIBUTE_WINDOW_TOKENS)..span.tokens.start;
     let after = span.tokens.end..(span.tokens.end + ATTRIBUTE_WINDOW_TOKENS).min(tokens.len());
-    let mut attributes = Vec::new();
     for index in before.chain(after) {
         if covered[index] || tokens[index].clause != clause {
             continue;
@@ -2595,15 +2715,50 @@ fn modifier_attributes(tokens: &[Token], span: &Span, covered: &mut [bool]) -> V
             index - span.tokens.end
         };
         covered[index] = true;
-        attributes.push(Attribute {
-            span: Span::of(tokens, index..index + 1),
+        // A word that NAMES one thing — a site, a laterality, a stage, a count — is written
+        // as that one word; how a finding presents is stated over the phrase the modifier
+        // governs, which is the segment of text that attribute is written as.
+        let end = if attribute_type == ATTRIBUTE_QUALITY {
+            phrase_end(tokens, covered, index, clause, &modifier_type)
+        } else {
+            index + 1
+        };
+        modifiers.push(Modifier {
+            span: Span::of(tokens, index..end),
             attribute_type,
-            category: TYPE_DX_NAME,
-            relationship_type: relationship_type(attribute_type),
             distance,
         });
+        for inside in index + 1..end {
+            if covered[inside] {
+                continue;
+            }
+            let Some(inside_type) = modifier_type(&tokens[inside]) else {
+                continue;
+            };
+            covered[inside] = true;
+            modifiers.push(Modifier {
+                span: Span::of(tokens, inside..inside + 1),
+                attribute_type: inside_type,
+                distance,
+            });
+        }
     }
-    attributes
+    modifiers
+}
+
+/// The attributes of the mention at `span`, as the shared modifier rule reads them over
+/// this pass's own modifier vocabulary.
+fn modifier_attributes(tokens: &[Token], span: &Span, covered: &mut [bool]) -> Vec<Attribute> {
+    modifier_spans(tokens, span, covered, modifier_type)
+        .into_iter()
+        .map(|modifier| Attribute {
+            span: modifier.span,
+            attribute_type: modifier.attribute_type,
+            category: TYPE_DX_NAME,
+            relationship_type: relationship_type(modifier.attribute_type),
+            distance: modifier.distance,
+        })
+        .collect()
 }
 
 /// Every ICD-10-CM concept this pass's ontology data holds, each code once, in the order
@@ -2777,14 +2932,18 @@ pub fn infer_icd10_cm(text: &str) -> Vec<ICD10CMEntity> {
             .flat_map(|entry| match entry {
                 Placed::Condition {
                     span, attributes, ..
-                } => std::iter::once(span.start)
-                    .chain(attributes.iter().map(|attribute| attribute.span.start))
+                } => std::iter::once((span.start, span.end))
+                    .chain(
+                        attributes
+                            .iter()
+                            .map(|attribute| (attribute.span.start, attribute.span.end)),
+                    )
                     .collect::<Vec<_>>(),
-                Placed::Time { span } => vec![span.start],
+                Placed::Time { span } => vec![(span.start, span.end)],
             })
-            .chain(ages.iter().map(|age| age.start)),
+            .chain(ages.iter().map(|age| (age.start, age.end))),
     );
-    let id_of = |start: usize| ids.get(&start).copied().unwrap_or(FIRST_ID);
+    let id_of = |span: &Span| ids.get(&(span.start, span.end)).copied().unwrap_or(FIRST_ID);
     let mut entities = Vec::with_capacity(placed.len());
     for entry in placed {
         match entry {
@@ -2798,7 +2957,7 @@ pub fn infer_icd10_cm(text: &str) -> Vec<ICD10CMEntity> {
                     term_confidence(condition.term.split(' ').count()),
                     written,
                 );
-                let id = id_of(span.start);
+                let id = id_of(&span);
                 // The trait the lexicon entry licenses is a recognition of the SAME
                 // characters as the detection and a further one, so it reports one step of
                 // evidence below the detection's own confidence rather than a copy of it.
@@ -2811,7 +2970,7 @@ pub fn infer_icd10_cm(text: &str) -> Vec<ICD10CMEntity> {
                 let attributes = attributes
                     .into_iter()
                     .map(|attribute| {
-                        let attribute_id = id_of(attribute.span.start);
+                        let attribute_id = id_of(&attribute.span);
                         let relationship_score = (WEIGHT_RELATIONSHIP
                             - RELATIONSHIP_DISTANCE_PENALTY * attribute.distance as f32)
                             .clamp(0.0, 1.0);
@@ -2868,7 +3027,7 @@ pub fn infer_icd10_cm(text: &str) -> Vec<ICD10CMEntity> {
                 });
             }
             Placed::Time { span } => {
-                let id = id_of(span.start);
+                let id = id_of(&span);
                 let written = &text[span.start..span.end];
                 entities.push(ICD10CMEntity {
                     id: Some(id),

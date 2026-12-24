@@ -42,18 +42,18 @@ use service_common::posix_shell_volume::{MountFacts, MountedTree, ShellVolume, V
 use crate::harness::{Emulator, SubnetFacts};
 
 /// The status a program exits with when it did what it was asked.
-const SUCCESS: i32 = 0;
+pub(crate) const SUCCESS: i32 = 0;
 
 /// The status `mount` and `umount` exit with when the mount itself failed: "32 mount failure"
 /// (`mount(8)`, EXIT STATUS).
-const MOUNT_FAILURE: i32 = 32;
+pub(crate) const MOUNT_FAILURE: i32 = 32;
 
 /// The status a shell answers for a command nothing resolved, which is what a mount this
 /// program performs nothing of comes back as.
 const COULD_NOT_RUN: i32 = 127;
 
 /// The directory a machine of this suite mounts a file system at.
-const MOUNT_POINT: &str = "/mnt/efs";
+pub(crate) const MOUNT_POINT: &str = "/mnt/efs";
 
 /// The options the documented Amazon EFS mount command carries.
 const EFS_MOUNT_OPTIONS: &str = "nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2";
@@ -72,14 +72,14 @@ const MACHINE_LIMITS: VolumeLimits = VolumeLimits {
 /// shell session of a guest hands them ([`::service_common::posix_shell_session::ProgramFiles`]),
 /// over a tree of this machine's own.
 #[derive(Debug)]
-struct Machine {
+pub(crate) struct Machine {
     tree: ShellVolume,
 }
 
 impl Machine {
     /// A machine holding the directory `MOUNT_POINT`, which is what a script makes with
     /// `mkdir -p` before it mounts anything there.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut tree = ShellVolume::new(MACHINE_LIMITS);
         assert!(
             tree.make_directories(MOUNT_POINT),
@@ -137,7 +137,7 @@ impl ProgramFiles for Machine {
 /// Run one command line — the words as a shell would hand them over — through `client`, and
 /// answer the status it exited with, or [`COULD_NOT_RUN`] for an invocation that client
 /// performs nothing of.
-fn run(client: &dyn EnvironmentPrograms, machine: &mut Machine, line: &str) -> i32 {
+pub(crate) fn run(client: &dyn EnvironmentPrograms, machine: &mut Machine, line: &str) -> i32 {
     let mut words = line.split_whitespace().map(str::to_string);
     let name = words.next().expect("a command line names a program");
     let arguments: Vec<String> = words.collect();

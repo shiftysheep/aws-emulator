@@ -239,9 +239,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The contribution endpoints name the socket this deployment's contribution plane
         // already answers on, read off the store this update already holds, so the update
         // announces exactly what the create announced.
-        let contribute = crate::state::contribute_authority(&store);
+        let contribute = crate::state::contribute_authority(&store, ctx.parts());
         Ok(UpdateStageOutput {
-            stage: Some(updated.to_stage(ctx, contribute)),
+            stage: Some(updated.to_stage(ctx, contribute.as_deref())),
         })
     }
 }

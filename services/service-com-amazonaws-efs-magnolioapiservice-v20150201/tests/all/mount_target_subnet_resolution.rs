@@ -8,14 +8,23 @@
 //! `SubnetNotFound` (400) before anything is written, so the file system keeps no mount
 //! target it never got.
 //!
+//! The rules the mount-target slice answers once a mount target EXISTS are read here too,
+//! because each needs one to exist first: the per-Availability-Zone restriction, keyed on the
+//! ZONE rather than on the subnet, is the modelled `MountTargetConflict` (409) with its one
+//! fixed sentence, and a file system that has a mount target is the modelled `FileSystemInUse`
+//! (409) naming only the requested file system.
+//!
 //! The rows below differ along what that rule generalises over: which VPC the subnet belongs
-//! to (the default one and two this suite's EC2 mints), which Availability Zone it is in, and
-//! — for the refusal — the FORM of an identifier that resolves to nothing (the narrowest and
-//! the widest the modelled pattern admits, one that differs from a real id by a single digit,
-//! and one EC2 minted and then deleted). Every expected placement value is read from EC2's
-//! own answer for that subnet, never written out here.
+//! to (the default one and the ones this suite's EC2 mints), which Availability Zone it is in,
+//! the SIZE of its block (the default VPC's own, a `/24` and a `/28`, the smallest a subnet may
+//! have), and — for the refusal — the FORM of an identifier that resolves to nothing (the
+//! narrowest and the widest the modelled pattern admits, one that differs from a real id by a
+//! single digit, and one EC2 minted and then deleted). Every expected placement value is read
+//! from EC2's own answer for that subnet, never written out here.
 
 use serde_json::json;
+
+use service_com_amazonaws_efs_magnolioapiservice_v20150201::state;
 
 use crate::harness::{matches_id_pattern, Emulator, SubnetFacts};
 
@@ -326,5 +335,74 @@ async fn only_a_mount_target_that_exists_makes_a_file_system_in_use() {
         dropped.status, 204,
         "DeleteFileSystem after the mount target is gone: expected 204, got {} {:?}",
         dropped.status, dropped.body
+    );
+}
+
+/// RULE: the per-Availability-Zone restriction on mount targets is keyed on the ZONE and not
+/// on the subnet — "there can be only one mount target per Availability Zone" — so a second
+/// create for a file system that already has one in that zone is refused with the modelled
+/// `MountTargetConflict` (409) and its one fixed sentence, whichever subnet of the occupied
+/// zone it names, and nothing is stored for it.
+#[tokio::test]
+async fn a_second_mount_target_in_an_occupied_zone_is_refused_whichever_subnet_it_names() {
+    let efs = Emulator::new();
+    let occupied = efs.account_subnet(0).await;
+    // TWO more subnets of the SAME zone, in a VPC of this account's own: one of the occupied
+    // zone in another VPC, and a second of that zone beside it. Every one is EC2's own, so
+    // the rows differ in the subnet and in the VPC while naming one zone.
+    let zone = occupied.zone_name.clone();
+    let beside = subnet_in_a_new_vpc(&efs, "10.97.0.0/16", "10.97.1.0/24", &zone).await;
+    let also_beside = subnet_in_a_new_vpc(&efs, "10.98.0.0/16", "10.98.2.0/28", &zone).await;
+    let file_system_id = efs.available_file_system("one-mount-target-per-zone").await;
+
+    let created = efs
+        .create_mount_target(json!({
+            "FileSystemId": file_system_id,
+            "SubnetId": occupied.subnet_id,
+        }))
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "CreateMountTarget in the first subnet: expected 200, got {} {:?}",
+        created.status, created.body
+    );
+
+    // (case, the subnet the retry names)
+    let rows: Vec<(&str, String)> = vec![
+        ("the subnet the zone's mount target is in", occupied.subnet_id.clone()),
+        ("another subnet of that zone", beside.subnet_id.clone()),
+        ("a subnet of that zone in a third VPC", also_beside.subnet_id.clone()),
+    ];
+    for (case, subnet_id) in rows {
+        let conflict = efs
+            .create_mount_target(json!({
+                "FileSystemId": file_system_id,
+                "SubnetId": subnet_id,
+            }))
+            .await;
+        assert_eq!(
+            (conflict.status, conflict.error_type.as_deref()),
+            (409, Some("MountTargetConflict")),
+            "case {case:?}: expected the modelled MountTargetConflict, got {} {:?}",
+            conflict.status,
+            conflict.body
+        );
+        assert_eq!(
+            conflict.string("Message"),
+            state::MOUNT_TARGET_ZONE_CONFLICT_MESSAGE,
+            "case {case:?}: the per-zone refusal carries one fixed sentence, got {:?}",
+            conflict.get("Message")
+        );
+    }
+
+    // Every refusal stored nothing: the file system still has the one mount target it got.
+    let described = efs
+        .describe_mount_targets(&format!("FileSystemId={file_system_id}"))
+        .await;
+    assert_eq!(
+        described.get("MountTargets"),
+        &json!([created.body.clone()]),
+        "the refused creates must store nothing, got {:?}",
+        described.get("MountTargets")
     );
 }

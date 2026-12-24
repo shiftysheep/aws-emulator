@@ -157,8 +157,8 @@ fn in_modelled_type(violation: &Violation) -> Violation {
     rendered
 }
 
-/// The `@pattern` expressions this service PUBLISHES exactly as its model declares
-/// them, anchors included.
+/// The `@pattern` expressions a refusal of this service QUOTES exactly as the service that
+/// declares them writes them, anchors included.
 ///
 /// Every other expression is quoted as the expression the whole value must match, with
 /// the model's own whole-value anchors dropped
@@ -166,9 +166,17 @@ fn in_modelled_type(violation: &Violation) -> Violation {
 /// what a `clientToken` clause is recorded quoting (`[!-~]+` for the model's
 /// `^[!-~]+$`). The alias-name shape is recorded quoted as DECLARED, so it is named
 /// here — keyed by the expression, which belongs to the SHAPE, so every member
-/// targeting it is quoted alike. The CHECK is always the model's pattern as written;
+/// targeting it is quoted alike. Beside it sits the expression of ANOTHER service's
+/// member, the identifier a CloudWatch Logs delivery is set up for, which a handler of
+/// this service states a clause about
+/// ([`crate::state::observability::DELIVERY_RESOURCE_ID_PATTERN`]): it is published by
+/// that service rather than declared by this model, so its pair is part of the published
+/// text and not a wrapping this model wrote. The CHECK is always the pattern as written;
 /// only the quoting differs.
-const PATTERNS_PUBLISHED_AS_DECLARED: &[&str] = &[crate::state::ALIAS_NAME_PATTERN];
+const PATTERNS_PUBLISHED_AS_DECLARED: &[&str] = &[
+    crate::state::ALIAS_NAME_PATTERN,
+    crate::state::observability::DELIVERY_RESOURCE_ID_PATTERN,
+];
 
 /// Every INPUT shape of this service, as the generated schema statics.
 ///

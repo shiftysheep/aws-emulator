@@ -22,8 +22,7 @@
 //!
 //! Where Amazon EFS is not mounted beside this service, or would not take the create, the
 //! domain carries NO file-system id and every reader reports none: the alternative is an id
-//! that addresses nothing, which no client flow the member exists for could follow. The same
-//! rule decides the uid below — a home directory exists only in a volume that exists.
+//! that addresses nothing, which no client flow the member exists for could follow.
 //!
 //! # The POSIX identity of a member
 //!
@@ -31,6 +30,12 @@
 //! Elastic File System volume": the uid that owns that user's files. It is the service's to
 //! allocate — no input member carries it — so each profile of a domain is given the next one
 //! in that domain's volume ([`FIRST_HOME_EFS_UID`]) and keeps it for its whole life.
+//!
+//! That identity is this service's OWN record of who owns a user's files, not a handle of the
+//! file system's, so every member of a domain is given one when it is created: a domain
+//! created with EFS skipped "can enable EFS later by calling `UpdateDomain`", and the files of
+//! a member created before that are owned by the identity that member already holds. Whether
+//! the VOLUME exists is the separate fact the file system's own id reports.
 
 use super::*;
 
@@ -137,19 +142,37 @@ pub async fn delete_home_efs_file_system(
 }
 
 impl Domain {
-    /// Allocate the next POSIX uid in this domain's home EFS volume, i.e. the identity the
-    /// home directory of a member created now is owned by — or `None` for a domain that has
-    /// no volume at all, where there is no directory for a uid to own.
+    /// Whether this domain HAS a home EFS volume, i.e. whether its create asked for one:
+    /// "Indicates whether to create a home EFS file system for the domain. Defaults to
+    /// `Enabled`. Set to `Disabled` to skip EFS creation and reduce domain creation time. You
+    /// can enable EFS later by calling `UpdateDomain`."
+    ///
+    /// The one reading of that question, so the provisioning that creates the volume and the
+    /// update that may not take one away cannot disagree about which domains have one.
+    #[must_use]
+    pub fn has_home_efs_volume(&self) -> bool {
+        self.home_efs_file_system_creation == HOME_EFS_FILE_SYSTEM_CREATION_ENABLED
+    }
+
+    /// Allocate the next POSIX uid of this domain, i.e. the identity the home directory of a
+    /// member created now is owned by.
+    ///
+    /// EVERY member of a domain is given one. The identity is the PROFILE's — "the ID of the
+    /// user's profile in the Amazon Elastic File System volume" — and is the service's to
+    /// assign when the profile is created, so it does not wait on the domain's volume: a
+    /// domain created with EFS skipped "can enable EFS later by calling `UpdateDomain`", and
+    /// the files of a member created before that are owned by the identity that member
+    /// already holds. Whether the VOLUME exists is the separate fact
+    /// [`Domain::has_home_efs_volume`] answers and the file system's own id reports.
     ///
     /// Each call answers a value no earlier call answered for this domain, so two members
     /// never share one identity, and the counter is never rewound: a uid freed by a deleted
     /// member is not handed to the next one, the way a POSIX system does not recycle a uid
     /// while files it owns may still be on the volume.
-    pub fn allocate_home_efs_uid(&mut self) -> Option<String> {
-        self.home_efs_file_system_id.as_ref()?;
+    pub fn allocate_home_efs_uid(&mut self) -> String {
         let uid = FIRST_HOME_EFS_UID + self.home_efs_uids_allocated;
         self.home_efs_uids_allocated += 1;
-        Some(uid.to_string())
+        uid.to_string()
     }
 }
 
@@ -228,10 +251,14 @@ mod tests {
         }
     }
 
-    /// A domain record whose home volume is `file_system_id`, for driving the allocation
-    /// below. Every other member is the smallest value its type admits: nothing here reads
-    /// them.
-    fn domain_holding(file_system_id: Option<&str>) -> Domain {
+    /// A domain record whose create asked for a home volume when `has_volume`, for driving
+    /// the allocation below. Every other member is the smallest value its type admits:
+    /// nothing here reads them.
+    fn domain_holding(has_volume: bool) -> Domain {
+        let home_efs_file_system_creation = match has_volume {
+            true => HOME_EFS_FILE_SYSTEM_CREATION_ENABLED,
+            false => HOME_EFS_FILE_SYSTEM_CREATION_DISABLED,
+        };
         Domain {
             id: "d-0123456789ab".to_string(),
             arn: String::new(),
@@ -247,8 +274,10 @@ mod tests {
             home_efs_file_system_kms_key_id: None,
             app_network_access_type: DEFAULT_APP_NETWORK_ACCESS_TYPE.to_string(),
             app_security_group_management: None,
-            home_efs_file_system_creation: DEFAULT_HOME_EFS_FILE_SYSTEM_CREATION.to_string(),
-            home_efs_file_system_id: file_system_id.map(str::to_string),
+            home_efs_file_system_creation: home_efs_file_system_creation.to_string(),
+            // The volume's own id is the owning service's to assign and is no part of what
+            // decides the identities below.
+            home_efs_file_system_id: None,
             home_efs_uids_allocated: 0,
             tag_propagation: DEFAULT_TAG_PROPAGATION.to_string(),
             status: DOMAIN_STATUS_IN_SERVICE.to_string(),
@@ -262,46 +291,41 @@ mod tests {
         }
     }
 
-    /// RULE: a domain that HAS a volume allocates one numeric identity per member — distinct,
-    /// never handed out twice, inside `EfsUid`'s modelled shape (`^\d+$`, `length 0..10`) and
-    /// inside the range a POSIX identity of this service takes — and a domain with no volume
-    /// allocates none at all.
+    /// RULE: a domain allocates one numeric identity per member — distinct, never handed out
+    /// twice, inside `EfsUid`'s modelled shape (`^\d+$`, `length 0..10`) and inside the range
+    /// a POSIX identity of this service takes — whether or not its own home volume has been
+    /// provisioned, since the identity is the member's and the volume is the domain's.
     #[test]
-    fn a_volume_allocates_one_identity_per_member() {
-        let mut without = domain_holding(None);
-        assert!(
-            without.allocate_home_efs_uid().is_none(),
-            "case \"no volume\": expected no identity, got {:?}",
-            without.home_efs_file_system_id
-        );
-
-        let mut domain = domain_holding(Some("fs-0123456789abcdef0"));
-        // One allocation per profile the quota admits, which is the most one domain can hold.
-        let allocated: Vec<String> = (0..USER_PROFILE_QUOTA)
-            .map(|ordinal| {
-                domain
-                    .allocate_home_efs_uid()
-                    .unwrap_or_else(|| panic!("case {ordinal}: expected an allocated identity"))
-            })
-            .collect();
-        for (ordinal, uid) in allocated.iter().enumerate() {
+    fn a_domain_allocates_one_identity_per_member() {
+        // The rows span what a domain's create said about its home volume, which the identity
+        // does not depend on: a domain that asked for one, and one that skipped it.
+        for has_volume in [true, false] {
+            let mut domain = domain_holding(has_volume);
+            // One allocation per profile the quota admits, which is the most one domain can
+            // hold.
+            let allocated: Vec<String> = (0..USER_PROFILE_QUOTA)
+                .map(|_| domain.allocate_home_efs_uid())
+                .collect();
+            for (ordinal, uid) in allocated.iter().enumerate() {
+                let case = format!("volume {has_volume}, member {ordinal}");
+                assert!(
+                    uid.chars().all(|character| character.is_ascii_digit()) && uid.len() <= 10,
+                    "case {case}: expected a uid `EfsUid` admits, got {uid:?}"
+                );
+                let value: u32 = uid.parse().expect("the uid is decimal");
+                let ceiling = FIRST_HOME_EFS_UID + USER_PROFILE_QUOTA as u32;
+                assert!(
+                    (FIRST_HOME_EFS_UID..ceiling).contains(&value),
+                    "case {case}: expected a uid in {FIRST_HOME_EFS_UID}..{ceiling}, got {value}"
+                );
+            }
+            let distinct: BTreeSet<&String> = allocated.iter().collect();
             assert!(
-                uid.chars().all(|character| character.is_ascii_digit()) && uid.len() <= 10,
-                "case {ordinal}: expected a uid `EfsUid` admits, got {uid:?}"
-            );
-            let value: u32 = uid.parse().expect("the uid is decimal");
-            let ceiling = FIRST_HOME_EFS_UID + USER_PROFILE_QUOTA as u32;
-            assert!(
-                (FIRST_HOME_EFS_UID..ceiling).contains(&value),
-                "case {ordinal}: expected a uid in {FIRST_HOME_EFS_UID}..{ceiling}, got {value}"
+                distinct.len() == allocated.len(),
+                "case volume {has_volume}: expected {} distinct uids, got {}",
+                allocated.len(),
+                distinct.len()
             );
         }
-        let distinct: BTreeSet<&String> = allocated.iter().collect();
-        assert!(
-            distinct.len() == allocated.len(),
-            "expected {} distinct uids, got {}",
-            allocated.len(),
-            distinct.len()
-        );
     }
 }

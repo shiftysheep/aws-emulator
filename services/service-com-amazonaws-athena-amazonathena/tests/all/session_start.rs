@@ -441,9 +441,11 @@ async fn a_started_session_reads_back_what_the_start_persisted() {
             "case {case:?}: the status carries the instant the session started, got \
              {status_member:?}"
         );
-        assert!(
-            status_member["EndDateTime"].is_null(),
-            "case {case:?}: a session that has not ended reports no end, got {status_member:?}"
+        assert_eq!(
+            status_member["EndDateTime"].as_f64(),
+            Some(0.0),
+            "case {case:?}: a session that has not ended reports the epoch instant as its end, \
+             got {status_member:?}"
         );
         // "Contains the DPU execution time": no calculation has run in this session, so the
         // structure carries no duration — a zero would be a duration for work nothing did —

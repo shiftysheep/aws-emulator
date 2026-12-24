@@ -9,11 +9,11 @@
 //! the required permissions, the error response is DryRunOperation"
 //! (`RunInstancesRequest$DryRun`). So the launch's OWN parameters — a combination of members
 //! that cannot be given together, a value that is no id of the kind the parameter names — and
-//! the resources the request NAMES are read first, and a launch that cannot be served for one
-//! of them is refused for THAT member whether or not the flag is set. Only the refusals that
-//! come out of reading two of the named resources AGAINST EACH OTHER belong to the real call,
-//! which the sibling suite `tests/all/dry_run_probe_against_request_validation.rs` pins from
-//! the other side.
+//! the resources the request NAMES, security groups included, are read first, and a launch that
+//! cannot be served for one of them is refused for THAT member whether or not the flag is set.
+//! Only the refusals that come out of reading two RESOLVED resources AGAINST EACH OTHER belong
+//! to the real call, which the sibling suite
+//! `tests/all/dry_run_probe_against_request_validation.rs` pins from the other side.
 //!
 //! Every row below is one input along what the rule generalises over — which member is at
 //! fault, whether the resource it names is held, and how a security group is named (by name
@@ -24,7 +24,7 @@
 use service_com_amazonaws_ec2_amazonec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, DRY_RUN_OPERATION, DRY_RUN_OPERATION_MESSAGE,
     DRY_RUN_OPERATION_STATUS, INVALID_GROUP_NOT_FOUND, INVALID_KEY_PAIR_NOT_FOUND,
-    INVALID_PARAMETER_COMBINATION,
+    INVALID_PARAMETER, INVALID_PARAMETER_COMBINATION,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -103,18 +103,21 @@ async fn served(case: &str, router: &MultiServiceRouter, action: &str, params: &
     body
 }
 
-/// One subnet of this Region's default network, and the id and name of a security group of the
-/// same VPC — the resources a launch of this suite names when its row is about them.
-async fn default_network(router: &MultiServiceRouter) -> (String, String, String) {
+/// One subnet of this Region's default network, the VPC it belongs to, and the id and name of a
+/// security group of the same VPC — the resources a launch of this suite names when its row is
+/// about them.
+async fn default_network(router: &MultiServiceRouter) -> (String, String, String, String) {
     let body = served("the default network", router, "DescribeSubnets", &[]).await;
     let subnet_id = element(&body, "subnetId")
         .unwrap_or_else(|| panic!("the default network must have a subnet: {body}"));
+    let vpc_id = element(&body, "vpcId")
+        .unwrap_or_else(|| panic!("a subnet must report the VPC it belongs to: {body}"));
     let body = served("the default network", router, "DescribeSecurityGroups", &[]).await;
     let group_id = element(&body, "groupId")
         .unwrap_or_else(|| panic!("the default network must have a security group: {body}"));
     let group_name = element(&body, "groupName")
         .unwrap_or_else(|| panic!("a security group must report its name: {body}"));
-    (subnet_id, group_id, group_name)
+    (subnet_id, vpc_id, group_id, group_name)
 }
 
 /// RULE: a launch's own members and the resources it names are read BEFORE the probe is
@@ -122,7 +125,7 @@ async fn default_network(router: &MultiServiceRouter) -> (String, String, String
 #[tokio::test]
 async fn a_launchs_own_members_are_read_before_the_probe_is_answered() {
     let (router, engine) = super::ec2_query::emulator();
-    let (subnet_id, held_group_id, held_group_name) = default_network(&router).await;
+    let (subnet_id, vpc_id, held_group_id, held_group_name) = default_network(&router).await;
     // The key pair the "held" row names, created through the operation that owns it.
     served(
         "the held key pair",
@@ -131,6 +134,31 @@ async fn a_launchs_own_members_are_read_before_the_probe_is_answered() {
         &[param("KeyName", HELD_KEY_PAIR)],
     )
     .await;
+    // A security group of ANOTHER network of the account: a group that EXISTS and could still
+    // never be applied in the default network's subnet, which is the one row below whose
+    // refusal the probe wins over.
+    let body = served(
+        "another network",
+        &router,
+        "CreateVpc",
+        &[param("CidrBlock", "10.80.0.0/16")],
+    )
+    .await;
+    let other_vpc = element(&body, "vpcId")
+        .unwrap_or_else(|| panic!("the create must report the VPC it minted: {body}"));
+    let body = served(
+        "a group of another network",
+        &router,
+        "CreateSecurityGroup",
+        &[
+            param("VpcId", &other_vpc),
+            param("GroupName", "elsewhere"),
+            param("GroupDescription", "a group of another network"),
+        ],
+    )
+    .await;
+    let foreign_group = element(&body, "groupId")
+        .unwrap_or_else(|| panic!("the create must report the group it minted: {body}"));
 
     let rows: Vec<Row> = vec![
         // Nothing wrong with the launch's own members: the probe is the whole answer.
@@ -228,9 +256,10 @@ async fn a_launchs_own_members_are_read_before_the_probe_is_answered() {
                 message: "The key pair 'never-created' does not exist".to_string(),
             },
         },
-        // A WELL-FORMED group id the account holds none of is the other side of the line: it
-        // is resolved against the subnet the launch would sit in, which the probe comes
-        // before, so the probe wins over that refusal.
+        // A WELL-FORMED group id the launch's VPC resolves no group for names NOTHING, which is
+        // a resource the request asked for and did not get: it is read with the launch's other
+        // references and so is refused to the probe too. The rows differ along the id's own
+        // form, which is what a group id generalises over.
         Row {
             case: "a well-formed group id the account holds none of",
             params: launch(
@@ -239,8 +268,42 @@ async fn a_launchs_own_members_are_read_before_the_probe_is_answered() {
                     .chain(indexed("SecurityGroupId", &["sg-0000000000000ffff"]))
                     .collect(),
             ),
-            expected: Expected::ProbeThenRefused {
+            expected: Expected::Refused {
                 code: INVALID_GROUP_NOT_FOUND,
+                message: format!(
+                    "The security group 'sg-0000000000000ffff' does not exist in VPC '{vpc_id}'"
+                ),
+            },
+        },
+        Row {
+            case: "a short-form group id the account holds none of",
+            params: launch(
+                vec![param("SubnetId", &subnet_id)]
+                    .into_iter()
+                    .chain(indexed("SecurityGroupId", &["sg-0000ffff"]))
+                    .collect(),
+            ),
+            expected: Expected::Refused {
+                code: INVALID_GROUP_NOT_FOUND,
+                message: format!(
+                    "The security group 'sg-0000ffff' does not exist in VPC '{vpc_id}'"
+                ),
+            },
+        },
+        // The OTHER side of the line: a group that EXISTS in another network of the account is
+        // resolved, and whether it may be APPLIED in the subnet the launch lands in is a
+        // reading of two resolved resources against each other — which the real call does and
+        // the probe comes before.
+        Row {
+            case: "a security group of another network than the launch's subnet",
+            params: launch(
+                vec![param("SubnetId", &subnet_id)]
+                    .into_iter()
+                    .chain(indexed("SecurityGroupId", &[foreign_group.as_str()]))
+                    .collect(),
+            ),
+            expected: Expected::ProbeThenRefused {
+                code: INVALID_PARAMETER,
             },
         },
     ];

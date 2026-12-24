@@ -593,6 +593,32 @@ pub const MAX_ARMED_DELIVERY_TASKS: usize = 64;
 /// the delivery is performed rather than a sliver before it.
 const DUE_SLACK: ::std::time::Duration = ::std::time::Duration::from_millis(250);
 
+/// WHEN the machine of the node `instance_id` names has a guest a script can run in, as the
+/// service that owns that machine holds it: the instant its FIRST BOOT falls due for one that
+/// is still coming up, the present instant for one whose guest is already up, and `None` for a
+/// machine no boot is owed and none has happened for — a machine no script will run in.
+///
+/// Derived rather than materialised: the boot is that service's own write, and this is a read
+/// of when it falls due, so asking does not bring a guest up early. It is what an armed
+/// delivery waits for — the agent takes the script when its guest comes up, which is an instant
+/// of the OWNING service's clock and not one the send that armed the delivery can know.
+fn guest_comes_up_at<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+    instance_id: &str,
+) -> Option<SystemTime> {
+    let ec2 = ::service_com_amazonaws_ec2_amazonec2::state::service_state(&**engine)?;
+    let store = ec2.lock();
+    let instance = store.instances.get(instance_id)?;
+    match instance.boot_due {
+        // A boot that is owed is when this guest comes up, whether or not anybody has called
+        // that service since.
+        Some(due_at) => Some(due_at),
+        // No boot owed: the guest of a machine that has booted is up now, and a machine that
+        // has never booted and is owed no boot is not coming up at all.
+        None => (!instance.boots.is_empty()).then(SystemTime::now),
+    }
+}
+
 /// Wait for the instants `armed` come due at and perform each delivery then, so a node whose
 /// guest was not up when the send reached it has its command taken — and its output streamed —
 /// whether or not anybody calls this service again.
@@ -603,6 +629,20 @@ const DUE_SLACK: ::std::time::Duration = ::std::time::Duration::from_millis(250)
 /// another caller settled first is left alone ([`settle_one`] takes the guard again to check).
 /// With no async runtime to spawn onto there is no task, and the deliveries stay owed for the
 /// next read of the command ([`settle_due_deliveries`]).
+///
+/// Two instants, in order: the one the send fixed for the invocation's move off `Pending`, and
+/// then — for a node whose guest has still not come up by it — the instant that guest's own
+/// first boot falls due ([`guest_comes_up_at`]). The second is NOT bounded by the first: the
+/// agent takes the script when its guest comes up however long after the send that is, which is
+/// why the delivery does not depend on a guest coming up inside the span the invocation's own
+/// move is owed in. A guest whose boot falls due past the instant the command itself stops
+/// waiting for a run is not waited for at all — the invocation reports that command as one that
+/// was never delivered — and a delivery this task did not perform stays owed for the next read
+/// of its command, exactly as before.
+///
+/// The deliveries are performed in the order they COME DUE rather than in the order the send
+/// made them: what each waits for is its own node's machine coming up, so a node slow to boot
+/// holds back nothing but itself.
 pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
@@ -627,14 +667,23 @@ pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
     let region = region.to_string();
     ::tokio::spawn(async move {
         let _place = place;
-        for owed in armed {
-            // What is LEFT until that instant, read off the clock at this wake: a wait that
-            // overran leaves the next one shorter rather than pushing it out.
-            let left = owed
-                .due_at
-                .duration_since(SystemTime::now())
-                .unwrap_or_default();
-            ::tokio::time::sleep(left.saturating_add(DUE_SLACK)).await;
+        // The instant each delivery is really waiting for, read ONCE here: the one the send
+        // fixed for the invocation's move off `Pending`, and the instant that node's own guest
+        // comes up where that is later ([`guest_comes_up_at`]).
+        let mut armed: Vec<(SystemTime, ArmedDelivery)> = armed
+            .into_iter()
+            .map(|owed| {
+                let up_at = guest_comes_up_at(&engine, &owed.instance_id).unwrap_or(owed.due_at);
+                (owed.due_at.max(up_at), owed)
+            })
+            .collect();
+        // ... and the deliveries performed in THAT order, which is not the order the send made
+        // them in: what one of them waits for is its own node's machine coming up, so a node
+        // slow to boot would otherwise hold back every delivery the send left after it — and
+        // what each of them produces is read somewhere else entirely (a log group, a bucket),
+        // where one node's output is nothing to do with another's.
+        armed.sort_by_key(|(ready_at, _owed)| *ready_at);
+        for (ready_at, owed) in armed {
             let ArmedDelivery {
                 command_id,
                 instance_id,
@@ -646,6 +695,21 @@ pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
                 log_group,
                 delivery,
             } = owed;
+            // What this one waits for: the instant above, unless the guest's boot falls due
+            // past the instant the command itself stops waiting for a run — a guest this
+            // delivery does not wait for, so it waits out the invocation's own instant and
+            // performs what it can then, exactly as it did before.
+            let waits_for = if ready_at <= undelivered_at {
+                ready_at
+            } else {
+                due_at
+            };
+            // What is LEFT until it, read off the clock at this wake: a wait that overran
+            // leaves the next one shorter rather than pushing it out.
+            let left = waits_for
+                .duration_since(SystemTime::now())
+                .unwrap_or_default();
+            ::tokio::time::sleep(left.saturating_add(DUE_SLACK)).await;
             let owed = OwedDelivery {
                 command_id,
                 instance_id,
@@ -655,7 +719,7 @@ pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
                 due_at,
                 undelivered_at,
                 // A send's agent takes the script when its guest comes up, which is the
-                // instant this task was armed for.
+                // instant this task waited for.
                 ran_at: None,
                 log_group,
             };

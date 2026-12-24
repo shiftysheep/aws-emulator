@@ -290,6 +290,15 @@ pub struct Provider {
     pub status: String,
     pub status_reason: Option<String>,
     pub provider_configuration: CredentialProviderConfigurationOutput,
+    /// The issuer identifier of the authorization server this provider's vendor
+    /// configuration names, as the create that stored it derived it
+    /// ([`provider_configuration::authorization_server_issuer`]), when that
+    /// configuration names one.
+    ///
+    /// Not a member of any output shape of this API — no read reports it — so it is
+    /// held here for the broker's DATA plane, which obtains tokens from that server
+    /// and has only the provider's record to learn it from.
+    pub authorization_server_issuer: Option<String>,
     /// The discriminator the secrets this service manages for THIS provider are named
     /// with ([`managed_secrets::managed_secret_name`]): minted once, by the create
     /// that minted the provider, and kept here so a later write of the provider's
@@ -580,6 +589,9 @@ pub struct NewProvider {
     pub client_token: Option<String>,
     pub provider_type: String,
     pub provider_configuration: CredentialProviderConfigurationOutput,
+    /// The issuer of the authorization server that configuration names, as the create
+    /// derived it ([`provider_configuration::authorization_server_issuer`]).
+    pub authorization_server_issuer: Option<String>,
     /// The discriminator the secrets of this provider are named with, as the create
     /// minted it ([`ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState::mint_managed_secret_discriminator`]).
     pub managed_secret_discriminator: String,
@@ -647,6 +659,11 @@ pub struct ProviderUpdate {
     /// The provider's new configuration and the type that configuration carries,
     /// when the request carried one at all.
     pub provider_configuration: Option<(String, CredentialProviderConfigurationOutput)>,
+    /// The issuer of the authorization server the new configuration names, derived from
+    /// the request the same way a create derives it. Read only where that configuration
+    /// is written, so a provider whose configuration the request left alone keeps the
+    /// issuer it already had.
+    pub authorization_server_issuer: Option<String>,
 }
 
 /// Why an update cannot be served. Each maps to one modelled failure.
@@ -736,6 +753,16 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
     /// The pool `pool_id`, if this account holds one.
     pub fn pool(&self, pool_id: &str) -> Option<&Pool> {
         self.pools.get(pool_id)
+    }
+
+    /// Hold `pool` exactly as given, with the providers it carries, under its own id —
+    /// replacing whatever stood there.
+    ///
+    /// The seam whatever stands an emulator up, or a test that needs a pool and its providers
+    /// under ids of its own, seeds a pool through; no handler calls it, because a pool a
+    /// CALLER makes is minted by [`Self::create_pool`].
+    pub fn put_pool(&mut self, pool: Pool) {
+        self.pools.insert(pool.id.clone(), pool);
     }
 
     /// How many pools this account holds.
@@ -1050,6 +1077,7 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             status: STATUS_CREATING.to_string(),
             status_reason: None,
             provider_configuration: new_provider.provider_configuration,
+            authorization_server_issuer: new_provider.authorization_server_issuer,
             managed_secret_discriminator: new_provider.managed_secret_discriminator,
             tags: new_provider.tags,
             created_at: now,
@@ -1112,6 +1140,19 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         }
         if let Some(encryption_configuration) = update.encryption_configuration {
             pool.encryption_configuration = encryption_configuration;
+            // "Changes how cached tokens are encrypted at rest for the providers in
+            // this pool … Providers that override the pool with a key of their own are
+            // unaffected": the pool's configuration governs every provider that
+            // inherits it, so the change reaches those providers and stops at the ones
+            // holding a key of their own. Their own lifecycle is untouched — nothing
+            // about the PROVIDER was updated, so neither its status nor its
+            // `updatedAt` moves.
+            for provider in pool.providers.values_mut() {
+                provider_configuration::follow_pool_encryption(
+                    &mut provider.provider_configuration,
+                    &pool.encryption_configuration,
+                );
+            }
         }
         if let Some(identity_center) = update.identity_center {
             // "Disassociate Identity Center from the pool. The existing application is
@@ -1197,6 +1238,10 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         }
         if let Some((_, provider_configuration)) = update.provider_configuration {
             provider.provider_configuration = provider_configuration;
+            // The issuer follows the configuration it was derived from: an update that
+            // re-points the provider at another authorization server re-points the
+            // issuer its tokens name with it.
+            provider.authorization_server_issuer = update.authorization_server_issuer;
         }
         provider.status = STATUS_UPDATING.to_string();
         provider.updated_at = now;

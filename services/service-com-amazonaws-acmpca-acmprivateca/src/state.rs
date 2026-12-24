@@ -2956,27 +2956,23 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 /// (`arn:aws:acm-pca:<region>:<account>:certificate-authority/<id>`).
 pub const CERTIFICATE_AUTHORITY_RESOURCE: &str = "certificate-authority";
 
-/// How many characters the id of a private CA is written in: the length of the form Private
-/// CA names an authority by.
+/// Whether `id` names an authority at all: any text under the `certificate-authority` type.
 ///
-/// Published by the member every operation addresses an authority through — "This must be of
-/// the form: arn:aws:acm-pca:region:account:certificate-authority/\
-/// 12345678-1234-1234-1234-123456789012"
-/// (`smithy_query(query="doc",shape="com.amazonaws.acmpca#DescribeCertificateAuthorityRequest",member="CertificateAuthorityArn")`)
-/// — and the form this service mints an id in ([`mint_resource_id`]). Text under the
-/// `certificate-authority` type WIDER than that form could not be an id of a private CA at
-/// all, whatever else about the value is well formed, so it names no authority to resolve.
+/// The id is OPAQUE. The form this service mints one in —
+/// "arn:aws:acm-pca:region:account:certificate-authority/12345678-1234-1234-1234-123456789012"
+/// (`smithy_query(query="doc",shape="com.amazonaws.acmpca#DescribeCertificateAuthorityRequest",member="CertificateAuthorityArn")`,
+/// and [`mint_resource_id`]) — is what this service WRITES, not a bound it reads values
+/// against: the only syntactic bound the member carries is the modelled `Arn`
+/// (`@length 5..200` and its pattern), which the request-validation stage applies before any
+/// handler runs. Text of any other shape or width inside those bounds is therefore a name this
+/// service simply never minted, which is the ABSENCE of the authority
+/// ([`CA_NOT_FOUND_MESSAGE`]) rather than a defect in the value.
 ///
-/// It is the width of the form and not the form itself that is read here: a recorded refusal
-/// of this service answers an id of another SHAPE by resolving it against the CA store and
-/// reporting the authority absent, so a narrower id is a name this service simply never
-/// minted rather than a defect in the value.
-const CERTIFICATE_AUTHORITY_ID_CHARACTERS: usize = 36;
-
-/// Whether `id` could be the id of a private CA: text no wider than the id form Private CA
-/// writes ([`CERTIFICATE_AUTHORITY_ID_CHARACTERS`]).
+/// What is left to read is whether an authority is named at all: the type with nothing under
+/// it addresses no private CA, so there is nothing to resolve and the value is the ARN refusal
+/// ([`INVALID_ARN_MESSAGE`]).
 fn names_a_certificate_authority_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().count() <= CERTIFICATE_AUTHORITY_ID_CHARACTERS
+    !id.is_empty()
 }
 
 /// Whether `region` is written the way an AWS Region code is: a geography, one or more
@@ -3020,9 +3016,10 @@ fn names_a_region(region: &str) -> bool {
 ///
 /// A value that could not carry a private CA of this service addresses no authority to
 /// resolve, and is the ARN refusal: a resource field naming no `certificate-authority`, the
-/// type with nothing under it, a first segment under the type too wide to be an id of a
-/// private CA ([`names_a_certificate_authority_id`]), and a Region or account field not
-/// written the way those fields are ([`names_a_region`], twelve digits).
+/// type with nothing under it ([`names_a_certificate_authority_id`]), and a Region or account
+/// field not written the way those fields are ([`names_a_region`], twelve digits). The id
+/// itself is read for nothing but its presence: its width and its shape are the store's
+/// question, not the value's.
 pub fn parse_certificate_authority_arn(arn: &str) -> Option<CertificateAuthorityArn> {
     let fields: Vec<&str> = arn.split(':').collect();
     let [prefix, partition, service, region, account, resource] = fields.as_slice() else {

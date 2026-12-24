@@ -2597,9 +2597,10 @@ async fn an_expired_session_is_over_and_reclaimed_by_the_next_grant() {
 // below mount the IAM and token services beside it over the one shared engine and make the
 // principal with IAM's OWN operations.
 //
-// The exhaustive table over documents and audiences lives in the assembled emulator's own
-// suite (`core/router/tests/all/signin_bearer_token_iam_grant.rs`), where every service is
-// mounted; what these two cases pin is that THIS crate's handler takes the decision and
+// The exhaustive tables over documents and audiences are the two cases at the END of this
+// suite (`the_bearer_grant_is_decided_per_audience_over_every_document_form` and
+// `a_minted_token_introspects_as_the_principal_that_minted_it`), which mount the same three
+// services; what these two cases pin is that THIS crate's handler takes the decision and
 // writes the claim at all.
 // ---------------------------------------------------------------------------------------
 
@@ -3030,5 +3031,409 @@ async fn a_principal_filter_narrows_what_the_caller_may_see() {
         "and the owner's own session is untouched, got {} with {:?}",
         still.status,
         still.body
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// The bearer grant over EVERY form of identity document, and the claims of what it minted.
+//
+// These two tables were read in the assembled router's own suite until the three services
+// they need — this one, IAM and the token service — turned out to be the three this crate's
+// test target already links and mounts above (`emulator_with_identity`), so they are read
+// here instead: a suite that needs no service beyond those belongs in this binary rather
+// than in the one that links every service crate of the workspace.
+// ---------------------------------------------------------------------------------------
+
+/// The audiences the rows ask for: AWS service principals of the form
+/// `CreateBearerTokenRequest$resource` documents ("The AWS service the bearer token is for.
+/// Example: "ecr.amazonaws.com"").
+const AUDIENCES: [&str; 3] = [
+    "ecr.amazonaws.com",
+    "bedrock.amazonaws.com",
+    "codecatalyst.amazonaws.com",
+];
+
+/// The IAM action the bearer grant is decided by, and the whole namespace it belongs to.
+const CREATE_BEARER_TOKEN_ACTION: &str = "signin:CreateBearerToken";
+const SIGNIN_NAMESPACE: &str = "signin:*";
+
+/// An access-key id neither IAM nor the token service holds a record for: it resolves to the
+/// account's own ambient identity, which holds no IAM policies — the position AWS account
+/// root credentials are in.
+const ACCOUNT_KEY: &str = "EMULATORTESTKEY12345";
+
+/// The ARN of the AWS service principal `audience` in [`REGION`] — the IAM resource a request
+/// naming that audience is decided against. Spelled out here rather than imported from the
+/// crate, so a wrong form in `src` fails this suite.
+fn service_principal_arn(audience: &str) -> String {
+    format!("arn:aws:signin:{REGION}:{EMULATOR_ACCOUNT}:service-principal/{audience}")
+}
+
+/// A policy document allowing `actions` on `resources`.
+fn allow(actions: &[&str], resources: &[String]) -> String {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": resources }],
+    })
+    .to_string()
+}
+
+/// A principal a row is asked as: the key it presents, and the identity the token service
+/// reports for that key — the ARN and unique id a token minted by it must carry.
+#[derive(Debug, Clone)]
+struct Principal {
+    access_key_id: String,
+    arn: String,
+    user_id: String,
+}
+
+/// The identity `sts:GetCallerIdentity` answers for `access_key_id`, read back off that
+/// service rather than spelled here, so no row can pass against an identity this emulator
+/// would not report.
+async fn caller_identity(router: &MultiServiceRouter, access_key_id: &str) -> Principal {
+    let request = ::http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("sts.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/sts/aws4_request, \
+                 SignedHeaders=host, Signature=abc"
+            ),
+        )
+        .body(Bytes::from("Action=GetCallerIdentity&Version=2011-06-15"))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let text = String::from_utf8_lossy(&response.into_body()).to_string();
+    assert_eq!(
+        status, 200,
+        "setup: GetCallerIdentity must be served for {access_key_id:?}, got {status} with {text}"
+    );
+    Principal {
+        access_key_id: access_key_id.to_string(),
+        arn: xml_element(&text, "Arn"),
+        user_id: xml_element(&text, "UserId"),
+    }
+}
+
+/// An IAM user carrying `policy`, with a key of its own, and the identity that key speaks
+/// for: made with IAM's OWN operations over the same engine, so nothing here states a value
+/// the emulator did not mint.
+async fn principal_holding(
+    router: &MultiServiceRouter,
+    user_name: &str,
+    policy: &str,
+) -> Principal {
+    let (access_key_id, user_arn) = iam_user(router, user_name, policy).await;
+    let identity = caller_identity(router, &access_key_id).await;
+    assert_eq!(
+        identity.arn, user_arn,
+        "setup {user_name:?}: the key must sign as the user IAM answered, got {:?} for {:?}",
+        identity.arn, user_arn
+    );
+    identity
+}
+
+/// How many sign-in sessions the caller presenting `access_key_id` has — its OWN sessions,
+/// which is what a listing naming no identity reports. What tells "the refused grant minted
+/// nothing" from "it minted something no reader serves".
+async fn own_session_count(router: &MultiServiceRouter, case: &str, access_key_id: &str) -> usize {
+    let listed = call_as(router, access_key_id, LIST_SESSIONS_ROUTE, json!({})).await;
+    assert_eq!(
+        listed.status, 200,
+        "case {case:?}: ListSessions must be served, got {} with {:?}",
+        listed.status, listed.body
+    );
+    listed.body["items"].as_array().map_or(0, Vec::len)
+}
+
+/// RULE: `CreateBearerToken` is served only where the identity-based policies in force on the
+/// SIGNING principal allow `signin:CreateBearerToken` on the service-principal ARN of the
+/// audience the request names; every other caller is refused the modelled
+/// `AccessDeniedException` and nothing is minted — no token and no sign-in session.
+///
+/// The rows span the audience a request names (three AWS service principals) against what the
+/// signing principal's document says about it: nothing of this service, the action on the
+/// requested audience, the action on another audience only, the action on both, the action on
+/// every resource, the whole namespace on one audience, an explicit deny beneath a wildcard
+/// allow — plus the account's own published credential, which holds no IAM policy at all.
+#[tokio::test]
+async fn the_bearer_grant_is_decided_per_audience_over_every_document_form() {
+    let router = emulator_with_identity();
+    let requested = AUDIENCES[0];
+    let other = AUDIENCES[1];
+
+    // (case, principal, the audiences its document admits)
+    let rows: Vec<(&str, Principal, Vec<&str>)> = vec![
+        (
+            "the account's own published credential, which holds no IAM policy",
+            caller_identity(&router, ACCOUNT_KEY).await,
+            AUDIENCES.to_vec(),
+        ),
+        (
+            "a document that says nothing of this service",
+            principal_holding(&router, "u-nothing", &allow(&["sqs:*"], &["*".to_string()])).await,
+            vec![],
+        ),
+        (
+            "the action on the requested audience only",
+            principal_holding(
+                &router,
+                "u-requested",
+                &allow(
+                    &[CREATE_BEARER_TOKEN_ACTION],
+                    &[service_principal_arn(requested)],
+                ),
+            )
+            .await,
+            vec![requested],
+        ),
+        (
+            "the action on ANOTHER audience only",
+            principal_holding(
+                &router,
+                "u-other",
+                &allow(
+                    &[CREATE_BEARER_TOKEN_ACTION],
+                    &[service_principal_arn(other)],
+                ),
+            )
+            .await,
+            vec![other],
+        ),
+        (
+            "the action on both audiences, the policy widened",
+            principal_holding(
+                &router,
+                "u-widened",
+                &allow(
+                    &[CREATE_BEARER_TOKEN_ACTION],
+                    &[
+                        service_principal_arn(other),
+                        service_principal_arn(requested),
+                    ],
+                ),
+            )
+            .await,
+            vec![requested, other],
+        ),
+        (
+            "the action on every resource",
+            principal_holding(
+                &router,
+                "u-every-resource",
+                &allow(&[CREATE_BEARER_TOKEN_ACTION], &["*".to_string()]),
+            )
+            .await,
+            AUDIENCES.to_vec(),
+        ),
+        (
+            "the whole namespace on one audience",
+            principal_holding(
+                &router,
+                "u-namespace",
+                &allow(&[SIGNIN_NAMESPACE], &[service_principal_arn(AUDIENCES[2])]),
+            )
+            .await,
+            vec![AUDIENCES[2]],
+        ),
+        (
+            "an explicit deny of the action beneath a wildcard allow",
+            principal_holding(
+                &router,
+                "u-denied",
+                &json!({
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {"Effect": "Allow", "Action": SIGNIN_NAMESPACE, "Resource": "*"},
+                        {"Effect": "Deny", "Action": CREATE_BEARER_TOKEN_ACTION, "Resource": "*"},
+                    ],
+                })
+                .to_string(),
+            )
+            .await,
+            vec![],
+        ),
+    ];
+
+    for (grant, principal, admitted) in &rows {
+        for audience in AUDIENCES {
+            let case = format!("{grant} asking for {audience}");
+            let before = own_session_count(&router, &case, &principal.access_key_id).await;
+            let reply = call_as(
+                &router,
+                &principal.access_key_id,
+                BEARER_TOKEN_ROUTE,
+                json!({
+                    "grant_type": CLIENT_CREDENTIALS,
+                    "resource": audience,
+                    "duration": 300,
+                }),
+            )
+            .await;
+
+            if admitted.contains(&audience) {
+                assert_eq!(
+                    (reply.status, reply.string("token_type")),
+                    (200, BEARER_TOKEN_TYPE),
+                    "case {case:?}: expected a bearer token, got {} with {:?}",
+                    reply.status,
+                    reply.body
+                );
+                continue;
+            }
+
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.error_code(),
+                    reply.string("message"),
+                ),
+                (
+                    400,
+                    "AccessDeniedException",
+                    format!(
+                        "Unauthorized, principal does not have permission for action: \
+                         {CREATE_BEARER_TOKEN_ACTION}"
+                    )
+                    .as_str(),
+                ),
+                "case {case:?}: expected the modelled refusal naming the action evaluated, got \
+                 {} with {:?}",
+                reply.status,
+                reply.body
+            );
+            assert!(
+                !reply.has("access_token"),
+                "case {case:?}: a refused grant hands back no token, got {:?}",
+                reply.body
+            );
+            assert_eq!(
+                own_session_count(&router, &case, &principal.access_key_id).await,
+                before,
+                "case {case:?}: a refused grant opens no sign-in session"
+            );
+        }
+    }
+}
+
+/// RULE: a token the bearer grant mints speaks for the principal whose key signed the mint —
+/// its `sub` is that principal's ARN and its `user_id` that principal's AWS unique id, both as
+/// `sts:GetCallerIdentity` reports them — so two principals' tokens are distinguishable and
+/// each is tied back to the key that obtained it.
+///
+/// The rows differ along the principal (two IAM users of the account and the account's own
+/// published credential), the audience the token is scoped to and the lifetime asked for,
+/// including a request that states none.
+#[tokio::test]
+async fn a_minted_token_introspects_as_the_principal_that_minted_it() {
+    let router = emulator_with_identity();
+    let everything = allow(&[SIGNIN_NAMESPACE], &["*".to_string()]);
+    let account = caller_identity(&router, ACCOUNT_KEY).await;
+    let first = principal_holding(&router, "u-first", &everything).await;
+    let second = principal_holding(&router, "u-second", &everything).await;
+
+    // (case, principal, the audience asked for, the lifetime asked for)
+    let rows: Vec<(&str, &Principal, &str, Option<i64>)> = vec![
+        ("the first IAM user", &first, AUDIENCES[0], Some(900)),
+        (
+            "the first IAM user, with no duration at all",
+            &first,
+            AUDIENCES[1],
+            None,
+        ),
+        (
+            "another IAM user of the same account",
+            &second,
+            AUDIENCES[0],
+            Some(300),
+        ),
+        (
+            "the account's own published credential",
+            &account,
+            AUDIENCES[2],
+            Some(300),
+        ),
+    ];
+
+    for (case, principal, audience, duration) in rows {
+        let mut request = json!({"grant_type": CLIENT_CREDENTIALS, "resource": audience});
+        if let Some(duration) = duration {
+            request["duration"] = json!(duration);
+        }
+        let minted = call_as(&router, &principal.access_key_id, BEARER_TOKEN_ROUTE, request).await;
+        assert_eq!(
+            minted.status, 200,
+            "case {case:?}: the grant must be served, got {} with {:?}",
+            minted.status, minted.body
+        );
+        let token = minted.string("access_token").to_string();
+        assert!(
+            !token.is_empty(),
+            "case {case:?}: the grant must answer a token, got {:?}",
+            minted.body
+        );
+
+        let claims = call_as(
+            &router,
+            &principal.access_key_id,
+            "/v1/introspect?x-amz-client-auth-method=iam",
+            json!({"token": &token, "token_type_hint": "access_token"}),
+        )
+        .await;
+        assert_eq!(
+            (
+                claims.status,
+                claims.body["active"].as_bool(),
+                claims.string("sub"),
+                claims.string("user_id"),
+                claims.string("aud"),
+                claims.string("account_id"),
+            ),
+            (
+                200,
+                Some(true),
+                principal.arn.as_str(),
+                principal.user_id.as_str(),
+                audience,
+                EMULATOR_ACCOUNT,
+            ),
+            "case {case:?}: the claims must name the principal whose key minted the token, got \
+             {} with {:?}",
+            claims.status,
+            claims.body
+        );
+
+        // The sign-in session the grant opened is OWNED by that same principal: a listing
+        // naming no identity at all lists the caller's own sessions, so the token's subject
+        // and the session's owner are one identity.
+        let own = call_as(
+            &router,
+            &principal.access_key_id,
+            LIST_SESSIONS_ROUTE,
+            json!({}),
+        )
+        .await;
+        let owned = own.body["items"].as_array().cloned().unwrap_or_default();
+        assert!(
+            owned.iter().any(|session| {
+                session["sessionArn"].as_str() == Some(claims.string("signin_session"))
+                    && session["principalArn"].as_str() == Some(principal.arn.as_str())
+            }),
+            "case {case:?}: expected the caller's own listing to hold the session {:?} of {:?}, \
+             got {owned:?}",
+            claims.string("signin_session"),
+            principal.arn
+        );
+    }
+
+    // Two different principals' tokens are not interchangeable: their subjects differ.
+    assert_ne!(
+        first.arn, second.arn,
+        "the two users must be two identities, got {:?} twice",
+        first.arn
     );
 }

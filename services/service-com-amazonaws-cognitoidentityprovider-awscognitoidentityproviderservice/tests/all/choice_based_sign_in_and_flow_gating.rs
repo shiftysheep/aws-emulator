@@ -832,10 +832,11 @@ async fn a_pool_takes_an_mfa_mode_only_with_the_second_factor_it_can_configure()
 const SELECTED_CHALLENGE_UNAVAILABLE: &str = "The selected challenge is not available.";
 
 /// The sentence a selection naming no selectable challenge of this service at all
-/// earns instead: the challenges THIS POOL supports as a first factor, listed.
-/// This pool admits the password factor alone, which two challenges present.
-const SELECTED_CHALLENGE_UNSUPPORTED: &str =
-    "The selected challenge must be one of the supported challenges. [PASSWORD, PASSWORD_SRP]";
+/// earns instead: the challenges the SERVICE supports as a selection, listed, the
+/// same for every pool whatever its `AllowedFirstAuthFactors` are.
+const SELECTED_CHALLENGE_UNSUPPORTED: &str = "The selected challenge must be one of the \
+     supported challenges. [PASSWORD, PASSWORD_SRP, SMS_OTP, EMAIL_OTP, WEB_AUTHN, \
+     SOFTWARE_TOKEN_MFA]";
 
 /// One row of the selection table: the factor a `SELECT_CHALLENGE` answer names,
 /// whether this user and pool offer it as a first factor, and — for one they do
@@ -854,10 +855,12 @@ struct SelectionRow {
 /// through — "available challenges are `PASSWORD`, `PASSWORD_SRP`, `EMAIL_OTP`,
 /// `SMS_OTP`, and `WEB_AUTHN`"
 /// (`smithy_query(query="doc",shape="RespondToAuthChallengeRequest",member="ChallengeResponses")`)
-/// — plus two values that name no selectable challenge of this service at all. The
-/// pool admits the password factor alone, so the two challenges presenting it are
-/// the offered set and every other row is outside it; a value outside the
-/// SELECTABLE set is refused for being outside it rather than for being unoffered.
+/// — plus the software token, which is selectable as an answer and is never a
+/// first factor, and one value that names no selectable challenge of this service
+/// at all. The pool admits the password factor alone, so the two challenges
+/// presenting it are the offered set and every other row is outside it; a value
+/// outside the SELECTABLE set is refused for being outside it rather than for
+/// being unoffered.
 const SELECTION_ROWS: &[SelectionRow] = &[
     SelectionRow {
         case: "the email one-time password, which this pool does not admit",
@@ -884,10 +887,10 @@ const SELECTION_ROWS: &[SelectionRow] = &[
         refusal: SELECTED_CHALLENGE_UNSUPPORTED,
     },
     SelectionRow {
-        case: "the software token, which is never a first factor",
+        case: "the software token, which is selectable but never a first factor",
         answer: "SOFTWARE_TOKEN_MFA",
         offered: false,
-        refusal: SELECTED_CHALLENGE_UNSUPPORTED,
+        refusal: SELECTED_CHALLENGE_UNAVAILABLE,
     },
     SelectionRow {
         case: "the password factor the pool admits",

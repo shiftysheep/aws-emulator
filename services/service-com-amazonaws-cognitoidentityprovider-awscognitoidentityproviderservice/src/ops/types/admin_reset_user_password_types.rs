@@ -17,6 +17,7 @@ pub struct AdminResetUserPasswordInput {
     pub user_pool_id: String,
     pub username: String,
     pub client_metadata: Option<std::collections::HashMap<String, String>>,
+    pub message_action: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#AdminResetUserPasswordResponse")]

@@ -194,14 +194,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // assessment reports) — so a value naming none of those frameworks, or
         // one of them at any OTHER version, defines no controls to run and is
         // refused before anything is read, rather than answered with this
-        // version's findings relabelled. `FrameworkId` is therefore read as the
+        // version's findings relabelled. A framework the model NAMES but this
+        // catalog defines no controls of is refused here for the same reason,
+        // and the refusal quotes the frameworks a start can run rather than
+        // every framework the model names (`unassessed_framework_id`) — the
+        // wider set belongs to SELECTING by framework, which such a value is
+        // served an empty page for. `FrameworkId` is therefore read as the
         // framework at a version this catalog evaluates
         // (`crate::state::evaluated_assessment_framework`); the unversioned
         // form the member documents names that version.
         let Some(framework) = crate::state::evaluated_assessment_framework(&input.framework_id)
         else {
             return Err(StartAssessmentErrorModeled::ValidationException(
-                crate::state::invalid_framework_id(&input.framework_id),
+                crate::state::unassessed_framework_id(&input.framework_id),
             )
             .into());
         };

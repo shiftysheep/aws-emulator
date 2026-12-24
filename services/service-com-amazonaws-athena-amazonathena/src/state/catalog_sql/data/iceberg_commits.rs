@@ -27,6 +27,7 @@ use crate::state::query_results::ResultEncryption;
 
 use super::iceberg_tables::{self, DataFile};
 use super::{Budget, Failure, Relation};
+use crate::state::catalog_sql::iceberg_partition_transforms;
 
 /// The directory, under an Iceberg table's own location, that its metadata objects live in:
 /// the metadata documents, the manifest lists and the manifests, as Iceberg lays a table out.
@@ -82,17 +83,23 @@ pub struct Minted {
 /// name and the Hive type the statement declared it with — at the format version the
 /// statement asked for.
 ///
+/// `fields` are the partition fields the statement's own `PARTITIONED BY` clause declared, each a
+/// TRANSFORM of one of those columns: a table of this format is partitioned by such a transform
+/// rather than by a column of its own, so what it is partitioned by is stated in its metadata
+/// (the partition spec) and nowhere else.
+///
 /// The table a create has just minted has committed NOTHING: its document names no current
 /// snapshot, so a read of it goes through no data file and answers no row, which is what makes
 /// such a table immediately readable rather than refused.
 pub fn minted(
     location: &str,
     columns: &[(String, String)],
+    fields: &[iceberg_partition_transforms::PartitionField],
     format_version: Option<&str>,
     now: SystemTime,
 ) -> Result<Minted, Failure> {
     let marker = glue_state::IcebergTableMarker::mint(location, format_version);
-    let document = glue_state::initial_table_metadata(
+    let mut document = glue_state::initial_table_metadata(
         location,
         &marker.format_version,
         &glue_state::new_table_uuid(),
@@ -102,8 +109,69 @@ pub fn minted(
         None,
         now,
     );
+    declare_partition_spec(&mut document, columns, fields);
     let object = json_object(&marker.metadata_location, &document)?;
     Ok(Minted { marker, object })
+}
+
+/// State `fields` as the PARTITION SPEC of the metadata document `document`, whose schema holds
+/// `columns`.
+///
+/// Iceberg states what a table is partitioned by as a spec whose fields each name the field's
+/// own name, the transform it applies and the SOURCE COLUMN it reads — by that column's own field
+/// id in the table's schema, which is the column's place in the schema's field list. The fields
+/// are numbered from the id Iceberg assigns partition fields from, and the document's
+/// "last assigned partition field ID" is the last of them.
+///
+/// A create that declares no transform leaves the document exactly as it was minted: its table is
+/// unpartitioned, which the document already states.
+fn declare_partition_spec(
+    document: &mut ::serde_json::Value,
+    columns: &[(String, String)],
+    fields: &[iceberg_partition_transforms::PartitionField],
+) {
+    if fields.is_empty() {
+        return;
+    }
+    let source_id = |column: &str| -> Option<i64> {
+        columns
+            .iter()
+            .position(|(name, _)| glue_state::fold_name(name) == column)
+            .map(|at| i64::try_from(at).unwrap_or(i64::MAX).saturating_add(1))
+    };
+    let stated: Vec<::serde_json::Value> = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(position, field)| {
+            let source = source_id(&field.column)?;
+            Some(::serde_json::json!({
+                "name": field.name,
+                "transform": field.transform,
+                "source-id": source,
+                "field-id":
+                    iceberg_partition_transforms::PartitionField::field_id(position),
+            }))
+        })
+        .collect();
+    if stated.is_empty() {
+        return;
+    }
+    let last = iceberg_partition_transforms::PartitionField::field_id(stated.len() - 1);
+    let spec = ::serde_json::json!({ "spec-id": FIRST_SPEC_ID, "fields": stated });
+    let Some(members) = document.as_object_mut() else {
+        return;
+    };
+    members.insert(
+        "partition-specs".to_string(),
+        ::serde_json::Value::Array(vec![spec.clone()]),
+    );
+    members.insert("default-spec-id".to_string(), FIRST_SPEC_ID.into());
+    members.insert("last-partition-id".to_string(), last.into());
+    // Version 1 of the format states the current spec in a singular field beside the list, so a
+    // document carrying one keeps it in step with the spec above.
+    if members.contains_key("partition-spec") {
+        members.insert("partition-spec".to_string(), spec["fields"].clone());
+    }
 }
 
 /// The DATA FILE one commit adds to a table: the object it is written as, and how many records

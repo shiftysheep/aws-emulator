@@ -22,9 +22,9 @@
 //! Only a collection of SCALARS is rendered HERE: a list of STRUCTURES has no text rendering
 //! read off the body, so the clause about one is worded where the request has been decoded
 //! into the served input and the object rendering can be walked over its shapes
-//! ([`super::request_constraints::capped_list_clause`], which answers for the capped lists of
-//! structures this service quotes back). A clause about any other structure collection keeps
-//! the framework's summary rather than losing its value half altogether.
+//! ([`super::request_constraints::capped_list_clause`], which answers for the one capped list
+//! of structures this service quotes back). A clause about any other structure collection
+//! keeps the framework's summary rather than losing its value half altogether.
 //!
 //! The same reading answers for a SCALAR a refusal names ([`SubmittedBody::string_at`]):
 //! the walk hands that seam the value elided at its own echo ceiling, while the sentence

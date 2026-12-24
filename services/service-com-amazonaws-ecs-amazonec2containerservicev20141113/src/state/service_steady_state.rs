@@ -119,7 +119,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     }
 
     /// Write the scheduler's own account of a placement it could not make onto the event
-    /// stream of every service that is short of the tasks it wants.
+    /// stream of every service that is short of the tasks it wants, and count the attempt it
+    /// could not make against that service's rollout.
     ///
     /// The event is what the scheduler says about a pass it has MADE — "(service ...) was
     /// unable to place a task because no container instance met all of its requirements" —
@@ -128,24 +129,43 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// scheduler has tried, and the attempt reported here is the one that follows it.
     ///
     /// The same shortfall the service reports as its `runStatus`
-    /// ([`Self::service_placement_shortfall`]), so the sentence and the code cannot
-    /// disagree, and a repeat of the same unchanged sentence is not appended twice
-    /// ([`Self::record_placement_failure`]).
+    /// ([`Self::service_placement_shortfall`]) and counts as a failed launch of its deployment
+    /// ([`UnplaceableLaunches`]), so the sentence, the code and the counters cannot disagree,
+    /// and a repeat of the same unchanged sentence is not appended twice
+    /// ([`Self::record_placement_failure`]). The ATTEMPT is counted once per attempt rather
+    /// than once per pass: the scheduler tries again on its own cadence
+    /// ([`UnplaceableLaunches::attempt_due`]), so the count follows the clock and not how
+    /// often a client happens to call. A service whose tasks that scheduler CAN place counts
+    /// none, which is where the run of consecutive failures ends.
     pub(super) fn report_placement_shortfalls(&mut self, now: SystemTime) {
-        let shortfalls: Vec<((String, String), &'static str)> = self
+        let shortfalls: Vec<((String, String), Option<&'static str>)> = self
             .services
             .values()
-            .filter(|service| self.service_short_of_its_desired_count(service))
-            .filter_map(|service| {
-                self.service_placement_shortfall(service).map(|shortfall| {
-                    (
-                        (service.cluster_name.clone(), service.name.clone()),
-                        shortfall.reason,
-                    )
-                })
+            .map(|service| {
+                let shortfall = self
+                    .service_short_of_its_desired_count(service)
+                    .then(|| self.service_placement_shortfall(service))
+                    .flatten();
+                (
+                    (service.cluster_name.clone(), service.name.clone()),
+                    shortfall.map(|shortfall| shortfall.reason),
+                )
             })
             .collect();
         for (key, reason) in shortfalls {
+            let Some(reason) = reason else {
+                if let Some(service) = self.services.get_mut(&key) {
+                    service.unplaceable_launches = UnplaceableLaunches::default();
+                }
+                continue;
+            };
+            if let Some(service) = self
+                .services
+                .get_mut(&key)
+                .filter(|service| service.unplaceable_launches.attempt_due(now))
+            {
+                service.unplaceable_launches.record_attempt(now);
+            }
             self.record_placement_failure(&key, reason, now);
         }
     }

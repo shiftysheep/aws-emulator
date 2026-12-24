@@ -22,6 +22,19 @@
 //! have written reports every one of them upstream, each exactly once, however long ago it
 //! wrote.
 //!
+//! Each reached entity is reported at the DEPTH the walk reached it: one the query asked
+//! directly about — a node the root itself relates to — carries everything the graph holds
+//! about it, its relations on both sides and the instant it was last updated, while one
+//! reached only THROUGH another entity carries the reference that entity made to it: its
+//! identity, its type and when it came into being, with both edge lists reported empty and no
+//! update stamp. An entity's `typeRevision` is the revision the MANAGED node type it is an
+//! instance of stands at, so two entities of different types report different revisions.
+//!
+//! The published maximum on `maxPathLength` is the deepest walk this service RUNS rather than
+//! a bound on the value a request states: a traversal asking to be taken further is taken that
+//! far, while one asking for fewer hops than the published minimum asks for no traversal and
+//! is refused as input.
+//!
 //! The rows of the tables below differ along what the rule generalises over: the hop count
 //! asked for (each value the published range admits and one past it), the direction followed,
 //! which thing of an event the root entity stands for, how many entities a page holds, and
@@ -48,6 +61,13 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const DATASET_NODE_TYPE: &str = "amazon.datazone.DatasetLineageNodeType";
 const JOB_NODE_TYPE: &str = "amazon.datazone.JobLineageNodeType";
 const JOB_RUN_NODE_TYPE: &str = "amazon.datazone.JobRunLineageNodeType";
+
+/// The revision each of those MANAGED node types stands at, which is what a node of the type
+/// reports as its `typeRevision` (`Revision`, smithy_query query="shape"
+/// shape="LineageNodeItem" member="typeRevision"): the service has taken the dataset type
+/// further than the job type, and a node reports its type's revision rather than its own.
+const DATASET_NODE_TYPE_REVISION: &str = "5";
+const JOB_NODE_TYPE_REVISION: &str = "1";
 
 /// The one sentence this service refuses a pagination token it never issued with.
 const MALFORMED_PAGINATION_TOKEN: &str = "The token is malformed";
@@ -230,6 +250,23 @@ fn nodes_of(answer: &Answer) -> Vec<Value> {
                 .unwrap_or_else(|| panic!("every result item is a lineageNode, got {item:?}"))
         })
         .collect()
+}
+
+/// The ids one reported entity carries under `member`, sorted, so a case can state the SET of
+/// edges it names.
+fn node_ids(node: &Value, member: &str) -> Vec<String> {
+    let mut ids: Vec<String> = node
+        .get(member)
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    ids
 }
 
 /// A member of one reported entity, as a string.
@@ -815,19 +852,22 @@ async fn a_reached_entity_is_reported_as_the_graph_store_holds_it() {
         .collect();
 
     // One row per thing of the posted events an entity of this walk stands for: a dataset and
-    // a job.
-    for (case, identifier, type_name, name) in [
+    // a job. `typeRevision` is the revision the MANAGED node type the entity is an instance of
+    // stands at, which differs per type, so each row states its own.
+    for (case, identifier, type_name, name, type_revision) in [
         (
             "the dataset the first job wrote",
             CURATED_DATASET.to_string(),
             DATASET_NODE_TYPE,
             "orders".to_string(),
+            DATASET_NODE_TYPE_REVISION,
         ),
         (
             "the job that wrote the mart",
             job_identifier(SECOND_JOB),
             JOB_NODE_TYPE,
             SECOND_JOB.to_string(),
+            JOB_NODE_TYPE_REVISION,
         ),
     ] {
         let node = by_identifier.get(&identifier).unwrap_or_else(|| {
@@ -847,7 +887,7 @@ async fn a_reached_entity_is_reported_as_the_graph_store_holds_it() {
                 domain.clone(),
                 type_name.to_string(),
                 name,
-                "1".to_string(),
+                type_revision.to_string(),
             ),
             "case {case:?}: expected the entity the events built, got {node:?}"
         );
@@ -861,7 +901,7 @@ async fn a_reached_entity_is_reported_as_the_graph_store_holds_it() {
             }),
             "case {case:?}: the entity must report a LineageNodeId, got {node:?}"
         );
-        for instant in ["createdAt", "updatedAt", "eventTimestamp"] {
+        for instant in ["createdAt", "eventTimestamp"] {
             assert!(
                 node.get(instant).is_some(),
                 "case {case:?}: the entity must report its {instant}, got {node:?}"
@@ -909,29 +949,37 @@ async fn a_reached_entity_is_reported_as_the_graph_store_holds_it() {
         answered.body
     );
 
-    // The edges an entity reports are the graph store's own, which are per RUN: the ids the
-    // curated dataset names upstream of itself are the run that wrote it, while the entity
-    // the walk reports one hop further upstream is that run's JOB.
-    let upstream_of_curated: Vec<String> = by_identifier
-        .get(CURATED_DATASET)
-        .and_then(|node| node.get("upstreamLineageNodeIds"))
-        .and_then(Value::as_array)
-        .map(|ids| {
-            let mut ids: Vec<String> = ids
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
-            ids.sort();
-            ids
-        })
-        .unwrap_or_default();
+    // The edges an entity the query asked DIRECTLY about reports are the graph store's own,
+    // which are per RUN: the ids the curated dataset names upstream of itself are the run that
+    // wrote it, while the entity a walk reports one hop further upstream is that run's JOB. The
+    // curated dataset is one hop upstream of the job that read it, so that is the walk this
+    // reads it through.
+    let read_by_the_second_job = traverse(
+        &dz,
+        &domain,
+        &job_identifier(SECOND_JOB),
+        "IN",
+        Some(1),
+    )
+    .await;
+    let upstream_of_curated = node_ids(
+        nodes_of(&read_by_the_second_job)
+            .iter()
+            .find(|node| member(node, "sourceIdentifier") == CURATED_DATASET)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the job must report the dataset it read, got {:?}",
+                    read_by_the_second_job.body
+                )
+            }),
+        "upstreamLineageNodeIds",
+    );
     let first_run_id = node_id(&dz, &domain, &run_identifier(FIRST_JOB, FIRST_RUN)).await;
     assert_eq!(
         upstream_of_curated,
         vec![first_run_id],
         "the entity must name as upstream the run that wrote it, got {:?}",
-        answered.body
+        read_by_the_second_job.body
     );
     assert!(
         by_identifier.contains_key(&job_identifier(FIRST_JOB)),
@@ -1165,7 +1213,10 @@ async fn a_query_this_service_cannot_answer_is_refused() {
     );
 
     // One row per way a request can ask something this service cannot answer: a member
-    // outside the model's enum member set, a hop count outside the range the model declares,
+    // outside the model's enum member set, a hop count BELOW the range the model declares
+    // (one above it asks for a deeper walk than this service runs rather than for nothing, and
+    // is served — see
+    // `a_traversal_deeper_than_the_published_maximum_is_served_at_the_deepest_walk`),
     // a match that states no traversal, a filter operator no member names, and a pagination
     // token this service never issued — whose refusal is the one sentence every paginated
     // operation of this service answers.
@@ -1210,12 +1261,6 @@ async fn a_query_this_service_cannot_answer_is_refused() {
         (
             "a hop count below the range the model declares",
             json!({ "match": match_clauses(MART_DATASET, "IN", Some(0), None) }),
-            String::new(),
-            None,
-        ),
-        (
-            "a hop count above the range the model declares",
-            json!({ "match": match_clauses(MART_DATASET, "IN", Some(6), None) }),
             String::new(),
             None,
         ),
@@ -1320,6 +1365,229 @@ async fn a_query_reaches_only_the_graph_of_the_domain_it_is_asked_in() {
             "case {case:?}: a query must reach nothing of another domain's graph, got {} {:?}",
             answered.status,
             answered.body
+        );
+    }
+}
+
+/// One walk the depth rule is asserted over: what it asks for, which entities of its answer
+/// the query asked DIRECTLY about, and which it reached only THROUGH another entity.
+struct Walk {
+    case: &'static str,
+    root: String,
+    direction: &'static str,
+    hops: i64,
+    asked_about: Vec<String>,
+    reached_through: Vec<String>,
+}
+
+#[tokio::test]
+async fn an_entity_reached_through_another_carries_no_relations_and_no_update_stamp() {
+    let dz = Emulator::new();
+    let domain = chained_lineage(&dz, "graph query reported depth").await;
+    await_graph(&dz, &domain, MART_DATASET, "IN", Some(5), CHAIN_ENTITIES).await;
+
+    let first_job = job_identifier(FIRST_JOB);
+    let second_job = job_identifier(SECOND_JOB);
+
+    // One row per walk, each stating which entities of the answer the query asked DIRECTLY
+    // about — the ones one hop from its root — and which it reached only THROUGH another
+    // entity. The rows differ along what the rule generalises over: the direction followed, the
+    // depth asked for, how many entities each depth holds, and which thing of an event the root
+    // and the reached entities stand for (a dataset, a job, a run).
+    let owned = |identifiers: &[&str]| -> Vec<String> {
+        identifiers.iter().map(|id| (*id).to_string()).collect()
+    };
+    let walks: [Walk; 6] = [
+        Walk {
+            case: "four hops upstream of the mart",
+            root: MART_DATASET.to_string(),
+            direction: "IN",
+            hops: 4,
+            asked_about: owned(&[second_job.as_str()]),
+            reached_through: owned(&[CURATED_DATASET, first_job.as_str(), RAW_DATASET]),
+        },
+        Walk {
+            case: "two hops upstream of the mart",
+            root: MART_DATASET.to_string(),
+            direction: "IN",
+            hops: 2,
+            asked_about: owned(&[second_job.as_str()]),
+            reached_through: owned(&[CURATED_DATASET]),
+        },
+        Walk {
+            case: "one hop upstream of the mart, where nothing is reached through another",
+            root: MART_DATASET.to_string(),
+            direction: "IN",
+            hops: 1,
+            asked_about: owned(&[second_job.as_str()]),
+            reached_through: Vec::new(),
+        },
+        Walk {
+            case: "the whole chain downstream of the raw dataset",
+            root: RAW_DATASET.to_string(),
+            direction: "OUT",
+            hops: 5,
+            asked_about: owned(&[first_job.as_str()]),
+            reached_through: owned(&[CURATED_DATASET, second_job.as_str(), MART_DATASET]),
+        },
+        Walk {
+            case: "two hops upstream of a job, whose root is no dataset",
+            root: second_job.clone(),
+            direction: "IN",
+            hops: 2,
+            asked_about: owned(&[CURATED_DATASET]),
+            reached_through: owned(&[first_job.as_str()]),
+        },
+        Walk {
+            case: "two hops downstream of one run of a job",
+            root: run_identifier(FIRST_JOB, FIRST_RUN),
+            direction: "OUT",
+            hops: 2,
+            asked_about: owned(&[CURATED_DATASET]),
+            reached_through: owned(&[second_job.as_str()]),
+        },
+    ];
+
+    for Walk {
+        case,
+        root,
+        direction,
+        hops,
+        asked_about,
+        reached_through,
+    } in walks
+    {
+        let answered = traverse(&dz, &domain, &root, direction, Some(hops)).await;
+        assert_eq!(
+            answered.status, 200,
+            "case {case:?}: a graph query must be served, got {} {:?}",
+            answered.status, answered.body
+        );
+        let by_identifier: BTreeMap<String, Value> = nodes_of(&answered)
+            .into_iter()
+            .map(|node| (member(&node, "sourceIdentifier"), node))
+            .collect();
+
+        for identifier in &asked_about {
+            let node = by_identifier.get(identifier).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: {identifier:?} must be reached, got {:?}",
+                    answered.body
+                )
+            });
+            // An entity the query asked directly about carries what the graph holds about it:
+            // the relations it states — every entity of this chain states at least one — and
+            // the instant it was last updated, with the principal that updated it.
+            let edges = [
+                node_ids(node, "upstreamLineageNodeIds"),
+                node_ids(node, "downstreamLineageNodeIds"),
+            ]
+            .concat();
+            assert!(
+                !edges.is_empty(),
+                "case {case:?}: {identifier:?} was asked about directly, so it must report the \
+                 relations it states, got {node:?}"
+            );
+            assert!(
+                node.get("updatedAt").is_some() && node.get("updatedBy").is_some(),
+                "case {case:?}: {identifier:?} was asked about directly, so it must report when \
+                 it was last updated, got {node:?}"
+            );
+        }
+
+        for identifier in &reached_through {
+            let node = by_identifier.get(identifier).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: {identifier:?} must be reached, got {:?}",
+                    answered.body
+                )
+            });
+            // One reached only through another entity is reported as the reference that entity
+            // made to it: both edge lists are there and EMPTY, and no update stamp at all.
+            for edges in ["upstreamLineageNodeIds", "downstreamLineageNodeIds"] {
+                assert_eq!(
+                    node.get(edges).and_then(Value::as_array).map(Vec::len),
+                    Some(0),
+                    "case {case:?}: {identifier:?} was reached through another entity, so its \
+                     {edges} must be reported empty, got {node:?}"
+                );
+            }
+            for stamp in ["updatedAt", "updatedBy"] {
+                assert!(
+                    node.get(stamp).is_none(),
+                    "case {case:?}: {identifier:?} was reached through another entity, so it \
+                     must report no {stamp}, got {node:?}"
+                );
+            }
+            // Everything that names the entity is still reported, whatever depth it was
+            // reached at.
+            for named in ["id", "domainId", "typeName", "typeRevision", "sourceIdentifier"] {
+                assert!(
+                    node.get(named).is_some(),
+                    "case {case:?}: {identifier:?} must still report its {named}, got {node:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_traversal_deeper_than_the_published_maximum_is_served_at_the_deepest_walk() {
+    let dz = Emulator::new();
+    let domain = chained_lineage(&dz, "graph query traversal depth").await;
+    await_graph(&dz, &domain, MART_DATASET, "IN", Some(5), CHAIN_ENTITIES).await;
+
+    let first_job = job_identifier(FIRST_JOB);
+    let second_job = job_identifier(SECOND_JOB);
+    let whole_chain = sorted(&[
+        second_job.as_str(),
+        CURATED_DATASET,
+        first_job.as_str(),
+        RAW_DATASET,
+    ]);
+
+    // SOURCE for the bound: `smithy_query(query="shape", shape="RelationPattern")` reports
+    // `maxPathLength` with `@range` min 1, max 5. One row per depth asked for: the published
+    // maximum, one hop past it, further past it, and the largest value the member's modelled
+    // `Integer` holds — every one of them taken as far as the service walks, which on this
+    // chain is the whole of it.
+    for (case, hops) in [
+        ("the published maximum itself", 5_i64),
+        ("one hop past the published maximum", 6),
+        ("well past the published maximum", 50),
+        ("the largest value the member can hold", i64::from(i32::MAX)),
+    ] {
+        let answered = traverse(&dz, &domain, MART_DATASET, "IN", Some(hops)).await;
+        assert_eq!(
+            answered.status, 200,
+            "case {case:?}: a traversal of {hops} hop(s) must be served, got {} {:?}",
+            answered.status, answered.body
+        );
+        assert_eq!(
+            reported_set(&answered),
+            whole_chain,
+            "case {case:?}: expected the entities the deepest walk reaches, got {:?}",
+            answered.body
+        );
+    }
+
+    // The other bound is untouched: a walk of fewer hops than the published minimum asks for no
+    // traversal at all, and is refused as the input it is, naming the member to fix.
+    for (case, hops) in [("no hops at all", 0_i64), ("fewer hops than none", -1)] {
+        let refused = traverse(&dz, &domain, MART_DATASET, "IN", Some(hops)).await;
+        assert_eq!(
+            (refused.status, refused.error_code.as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected a 400 ValidationException, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        assert!(
+            refused
+                .s("message")
+                .contains("relationPattern.maxPathLength"),
+            "case {case:?}: the refusal must name the member to fix, got {:?}",
+            refused.body
         );
     }
 }

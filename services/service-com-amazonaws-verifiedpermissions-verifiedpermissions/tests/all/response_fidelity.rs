@@ -418,8 +418,10 @@ async fn a_refused_template_statement_names_the_template_statement_element() {
 const CONTROL_PLANE_NOT_FOUND: &str = "Resource not found";
 
 /// An AUTHORIZATION call's `ResourceNotFoundException` message names the KIND of
-/// resource that was not found and the id the request referenced it by, while the
-/// control plane's own not-found keeps its one fixed summary.
+/// resource that was not found and the id the request referenced it by when the
+/// reference named the POLICY STORE itself; a reference naming an ALIAS is
+/// resolved by the control plane's own alias lookup, so it keeps that plane's
+/// one fixed summary — the same answer `GetPolicyStoreAlias` gives for it.
 ///
 /// The rows differ along the authorization operation (`IsAuthorized`,
 /// `BatchIsAuthorized`), the FORM of the reference that resolves to nothing (a
@@ -435,10 +437,10 @@ async fn an_authorization_not_found_names_the_resource_kind_and_the_requested_id
         operation: &'static str,
         reference: String,
         resource_type: &'static str,
-        /// The words the message opens with for that `ResourceType`, written out
-        /// here rather than derived, so the test states the sentence independently
-        /// of the code that renders it.
-        kind_words: &'static str,
+        /// The message the refusal must carry, written out here rather than
+        /// derived, so the test states the sentence independently of the code
+        /// that renders it.
+        message: String,
         resource_id: String,
     }
 
@@ -449,7 +451,7 @@ async fn an_authorization_not_found_names_the_resource_kind_and_the_requested_id
             operation: "IsAuthorized",
             reference: "PSNONEXISTENT00000000".to_string(),
             resource_type: "POLICY_STORE",
-            kind_words: "Policy store",
+            message: "Policy store with id 'PSNONEXISTENT00000000' not found".to_string(),
             resource_id: "PSNONEXISTENT00000000".to_string(),
         },
         Row {
@@ -457,7 +459,7 @@ async fn an_authorization_not_found_names_the_resource_kind_and_the_requested_id
             operation: "IsAuthorized",
             reference: "PS-store_1/2".to_string(),
             resource_type: "POLICY_STORE",
-            kind_words: "Policy store",
+            message: "Policy store with id 'PS-store_1/2' not found".to_string(),
             resource_id: "PS-store_1/2".to_string(),
         },
         Row {
@@ -465,17 +467,17 @@ async fn an_authorization_not_found_names_the_resource_kind_and_the_requested_id
             operation: "IsAuthorized",
             reference: longest_store.clone(),
             resource_type: "POLICY_STORE",
-            kind_words: "Policy store",
+            message: format!("Policy store with id '{longest_store}' not found"),
             resource_id: longest_store.clone(),
         },
         Row {
-            // An alias reference names an ALIAS, by its bare name: that is the
-            // resource the request referenced, so that is what the message names.
+            // An alias reference names an ALIAS: that resource belongs to the
+            // control plane, which answers its own fixed summary for it.
             case: "IsAuthorized through an alias that resolves to nothing",
             operation: "IsAuthorized",
             reference: "policy-store-alias/no-such-alias".to_string(),
             resource_type: "POLICY_STORE_ALIAS",
-            kind_words: "Policy store alias",
+            message: CONTROL_PLANE_NOT_FOUND.to_string(),
             resource_id: "no-such-alias".to_string(),
         },
         Row {
@@ -483,7 +485,7 @@ async fn an_authorization_not_found_names_the_resource_kind_and_the_requested_id
             operation: "BatchIsAuthorized",
             reference: "PSNONEXISTENT00000000".to_string(),
             resource_type: "POLICY_STORE",
-            kind_words: "Policy store",
+            message: "Policy store with id 'PSNONEXISTENT00000000' not found".to_string(),
             resource_id: "PSNONEXISTENT00000000".to_string(),
         },
         Row {
@@ -491,7 +493,7 @@ async fn an_authorization_not_found_names_the_resource_kind_and_the_requested_id
             operation: "BatchIsAuthorized",
             reference: "policy-store-alias/no-such-alias".to_string(),
             resource_type: "POLICY_STORE_ALIAS",
-            kind_words: "Policy store alias",
+            message: CONTROL_PLANE_NOT_FOUND.to_string(),
             resource_id: "no-such-alias".to_string(),
         },
     ];
@@ -502,7 +504,7 @@ async fn an_authorization_not_found_names_the_resource_kind_and_the_requested_id
         operation,
         reference,
         resource_type,
-        kind_words,
+        message: expected,
         resource_id,
     } in &rows
     {
@@ -530,10 +532,9 @@ async fn an_authorization_not_found_names_the_resource_kind_and_the_requested_id
             "case {case:?}: unexpected error code, got {body}"
         );
 
-        let expected = format!("{kind_words} with id '{resource_id}' not found");
         let message = fault_message(&body);
         assert_eq!(
-            message, expected,
+            &message, expected,
             "case {case:?}: expected the message {expected:?}, got {message:?}"
         );
         // The modelled members still report the same identity the message names.
@@ -549,8 +550,8 @@ async fn an_authorization_not_found_names_the_resource_kind_and_the_requested_id
         );
 
         // The same reference on a CONTROL-PLANE call keeps the fixed summary: the
-        // two halves of the API word their not-found differently, which is the
-        // other side of this rule.
+        // authorization half of the API words its own not-found for the store it
+        // addressed, which is the other side of this rule.
         let (control_status, control_body) = call(
             &router,
             "GetPolicyStore",

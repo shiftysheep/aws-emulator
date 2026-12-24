@@ -28,15 +28,15 @@
 //!    with a SecondSnapshotId parameter; otherwise, an error occurs" (`FirstSnapshotId`), so
 //!    a request that names no first snapshot is refused with the modelled
 //!    `ValidationException` carrying the `INVALID_SNAPSHOT_ID` reason and a sentence naming
-//!    that member's role. A first snapshot that holds no block is a BASELINE holding
-//!    nothing, which is a comparison: every block the second snapshot holds is reported,
-//!    each with no `FirstBlockToken` — "this value is absent if the first snapshot does not
-//!    have the changed block that is on the second snapshot" (`ChangedBlock`), and a side
-//!    that holds an index the other does not reports its own token alone, whichever side it
-//!    is.
-//! 5. THE SNAPSHOT THE URI NAMES MUST HOLD CONTENT: one that holds no block at all has
-//!    nothing for the comparison to report, so it is refused with the same
-//!    `INVALID_SNAPSHOT_ID` validation, worded with the snapshot's own id.
+//!    that member's role. A side that DOES hold content reports its own token alone at every
+//!    index the other side holds no block at — "this value is absent if the first snapshot
+//!    does not have the changed block that is on the second snapshot" (`ChangedBlock`),
+//!    whichever side it is.
+//! 5. BOTH SNAPSHOTS A COMPARISON NAMES MUST HOLD CONTENT: a side that holds no block at all
+//!    gives the comparison nothing to compare, so a comparison naming such a snapshot —
+//!    either the one the URI names or the `firstSnapshotId` the diff is taken against — is
+//!    refused with the same `INVALID_SNAPSHOT_ID` validation, worded with that snapshot's
+//!    own id (recorded behavior).
 //! 6. EACH OUTPUT MEMBER IS REPORTED FROM WHAT IT DESCRIBES: an answer that reports a
 //!    changed block reports the `VolumeSize` and `BlockSize` of the FIRST side — the base
 //!    the diff is taken against — and the `ExpiryTime` of the tokens it handed out ("the time
@@ -83,8 +83,9 @@ const VALIDATION_ERROR_TYPE: &str = "ValidationException";
 /// names that member's role in the comparison and no id (rule 4).
 const MISSING_FIRST_SNAPSHOT_MESSAGE: &str = "First snapshot should not be empty or null";
 
-/// The sentence the refusal of an empty snapshot the URI NAMES carries: fixed text around
-/// the one variable part, the snapshot id the request spelled (rule 5).
+/// The sentence the refusal of an empty snapshot carries, whichever side of the comparison
+/// it is: fixed text around the one variable part, the snapshot id the request spelled
+/// (rule 5).
 fn empty_snapshot_message(snapshot_id: &str) -> String {
     format!("Snapshot ({snapshot_id}) is empty")
 }
@@ -286,6 +287,11 @@ type ComparisonRow = (&'static str, Side, Side, Vec<(i32, bool, bool)>);
 /// parent holds as `(block index, byte seed)` pairs.
 type InheritanceRow = (&'static str, i64, Vec<(i32, u8)>);
 
+/// The index the shared base of a lineage holds its own block at: inside the smallest volume
+/// any row declares (a 1 GiB volume is 2048 blocks of 512 KiB) and written by no row, so the
+/// bytes there are inherited unchanged by everything taken from the base.
+const BASE_BLOCK_INDEX: i32 = 1000;
+
 /// One row of the token-member table: the case, the first side, the second side, the query
 /// the request carries, the volume size both sides were declared with, and the changed
 /// indexes the page must report.
@@ -295,7 +301,6 @@ type TokenMemberRow<'a> = (&'a str, &'a str, &'a str, &'a str, i64, Vec<i32>);
 /// built.
 #[derive(Debug, Clone, Copy)]
 enum Side {
-    Base,
     Parent,
     Child,
     Grandchild,
@@ -304,15 +309,15 @@ enum Side {
 
 /// RULE 1 and RULE 4: the reported blocks are exactly the indexes at which the two snapshots
 /// do not hold the same bytes, ascending, each carrying a side's own token exactly where that
-/// side holds the index — and a comparison against a first snapshot that holds NOTHING
-/// reports every block the named snapshot holds.
+/// side holds the index.
 ///
 /// One lineage is built once — an empty base, a parent taken from it, a child of the parent,
 /// a grandchild of the child and a second child (sibling) of the parent — and the rows
 /// compare different pairs of it: a child that only added a block, a child that overwrote
 /// one with other bytes, a child that changed nothing, two generations apart, two siblings,
-/// a snapshot against itself, the same pair with the two sides swapped, and a snapshot
-/// against the empty base.
+/// a snapshot against itself, and the same pair with the two sides swapped. The empty base
+/// each lineage starts from is never a side here: a snapshot holding no block is refused
+/// (rule 5, asserted by [`an_empty_snapshot_on_either_side_is_refused`]).
 #[tokio::test]
 async fn the_reported_blocks_are_the_indexes_whose_content_differs() {
     let router = router();
@@ -328,7 +333,6 @@ async fn the_reported_blocks_are_the_indexes_whose_content_differs() {
     let sibling = sealed_snapshot(&router, case, 1, Some(&parent), &[(4, 44)]).await;
 
     let id = |side: Side| match side {
-        Side::Base => base.clone(),
         Side::Parent => parent.clone(),
         Side::Child => child.clone(),
         Side::Grandchild => grandchild.clone(),
@@ -375,18 +379,6 @@ async fn the_reported_blocks_are_the_indexes_whose_content_differs() {
             vec![(1, true, true), (2, false, true), (4, true, false)],
         ),
         ("a snapshot against itself", Side::Child, Side::Child, Vec::new()),
-        (
-            "an empty baseline: every block the named snapshot holds",
-            Side::Base,
-            Side::Child,
-            vec![(0, false, true), (1, false, true), (2, false, true)],
-        ),
-        (
-            "an empty baseline and a snapshot holding another block",
-            Side::Base,
-            Side::Sibling,
-            vec![(0, false, true), (1, false, true), (4, false, true)],
-        ),
     ];
 
     for (case, first, second, expected) in rows {
@@ -450,9 +442,11 @@ async fn a_snapshot_that_inherited_everything_reports_no_changed_block() {
     let router = router();
 
     // (case, volume size, the parent's blocks). Every parent holds at least one block, and
-    // the empty BASE each lineage starts from is the baseline the second half compares
-    // against: a snapshot the URI names that holds no block is refused (rule 5, covered by
-    // `a_comparison_needs_a_first_snapshot_and_a_second_that_holds_content`).
+    // the BASE each lineage starts from holds one block of its own at `BASE_BLOCK_INDEX` — no
+    // row writes there, so parent and child inherit exactly those bytes and that index is
+    // never a changed one. The base holds SOMETHING because a comparison naming a snapshot
+    // that holds no block at all is refused (rule 5, covered by
+    // `an_empty_snapshot_on_either_side_is_refused`).
     let rows: Vec<InheritanceRow> = vec![
         ("one block at index 0", 1, vec![(0, 1)]),
         (
@@ -464,7 +458,8 @@ async fn a_snapshot_that_inherited_everything_reports_no_changed_block() {
     ];
 
     for (case, volume_size, blocks) in rows {
-        let base = sealed_snapshot(&router, case, volume_size, None, &[]).await;
+        let base =
+            sealed_snapshot(&router, case, volume_size, None, &[(BASE_BLOCK_INDEX, 9)]).await;
         let parent = sealed_snapshot(&router, case, volume_size, Some(&base), &blocks).await;
         let child = sealed_snapshot(&router, case, volume_size, Some(&parent), &[]).await;
 
@@ -477,8 +472,9 @@ async fn a_snapshot_that_inherited_everything_reports_no_changed_block() {
             reply.json()
         );
 
-        // … while the same child compared against the EMPTY base reports every block it
-        // inherited (rule 4), which is what tells "nothing changed" from "nothing is there".
+        // … while the same child compared against the BASE reports every block it inherited
+        // from its parent and nothing the base already held (rule 4), which is what tells
+        // "nothing changed" from "the base does not have it".
         let listed = compared(&router, case, &base, &child, "maxResults=10000").await;
         let indexes: Vec<i32> = reported(&listed)
             .iter()
@@ -488,8 +484,8 @@ async fn a_snapshot_that_inherited_everything_reports_no_changed_block() {
         expected.sort_unstable();
         assert_eq!(
             indexes, expected,
-            "case {case:?}: compared against the empty base, every inherited block must be \
-             reported, got {}",
+            "case {case:?}: compared against the base, every block inherited from the parent \
+             must be reported, got {}",
             listed.json()
         );
     }
@@ -639,14 +635,17 @@ async fn paging_walks_the_changed_blocks_in_index_order() {
     let case = "the paged lineage";
 
     // A set LARGER than the modelled minimum page size (`MaxResults` is `range
-    // 100..10000`), so the token path is the only way to see all of it: the parent holds
-    // nothing and the child writes one block at each index below `CHANGED_BLOCKS`.
+    // 100..10000`), so the token path is the only way to see all of it: the parent holds one
+    // block at `BASE_BLOCK_INDEX` alone and the child inherits it unchanged while writing one
+    // block at each index below `CHANGED_BLOCKS`, so exactly those indexes differ. The parent
+    // holds that one block because a comparison naming a snapshot that holds none is refused
+    // (rule 5).
     const CHANGED_BLOCKS: i32 = 101;
-    let empty_parent = sealed_snapshot(&router, case, 1, None, &[]).await;
+    let base_parent = sealed_snapshot(&router, case, 1, None, &[(BASE_BLOCK_INDEX, 9)]).await;
     let written: Vec<(i32, u8)> = (0..CHANGED_BLOCKS)
         .map(|index| (index, u8::try_from(index % 251).expect("a seed below 251")))
         .collect();
-    let filled_child = sealed_snapshot(&router, case, 1, Some(&empty_parent), &written).await;
+    let filled_child = sealed_snapshot(&router, case, 1, Some(&base_parent), &written).await;
     let every_changed_index: Vec<i32> = (0..CHANGED_BLOCKS).collect();
 
     // (case, the page size the request asks for, how many pages that takes).
@@ -669,7 +668,7 @@ async fn paging_walks_the_changed_blocks_in_index_order() {
             if let Some(token) = &token {
                 query.push_str(&format!("&pageToken={token}"));
             }
-            let reply = compared(&router, case, &empty_parent, &filled_child, &query).await;
+            let reply = compared(&router, case, &base_parent, &filled_child, &query).await;
             let page = reported(&reply);
             assert!(
                 page.len() <= usize::try_from(page_size).expect("a page size that fits a usize"),
@@ -905,6 +904,166 @@ async fn a_comparison_needs_a_first_snapshot_and_a_second_that_holds_content() {
     }
 }
 
+/// One row of the empty-side table: the case, the first side, the second side, and the
+/// snapshot id the refusal must name — `None` where the comparison is served instead, with
+/// the changed indexes it must report.
+type EmptySideRow<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, Vec<i32>);
+
+/// RULE 5: a comparison naming a snapshot that holds NO block is refused with the
+/// `INVALID_SNAPSHOT_ID` validation naming that snapshot — whichever side of the comparison
+/// it is, including the `firstSnapshotId` the diff would be taken against, which a caller
+/// uses to decide whether an incremental read from that base is possible at all.
+///
+/// The rows differ along which side holds nothing (the first, the second, both), along how
+/// that side came to hold nothing (started from no parent and never written, started from
+/// such a parent so it inherited nothing), along the declared volume size, along how far
+/// apart the two sides are in the lineage (parent/child, two generations) and along what the
+/// other side holds — and the last rows are comparisons of two sides that DO hold content,
+/// which are served, so the rule is asserted in both directions rather than on one shape of
+/// answer.
+#[tokio::test]
+async fn an_empty_snapshot_on_either_side_is_refused() {
+    let router = router();
+    let case = "the lineages under comparison";
+
+    // A 1 GiB lineage: a snapshot nothing was ever written into, a child of it that wrote
+    // nothing either (so it inherited nothing), a child of it that wrote one block, and a
+    // grandchild that wrote one more.
+    let empty = sealed_snapshot(&router, case, 1, None, &[]).await;
+    let empty_child = sealed_snapshot(&router, case, 1, Some(&empty), &[]).await;
+    let filled_child = sealed_snapshot(&router, case, 1, Some(&empty), &[(9, 7)]).await;
+    let grandchild = sealed_snapshot(&router, case, 1, Some(&filled_child), &[(17, 8)]).await;
+    // The same shape over a 4 GiB volume, with the written block at a high index.
+    let bigger_empty = sealed_snapshot(&router, case, 4, None, &[]).await;
+    let bigger_filled = sealed_snapshot(&router, case, 4, Some(&bigger_empty), &[(6000, 12)]).await;
+
+    // Each snapshot the rows call empty genuinely resolves and lists NO block: that is the
+    // condition the comparison is refused on, not an id that names nothing.
+    for empty_id in [empty.as_str(), empty_child.as_str(), bigger_empty.as_str()] {
+        assert_eq!(
+            listing_of(&router, case, empty_id).await,
+            Vec::new(),
+            "case {case:?}: {empty_id} must list no block at all"
+        );
+    }
+
+    let rows: Vec<EmptySideRow<'_>> = vec![
+        (
+            "the first side was never written to",
+            empty.as_str(),
+            filled_child.as_str(),
+            Some(empty.as_str()),
+            Vec::new(),
+        ),
+        (
+            "the first side was never written to and the second is two generations on",
+            empty.as_str(),
+            grandchild.as_str(),
+            Some(empty.as_str()),
+            Vec::new(),
+        ),
+        (
+            "the first side inherited nothing from a parent that held nothing",
+            empty_child.as_str(),
+            grandchild.as_str(),
+            Some(empty_child.as_str()),
+            Vec::new(),
+        ),
+        (
+            "the empty first side is of a larger volume",
+            bigger_empty.as_str(),
+            bigger_filled.as_str(),
+            Some(bigger_empty.as_str()),
+            Vec::new(),
+        ),
+        (
+            "the second side holds nothing",
+            filled_child.as_str(),
+            empty.as_str(),
+            Some(empty.as_str()),
+            Vec::new(),
+        ),
+        (
+            // The snapshot the URI addresses is judged first, so it is the one named.
+            "both sides hold nothing",
+            empty.as_str(),
+            empty_child.as_str(),
+            Some(empty_child.as_str()),
+            Vec::new(),
+        ),
+        (
+            "both sides hold content",
+            filled_child.as_str(),
+            grandchild.as_str(),
+            None,
+            vec![17],
+        ),
+        (
+            "both sides hold content, the pair reversed",
+            grandchild.as_str(),
+            filled_child.as_str(),
+            None,
+            vec![17],
+        ),
+        (
+            "both sides hold content over a larger volume",
+            bigger_filled.as_str(),
+            bigger_filled.as_str(),
+            None,
+            Vec::new(),
+        ),
+    ];
+
+    for (case, first, second, empty_id, expected) in rows {
+        let Some(empty_id) = empty_id else {
+            let reply = compared(&router, case, first, second, "").await;
+            let indexes: Vec<i32> = reported(&reply)
+                .iter()
+                .map(|block| block.block_index)
+                .collect();
+            assert_eq!(
+                indexes, expected,
+                "case {case:?}: expected the changed indexes {expected:?}, got {}",
+                reply.json()
+            );
+            continue;
+        };
+
+        let reply = list_changed_blocks(&router, second, &format!("firstSnapshotId={first}")).await;
+        assert_eq!(
+            reply.status,
+            VALIDATION_STATUS,
+            "case {case:?}: expected HTTP {VALIDATION_STATUS}, got {} with body {}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(
+            reply.error_code(),
+            VALIDATION_ERROR_TYPE,
+            "case {case:?}: expected the {VALIDATION_ERROR_TYPE} refusal, got {}",
+            reply.json()
+        );
+        assert_eq!(
+            member(&reply, "Reason"),
+            "INVALID_SNAPSHOT_ID",
+            "case {case:?}: expected the INVALID_SNAPSHOT_ID reason, got {}",
+            reply.json()
+        );
+        assert_eq!(
+            member(&reply, "Message"),
+            empty_snapshot_message(empty_id),
+            "case {case:?}: expected the refusal to name the snapshot that holds no block, \
+             got {}",
+            reply.json()
+        );
+        assert!(
+            reply.json().get("ChangedBlocks").is_none(),
+            "case {case:?}: a refused comparison must report no changed block, got {}",
+            reply.json()
+        );
+    }
+}
+
 /// RULE 6: each output member is reported from what it describes — a comparison that reports
 /// no changed block reports the empty list alone, omitting `ExpiryTime`, `VolumeSize` and
 /// `BlockSize`, while a page that reports changed blocks carries all three.
@@ -1133,22 +1292,23 @@ async fn listing_of(
 /// reads that side's own bytes back through `GetSnapshotBlock`, and it names no block of the
 /// other side.
 ///
-/// One lineage is built once — an empty base, a parent taken from it, a child of the parent
-/// that rewrites one block and adds one, a grandchild that rewrites another, and a second
-/// child of the parent — and the rows compare different pairs of it, so the rows differ along
-/// how the two sides are related (parent/child, the same pair reversed, two generations, two
-/// siblings, a snapshot against an ancestor that holds nothing), along which indexes each side
-/// holds, and along whether the changed index is held by one side or by both with other bytes.
+/// One lineage is built once — a base holding one block, a parent taken from it, a child of
+/// the parent that rewrites one block and adds one, a grandchild that rewrites another, and a
+/// second child of the parent — and the rows compare different pairs of it, so the rows differ
+/// along how the two sides are related (parent/child, the same pair reversed, two generations,
+/// two siblings, a snapshot against an ancestor that holds one of its blocks), along which
+/// indexes each side holds, and along whether the changed index is held by one side or by both
+/// with other bytes.
 #[tokio::test]
 async fn each_reported_token_reads_its_own_sides_bytes_back() {
     let router = router();
     let case = "the lineage whose tokens are read back";
 
-    // The base holds nothing. The parent holds 0 and 5. The child inherits both, rewrites 5
-    // with other bytes and adds 9. The grandchild inherits all three and rewrites 0. The
-    // sibling inherits the parent's two and rewrites 5 with bytes of its own.
-    let base = sealed_snapshot(&router, case, 2, None, &[]).await;
-    let parent = sealed_snapshot(&router, case, 2, Some(&base), &[(0, 61), (5, 62)]).await;
+    // The base holds block 0. The parent inherits it and adds 5. The child inherits both,
+    // rewrites 5 with other bytes and adds 9. The grandchild inherits all three and rewrites
+    // 0. The sibling inherits the parent's two and rewrites 5 with bytes of its own.
+    let base = sealed_snapshot(&router, case, 2, None, &[(0, 61)]).await;
+    let parent = sealed_snapshot(&router, case, 2, Some(&base), &[(5, 62)]).await;
     let child = sealed_snapshot(&router, case, 2, Some(&parent), &[(5, 63), (9, 64)]).await;
     let grandchild = sealed_snapshot(&router, case, 2, Some(&child), &[(0, 65)]).await;
     let sibling = sealed_snapshot(&router, case, 2, Some(&parent), &[(5, 66)]).await;
@@ -1191,9 +1351,9 @@ async fn each_reported_token_reads_its_own_sides_bytes_back() {
             child_blocks.clone(),
         ),
         (
-            "an ancestor that holds nothing",
+            "an ancestor holding one of the blocks the second side holds",
             base.as_str(),
-            Vec::new(),
+            vec![(0, 61)],
             child.as_str(),
             child_blocks.clone(),
         ),
@@ -1282,7 +1442,7 @@ async fn comparing_two_snapshots_leaves_both_sides_as_they_were() {
     let router = router();
     let case = "the lineage compared twice";
 
-    let base = sealed_snapshot(&router, case, 3, None, &[]).await;
+    let base = sealed_snapshot(&router, case, 3, None, &[(0, 70)]).await;
     let parent = sealed_snapshot(&router, case, 3, Some(&base), &[(1, 71), (2, 72)]).await;
     let child = sealed_snapshot(&router, case, 3, Some(&parent), &[(2, 73), (7, 74)]).await;
 
@@ -1308,7 +1468,7 @@ async fn comparing_two_snapshots_leaves_both_sides_as_they_were() {
             "",
         ),
         (
-            "an ancestor that holds nothing",
+            "an ancestor holding one block of its own",
             base.as_str(),
             child.as_str(),
             "",

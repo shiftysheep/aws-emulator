@@ -16,6 +16,12 @@ use crate::ops::types::{
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
 
+/// The secret a store authenticates its own pagination cursors under, and the width of the
+/// authenticator a cursor carries: the one place this workspace keeps that construction,
+/// so a listing of this service tells a cursor it ISSUED from one a caller wrote without a
+/// scheme of its own ([`encode_page_token`], [`decode_page_token`]).
+pub use ::service_common::page_tokens::{PageTokenKey, AUTHENTICATOR_BYTES};
+
 /// The MongoDB-wire DATA PLANE of an elastic cluster: the socket the cluster answers on, the
 /// documents behind it, and the address `clusterEndpoint` publishes.
 pub mod cluster_data_plane;
@@ -86,9 +92,27 @@ pub struct ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
     /// `@idempotent` cluster write is answered with the cluster that call produced
     /// instead of acting a second time ([`idempotency`]).
     pub client_tokens: idempotency::IdempotencyLedger,
+    /// The secret THIS store's pagination cursors are authenticated under: drawn from the
+    /// system's randomness when the store is created, held only in memory and never
+    /// reported ([`PageTokenKey`], whose own `Debug` renders nothing of it, so the derived
+    /// `Debug` above cannot leak it).
+    ///
+    /// It is what lets a paginated read tell a `nextToken` one of its listings ISSUED from
+    /// one a caller wrote: the positions this store offered are the only ones it resumes
+    /// from. Reach it through [`page_token_key`](Self::page_token_key).
+    page_token_key: PageTokenKey,
 }
 
 impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
+    /// The secret this store's cursors are authenticated under.
+    ///
+    /// Handed out by value — [`PageTokenKey`] is `Copy` — so a listing takes the key off
+    /// the store and goes on to borrow the records it is about to report in the same
+    /// critical section.
+    pub fn page_token_key(&self) -> PageTokenKey {
+        self.page_token_key
+    }
+
     /// Resolve the cluster a request ADDRESSES by `clusterArn`, or the refusal it is
     /// answered when this store holds none under that ARN.
     ///
@@ -853,19 +877,24 @@ pub const PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG: &str =
     "docdb-elastic/pending-maintenance-actions#";
 
 /// Encode a pagination cursor for the listing tagged `tag`: the key the NEXT page of
-/// THAT listing starts at.
+/// THAT listing starts at, authenticated under the issuing store's own key.
 ///
-/// Tagged, then hex-encoded, so the token a caller gets back is opaque, round-trips
-/// through a URI query parameter unchanged whatever the key contains, and is
+/// Authenticated, then hex-encoded, so the token a caller gets back is opaque,
+/// round-trips through a URI query parameter unchanged whatever the key contains, and is
 /// distinguishable both from any other string a caller might send and from the cursors
-/// this service's other listings issue.
-pub fn encode_page_token(tag: &str, next_key: &str) -> String {
-    ::hex::encode(format!("{tag}{next_key}").as_bytes())
+/// this service's other listings issue. The authenticator is what makes the token's
+/// ORIGIN decidable: the tag and the key are both values a caller can write for itself,
+/// so a cursor carrying nothing else would be a position any caller can name, where the
+/// cursors a listing hands out are the only positions in its walk. It is computed over
+/// the tag AS WELL as the key ([`PageTokenKey::mint`] over the tagged cursor), so a
+/// cursor one listing issued authenticates no position in a sibling's walk.
+pub fn encode_page_token(token_key: &PageTokenKey, tag: &str, next_key: &str) -> String {
+    ::hex::encode(token_key.mint(&format!("{tag}{next_key}")))
 }
 
-/// Decode a cursor produced by [`encode_page_token`] under `tag`; `None` when the
-/// token is not one of this service's cursors, or carries another listing's tag and so
-/// names no position in this one's walk.
+/// Decode a cursor produced by [`encode_page_token`] under `tag`; `None` when the token
+/// is not one of this store's cursors, carries another listing's tag and so names no
+/// position in this one's walk, or carries a key this listing never issued a cursor at.
 ///
 /// A token is one of this service's cursors only when it is spelled exactly as
 /// [`encode_page_token`] spells it, so the decode re-encodes the bytes it read and
@@ -873,32 +902,39 @@ pub fn encode_page_token(tag: &str, next_key: &str) -> String {
 /// spelling of an issued cursor's bytes — upper- or mixed-case hex digits, which a mint
 /// emitting lowercase hex can never emit — is a token this service never issued and
 /// names no position in any listing's walk.
-pub fn decode_page_token(tag: &str, token: &str) -> Option<String> {
+///
+/// Spelling, tag and key are all values a caller holding a token can rewrite, so what
+/// decides that this STORE minted this exact token is the authenticator it carries
+/// ([`PageTokenKey::cursor_of`], the constant-time check over the whole of it): a token
+/// whose cursor or authenticator anyone but the issuing store wrote — a caller, another
+/// store, a previous run of this process — carries no cursor at all.
+pub fn decode_page_token(token_key: &PageTokenKey, tag: &str, token: &str) -> Option<String> {
     let bytes = ::hex::decode(token).ok()?;
     if ::hex::encode(&bytes) != token {
         return None;
     }
-    let decoded = String::from_utf8(bytes).ok()?;
-    decoded.strip_prefix(tag).map(str::to_string)
+    let cursor = token_key.cursor_of(&bytes)?;
+    cursor.strip_prefix(tag).map(str::to_string)
 }
 
 /// The key range a list operation's page starts at, from the `nextToken` the request
 /// carried and the tag of the listing reading it.
 ///
 /// Every list operation reads its cursor the same way, so the rule lives here once: a
-/// `nextToken` THIS listing issued ([`encode_page_token`] under the same `tag`) names
-/// the key the page starts at, INCLUSIVE, and any other token — one a caller made up, or
-/// one a sibling listing of this service handed out, which names no position in this
-/// listing's collection — is a refused request, a `ValidationException` (HTTP 400),
-/// rather than an arbitrary start key or a silently empty page. A request naming no token
-/// starts at the first key the store holds.
+/// `nextToken` THIS listing issued ([`encode_page_token`] under the same `tag`, from the
+/// store the read is answered out of) names the key the page starts at, INCLUSIVE, and
+/// any other token — one a caller made up, or one a sibling listing of this service
+/// handed out, which names no position in this listing's collection — is a refused
+/// request, a `ValidationException` (HTTP 400), rather than an arbitrary start key or a
+/// silently empty page. A request naming no token starts at the first key the store holds.
 pub fn page_start_bound(
+    token_key: &PageTokenKey,
     tag: &str,
     next_token: Option<&str>,
 ) -> Result<std::ops::Bound<String>, ValidationException> {
     match next_token {
         None => Ok(std::ops::Bound::Unbounded),
-        Some(token) => decode_page_token(tag, token)
+        Some(token) => decode_page_token(token_key, tag, token)
             .map(std::ops::Bound::Included)
             .ok_or_else(|| {
                 invalid_input(
@@ -967,6 +1003,7 @@ pub struct Page<T> {
 /// lock held — is bounded by the page size rather than by the store.
 pub fn page_of<R: PagedRecord, T>(
     records: &mut BTreeMap<String, R>,
+    token_key: &PageTokenKey,
     tag: &str,
     first: std::ops::Bound<String>,
     page_size: usize,
@@ -981,7 +1018,7 @@ pub fn page_of<R: PagedRecord, T>(
             continue;
         }
         if items.len() == page_size {
-            next_token = Some(encode_page_token(tag, key));
+            next_token = Some(encode_page_token(token_key, tag, key));
             break;
         }
         items.push(project(record));
@@ -2321,16 +2358,18 @@ mod tests {
         ];
 
         for (listing, tag) in tags {
+            // One store's key: a cursor is a position in a walk this store is answering.
+            let token_key = PageTokenKey::new();
             for key in keys {
-                let issued = encode_page_token(tag, key);
+                let issued = encode_page_token(&token_key, tag, key);
                 assert_eq!(
-                    decode_page_token(tag, &issued).as_deref(),
+                    decode_page_token(&token_key, tag, &issued).as_deref(),
                     Some(key),
                     "case {listing} / {key:?} as issued: the cursor its own listing issued names \
                      that key, got {:?}",
-                    decode_page_token(tag, &issued)
+                    decode_page_token(&token_key, tag, &issued)
                 );
-                match page_start_bound(tag, Some(&issued)) {
+                match page_start_bound(&token_key, tag, Some(&issued)) {
                     Ok(std::ops::Bound::Included(start)) => assert_eq!(
                         start, key,
                         "case {listing} / {key:?} as issued: the page starts at that key"
@@ -2349,11 +2388,11 @@ mod tests {
                          issued cursor"
                     );
                     assert_eq!(
-                        decode_page_token(tag, &forged),
+                        decode_page_token(&token_key, tag, &forged),
                         None,
                         "case {listing} / {key:?} / {form}: a re-spelled cursor names no position, \
                          got {:?}",
-                        decode_page_token(tag, &forged)
+                        decode_page_token(&token_key, tag, &forged)
                     );
                     // Spelled out here rather than taken from the refusal builder, so this
                     // test keeps its own oracle for the sentence a caller reads.
@@ -2361,7 +2400,7 @@ mod tests {
                         "Invalid Input - '{forged}'. NextToken must be a pagination token this \
                          service issued."
                     );
-                    match page_start_bound(tag, Some(&forged)) {
+                    match page_start_bound(&token_key, tag, Some(&forged)) {
                         Err(refusal) => assert_eq!(
                             refusal.message, expected,
                             "case {listing} / {key:?} / {form}: expected the refusal \
@@ -2373,6 +2412,144 @@ mod tests {
                              {expected:?}, got the start bound {bound:?}"
                         ),
                     }
+                }
+            }
+        }
+    }
+
+    /// How a caller WRITES a token for itself: the authenticator bytes it put in front,
+    /// the tag it stamped and the key it chose — the layout [`encode_page_token`] spells a
+    /// cursor out of, hex-encoded the same way.
+    fn written_token(authenticator: &[u8], tag: &str, key: &str) -> String {
+        let mut bytes = authenticator.to_vec();
+        bytes.extend_from_slice(format!("{tag}{key}").as_bytes());
+        ::hex::encode(bytes)
+    }
+
+    /// The authenticator the cursor `token` carries, read back off the token itself.
+    fn authenticator_of(token: &str) -> Vec<u8> {
+        let bytes = ::hex::decode(token).expect("a cursor this mint issued is hex");
+        bytes
+            .get(..AUTHENTICATOR_BYTES)
+            .expect("a cursor this mint issued opens with its authenticator")
+            .to_vec()
+    }
+
+    /// RULE: a cursor names a position in a listing's walk only when the store answering
+    /// the read issued it for that listing at that key, so a value a caller WROTE —
+    /// whatever tag it stamped on it and whatever key it chose — names no position and is
+    /// refused as an invalid request value.
+    #[test]
+    fn a_cursor_is_honoured_only_when_this_mint_issued_it_for_that_key() {
+        // Every listing of this service reads its cursor under its own tag, and the tag is a
+        // public constant of this crate, so the rule is asserted on each one of them.
+        let tags = [
+            ("ListClusters", CLUSTERS_PAGE_TOKEN_TAG),
+            ("ListClusterSnapshots", CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG),
+            (
+                "ListPendingMaintenanceActions",
+                PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG,
+            ),
+        ];
+        // Keys spanning what a caller can name: a resource ARN of the shape this service's
+        // records are keyed by, a bare name, a key sorting past every stored key, a key whose
+        // bytes are not ASCII, and the empty key.
+        let keys = [
+            "arn:aws:docdb-elastic:eu-west-2:000000000000:cluster/abc123",
+            "plain-name",
+            "zzzz",
+            "ключ",
+            "",
+        ];
+
+        // The store answering these reads, and another store of the same service — a second
+        // emulator process, or this one restarted — whose cursors name no position here.
+        let token_key = PageTokenKey::new();
+        let another_store = PageTokenKey::new();
+
+        for (listing, tag) in tags {
+            // A cursor this store really issued, at a key of this listing's own keyspace:
+            // the material a caller holding one page's token has to work from.
+            let issued = encode_page_token(
+                &token_key,
+                tag,
+                "arn:aws:docdb-elastic:eu-west-2:000000000000:cluster/issued",
+            );
+            let borrowed = authenticator_of(&issued);
+            // A SIBLING listing of this same store, whose cursors are authenticated under
+            // the same secret and so are the nearest thing to this listing's own.
+            let sibling = tags
+                .iter()
+                .map(|(_, other)| *other)
+                .find(|other| *other != tag)
+                .expect("this service bounds more than one listing");
+
+            for key in keys {
+                // One row per way a token can carry this listing's tag and key without this
+                // listing having issued it.
+                let written: Vec<(&str, String)> = vec![
+                    (
+                        "the listing's own tag with no authenticator in front of it",
+                        ::hex::encode(format!("{tag}{key}").as_bytes()),
+                    ),
+                    (
+                        "the listing's own tag behind an authenticator of zeros",
+                        written_token(&[0_u8; AUTHENTICATOR_BYTES], tag, key),
+                    ),
+                    (
+                        "an issued cursor's authenticator spliced onto a key of the caller's own",
+                        written_token(&borrowed, tag, key),
+                    ),
+                    (
+                        "the cursor another store of this service minted for that key",
+                        ::hex::encode(another_store.mint(&format!("{tag}{key}"))),
+                    ),
+                    (
+                        "the cursor this listing's sibling issued at that key",
+                        encode_page_token(&token_key, sibling, key),
+                    ),
+                ];
+
+                for (form, token) in written {
+                    assert_eq!(
+                        decode_page_token(&token_key, tag, &token),
+                        None,
+                        "case {listing} / {key:?} / {form}: a token this listing did not issue \
+                         names no position, got {:?}",
+                        decode_page_token(&token_key, tag, &token)
+                    );
+                    // Spelled out here rather than taken from the refusal builder, so this
+                    // test keeps its own oracle for the sentence a caller reads.
+                    let expected = format!(
+                        "Invalid Input - '{token}'. NextToken must be a pagination token this \
+                         service issued."
+                    );
+                    match page_start_bound(&token_key, tag, Some(&token)) {
+                        Err(refusal) => assert_eq!(
+                            refusal.message, expected,
+                            "case {listing} / {key:?} / {form}: expected the refusal \
+                             {expected:?}, got {:?}",
+                            refusal.message
+                        ),
+                        Ok(bound) => panic!(
+                            "case {listing} / {key:?} / {form}: expected the refusal \
+                             {expected:?}, got the start bound {bound:?}"
+                        ),
+                    }
+                }
+
+                // The cursor this store issues for that very key IS honoured, so the rule is
+                // about who issued the token and not about this listing refusing every key.
+                let issued_here = encode_page_token(&token_key, tag, key);
+                match page_start_bound(&token_key, tag, Some(&issued_here)) {
+                    Ok(std::ops::Bound::Included(start)) => assert_eq!(
+                        start, key,
+                        "case {listing} / {key:?} as issued: the page starts at that key"
+                    ),
+                    other => panic!(
+                        "case {listing} / {key:?} as issued: expected the page to start at \
+                         {key:?}, inclusive, got {other:?}"
+                    ),
                 }
             }
         }

@@ -279,6 +279,7 @@ fn seeded_router() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
                 domain: None,
                 creation_date_time: A_MICROSECOND_REMAINDER.at(),
                 last_updated_date_time: THE_LARGEST_REMAINDER.at(),
+                tags: Vec::new(),
             },
         );
 

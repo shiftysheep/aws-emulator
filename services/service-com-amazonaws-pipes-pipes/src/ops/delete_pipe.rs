@@ -3,7 +3,10 @@
 //! @op DeletePipe
 //! IMPLEMENTED: removes the stored pipe and reports its final record — `DesiredState` the
 //! run state the pipe is wound down to (`STOPPED`), `CurrentState` `DELETING`. An unknown
-//! name is `NotFoundException` (404), so a repeated delete is refused. This is the ONLY
+//! name is `NotFoundException` (404), so a repeated delete is refused — including a name
+//! outside `PipeName`'s own form, which no stored pipe can carry and which is therefore
+//! reported absent rather than graded (see "A name this service resolves rather than grades"
+//! in [`crate::service`]). This is the ONLY
 //! file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -178,7 +181,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Removed from the store, so a later DescribePipe/ListPipes no longer sees it and
         // a second DeletePipe is a 404.
         let mut pipe = state.pipes.remove(&input.name).ok_or_else(|| {
-            DeletePipeErrorModeled::NotFoundException(crate::state::pipe_not_found(&input.name))
+            DeletePipeErrorModeled::NotFoundException(crate::state::pipe_not_found(
+                &crate::state::addressed_pipe_name(ctx.parts(), &input.name),
+            ))
         })?;
 
         // Recorded behaviour: the delete answers with the RUN state the pipe is being

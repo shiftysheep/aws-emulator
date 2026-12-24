@@ -316,13 +316,18 @@ impl<E> Scaffolded<E> {
     }
 }
 
+/// Each arm hands the formatter STRAIGHT to the wrapped error's own `Display`, rather than
+/// through `write!(f, "{e}")`: the sentence is the same one either way, and the direct call
+/// leaves out the `format_args!` machinery that a wrapper around a single value builds — which
+/// matters here because this body is compiled once per operation error type of the service, so
+/// the saving is multiplied by every operation.
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotImplemented(e) => write!(f, "{e}"),
-            Self::Modeled(e) => write!(f, "{e}"),
-            Self::ValidationException(e) => write!(f, "{e}"),
-            Self::AccessDenied(e) => write!(f, "{e}"),
+            Self::NotImplemented(e) => std::fmt::Display::fmt(e, f),
+            Self::Modeled(e) => std::fmt::Display::fmt(e, f),
+            Self::ValidationException(e) => std::fmt::Display::fmt(e, f),
+            Self::AccessDenied(e) => std::fmt::Display::fmt(e, f),
         }
     }
 }

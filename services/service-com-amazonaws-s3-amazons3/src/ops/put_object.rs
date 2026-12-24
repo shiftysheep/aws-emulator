@@ -888,7 +888,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                 kms_encryption_context: input.ssekms_encryption_context.clone(),
                 bucket_key_enabled: input.bucket_key_enabled,
                 ..crate::state::ObjectEncryption::default()
-            },
+            }
+            // An S3 Bucket Key asked for beside no algorithm at all qualifies nothing this
+            // request named, so it is not part of what this write asked for
+            // ([`crate::state::ObjectEncryption::ignoring_an_unqualified_bucket_key`]) and the
+            // write inherits the bucket's default encryption as one naming no member does.
+            .ignoring_an_unqualified_bucket_key(),
         };
         // The encryption context "is stored as object metadata and automatically gets passed
         // on to Amazon Web Services KMS" (`PutObjectOutput$SSEKMSEncryptionContext`), and an S3
@@ -1679,17 +1684,17 @@ fn requested_acl(
     input: &PutObjectInput,
 ) -> Result<Option<Vec<crate::state::AclGrant>>, PutObjectError> {
     // The four explicit-grant headers this operation carries, each with the ONE
-    // `Permission` it stands for, in the model's own member order
-    // (`smithy_query(query="operation",operation="PutObject")`: GrantFullControl,
-    // GrantRead, GrantReadACP, GrantWriteACP — a write names no `x-amz-grant-write`,
-    // because WRITE is a permission on a bucket) — which is the order the grants they name
-    // are applied in.
+    // `Permission` it stands for, in the order S3 states those permissions: the read, the
+    // read ACP and the write ACP grant — `GrantFullControl` enumerates them as "the read,
+    // write, read ACP, and write ACP permissions", and a write names no
+    // `x-amz-grant-write`, because WRITE is a permission on a bucket — and the full-control
+    // grant LAST, where this operation's own list of the headers names it ("the
+    // x-amz-grant-read, x-amz-grant-read-acp, x-amz-grant-write-acp, and
+    // x-amz-grant-full-control headers"). That is the order the grants they name are
+    // applied in, and so the order an ACL read reports them in: the same order
+    // [`crate::service::object_write::grants_from_headers`] states for the writes that do not
+    // word a per-header refusal, which this table does.
     let grant_headers: [(&str, Option<&str>, &str); 4] = [
-        (
-            "x-amz-grant-full-control",
-            input.grant_full_control.as_deref(),
-            crate::state::PERMISSION_FULL_CONTROL,
-        ),
         (
             "x-amz-grant-read",
             input.grant_read.as_deref(),
@@ -1704,6 +1709,11 @@ fn requested_acl(
             "x-amz-grant-write-acp",
             input.grant_write_acp.as_deref(),
             crate::state::PERMISSION_WRITE_ACP,
+        ),
+        (
+            "x-amz-grant-full-control",
+            input.grant_full_control.as_deref(),
+            crate::state::PERMISSION_FULL_CONTROL,
         ),
     ];
     let headers_name_an_acl = grant_headers.iter().any(|(_, value, _)| value.is_some());

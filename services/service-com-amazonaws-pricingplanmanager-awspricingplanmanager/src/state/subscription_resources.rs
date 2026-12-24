@@ -64,9 +64,9 @@
 //! the record's STATUS is [`super::subscription_change_admission`]'s, which every operation
 //! that changes a subscription asks, so this module holds no second reading of it either.
 
+use super::plan_catalog::is_cloudfront_plan_family;
 use super::resource_eligibility::{
     distribution_id, names_a_web_acl, resources_incompatible_with_plan_tier_message,
-    CLOUDFRONT_PLAN_FAMILY,
 };
 use super::resource_identity::names_the_same_resource;
 use super::subscription_change_admission::{
@@ -120,9 +120,11 @@ fn required_kind(resource_arn: &str) -> Option<RequiredKind> {
 ///
 /// Only the CloudFront family documents a composition; a family with no documented one
 /// requires no particular kind, and a subscription of it is held only to the rule that it
-/// covers at least one resource.
+/// covers at least one resource. Whether a request's `planFamily` names that family is the
+/// crate's one reading of that question
+/// ([`super::plan_catalog::is_cloudfront_plan_family`]).
 fn required_kinds(plan_family: &str) -> &'static [RequiredKind] {
-    if plan_family.eq_ignore_ascii_case(CLOUDFRONT_PLAN_FAMILY) {
+    if is_cloudfront_plan_family(plan_family) {
         &[RequiredKind::Distribution, RequiredKind::WebAcl]
     } else {
         &[]

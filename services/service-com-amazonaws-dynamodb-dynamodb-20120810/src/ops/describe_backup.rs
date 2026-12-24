@@ -5,6 +5,12 @@
 //! catalogued — together with the source table as that backup recorded it, and refuses
 //! an ARN this region holds no backup for with the `BackupNotFoundException` it models.
 //!
+//! This is the operation a client POLLS while a backup is being taken, so a poll that lands
+//! inside the span the copy is `CREATING` for is answered once that transition has fallen
+//! due ([`crate::state::Backup::creation_settles_in`]) — never later than one
+//! [`crate::state::STATUS_TRANSITION`] — rather than told the backup is still being taken
+//! for a transition already a fraction of a second away.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -136,7 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx.parts());
-        let now = ::std::time::SystemTime::now();
+        let mut now = ::std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         crate::state::check_backup_arn(&input.backup_arn, &region).map_err(lift)?;
 
@@ -153,9 +159,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
 
+        // How much of the backup's `CREATING` -> `AVAILABLE` transition the clock still owes
+        // when this poll lands ([`crate::state::Backup::creation_settles_in`]). The store
+        // guard is dropped with the block, so nothing else is held while this request waits
+        // below.
+        let still_creating = {
+            let mut store = state.lock();
+            // Finish any transition the clock already made due before reporting; this is a
+            // read, so that is the only write it makes. The backup's own status needs none:
+            // it is derived from the stored instants.
+            store.apply_due_transitions(now);
+            store
+                .backup(&region, &input.backup_arn)
+                .map_err(lift)?
+                .creation_settles_in(now)
+        };
+        // A client waits for a backup by polling THIS operation — "the backup is created
+        // asynchronously", and only an `AVAILABLE` backup can be restored from — at an
+        // interval orders of magnitude longer than the span the emulator compresses the
+        // copy into: answering "still being taken" to a poll that lands inside that span
+        // leaves the caller waiting out its whole interval for a transition already a
+        // fraction of a second away. So the poll is answered once the backup has fallen due
+        // — never later than one span — and the status reported is still the one the clock
+        // holds at the instant this answers.
+        if let Some(left) = still_creating {
+            ::tokio::time::sleep(left.min(crate::state::STATUS_TRANSITION)).await;
+            now = ::std::time::SystemTime::now();
+        }
+
         let mut store = state.lock();
-        // Finish any transition the clock already made due before reporting; this is a
-        // read, so that is the only write it makes.
         store.apply_due_transitions(now);
         let backup = store.backup(&region, &input.backup_arn).map_err(lift)?;
 

@@ -1266,10 +1266,13 @@ async fn the_owner_is_refused_only_by_an_explicit_deny() {
     }
 }
 
-/// A `Policy` value is judged when it is WRITTEN: a document whose `Action` names something
-/// outside the set a queue policy may state is refused as that `ActionName` value, one whose
-/// `Principal` names an identity of this account that does not exist is refused
-/// `InvalidAttributeValue`, both at 400, and the attribute is left exactly as it was.
+/// A `Policy` value is judged when it is WRITTEN: a value that is no document in the IAM JSON
+/// policy language — no object, a version the language does not have, no statement, or a
+/// statement missing the effect, the action or the principal the language requires of one — is
+/// refused `InvalidAttributeValue`; so is a document whose `Principal` names an identity of
+/// this account that does not exist; a document whose `Action` names something outside the set
+/// a queue policy may state is refused as that `ActionName` value; all at 400, and the
+/// attribute is left exactly as it was.
 #[tokio::test]
 async fn a_policy_document_is_validated_when_it_is_written() {
     let emulator = Emulator::new();
@@ -1411,11 +1414,11 @@ async fn a_policy_document_is_validated_when_it_is_written() {
             Refused::NotAtAll,
         ),
         (
-            // A document stating nothing grants nothing and is accepted, which is what
-            // keeps the validation about the statements a document DOES state.
+            // A policy document declares at least one statement: a value declaring none
+            // states no permission at all, which is not a resource-based policy.
             "a document stating no statement at all",
             json!({"Version": "2012-10-17"}),
-            Refused::NotAtAll,
+            Refused::Document,
         ),
         (
             // A policy document is an object; a value that is some other JSON is not one.
@@ -1424,16 +1427,24 @@ async fn a_policy_document_is_validated_when_it_is_written() {
             Refused::Document,
         ),
         (
-            // An INEFFECTIVE statement is still one a caller may store: it grants nothing
-            // and refuses nothing, so nothing about it is a value this service rejects.
+            // The language's own grammar: a statement declares an `Effect` of the two the
+            // language defines, so one declaring none is no statement a policy engine
+            // could enforce.
             "a statement that states no effect at all",
             policy(json!([{"Principal": "*", "Action": "sqs:SendMessage", "Resource": "*"}])),
-            Refused::NotAtAll,
+            Refused::Document,
         ),
         (
+            // The same clause for the action a statement is about, and for the principal a
+            // RESOURCE-based document states it grants to.
             "a statement naming no action at all",
             policy(json!([{"Effect": "Allow", "Principal": "*", "Resource": "*"}])),
-            Refused::NotAtAll,
+            Refused::Document,
+        ),
+        (
+            "a statement naming no principal at all",
+            policy(json!([{"Effect": "Allow", "Action": "sqs:SendMessage", "Resource": "*"}])),
+            Refused::Document,
         ),
         (
             // An element that IS stated has to name an action of this service, so one

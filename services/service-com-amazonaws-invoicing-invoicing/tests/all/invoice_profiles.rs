@@ -489,8 +489,8 @@ async fn the_requesters_own_account_is_reported_whatever_the_request_shape() {
     .await;
 }
 
-/// The account the caller authenticates as is reported whatever a configuration says — the
-/// identity a request is signed with admits its own account — while every other
+/// The account the caller authenticates as is reported exactly where a configuration names it
+/// — the identity a request is signed with admits no account of its own accord — as every other
 /// account id waits for a configuration to name it, and an account id no configuration names is
 /// refused throughout.
 #[tokio::test]
@@ -510,20 +510,9 @@ async fn the_own_account_is_reported_whatever_a_configuration_names() {
         arrange_own_account(&router, how, &own, &other).await;
 
         if how == OwnAccountInState::NotNamed {
-            // The bare organization names neither account: the caller's own is answered on
-            // its identity, and the other one is refused, nothing but a stored link admitting
-            // it.
-            let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
-            assert_eq!(
-                status, 200,
-                "case {label} ({own}): the account the request is signed for must be reported, \
-                 got {status} {body}"
-            );
-            assert_eq!(
-                reported_accounts(&body),
-                vec![own.clone()],
-                "case {label} ({own}): expected one profile for that account, got {body}"
-            );
+            // The bare organization names neither account: both are refused, nothing but a
+            // stored link admitting either.
+            assert_refused(&router, &label, std::slice::from_ref(&own), &own).await;
             assert_refused(&router, &label, std::slice::from_ref(&other), &other).await;
         } else {
             // Every other arrangement names the caller's own account, which is what puts it
@@ -562,12 +551,12 @@ async fn the_own_account_is_reported_whatever_a_configuration_names() {
 /// Every way this service's state can name an account, applied to the caller's OWN
 /// account by [`arrange_own_account`]: its `InvoiceReceiver` and `LinkedAccounts` sources
 /// (`smithy_query(query="shape", shape="InvoiceUnitRule")`), current and superseded, plus
-/// the bare organization that names it nowhere — where it is still answered, the identity a
-/// request is signed with admitting its own account.
+/// the bare organization that names it nowhere — where it is refused, the identity a
+/// request is signed with admitting no account of its own accord.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnAccountInState {
     /// No invoice units at all — the organization as a fresh emulator holds it, which links
-    /// no account whatsoever, so the caller's own id is the only readable one.
+    /// no account whatsoever, so no id is readable.
     NotNamed,
     /// An invoice unit's `InvoiceReceiver`.
     AsInvoiceReceiver,

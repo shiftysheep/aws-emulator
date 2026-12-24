@@ -26,6 +26,11 @@
 //! `AppInstanceBot`), and every other standing a caller can have (a moderator of the channel,
 //! a plain member, an identity of the app instance with no role on the channel, and an
 //! identity promoted over ANOTHER app instance only).
+//!
+//! The sibling suite `ban_lifting_authority.rs` takes ONE of those actions — lifting a ban —
+//! further along the dimensions this table holds fixed (the channel's `Mode` and `Privacy`,
+//! who created the ban, and the record the channel holds for the caller), and drives it from
+//! THIS file's harness, caller table and readers rather than from a second copy of them.
 
 use serde_json::{json, Value};
 use service_common::chime_app_instance_admins::AppInstanceAdminDirectory;
@@ -40,7 +45,8 @@ use crate::channel_messaging::encode;
 const OTHER_APP_INSTANCE: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai2";
 /// An `AppInstanceUser` of [`APP_INSTANCE`] with no role on any channel, which the cases
 /// promote to an administrator of that instance.
-const ADMIN: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai1/user/grace";
+pub(crate) const ADMIN: &str =
+    "arn:aws:chime:us-east-1:111122223333:app-instance/ai1/user/grace";
 /// An identity of [`APP_INSTANCE`] promoted over [`OTHER_APP_INSTANCE`] only, so the one
 /// thing that separates it from [`ADMIN`] is WHICH app instance its promotion names.
 const FOREIGN_ADMIN: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai1/user/heidi";
@@ -49,7 +55,10 @@ const FOREIGN_ADMIN: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/a
 const RENAMED: &str = "renamed-by-the-caller";
 
 /// One of the numbered identities the shared harness registers.
-fn member(index: u32) -> String {
+///
+/// `pub(crate)` for the reason [`harness`] is: the sibling suite that drives the ban-lifting
+/// dimensions names its identities through this one helper.
+pub(crate) fn member(index: u32) -> String {
     format!("{APP_INSTANCE}/user/member{index}")
 }
 
@@ -196,7 +205,10 @@ const CALLERS: [Caller; 6] = [
 
 /// The harness every row drives: the shared membership harness plus the identities and the
 /// promotions these cases name, recorded the way Chime SDK Identity records them.
-fn harness() -> Emulator {
+///
+/// `pub(crate)` so the sibling suite that drives the ban-lifting dimensions of the same rule
+/// stands its world up through this one function rather than copying it.
+pub(crate) fn harness() -> Emulator {
     let emulator = Emulator::new();
     emulator.publish_app_instance(OTHER_APP_INSTANCE);
     for identity in [ADMIN, FOREIGN_ADMIN] {
@@ -308,20 +320,7 @@ async fn drive(
                 .await
         }
         Action::CreateBan => emulator.ban(bearer, channel, &cast.ban_target).await,
-        Action::LiftBan => {
-            emulator
-                .call(
-                    bearer,
-                    "DELETE",
-                    &format!(
-                        "/channels/{}/bans/{}",
-                        encode(channel),
-                        encode(&cast.banned_member)
-                    ),
-                    None,
-                )
-                .await
-        }
+        Action::LiftBan => lift_ban(emulator, bearer, channel, &cast.banned_member).await,
         Action::GrantModeration => {
             emulator
                 .call(
@@ -360,6 +359,24 @@ async fn drive(
     }
 }
 
+/// `DELETE /channels/{channel}/bans/{member}` as `bearer` — the one request every case that
+/// lifts a ban is driven with, this file's and its sibling's.
+pub(crate) async fn lift_ban(
+    emulator: &Emulator,
+    bearer: &str,
+    channel: &str,
+    member: &str,
+) -> Reply {
+    emulator
+        .call(
+            bearer,
+            "DELETE",
+            &format!("/channels/{}/bans/{}", encode(channel), encode(member)),
+            None,
+        )
+        .await
+}
+
 /// The `Channel` `DescribeChannel` reports for `channel`, read as the channel's moderator.
 async fn channel_body(emulator: &Emulator, case: &str, channel: &str) -> Value {
     let reply = emulator
@@ -379,7 +396,10 @@ async fn channel_body(emulator: &Emulator, case: &str, channel: &str) -> Value {
 }
 
 /// The member ARNs `ListChannelBans` reports for `channel`, read as the channel's moderator.
-async fn listed_bans(emulator: &Emulator, case: &str, channel: &str) -> Vec<String> {
+///
+/// `pub(crate)` for the reason [`harness`] is: the sibling ban-lifting suite reads the stored
+/// ban set through this one reader.
+pub(crate) async fn listed_bans(emulator: &Emulator, case: &str, channel: &str) -> Vec<String> {
     let reply = emulator
         .call(
             CREATOR,

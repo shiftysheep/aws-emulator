@@ -183,19 +183,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        let Some(experiment) = store.inference_experiments.get_mut(&input.name) else {
+        // The only write this reporting call makes to the experiment: whatever the clock
+        // already owed it — the outcome of the endpoint-runtime lookup its creation waits on,
+        // and then every status its schedule had reached. Each was due at a stored instant
+        // whether or not anybody read the experiment, so a waiter terminates and no caller's
+        // read changes the outcome.
+        let settled = store.settle_inference_experiment(&input.name, now);
+        let Some(experiment) = store.inference_experiments.get(&input.name).cloned() else {
             return Err(DescribeInferenceExperimentErrorModeled::ResourceNotFound(ResourceNotFound {
                 message: Some(crate::state::inference_experiment_not_found(&input.name)),
             })
             .into());
         };
-
-        // The only write this reporting call makes to the experiment: the statuses the clock
-        // already owed its schedule. Each was due at a stored instant whether or not anybody
-        // read the experiment, so a waiter terminates and no caller's read changes the
-        // outcome.
-        let settled = experiment.settle_status(now);
-        let experiment = experiment.clone();
 
         // "The metadata of the endpoint on which the inference experiment ran": the endpoint's
         // CURRENT metadata, read from the endpoint store rather than copied at create time,

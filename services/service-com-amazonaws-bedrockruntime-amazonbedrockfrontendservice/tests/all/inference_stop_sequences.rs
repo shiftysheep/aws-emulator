@@ -600,7 +600,7 @@ struct HaltReasonRow {
 const HALT_REASON_ROWS: &[HaltReasonRow] = &[
     HaltReasonRow {
         case: "anthropic claude, whose envelope names the generated sequence",
-        model_id: "anthropic.claude-sonnet-4-20250514-v1:0",
+        model_id: "anthropic.claude-sonnet-4-5-20250929-v1:0",
         halt_stop_reason: "stop_sequence",
     },
     HaltReasonRow {

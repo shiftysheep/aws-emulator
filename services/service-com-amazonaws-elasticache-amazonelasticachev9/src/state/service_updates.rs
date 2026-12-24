@@ -29,9 +29,12 @@ pub const SERVICE_UPDATE_TYPE_ENGINE_MAJOR_VERSION: &str = "engine-major-version
 /// The `EstimatedUpdateTime` a SECURITY update carries: "The estimated length
 /// of time the service update will take".
 ///
-/// A security update replaces the engine binary the nodes run, so the published
-/// estimate is one figure for the whole update rather than a per-node one.
-pub const SERVICE_UPDATE_ESTIMATED_TIME: &str = "15 minutes";
+/// A service update is applied node by node, whatever its kind — a security
+/// update replaces the engine binary a node runs and the next node follows — so
+/// the published estimate is stated PER NODE rather than as one figure for the
+/// resource, however many nodes it has, the way the estimate of every published
+/// update is (see [`SERVICE_UPDATE_ESTIMATED_TIME_PER_NODE`]).
+pub const SERVICE_UPDATE_ESTIMATED_TIME: &str = "15 minutes per node";
 
 /// The `EstimatedUpdateTime` an engine MAJOR-VERSION update carries.
 ///

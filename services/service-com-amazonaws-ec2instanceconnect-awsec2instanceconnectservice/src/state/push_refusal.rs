@@ -12,7 +12,10 @@
 //!   the gate);
 //! * which answer a lifecycle state that cannot take a key becomes, and the sentence it
 //!   carries ([`connect_refused`], over [`super::ConnectBlocked`], which is what
-//!   [`super::InstanceState::blocks_connect`] decided).
+//!   [`super::InstanceState::blocks_connect`] decided);
+//! * which answer a hop into the OWNER of the instance that EC2 refused becomes
+//!   ([`hop_refused`], over [`super::ec2::HopRefusal`], which is what
+//!   [`super::ec2`] read off the error code EC2 answered that hop with).
 //!
 //! Each rule is one decision of this service, so it is stated once here rather than once per
 //! handler: a change to either — a further outcome, or a different answer for one of them —
@@ -30,9 +33,11 @@
 //! the 403 that layer answers with ([`crate::scaffolded::Scaffolded::http_status`]).
 
 use super::authorization::Refusal;
+use super::ec2::HopRefusal;
 use super::{ConnectBlocked, InstanceState};
 use crate::ops::types::{
     AuthException, EC2InstanceStateInvalidException, EC2InstanceUnavailableException,
+    ServiceException, ThrottlingException,
 };
 use crate::scaffolded::Scaffolded;
 
@@ -57,6 +62,54 @@ pub trait PushRefusal: Sized {
     /// `EC2InstanceStateInvalidException` — "Unable to connect because the instance is not in
     /// a valid state. Connecting to a stopped or terminated instance is not supported."
     fn ec2_instance_state_invalid(error: EC2InstanceStateInvalidException) -> Self;
+
+    /// `ThrottlingException` — "The requests were made too frequently and have been
+    /// throttled. Wait a while and try again. To increase the limit on your request
+    /// frequency, contact AWS Support."
+    fn throttling(error: ThrottlingException) -> Self;
+
+    /// `ServiceException` — "The service encountered an error. Follow the instructions in the
+    /// error message and try again."
+    fn service_exception(error: ServiceException) -> Self;
+}
+
+/// The answer a push is given when a hop into the owner of the instance was REFUSED by EC2:
+/// which answer each refusal becomes, for both operations.
+///
+/// A push is served against what EC2 answered about the instance ([`super::ec2`]), so a call
+/// EC2 refused leaves the push undecidable — and nothing this service holds of its own stands
+/// in for EC2's answer. What the caller is told is what happened: a call refused for the rate
+/// it was made at is the modelled shape for a request that was throttled, one refused for the
+/// caller is the modelled shape for credentials that are not valid or that do not reach the
+/// instance, and anything else EC2 would not serve is the modelled shape for a failure of the
+/// service itself. Each sentence is the one the model documents for the shape, so a client
+/// reads the same text it would from AWS.
+#[must_use]
+pub fn hop_refused<E: PushRefusal>(refusal: HopRefusal) -> Scaffolded<E> {
+    Scaffolded::Modeled(match refusal {
+        HopRefusal::Throttled => E::throttling(ThrottlingException {
+            message: Some(
+                "The requests were made too frequently and have been throttled. Wait a while \
+                 and try again. To increase the limit on your request frequency, contact AWS \
+                 Support."
+                    .to_string(),
+            ),
+        }),
+        HopRefusal::NotAuthorized => E::auth_exception(AuthException {
+            message: Some(
+                "Either your AWS credentials are not valid or you do not have access to the \
+                 EC2 instance."
+                    .to_string(),
+            ),
+        }),
+        HopRefusal::Failed => E::service_exception(ServiceException {
+            message: Some(
+                "The service encountered an error. Follow the instructions in the error \
+                 message and try again."
+                    .to_string(),
+            ),
+        }),
+    })
 }
 
 /// The answer a push the IAM gate withheld is given: which of the gate's two refusals becomes
@@ -132,7 +185,9 @@ mod tests {
     use serde_json::{json, Value};
     use smithy_server_runtime::{MultiServiceRouter, OperationError};
 
-    use super::{connect_refused, refused, ConnectBlocked, InstanceState, Refusal};
+    use super::{
+        connect_refused, hop_refused, refused, ConnectBlocked, HopRefusal, InstanceState, Refusal,
+    };
     use crate::ops::send_serial_console_ssh_public_key::SendSerialConsoleSSHPublicKeyErrorModeled;
     use crate::ops::send_ssh_public_key::SendSSHPublicKeyErrorModeled;
     use crate::state::{Instance, SERIAL_CONSOLE_PORT};
@@ -255,6 +310,66 @@ mod tests {
     /// branches on and the status this service answers it with.
     fn answer<E: OperationError>(error: &super::Scaffolded<E>) -> (&'static str, u16) {
         (error.shape_name(), error.http_status())
+    }
+
+    /// RULE: each way EC2 can refuse a hop this service makes becomes ONE answer carrying ONE
+    /// sentence, the same for every operation that pushes a key — the sentence the model
+    /// documents for the shape, because a client reads the same text it would from AWS.
+    ///
+    /// The rows span what the rule generalises over: every refusal a hop can come back with,
+    /// taken through every operation's error channel, with the wire code, the status and the
+    /// displayed text read back through that channel.
+    #[test]
+    fn each_refused_hop_becomes_the_same_answer_for_every_operation() {
+        let rows = [
+            (
+                HopRefusal::Throttled,
+                "ThrottlingException",
+                400u16,
+                "The requests were made too frequently and have been throttled. Wait a while \
+                 and try again. To increase the limit on your request frequency, contact AWS \
+                 Support.",
+            ),
+            (
+                HopRefusal::NotAuthorized,
+                "AuthException",
+                400,
+                "Either your AWS credentials are not valid or you do not have access to the \
+                 EC2 instance.",
+            ),
+            (
+                HopRefusal::Failed,
+                "ServiceException",
+                500,
+                "The service encountered an error. Follow the instructions in the error \
+                 message and try again.",
+            ),
+        ];
+        for (refusal, expected_code, expected_status, expected_message) in rows {
+            let case = format!("{refusal:?}");
+            let push = hop_refused::<SendSSHPublicKeyErrorModeled>(refusal);
+            let serial = hop_refused::<SendSerialConsoleSSHPublicKeyErrorModeled>(refusal);
+            for (operation, rendered, displayed) in [
+                ("SendSSHPublicKey", answer(&push), push.to_string()),
+                (
+                    "SendSerialConsoleSSHPublicKey",
+                    answer(&serial),
+                    serial.to_string(),
+                ),
+            ] {
+                assert_eq!(
+                    rendered,
+                    (expected_code, expected_status),
+                    "case {case:?} on {operation}: expected {expected_code:?} \
+                     {expected_status}, got {rendered:?}"
+                );
+                assert!(
+                    displayed.contains(expected_message),
+                    "case {case:?} on {operation}: expected the sentence \
+                     {expected_message:?}, got {displayed:?}"
+                );
+            }
+        }
     }
 
     /// RULE: each outcome of the IAM gate becomes ONE answer, the same for every operation

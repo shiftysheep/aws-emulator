@@ -196,6 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
             let application_id = state.mint_uuid("application");
+            state.remember_application_name(&name);
             state.applications.insert(
                 name.clone(),
                 crate::state::Application {

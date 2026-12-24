@@ -816,9 +816,9 @@ async fn a_report_pages_through_the_step_executions_in_order() {
     );
 }
 
-/// A report of an execution this endpoint does not hold, of a filter value its key cannot
-/// carry, of a token it did not issue or of a page size outside the modelled range is
-/// refused with the modelled failure for it.
+/// A report of an execution this endpoint does not hold, of a token it did not issue or of a
+/// page size outside the modelled range is refused with the modelled failure for it — while a
+/// filter VALUE is matched against the steps rather than refused, whatever it spells.
 #[tokio::test]
 async fn a_report_refuses_what_it_cannot_serve() {
     let (router, engine) = service();
@@ -855,31 +855,49 @@ async fn a_report_refuses_what_it_cannot_serve() {
          started in, got {status} with {elsewhere:?}"
     );
 
-    // One row per filter value its key cannot carry. A STATUS value is not one of them: it is
-    // matched against the steps rather than held to the status vocabulary, so a value naming
-    // no status selects no step (asserted below).
-    let bad_values = [
-        ("a start bound that is no timestamp", "StartTimeBefore", "yesterday"),
-        ("an end bound that is no timestamp", "StartTimeAfter", "1 July 2024"),
-        ("an iteration that is no number", "ParentStepIteration", "first"),
+    // A filter VALUE is not held to the form of the member its key narrows by: the report
+    // matches it against the steps instead. One row per way a value is not a value of that
+    // member, with what the report answers — a bound that is no instant states no bound, so it
+    // narrows nothing; a value no step holds selects no step. A STATUS value is matched the
+    // same way, which is asserted below.
+    let unreadable_values = [
+        (
+            "a start bound that is no timestamp",
+            "StartTimeBefore",
+            "yesterday",
+            vec!["decide", "left", "right", "neither"],
+        ),
+        (
+            "an end bound that is no timestamp",
+            "StartTimeAfter",
+            "1 July 2024",
+            vec!["decide", "left", "right", "neither"],
+        ),
+        (
+            "an iteration no parent step reached",
+            "ParentStepIteration",
+            "first",
+            Vec::new(),
+        ),
+        (
+            "an iteration number no parent step reached",
+            "ParentStepIteration",
+            "7",
+            Vec::new(),
+        ),
     ];
-    for (case, key, value) in bad_values {
-        let (status, refused) = describe(
+    for (case, key, value, expected) in unreadable_values {
+        let served = reported(
             &router,
+            case,
             &id,
             &json!({"Filters": [{"Key": key, "Values": [value]}]}),
         )
         .await;
         assert_eq!(
-            (status, error_code(&refused)),
-            (400, "InvalidFilterValue".to_string()),
-            "case {case:?}: expected the modelled filter-value refusal, got {status} with \
-             {refused:?}"
-        );
-        assert!(
-            error_message(&refused).contains(value),
-            "case {case:?}: expected the refusal to name the value it could not serve, got {}",
-            error_message(&refused)
+            names(&served),
+            expected,
+            "case {case:?}: expected {expected:?}, got {served:?}"
         );
     }
 

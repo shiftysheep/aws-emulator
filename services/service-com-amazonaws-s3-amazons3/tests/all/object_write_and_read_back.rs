@@ -123,6 +123,10 @@ async fn head_object(router: &MultiServiceRouter, bucket: &str, key: &str) -> An
 /// published vector, so the row is checked against the ETag the write reported instead).
 type ReadRow<'a> = (&'a str, &'a str, &'a [u8], Option<&'a str>);
 
+/// The `Expires` every row is written with: an HTTP-date, the form that header carries, far
+/// enough ahead that no clock this test runs against has passed it.
+const EXPIRES: &str = "Wed, 21 Oct 2099 07:28:00 GMT";
+
 /// The published MD5 digests this suite expects, NOT values read back out of this
 /// emulator: the vectors of RFC 1321's own test suite (appendix A.5, "MD5 test suite"),
 /// plus the `5eb63bbbe01eeed093cb22bb8f5acdc3` ETag for `hello world` the S3 bootstrap
@@ -210,6 +214,7 @@ async fn a_written_object_reads_back_with_the_etag_size_and_metadata_it_was_writ
                 ("content-type", "application/octet-stream"),
                 ("cache-control", "max-age=60"),
                 ("content-language", "en-GB"),
+                ("expires", EXPIRES),
                 ("x-amz-meta-owner", "alice"),
                 ("x-amz-meta-purpose", "round-trip"),
             ],
@@ -270,6 +275,15 @@ async fn a_written_object_reads_back_with_the_etag_size_and_metadata_it_was_writ
             Some("en-GB"),
             "case {case:?}: the read must report the stored ContentLanguage, got {:?}",
             read.header("content-language")
+        );
+        // "The date and time at which the object is no longer cacheable"
+        // (`HeadObjectOutput$Expires`) — a stored header like the three above, reported in the
+        // HTTP-date form it was written in.
+        assert_eq!(
+            read.header("expires").as_deref(),
+            Some(EXPIRES),
+            "case {case:?}: the read must report the stored Expires, got {:?}",
+            read.header("expires")
         );
         assert_eq!(
             read.header("x-amz-meta-owner").as_deref(),

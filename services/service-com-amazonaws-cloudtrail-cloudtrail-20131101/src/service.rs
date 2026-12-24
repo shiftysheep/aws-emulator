@@ -59,6 +59,13 @@
 
 pub mod authorization;
 pub mod management_events;
+mod whole_value_patterns;
+
+/// The gap the class this service's validator applies to an opaque member closes, pinned on
+/// this model's own expression (as [`rpc_target`] pins the target rule's answers for this
+/// service's own shape name).
+#[cfg(test)]
+mod modelled_patterns;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use service_common::audited_operation::AuditedDefinition;
@@ -125,158 +132,171 @@ mod rpc_target;
 /// replaces the code and the message together.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// Render one violation the way CloudTrail states it.
+/// Render one violation the way CloudTrail states it: the member path and the requirement
+/// it failed, and NOTHING of the value that was rejected.
 ///
-/// A clause of a class this service has a RECORDED answer for names the member path and
-/// the requirement it failed, and NOTHING of the value that was rejected:
+/// That holds for every class the corpus records an answer for, which is why it is the one
+/// rendering here rather than a list of classes:
 ///
 /// * a member the shape requires and the request left out names no value at all — the
 ///   recorded answer to an `UpdateTrail` carrying no `Name` is `1 validation error
 ///   detected: Value at 'name' failed to satisfy constraint: Member must not be null`,
 ///   where the framework's own clause writes the literal token `null` in the value slot;
-/// * a violated `@pattern` states the pattern as the MODEL writes it, anchors included —
-///   the recorded answer to a `ResourceArn` outside its pattern is `1 validation error
-///   detected: Value at 'resourceArn' failed to satisfy constraint: Member must satisfy
-///   regular expression pattern: ^[a-zA-Z0-9._/\-:]+$`;
+/// * a violated `@pattern` states the expression this service PUBLISHES for the member's
+///   shape ([`quoted_pattern`]) — the recorded answer to a `ResourceArn` outside its
+///   pattern is `1 validation error detected: Value at 'resourceArn' failed to satisfy
+///   constraint: Member must satisfy regular expression pattern: ^[a-zA-Z0-9._/\-:]+$`,
+///   stating that one as the model writes it, while the recorded answer to a
+///   `DelegatedAdminAccountId` outside the `AccountId` expression states it without the
+///   whole-value pair the model wrote around it (`… regular expression pattern: \d+` for a
+///   model text of `^\d+$`);
 /// * a violated `@range` states the bound it broke — the recorded answer to an
 ///   `UpdateEventDataStore` `RetentionPeriod` above the modelled maximum is `1
 ///   validation error detected: Value at 'retentionPeriod' failed to satisfy constraint:
 ///   Member must have value less than or equal to 3653`;
-/// * a value outside an enumerated type's value set states the set the model declares —
-///   the recorded answer to a `ListInsightsData` `DataType` outside its enum is `1
-///   validation error detected: Value at 'dataType' failed to satisfy constraint: Member
-///   must satisfy enum value set: [InsightsEvents]`. An enum violation INSIDE an event
+/// * a value outside an enumerated type's value set states the values that type admits,
+///   SORTED (`service_common::validation_message::in_sorted_enum_order`) — the recorded
+///   answer to a `ListInsightsData` `DataType` outside its enum is `1 validation error
+///   detected: Value at 'dataType' failed to satisfy constraint: Member must satisfy enum
+///   value set: [InsightsEvents]`, and the recorded answer to a `PutEventConfiguration`
+///   `MaxEventSize` outside its enum states `[Large, Standard]` where the model declares
+///   that type `Standard, Large`. An enum violation INSIDE an event
 ///   selector never reaches here: [`invalid_event_selectors`] is read first and answers
 ///   it in the error that model declares.
-/// * a COLLECTION outside its `@length` states the bound it broke and leaves the value
-///   slot empty, which is the one length class AWS renders that way — see
-///   [`collection_length_clause`], where the recorded answer behind it is quoted. A
-///   SCALAR's length failure keeps the framework's own clause, value and all.
+/// * a value outside a `@length` bound states that bound, whether the value is a COLLECTION
+///   (the recorded answer to a `PutEventConfiguration` carrying a second
+///   `AggregationConfigurations` entry is `1 validation error detected: Value at
+///   'aggregationConfigurations' failed to satisfy constraint: Member must have length less
+///   than or equal to 1`) or a SCALAR (the recorded answer to a `ListChannels` `NextToken`
+///   below the modelled minimum is `1 validation error detected: Value at 'nextToken' failed
+///   to satisfy constraint: Member must have length greater than or equal to 4`, and the
+///   recorded answer to a `ListInsightsMetricData` `EventSource` above the modelled maximum
+///   states `Value at 'eventSource'` the same way).
+/// * a constraint one of a MAP's VALUES broke is stated at the MAP MEMBER, carrying the
+///   value shape's WHOLE declared constraint set rather than the one bound the entry broke
+///   ([`map_value_clause`]) — the recorded answer to a `ListInsightsData` `Dimensions`
+///   entry whose value is past its maximum is `1 validation error detected: Value at
+///   'dimensions' failed to satisfy constraint: Map value must satisfy constraint: [Member
+///   must have length less than or equal to 2000, Member must have length greater than or
+///   equal to 1]`, which names the map and not the entry's key.
 ///
-/// Every other class keeps the framework's own sentence ([`Violation::message`], value
-/// and all): these five are the classes this service has recorded wording for, and a
-/// class with no recorded wording is better left as the framework states it than
-/// reworded on a guess.
+/// The clause itself is the FRAMEWORK's own with its value half dropped
+/// (`service_common::validation_message::valueless_clause`), so the requirement, the member
+/// path and the punctuation around them stay single-homed in the framework and the sentence
+/// cannot drift from the model. A clause the framework words in a form that drop does not
+/// recognise keeps the framework's own sentence, which is better than a guess.
 ///
-/// Why neither shared seam serves this service, which is what the duplication below
-/// costs and what would retire it:
-///
-/// * `service_common::validation_message::aws_validation_refusal` is the shared
-///   `override_refusal` body, but it states a pattern requirement UNANCHORED
-///   (`service_common::validation::unanchored`) and KEEPS the rejected value — the two
-///   things CloudTrail's recorded answers do not do, and the exact `$.message`
-///   divergence this fix removed. A service whose recorded answer differs on both
-///   counts cannot call it.
-/// * `aws_smithy_schema_server::constraints::envelope` IS public, so the envelope could
-///   come from there — but it renders every clause through [`Violation::message`], which
-///   writes the literal token `null` in the value slot of an ABSENT member and quotes
-///   the value of every other class, not the recorded `Value at '<path>'`. There is no
-///   public seam for "the requirement, with no value", because `Violation::requirement`
-///   is private and `vendor/` is read-only here.
-///
-/// MIGRATION NOTE (the one `services/common/src/validation.rs` asks every new inliner
-/// to leave): the same value-free clause rendering is inlined in
-/// `services/service-com-amazonaws-b2bi-b2bi/src/service.rs`,
-/// `services/service-com-amazonaws-emrserverless-awstoledowebservice/src/service.rs`
-/// and `services/service-com-amazonaws-personalizeruntime-amazonpersonalizeruntime/src/service.rs`,
-/// over the same `N validation error(s) detected: …` envelope. The fix that owns the
-/// migration adds the one missing seam — a public `Violation::message_without_value()`,
-/// or a `services/common` clause renderer taking the requirement from the framework —
-/// and replaces every copy, this one included, with a call to it.
+/// Why the shared `override_refusal` body does not serve this service, which is what the
+/// thin wrapper below costs and what would retire it:
+/// `service_common::validation_message::aws_validation_refusal` KEEPS the rejected value,
+/// which no CloudTrail recorded answer does. A service whose recorded answer differs on
+/// that count cannot call it.
 fn clause(violation: &Violation) -> String {
-    if let Some(rendered) = collection_length_clause(violation) {
-        return rendered;
-    }
-    match &violation.kind {
-        ViolationKind::MissingRequiredMember => format!(
-            "Value at '{}' failed to satisfy constraint: Member must not be null",
-            violation.path
-        ),
-        ViolationKind::Pattern(pattern) => format!(
-            "Value at '{}' failed to satisfy constraint: Member must satisfy regular \
-             expression pattern: {pattern}",
-            violation.path
-        ),
-        ViolationKind::MinValue(min) => format!(
-            "Value at '{}' failed to satisfy constraint: Member must have value greater \
-             than or equal to {min}",
-            violation.path
-        ),
-        ViolationKind::MaxValue(max) => format!(
-            "Value at '{}' failed to satisfy constraint: Member must have value less than \
-             or equal to {max}",
-            violation.path
-        ),
-        ViolationKind::EnumValue(allowed) => format!(
-            "Value at '{}' failed to satisfy constraint: Member must satisfy enum value \
-             set: [{}]",
-            violation.path,
-            allowed.join(", ")
-        ),
-        _ => violation.message(),
+    let stated = as_stated(violation);
+    map_value_clause(&stated.path)
+        .or_else(|| ::service_common::validation_message::valueless_clause(&stated))
+        .unwrap_or_else(|| stated.message())
+}
+
+/// The expressions this service publishes WITHOUT the whole-value `^`…`$` pair the model
+/// wrote around them: the reference data
+/// `service_common::validation::unanchored_where_published` reads, keyed by the EXPRESSION,
+/// since what an API publishes belongs to the shape and so holds for every member targeting
+/// it.
+///
+/// One API can publish both forms, and this one does, so the list states the side its own
+/// recordings put the fewest shapes on. CloudTrail's recorded refusals quote the model's own
+/// text for most of its shapes — a resource ARN outside the `ResourceArn` expression states
+/// `^[a-zA-Z0-9._/\-:]+$`, and a `ListInsightsMetricData` `ErrorCode` outside the `ErrorCode`
+/// expression states `^[\w\d\s_.,\-:\[\]]+$` — while the recorded answer to a
+/// `DeregisterOrganizationDelegatedAdmin` whose `DelegatedAdminAccountId` is outside the
+/// `AccountId` expression states `\d+` for a model text of `^\d+$`. The ONE expression
+/// recorded stated without the pair is therefore the one listed, and every other is quoted
+/// as the model writes it.
+const PUBLISHED_UNANCHORED: [&str; 1] = [r"^\d+$"];
+
+/// How a clause of this service quotes a member's declared `@pattern`: the expression this
+/// service publishes for that member's shape ([`PUBLISHED_UNANCHORED`]).
+///
+/// The CHECK is always the model's pattern as written; only the rendering is this.
+fn quoted_pattern(expression: &str) -> String {
+    ::service_common::validation::unanchored_where_published(expression, &PUBLISHED_UNANCHORED)
+}
+
+/// `violation` as this service STATES it, before any clause is written from it: an
+/// enumerated type's value set sorted, and a `@pattern` quoted the way this service quotes
+/// one. Every other class is handed back untouched.
+///
+/// Both are renderings of what the violation CARRIES rather than of the clause around it, so
+/// they are made here, once, and the clause stays the framework's own sentence.
+fn as_stated(violation: &Violation) -> Violation {
+    let stated = ::service_common::validation_message::in_sorted_enum_order(violation);
+    let ViolationKind::Pattern(expression) = &stated.kind else {
+        return stated;
+    };
+    let quoted = quoted_pattern(expression);
+    Violation {
+        kind: ViolationKind::Pattern(quoted),
+        ..stated
     }
 }
 
-/// Whether `violation` is a class this service rewords value-free: an absent `@required`
-/// member, a violated `@pattern`, a violated `@range` bound, a value outside an
-/// enumerated type's value set, or a COLLECTION outside its `@length` (see [`clause`] for
-/// the recorded answer behind each).
-fn is_value_free(violation: &Violation) -> bool {
-    if collection_length_clause(violation).is_some() {
-        return true;
-    }
-    matches!(
-        violation.kind,
-        ViolationKind::MissingRequiredMember
-            | ViolationKind::Pattern(_)
-            | ViolationKind::MinValue(_)
-            | ViolationKind::MaxValue(_)
-            | ViolationKind::EnumValue(_)
+/// The clause a constraint broken by one of a MAP's VALUES earns — stated at the map MEMBER
+/// with the value shape's whole declared set — or `None` for a violation that is not one of
+/// a map value's.
+///
+/// A map value's constraint is declared on the value SHAPE, so a violation the walk reports
+/// at one entry (`<map member>.<the caller's key>`) is a requirement about every value that
+/// member can carry: AWS states it at the member, with that shape's whole set bracketed, and
+/// a client keying off the member path reads the map rather than one caller's key. The
+/// sentence, the nested set and its order are the shared ones
+/// (`service_common::validation_message::map_value_set_clause`), and the set itself is read
+/// off the operation input SCHEMAS below, so nothing here spells a bound.
+fn map_value_clause(path: &str) -> Option<String> {
+    ::service_common::validation_message::map_value_set_clause(
+        path,
+        &map_bearing_inputs(),
+        quoted_pattern,
     )
 }
 
-/// The clause a COLLECTION's `@length` violation states, or `None` for a violation that is
-/// not one — a scalar's length included.
+/// The input shapes of this model that declare a MAP member, which [`map_value_clause`]
+/// reads a map value's declared constraint set off.
 ///
-/// AWS states a list's or a map's `@length` failure with NO value in the slot: the recorded
-/// answer to a `PutEventConfiguration` carrying a second `AggregationConfigurations` entry
-/// (the member's modelled `@length` maximum is 1) is `1 validation error detected: Value at
-/// 'aggregationConfigurations' failed to satisfy constraint: Member must have length less
-/// than or equal to 1`. A SCALAR's length failure keeps the value, as the recorded answer to
-/// an over-short `ListInsightsData` `InsightSource` shows (`Value 'ab' at 'insightSource'
-/// …`), so the two cannot share one clause.
-///
-/// Both halves are the shared ones rather than spelled here: WHICH shape a length violation
-/// is about is read through `service_common::validation_message::submitted_collection` (the
-/// violation carries the constraint that was broken and not the kind of shape that broke it,
-/// so the walk's own summary of a collection it length-checked is the only signal), and the
-/// clause is the framework's own with its value half dropped
-/// (`service_common::validation_message::valueless_clause`), which keeps the requirement, the
-/// member path and the punctuation around them single-homed in the framework.
-fn collection_length_clause(violation: &Violation) -> Option<String> {
-    if !matches!(
-        violation.kind,
-        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
-    ) {
-        return None;
-    }
-    ::service_common::validation_message::submitted_collection(violation)?;
-    ::service_common::validation_message::valueless_clause(violation)
+/// The refusal seam is not told which operation was called, so every such shape is handed
+/// over and the shared reading decides from them: a member no shape declares a map is not a
+/// map value's, and two shapes declaring DIFFERENT sets for one member state nothing (see
+/// `service_common::validation_message::map_value_set_clause`). They are every input of this
+/// model carrying a map at its top level — `ListInsightsData`'s `Dimensions` and
+/// `StartDashboardRefresh`'s `QueryParameterValues`.
+fn map_bearing_inputs() -> [&'static ::aws_smithy_schema::Schema; 2] {
+    [
+        crate::ops::types::LIST_INSIGHTS_DATA_INPUT_SCHEMA,
+        crate::ops::types::START_DASHBOARD_REFRESH_INPUT_SCHEMA,
+    ]
 }
 
 /// The `ValidationException` message for a refused request: the AWS validation envelope
 /// (`N validation error(s) detected: `) over one [`clause`] per violation.
 ///
-/// `None` declines the refusal, leaving the framework's wording, for a request that
-/// broke no class this service rewords ([`is_value_free`]) — there is nothing to reword
-/// there. A request that mixes one of those classes with another IS reworded, so the
-/// reworded clause drops its value while every other clause reads exactly as the
-/// framework would have stated it.
+/// An identical clause is stated ONCE, and counted once: a clause stated at a COLLECTION
+/// member rather than at the entry that broke the constraint
+/// ([`map_value_clause`]) is the same sentence however many of that collection's entries the
+/// walk reported, and the member is named once — which is how the shared renderer of that
+/// same grouping states it
+/// (`service_common::validation_message`'s grouped clauses: "An identical clause is stated
+/// once: the member is named once however many of its elements the walk reported"). Two
+/// clauses that differ in anything are both stated, in the order the walk reported them.
+///
+/// `None` for a refusal carrying no violation at all — there is nothing to word there.
 fn value_free_envelope(violations: &[Violation]) -> Option<String> {
-    if !violations.iter().any(is_value_free) {
-        return None;
+    let mut clauses: Vec<String> = Vec::new();
+    for violation in violations {
+        let stated = clause(violation);
+        if !clauses.contains(&stated) {
+            clauses.push(stated);
+        }
     }
-    let clauses: Vec<String> = violations.iter().map(clause).collect();
     match clauses.as_slice() {
         [] => None,
         [only] => Some(format!("1 validation error detected: {only}")),
@@ -546,6 +566,46 @@ fn resource_arn_refusal(violations: &[Violation]) -> Option<String> {
     })
 }
 
+/// How CloudTrail states a `ResourceArn` its ARN reader cannot read at all, read off the
+/// request itself rather than off a violation, or `None` for a request carrying none.
+///
+/// WHY it is read here, ahead of the constraint envelope: a resource-policy operation judges
+/// what its ARN is written in — and whether it names a resource of this account — before
+/// anything else about the request, so a request whose ARN is unreadable is refused with the
+/// modelled `ResourceARNNotValidException` even when another member of it is outside its own
+/// modelled bound. The recorded answer to a `PutResourcePolicy` naming a channel ARN whose
+/// id CloudTrail could never have minted, sent with a `ResourcePolicy` past the modelled
+/// `@length` maximum, is that ARN refusal — "The ARN <value> is invalid." — and not the
+/// clause about the document.
+///
+/// The reading itself is the state's one statement of it
+/// (`crate::state::ComAmazonawsCloudtrailCloudtrail20131101State::unreadable_policy_resource_arn`),
+/// which the handler's own resolution reads as well, so the pre-handler and the handler
+/// cannot refuse one ARN two ways — and it changes nothing, so a request it does not refuse
+/// is served exactly as before. `submitted` is the request's own leaves, where the ARN is
+/// read from: no violation carries the value of a member that broke no constraint.
+///
+/// `None` when the `ResourceArn` member itself broke a modelled constraint: its `@length`
+/// and (bar the ARN reader's own class, [`resource_arn_refusal`]) its `@pattern` are stated
+/// in the `ValidationException` envelope the recorded answers to them carry, so a value
+/// outside the model's own bounds is never reported as an unreadable ARN instead.
+fn unreadable_resource_arn(
+    violations: &[Violation],
+    submitted: &[(String, String)],
+    state: Option<&::engine::ServiceState<crate::state::ComAmazonawsCloudtrailCloudtrail20131101State>>,
+) -> Option<String> {
+    if violations
+        .iter()
+        .any(|violation| violation.path == RESOURCE_ARN_MEMBER)
+    {
+        return None;
+    }
+    let (_, value) = submitted
+        .iter()
+        .find(|(path, _)| path == RESOURCE_ARN_MEMBER)?;
+    state?.lock().unreadable_policy_resource_arn(value)
+}
+
 /// The member an advanced field selector names its field at, as the validating walk spells
 /// the last step of a member path (lowerCamel).
 const SELECTOR_FIELD_MEMBER: &str = "field";
@@ -771,12 +831,59 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// wrapper does not refuse is handed to the generated [`ErasedOperation::run`], which
 /// owns deserialize -> validate -> handle -> serialize, telemetry and every modelled
 /// error.
-struct InModelledEnvelope<O> {
-    operation: O,
+struct InModelledEnvelope {
+    /// The operation as this service otherwise serves it, which a request this wrapper has
+    /// nothing to say about is handed to untouched.
+    served: Box<dyn ErasedOperation>,
     /// Which refusals this operation states in a shape its own model declares, read in
     /// order: an operation whose model declares a shape of its own for more than one
     /// pre-handler refusal states each of them in that shape.
     refusals: &'static [ModelledRefusal],
+    /// What reading this operation's request needs its own input TYPE for
+    /// ([`PreHandling`]).
+    pre: PreHandling,
+    /// This service's store, for the ONE pre-handler refusal that is about the state of the
+    /// account rather than about the request alone: an ARN naming no channel
+    /// ([`unreadable_resource_arn`]). `None` for an engine that carries no store at all,
+    /// where that refusal states nothing and the handler answers the request.
+    state: Option<::engine::ServiceState<crate::state::ComAmazonawsCloudtrailCloudtrail20131101State>>,
+}
+
+/// The readings of a request that need the OPERATION's input type, as values rather than as a
+/// type parameter: its input schema, and the three walks over the input the framework's own
+/// deserializer builds from it.
+///
+/// Why values: an emulator links every operation of every service at once, so a seam written
+/// generically is one copy of its whole body per operation. Stating the per-operation part as
+/// function pointers leaves [`refused_before_handling`] and [`InModelledEnvelope::run`] ONE
+/// body each for this service, and what is instantiated per operation is the thin shim each
+/// pointer names.
+#[derive(Clone, Copy)]
+struct PreHandling {
+    /// The operation's input schema, which a clause's member path and the positions a class
+    /// reaches are read off.
+    schema: &'static ::aws_smithy_schema::Schema,
+    /// Every value of the request outside the class this service's validator applies to its
+    /// member's declared expression ([`whole_value_patterns`]).
+    outside: fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>,
+    /// Every violation the framework's own constraint walk collects.
+    walked: fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>,
+    /// The request's own leaves, which the one refusal whose sentence names a SIBLING of the
+    /// member a violation points at reads.
+    leaves: fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<(String, String)>,
+}
+
+impl PreHandling {
+    /// The readings for the operation `O` — the one place this service names an operation's
+    /// input type, and the only part of the seam instantiated per operation.
+    fn of<O: Operation>() -> Self {
+        Self {
+            schema: O::INPUT_SCHEMA,
+            outside: whole_value_patterns::violations_outside_the_class_applied::<O>,
+            walked: ::service_common::validation::refusing_violations::<O>,
+            leaves: ::service_common::validation::submitted_request_leaves::<O>,
+        }
+    }
 }
 
 /// A refusal that precedes a handler and that CloudTrail answers in a shape the
@@ -788,7 +895,7 @@ struct InModelledEnvelope<O> {
 /// is wired to is stated once, where they are wrapped in [`EmulatedService::new`]: an
 /// operation is wrapped for a variant only when its model declares that error, so this can
 /// never answer a code the operation does not carry.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModelledRefusal {
     /// A tag key or value outside the modelled `TagKey` / `TagValue` length — see
     /// [`tag_length_refusal`].
@@ -803,8 +910,10 @@ enum ModelledRefusal {
     /// `LookupAttributeKey` values, or a value outside its member's constraint — see
     /// [`lookup_attribute_refusal`].
     LookupAttributes,
-    /// A `ResourceArn` whose characters fall outside the ones the modelled `ResourceArn`
-    /// `@pattern` admits — see [`resource_arn_refusal`].
+    /// A `ResourceArn` this service's ARN reader cannot read — one whose characters fall
+    /// outside the ones the modelled `ResourceArn` `@pattern` admits
+    /// ([`resource_arn_refusal`]), or one whose FORM is not an ARN this service can read at
+    /// all ([`unreadable_resource_arn`]).
     ResourceArn,
     /// A condition inside an advanced field selector the service cannot read — an operator
     /// carrying an empty list of values, or a value outside the length its modelled type
@@ -812,20 +921,28 @@ enum ModelledRefusal {
     AdvancedFieldSelector,
 }
 
-impl<O> InModelledEnvelope<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O, refusals: &'static [ModelledRefusal]) -> Self {
+impl InModelledEnvelope {
+    /// Wrap one operation, already constructed from the shared engine, with the readings its
+    /// own input type provides ([`PreHandling::of`]) and this service's own store, which the
+    /// one refusal about the account's resources reads.
+    fn new(
+        served: Box<dyn ErasedOperation>,
+        refusals: &'static [ModelledRefusal],
+        pre: PreHandling,
+        state: Option<
+            ::engine::ServiceState<crate::state::ComAmazonawsCloudtrailCloudtrail20131101State>,
+        >,
+    ) -> Self {
         Self {
-            operation,
+            served,
             refusals,
+            pre,
+            state,
         }
     }
 }
 
-impl<O> ErasedOperation for InModelledEnvelope<O>
-where
-    O: Operation + ErasedOperation,
-{
+impl ErasedOperation for InModelledEnvelope {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -836,23 +953,25 @@ where
             // Read the protocol out before the await: `&dyn ErasedServiceDefinition`
             // is not `Sync`, and this future is. The protocol itself is.
             let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
-            if let Some(refused) = refused_before_handling::<O>(protocol, req, self.refusals) {
+            if let Some(refused) =
+                refused_before_handling(protocol, req, self.refusals, self.pre, self.state.as_ref())
+            {
                 return refused;
             }
-            self.operation.run(svc, req, ctx).await
+            self.served.run(svc, req, ctx).await
         })
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not
     /// change which schemes sign it.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        self.operation.auth_schemes()
+        self.served.auth_schemes()
     }
 }
 
-/// The modelled error one of `refusals` states for `req`, when the request breaks the
-/// rule that refusal speaks for; `None` when it does not, so the request reaches the
-/// handler.
+/// The modelled error one of `refusals` states for `req`, or the constraint refusal a value
+/// outside the class this service's validator applies to its member's declared expression
+/// earns; `None` when the request breaks neither, so it reaches the handler.
 ///
 /// A request this does not refuse is deserialized and walked a SECOND time by the
 /// generated `ErasedOperation::run`. That is the cost of stating the refusal in the
@@ -860,11 +979,22 @@ where
 /// message, which cannot name the error SHAPE the envelope is rendered from. Should
 /// `Refused` ever carry a shape, this layer can be dropped for `override_refusal` and
 /// the second walk goes away with it.
-fn refused_before_handling<O: Operation>(
+///
+/// The applied CLASS is read first ([`whole_value_patterns`]), because that reading is
+/// decided off the operation's input SCHEMA and so costs an operation with no such member
+/// nothing: an operation that states no modelled refusal either is handed straight on, without
+/// the collecting walk below.
+fn refused_before_handling(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     refusals: &[ModelledRefusal],
+    pre: PreHandling,
+    state: Option<&::engine::ServiceState<crate::state::ComAmazonawsCloudtrailCloudtrail20131101State>>,
 ) -> Option<RtResponse> {
+    let outside = (pre.outside)(protocol, req);
+    if refusals.is_empty() && outside.is_empty() {
+        return None;
+    }
     // A member the shape requires is found ABSENT while the request is read, and a value
     // outside a declared bound while the request that was read is walked. They are the same
     // refusal to a caller ([`Refusal::Invalid`] carries both), so both are collected by the
@@ -872,21 +1002,78 @@ fn refused_before_handling<O: Operation>(
     // (`service_common::validation::refusing_violations`), from the framework's own
     // deserializer and constraint walk: this cannot find a different set from the walk that
     // follows it, and a modelled shape that speaks for a member speaks for it absent as well.
-    let violations = ::service_common::validation::refusing_violations::<O>(protocol, req);
-    refusals
-        .iter()
-        .find_map(|refusal| stated_in_modelled_shape::<O>(protocol, req, *refusal, &violations))
+    let violations = (pre.walked)(protocol, req);
+    // The two refusals whose sentence names something no violation carries read the
+    // request's own leaves: the one naming a SIBLING of the member a violation points at,
+    // and the one about an ARN that broke no constraint at all. Every other one is decided
+    // from the violations alone, so the leaves are collected only for an operation that
+    // states one of those two.
+    let submitted = if refusals.iter().any(|refusal| {
+        matches!(
+            refusal,
+            ModelledRefusal::AdvancedFieldSelector | ModelledRefusal::ResourceArn
+        )
+    }) {
+        (pre.leaves)(protocol, req)
+    } else {
+        Vec::new()
+    };
+    refused_from(
+        protocol,
+        pre.schema,
+        refusals,
+        &violations,
+        &submitted,
+        outside,
+        state,
+    )
+}
+
+/// [`refused_before_handling`] once the request has been read: which refusal those violations
+/// earn, and in which envelope.
+///
+/// Nothing here is about the operation's own TYPE — the schema, the violations and the leaves
+/// are values — so it is one body for every operation of this service rather than one copy per
+/// operation. An emulator links every operation of every service at once, which is what makes
+/// the split worth making (the same reason `service_common`'s own walks are split that way).
+fn refused_from(
+    protocol: &dyn ServerHttpProtocol,
+    schema: &'static ::aws_smithy_schema::Schema,
+    refusals: &[ModelledRefusal],
+    violations: &[Violation],
+    submitted: &[(String, String)],
+    outside: Vec<Violation>,
+    state: Option<&::engine::ServiceState<crate::state::ComAmazonawsCloudtrailCloudtrail20131101State>>,
+) -> Option<RtResponse> {
+    // A refusal the model names a shape of its own for comes first: a client branches on that
+    // code, and the generic constraint envelope would hide it.
+    if let Some(refused) = refusals.iter().find_map(|refusal| {
+        stated_in_modelled_shape(protocol, *refusal, violations, submitted, state)
+    }) {
+        return Some(refused);
+    }
+    if outside.is_empty() {
+        return None;
+    }
+    whole_value_patterns::refusal(protocol, schema, violations.to_vec(), outside)
 }
 
 /// The response `refusal` states for `violations`, rendered FROM the modelled error
 /// shape — so the body carries the member name that shape's model spells (`Message`)
 /// rather than the lowercase `message` of the framework's generic envelope — or `None`
 /// when no violation falls in the class that refusal speaks for.
-fn stated_in_modelled_shape<O: Operation>(
+///
+/// `submitted` is the request's own leaves, which the two refusals whose sentence names
+/// something no violation carries read ([`advanced_field_selector_refusal`],
+/// [`unreadable_resource_arn`]); it is empty for every operation that states neither.
+/// `state` is this service's store, which the one refusal about the account's own resources
+/// reads.
+fn stated_in_modelled_shape(
     protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
     refusal: ModelledRefusal,
     violations: &[Violation],
+    submitted: &[(String, String)],
+    state: Option<&::engine::ServiceState<crate::state::ComAmazonawsCloudtrailCloudtrail20131101State>>,
 ) -> Option<RtResponse> {
     match refusal {
         ModelledRefusal::TagParameter => {
@@ -942,7 +1129,8 @@ fn stated_in_modelled_shape<O: Operation>(
                 .ok()
         }
         ModelledRefusal::ResourceArn => {
-            let message = resource_arn_refusal(violations)?;
+            let message = resource_arn_refusal(violations)
+                .or_else(|| unreadable_resource_arn(violations, submitted, state))?;
             protocol
                 .serialize_error(
                     &crate::ops::types::shared_types::ResourceARNNotValidException {
@@ -958,9 +1146,7 @@ fn stated_in_modelled_shape<O: Operation>(
             // The field NAME one of these sentences states is a sibling of the empty
             // operator, so the request the violations were found in is read for it — the
             // same deserializer, so the leaves are the ones those violations were found in.
-            let submitted =
-                ::service_common::validation::submitted_request_leaves::<O>(protocol, req);
-            let message = advanced_field_selector_refusal(violations, &submitted)?;
+            let message = advanced_field_selector_refusal(violations, submitted)?;
             protocol
                 .serialize_error(
                     &crate::ops::types::shared_types::InvalidEventSelectorsException {

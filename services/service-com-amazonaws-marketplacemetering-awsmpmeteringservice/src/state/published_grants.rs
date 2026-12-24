@@ -280,12 +280,18 @@ fn withdraw_license(
 /// Leave the published product `product_code` entitling exactly the buyers the licences
 /// this store now holds for it were granted to, in every form those licences name them by.
 ///
-/// A buyer is entitled to a product because a licence grants it: "Ensure the LicenseArn is
-/// valid, matches the customer, and usage is within the license activation period"
-/// (`InvalidLicenseException`), so the licences a publication leaves behind are what says
-/// who may be metered for the product — a buyer whose last licence for it is gone is no
-/// longer entitled, and `CustomerNotEntitledException` is what a metering call for that
-/// buyer gets again.
+/// A buyer is entitled to a product because a licence grants it, so the licences a
+/// publication leaves behind are what says who may be metered for the product — a buyer
+/// whose last licence for it is gone is no longer entitled, and
+/// `CustomerNotEntitledException` is what a metering call for that buyer gets again.
+///
+/// This is the WHO of the entitlement decision, not the WHEN: a grant's activation period
+/// ("usage is within the license activation period", `InvalidLicenseException`) is read
+/// against the instant a call meters rather than against the instant it was published, so
+/// the licence this set is built from is what answers that at metering time
+/// ([`MeteringState::entitles_at`]). A grant published before it starts therefore enters
+/// the set and entitles nobody until it does, and one that ran to its end date entitles
+/// nobody afterwards without a republication.
 fn settle_entitled_customers(store: &mut MeteringState, product_code: &str) {
     let buyers: BTreeSet<String> = store
         .licenses

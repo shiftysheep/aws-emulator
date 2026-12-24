@@ -76,7 +76,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::snapmirror_policy_not_found_message;
+use crate::state::{snapmirror_policy_not_found_message, OntapLookup};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -172,11 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DeleteSnapmirrorPolicyErrorModeled::SnapmirrorPolicyNotFound(
                     SnapmirrorPolicyNotFound {
-                        // Built from the id the caller asked about, so the response says
-                        // WHICH policy was missing.
-                        message: Some(snapmirror_policy_not_found_message(
-                            &input.snapmirror_policy_id,
-                        )),
+                        // The sentence AWS words this class with names what was asked and
+                        // the resource, and echoes no id.
+                        message: Some(snapmirror_policy_not_found_message(OntapLookup::Delete)),
                     },
                 )
                 .into(),

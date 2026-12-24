@@ -68,8 +68,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use super::{applicable_tags, call_rest_json, percent_encoded, Created, Readiness, Refusal, Removal};
-use crate::state::provisioner::{attribute_text, lower_camel_members, tags_as_map, tags_of};
+use super::{call_rest_json, percent_encoded, storable_tags, Created, Readiness, Refusal, Removal};
+use crate::state::provisioner::{attribute_text, lower_camel_members, tags_as_map};
 use crate::state::template::{
     APPSYNC_API, APPSYNC_API_ID_PROPERTY, APPSYNC_CHANNEL_NAMESPACE, DNS_HTTP_ATTRIBUTE,
     DNS_REALTIME_ATTRIBUTE, APPSYNC_MERGED_API_IDENTIFIER_PROPERTY, APPSYNC_SOURCE_API_ASSOCIATION,
@@ -937,16 +937,19 @@ fn carry(
 }
 
 /// Put the tags the resource must carry on the request, as the `TagMap` these creates take:
-/// the ones the declaration asks for and the ones CloudFormation propagates, less the keys in
-/// AWS's reserved namespace, which `TagKey`'s own pattern refuses — so the records
-/// CloudFormation keeps of its own accord are not sent to be refused. An empty set is left off
+/// the ones the declaration asks for and the ones CloudFormation propagates, the three records
+/// CloudFormation keeps about a resource it provisioned among them
+/// ([`super::storable_tags`]). Those three sit in AWS's reserved namespace, which `TagKey`'s own
+/// pattern refuses a CALLER, and that is exactly why they travel: the namespace is refused to a
+/// client, while these are CloudFormation's to set and the create this provider makes is the
+/// request they are set through. Every OTHER reserved key is left off. An empty set is left off
 /// rather than sent as an empty map, which that member's own `@length(min: 1)` would refuse.
 fn carry_tags(
     request: &mut Map<String, Value>,
     properties: &Value,
     propagated: &[(String, String)],
 ) {
-    let tags = tags_as_map(&tags_of(properties, &applicable_tags(propagated)));
+    let tags = tags_as_map(&storable_tags(properties, propagated));
     if !tags.is_empty() {
         request.insert(TAGS_MEMBER.to_string(), Value::Object(tags));
     }

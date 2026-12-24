@@ -71,9 +71,11 @@ pub struct DbClusterRecord {
     /// this emulator answers NO plane for publishes the names the cluster mints from its own
     /// identifier, under the endpoint domain AWS publishes them in ([`Self::endpoint_suffix`]).
     ///
-    /// Its PORT is published with it only where it is the port of a listener opened for the
-    /// cluster's own engine wire; a cluster whose plane is served as an AWS API publishes its
-    /// own configured `Port` beside this host ([`Self::published_port`]).
+    /// Its PORT travels in the published value itself for a cluster served on a listener of its
+    /// OWN ([`Self::engine_wire_authority`]), because the cluster's one `Port` member reports the
+    /// port its engine is CONFIGURED on ([`Self::published_port`]) and the core owns the port its
+    /// listeners land on; a cluster whose plane is served as an AWS API publishes this host with
+    /// the port that API is answered at ([`Self::api_plane_port`]).
     pub served_endpoint: Option<ServedEndpoint>,
     /// The address this emulator answers this cluster's READ PATH at, for a cluster whose own
     /// engine wire it serves: the second listener opened for that engine over the same cluster
@@ -84,8 +86,8 @@ pub struct DbClusterRecord {
     /// spelling of the write path: the two differ in what a session arriving on them may do, so
     /// a session that reached the writer's socket would have its writes taken rather than
     /// refused. This ADDRESS is what `ReaderEndpoint` publishes ([`Self::reader_endpoint`]) —
-    /// carrying this socket's own port, because the cluster's one `Port` names the WRITE path's
-    /// socket and no client can reach the read path at it.
+    /// carrying this socket's own port, because the cluster's one `Port` reports the port its
+    /// engine is configured on and no client can reach either socket at it.
     ///
     /// `None` for a cluster whose plane is answered at ONE address for both paths — a document
     /// wire, a plane served as an AWS API — and for one this emulator serves no plane for.
@@ -668,8 +670,14 @@ impl DbClusterRecord {
     /// the endpoint domain AWS publishes that cluster's endpoints under
     /// ([`Self::endpoint_suffix`]).
     ///
-    /// A HOST and nothing else: the cluster has one `Port` member for both of its endpoints,
-    /// so neither carries a port of its own.
+    /// A HOST and nothing else wherever the cluster's one `Port` ([`Self::published_port`]) is
+    /// the port its plane is answered on — a minted name, and the address of a plane served at
+    /// this process's own front door. For a cluster served on a listener of its OWN that `Port`
+    /// is the port the cluster's engine is CONFIGURED on and the core owns the port its
+    /// listeners land on, so what is published is that socket's whole AUTHORITY
+    /// ([`Self::engine_wire_authority`]) — the reading this cluster's read path
+    /// ([`Self::reader_endpoint`]) and every custom endpoint
+    /// ([`DbClusterEndpointRecord::to_wire`]) already publish by.
     pub fn endpoint(&self) -> String {
         if let Some(address) = self.write_plane_address() {
             return address;
@@ -706,7 +714,36 @@ impl DbClusterRecord {
     /// publishes for it ([`Self::minted_endpoint_name`]) because there is no plane of its own to
     /// lead a client to.
     fn write_plane_address(&self) -> Option<String> {
-        self.served_at_its_own_host()
+        self.engine_wire_authority()
+            .or_else(|| self.served_at_its_own_host())
+    }
+
+    /// The AUTHORITY this emulator answers this cluster's own engine WIRE at — the `host:port` of
+    /// the listener the core opened for it ([`data_plane::cluster_endpoint`]) — for a cluster
+    /// whose native wire it serves, and `None` for every other cluster.
+    ///
+    /// The WHOLE address, host and port, because the cluster's one `Port` member names no socket
+    /// of this process: it is "the port that the database engine is listening on", which is the
+    /// port the cluster is CONFIGURED on ([`Self::published_port`]), while the core owns the port
+    /// range its listeners are bound in and takes none from this service
+    /// (`vendor/server/src/listeners.rs`). An endpoint member is a value a client DIALS, so what
+    /// it publishes is an address a session can be opened on — exactly as this cluster's READ
+    /// path ([`Self::read_plane_address`]), a CUSTOM endpoint of it
+    /// ([`DbClusterEndpointRecord::to_wire`]) and a DB proxy's endpoint
+    /// ([`DbProxyRecord::endpoint`]) each publish the authority of the socket they are answered
+    /// on.
+    ///
+    /// A cluster whose plane is served as an AWS API at this process's front door publishes no
+    /// authority here: that plane is answered at an address whose port the cluster's `Port` DOES
+    /// report ([`Self::api_plane_port`]), so the host alone is what its members carry. Neither
+    /// does a cluster served the DOCUMENT wire, whose plane is recorded as answering at the
+    /// configured port beside its published host ([`crate::state::document_plane`]).
+    fn engine_wire_authority(&self) -> Option<String> {
+        if engine_data_plane_is_an_api(&self.engine) || self.served_document_host.is_some() {
+            return None;
+        }
+        let served = self.served_endpoint.as_ref()?;
+        served.authority().or_else(|| Some(served.host.clone()))
     }
 
     /// The ADDRESS a client dials this cluster's READ path at: the second listener opened over
@@ -716,21 +753,18 @@ impl DbClusterRecord {
     /// ([`Self::write_plane_address`]) — a plane served as an AWS API answers both paths at one
     /// address.
     ///
-    /// The read path's own PORT travels in this value where it is not the cluster's published one
-    /// ([`Self::published_port`]): the two paths are two SOCKETS, the model carries ONE `Port` for
-    /// both endpoints, and that port names the write path's socket — so a client that composed the
-    /// reader's host with it would open its session on the writer and have its writes taken rather
-    /// than refused. An authority is what the read path is reached at, so it is what this member
-    /// publishes, exactly as a CUSTOM endpoint this emulator opened a listener of its own for
-    /// publishes that listener's authority ([`DbClusterEndpointRecord::to_wire`]).
+    /// The read path's own PORT travels in this value: the two paths are two SOCKETS, the model
+    /// carries ONE `Port` for both endpoints, and that port is the one the cluster's engine is
+    /// CONFIGURED on ([`Self::published_port`]) rather than either socket's — so a client handed
+    /// a host alone could open a session on neither. An authority is what the read path is
+    /// reached at, so it is what this member publishes, exactly as a CUSTOM endpoint this
+    /// emulator opened a listener of its own for publishes that listener's authority
+    /// ([`DbClusterEndpointRecord::to_wire`]).
     ///
     /// `None` for a cluster this emulator answers no plane for, as [`Self::write_plane_address`]
     /// is.
     fn read_plane_address(&self) -> Option<String> {
         if let Some(served) = &self.served_reader_endpoint {
-            if served.port == self.published_port() {
-                return Some(served.host.clone());
-            }
             return served.authority().or_else(|| Some(served.host.clone()));
         }
         self.write_plane_address()
@@ -843,46 +877,48 @@ impl DbClusterRecord {
         )
     }
 
-    /// The port the cluster's database engine listens on: the port of the address this
-    /// emulator ANSWERS the cluster's data plane at for a cluster it serves one for
-    /// ([`Self::served_plane_port`]), else the port the cluster is CONFIGURED on — what
-    /// `Port` set at create or a modification moved it to, which the record keeps
-    /// ([`Self::port`]), and the engine's published default where no request named one.
+    /// `Port`: "the port that the database engine is listening on" — the port the cluster is
+    /// CONFIGURED on, which is what `Port` set at create or a modification moved it to and what
+    /// the record keeps ([`Self::port`]), the engine family's published default standing in
+    /// where no request named one (`CreateDBClusterMessage$Port`: "Default: RDS for MySQL and
+    /// Aurora MySQL - 3306; RDS for PostgreSQL and Aurora PostgreSQL - 5432",
+    /// [`crate::state::default_port`]).
     ///
-    /// `Endpoint` carries no port of its own, so `Endpoint` + `Port` is the whole address a
-    /// client dials and the two members have to name ONE address: a port nothing answers on
-    /// beside a host that does is no connection endpoint at all. The core owns the port range
-    /// a listener is bound in and takes no port from this service
-    /// (`vendor/server/src/listeners.rs`), and this emulator answers an API data plane on its
-    /// own data port, so for every plane this process serves the published port is the one
-    /// that address really answers on rather than the one the create configured — for a
-    /// native engine wire the listener the core opened for the cluster, and for a plane served
-    /// as an AWS API ([`engine_data_plane_is_an_api`]) the address that API is answered at
-    /// ([`crate::state::api_plane_endpoint`]), whose HOST the same cluster publishes through
-    /// its endpoint members ([`Self::api_plane_host`]).
+    /// A function of the REQUEST and the ENGINE and never of the process serving the cluster:
+    /// the core owns the port range its listeners are bound in and takes no port from this
+    /// service (`vendor/server/src/listeners.rs`), so the port one of them happened to land on
+    /// is no property of the cluster at all, and a client that reads this member to build a
+    /// connection string, a security-group rule or an IaC output is told the port its own
+    /// request asked for. The address a session is opened on is published by the endpoint
+    /// MEMBERS, each of which carries the authority of the socket its plane is answered on
+    /// ([`Self::endpoint`], [`Self::reader_endpoint`]), and the pair this host and this port
+    /// compose is recorded as an address the write path answers at
+    /// ([`data_plane::announce_cluster_endpoint_names`]).
     ///
-    /// Only a cluster whose plane this emulator answers at no address of its own publishes the
-    /// configured port: there is nothing else to name, and the cluster keeps reporting the
-    /// value its create carried.
-    ///
-    /// A cluster served the DOCUMENT wire ([`Self::served_document_host`]) keeps the
-    /// configured port the same way, because its plane is recorded as answering at that port
-    /// beside the published host ([`crate::state::document_plane`]), so a client that composes
-    /// `Endpoint` + `Port` reaches it and a `Port` a modify moved is published the moment it
-    /// moves.
+    /// The ONE exception is a cluster whose data plane this emulator serves as an AWS API at
+    /// its own front door ([`engine_data_plane_is_an_api`]): no engine of that cluster listens
+    /// anywhere, its whole plane is `https://<Endpoint>:<Port>` at the address that API is
+    /// answered at ([`crate::state::api_plane_endpoint`]), and the port of that address is the
+    /// only port such a cluster has ([`Self::api_plane_port`]).
     pub fn published_port(&self) -> i32 {
-        self.served_plane_port().unwrap_or(self.port)
+        self.api_plane_port().unwrap_or(self.port)
     }
 
-    /// The port of the address this emulator answers this cluster's data plane at: the
-    /// listener the core opened for its own engine wire, or the data port this process answers
-    /// its graph API on for a cluster whose plane is served as an AWS API
-    /// ([`crate::state::api_plane_endpoint`] records either).
+    /// The port of the address this emulator answers this cluster's data plane at for a cluster
+    /// whose plane it serves as an AWS API at this process's own front door
+    /// ([`crate::state::api_plane_endpoint`]), whose HOST that same cluster publishes through
+    /// its endpoint members ([`Self::api_plane_host`]) — the one plane whose port is the
+    /// cluster's published one ([`Self::published_port`]).
     ///
-    /// `None` for a cluster this emulator answers no plane for, which publishes its configured
-    /// port ([`Self::published_port`]), and for one served the DOCUMENT wire, which records no
-    /// such endpoint and is reached at the configured port beside its published host.
-    fn served_plane_port(&self) -> Option<i32> {
+    /// `None` for every other cluster: one served on a listener of its own publishes the port
+    /// its engine is configured on beside the authority that listener is answered at
+    /// ([`Self::engine_wire_authority`]), one served the DOCUMENT wire is recorded as answering
+    /// at the configured port beside its published host, and one this emulator answers no plane
+    /// for has no address of its own at all.
+    fn api_plane_port(&self) -> Option<i32> {
+        if !engine_data_plane_is_an_api(&self.engine) {
+            return None;
+        }
         self.served_endpoint.as_ref().map(|served| served.port)
     }
 
@@ -910,11 +946,11 @@ impl DbClusterRecord {
     /// listener's address is what this member publishes — a name minted here reaches no resolver
     /// on the machine a client runs on, so it would be no reader endpoint at all. The core binds
     /// every listener of a resource on ONE interface and assigns each its own port
-    /// (`vendor/server/src/listeners.rs`) while the model carries one `Port` for both endpoints,
-    /// so the read path's own port travels in THIS member: the published `Port` names the write
-    /// path's socket, and a reader address a client could not open a session on would be no
-    /// reader endpoint either. The same authority is recorded as an address the read-only plane
-    /// answers at for a client inside this process
+    /// (`vendor/server/src/listeners.rs`) while the model carries one `Port` for both endpoints —
+    /// the port the cluster's engine is CONFIGURED on ([`Self::published_port`]), which names
+    /// neither socket — so the read path's own port travels in THIS member: a reader address a
+    /// client could not open a session on would be no reader endpoint at all. The same authority
+    /// is recorded as an address the read-only plane answers at for a client inside this process
     /// (`service_common::dialable_data_planes`, from [`data_plane::open_engine_endpoint`]).
     pub fn reader_endpoint(&self) -> String {
         if let Some(address) = self.read_plane_address() {

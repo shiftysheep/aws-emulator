@@ -53,12 +53,13 @@
 //!
 //! **The VALUE SET a gated enum member's refusal lists.** `AIRecommendationConstraint$Metric`
 //! admits the metrics the constraint's own CONTEXT allows — whether that constraint carries a
-//! `Target` and whether the job carries an `AdapterSource`
+//! `Target` and whether the job has a numeric performance target to carry at all
 //! ([`crate::state::ai_recommendation_admissible_metrics`], which states the gating and its
 //! sources) — so a refusal of a value outside the enum lists those metrics rather than every
 //! member the model declares. The context is in the REQUEST and nowhere else: a violation
 //! carries the member path and the value, not the sibling members of the structure the value
-//! sat in. Nothing is re-checked here either; the gating itself is enforced by the create.
+//! sat in, nor the job-level members that gate it. Nothing is re-checked here either; the
+//! gating itself is enforced by the create.
 //!
 //! The grouping, the nested set and the envelope are shared with the rest of the tree —
 //! the set is read off the MODEL (the operation's own input schema, since the refusal
@@ -254,8 +255,10 @@ const METRIC_ELEMENT_PATH: &str = ".member.metric";
 /// context ([`crate::state::ai_recommendation_admissible_metrics`], which states the gating
 /// and its sources), so a refusal of a value outside the enum lists the metrics the request
 /// could have named there rather than every member the model declares: a constraint that
-/// carries no `Target` can name only the metrics recommendations are ranked by, and a job
-/// carrying `AdapterSource` supports no numeric performance target at all.
+/// carries no `Target` can name only the metrics recommendations are ranked by, and a job with
+/// no numeric performance target of its own ([`crate::state::NumericTargetsUnavailable`] — one
+/// carrying `AdapterSource`, one benchmarked on a HyperPod cluster) supports none whichever
+/// way its constraints are written.
 ///
 /// The context is in the REQUEST and nowhere else — a violation carries the member path and
 /// the value, not the sibling members of the structure the value sat in — which is why this
@@ -270,7 +273,13 @@ fn admissible_metric_sets(violations: Vec<Violation>, req: &RtRequest) -> Vec<Vi
     }
     let body: serde_json::Value =
         serde_json::from_slice(req.body().bytes().unwrap_or_default()).unwrap_or_default();
-    let has_adapter_source = !body["AdapterSource"].is_null();
+    // The two job-level facts that leave a constraint no numeric performance target, read
+    // from the request the create reads them from
+    // (`crate::state::NumericTargetsUnavailable::of`).
+    let unavailable = crate::state::NumericTargetsUnavailable::of(
+        !body["AdapterSource"].is_null(),
+        !body["ComputeSpec"]["ClusterConfig"].is_null(),
+    );
     violations
         .into_iter()
         .map(|violation| {
@@ -288,7 +297,7 @@ fn admissible_metric_sets(violations: Vec<Violation>, req: &RtRequest) -> Vec<Vi
                 kind: ViolationKind::EnumValue(
                     crate::state::ai_recommendation_admissible_metrics(
                         carries_target,
-                        has_adapter_source,
+                        unavailable,
                     )
                     .into_iter()
                     .map(str::to_string)

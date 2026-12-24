@@ -49,7 +49,7 @@ const KMS_ACCESS_DENIED: &str = "KMSAccessDeniedException";
 /// Lambda's own sentence for the execution data it could not access when the key withheld the
 /// decrypt, written out here rather than read from the implementation.
 const DATA_ACCESS_DENIED_SENTENCE: &str = "Lambda was unable to access your execution data \
-                                           because KMS access was denied. Check the KMS key \
+                                           because KMS access is denied. Check the KMS key \
                                            configured in the function's durable config.";
 
 /// The class the key service states a refusal of a caller it does not admit under.

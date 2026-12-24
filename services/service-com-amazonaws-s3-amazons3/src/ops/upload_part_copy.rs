@@ -639,6 +639,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(unmet) = crate::state::unmet_copy_source_precondition(
             &copy_source_conditions(&input),
             &source_object,
+            now,
         ) {
             return Err(crate::scaffolded::Scaffolded::precondition_failed(unmet));
         }

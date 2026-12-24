@@ -20,7 +20,7 @@
 //!
 //! Beside them, the listing the first rule is read through is exercised for what it REPORTS: the
 //! alias associations of this account's standard distributions that overlap the alias asked
-//! about, one page at a time.
+//! about, one page at a time, for an alias this account's own records cover.
 //!
 //! The wire harness, the configuration bodies and the create helpers are the crate's own, reused
 //! rather than copied.
@@ -65,7 +65,10 @@ const RUNTIME: &str = "cloudfront-js-2.0";
 
 /// `GET /2020-05-31/conflicting-alias`, naming `alias` and `distribution_id`, with the raw
 /// `MaxItems` and `Marker` query values a row supplies and nothing at all where it supplies none.
-async fn list_conflicting_aliases(
+///
+/// `pub(crate)`: [`crate::conflicting_alias_listing_reads_alias_control`] reads the same listing,
+/// so the request is built in ONE place rather than copied.
+pub(crate) async fn list_conflicting_aliases(
     router: &MultiServiceRouter,
     alias: &str,
     distribution_id: &str,
@@ -98,7 +101,9 @@ async fn list_public_keys(router: &MultiServiceRouter, max_items: &str) -> Answe
 }
 
 /// Create a distribution holding `aliases` and answer the id its create minted.
-async fn distribution_holding(
+///
+/// `pub(crate)` for the same reason [`list_conflicting_aliases`] is.
+pub(crate) async fn distribution_holding(
     router: &MultiServiceRouter,
     reference: &str,
     aliases: &[&str],
@@ -320,21 +325,15 @@ async fn the_conflicting_alias_listing_reports_the_overlapping_associations() {
         second.raw
     );
 
-    // An alias nothing overlaps is the empty page, not a refusal: the listing reports the
-    // associations the store holds and nothing about the alias asked about.
+    // An alias this account has shown no control of is refused rather than served as an empty
+    // page: the conflicts of an alias are reported only to a caller whose own records cover it.
     let none = list_conflicting_aliases(&router, "nothing.example.net", &exact, None, None).await;
-    assert_eq!(
-        none.status, 200,
-        "case an alias nothing conflicts with: expected the listing to be served, got {} with {}",
-        none.status, none.raw
-    );
-    assert_eq!(
-        none.root()
-            .descendant("ConflictingAliasesList")
-            .and_then(|list| list.text_at("Quantity")),
-        Some("0"),
-        "case an alias nothing conflicts with: expected an empty page, got {}",
-        none.raw
+    assert_refusal(
+        &none,
+        "an alias no record of this account covers",
+        400,
+        INVALID_ARGUMENT,
+        "The parameter CNAME contains one or more parameters that are not valid.",
     );
 
     // And a distribution this account does not hold is the distribution that is absent, under the

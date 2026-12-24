@@ -47,6 +47,12 @@ pub struct Refusal {
     pub body: Vec<u8>,
     /// The headers the web ACL's custom response configures, in that order.
     pub headers: Vec<(String, String)>,
+    /// Whether the answer is CLOUDFRONT's to word rather than WAF's: a `Block` that
+    /// configures no `CustomResponse` is answered by the protected resource's own service —
+    /// "CloudFront responds to requests either with the requested content or with an HTTP 403
+    /// status code (Forbidden)" — so the edge renders its own generated page for it, while
+    /// every response WAF configured is served exactly as WAF composed it.
+    pub generated: bool,
 }
 
 /// What the web ACL `web_acl_id` names decides about the viewer request `req`, whose path
@@ -71,6 +77,7 @@ pub struct Refusal {
 pub fn refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     web_acl_id: &str,
+    distribution_id: &str,
     req: &RtRequest,
     viewer_path: &str,
     query: &str,
@@ -97,7 +104,12 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         body,
         waf_edge::IN_PROCESS_CLIENT_IP,
     );
-    let Some(decided) = waf_edge::decide_against(engine, web_acl_id, &inspected) else {
+    let Some(decided) = waf_edge::decide_against_connection(
+        engine,
+        web_acl_id,
+        &inspected,
+        &viewer_context(req, distribution_id),
+    ) else {
         return (None, None);
     };
     let logged = decided.log_record.clone();
@@ -121,6 +133,7 @@ pub fn refusal<Eng: Send + Sync + 'static>(
             content_type: custom.content_type,
             body: custom.body,
             headers: custom.headers.into_iter().chain(stamped).collect(),
+            generated: false,
         },
         None => Refusal {
             status: decided
@@ -130,6 +143,11 @@ pub fn refusal<Eng: Send + Sync + 'static>(
             content_type: None,
             body: Vec::new(),
             headers: stamped,
+            // A `Block` carrying no response of its own is the one refusal WAF leaves to the
+            // protected resource's own service to word; a `Captcha` or `Challenge`
+            // interception is answered out of WAF's own envelope, and a client that asked
+            // for no HTML is served that envelope alone.
+            generated: decided.action == waf_edge::EdgeAction::Block,
         },
     };
     (Some(refusal), logged)
@@ -146,9 +164,17 @@ pub fn refusal<Eng: Send + Sync + 'static>(
 /// addressed the distribution by (`super::edge::viewer_host`, the name it dialled or the one
 /// the distribution publishes), the viewer's `Origin` travels under its own name again, and
 /// the reserved name travels no further.
+///
+/// The reserved names the viewer's TLS fingerprints arrived under travel no further either:
+/// a fingerprint is a property of the HANDSHAKE, which WAF inspects through
+/// `FieldToMatch$JA3Fingerprint` ([`viewer_connection`]) rather than as a header the client
+/// sent — and a record of the request reproduces exactly the headers the client sent.
 fn viewer_headers(req: &RtRequest, viewer_host: &str) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = Vec::new();
     for (name, value) in req.headers().iter() {
+        if name == VIEWER_JA3_FINGERPRINT || name == VIEWER_JA4_FINGERPRINT {
+            continue;
+        }
         let (name, value) = match name {
             HOST_HEADER => (name, viewer_host),
             _ if name == VIEWER_ORIGIN_HEADER => (ORIGIN_HEADER, value),
@@ -157,6 +183,60 @@ fn viewer_headers(req: &RtRequest, viewer_host: &str) -> Vec<(String, String)> {
         headers.push((name.to_string(), value.to_string()));
     }
     headers
+}
+
+/// The reserved names the viewer's own TLS fingerprints reach this data plane under, from the
+/// address that TERMINATED the viewer's handshake (`crate::state::edge_endpoint`).
+///
+/// Only that address knows what the viewer's TLS stack offered — the hello is gone by the time
+/// the request is read — and the leg from there into this plane is this emulator calling
+/// itself, so the values travel under names of this emulator's own: a value a VIEWER sent
+/// under either name on that address is not forwarded, and no origin request carries them
+/// (`super::edge::HEADERS_NEVER_FORWARDED`).
+///
+/// They are this emulator's PLUMBING and not a credential: a client that already holds this
+/// emulator's own endpoint can state them on a request it addresses to the data plane there,
+/// exactly as it can state the reserved name the viewer's `Origin` travels under
+/// ([`super::edge::response_headers::VIEWER_ORIGIN`]). Nothing is authorized by them — what
+/// they decide is which fingerprint the web ACL inspects for, and reports about, that
+/// caller's own request.
+pub const VIEWER_JA3_FINGERPRINT: &str = "x-emulator-cloudfront-viewer-ja3";
+/// See [`VIEWER_JA3_FINGERPRINT`].
+pub const VIEWER_JA4_FINGERPRINT: &str = "x-emulator-cloudfront-viewer-ja4";
+
+/// What THIS service knows about the viewer request beside the request itself, which WAF
+/// reports or inspects: the distribution that took it, the scheme the viewer dialled and the
+/// TLS fingerprints of its handshake.
+///
+/// The distribution is what a record of the request reports as its `httpSourceId` ("the
+/// identifier of the Amazon Web Services resource associated with the web ACL (for example,
+/// CloudFront distribution ID)"): a distribution names its web ACL in its own configuration,
+/// so there is no association ARN for WAF to read the resource off and this service states
+/// it.
+///
+/// The scheme is the one the forwarded leg was addressed with — this one address serves both
+/// halves, and the front door states which the viewer dialled in the target it forwards
+/// (`crate::state::edge_endpoint`). The fingerprints are the ones that address computed from
+/// the hello it terminated; a viewer that reached this plane any other way — the emulator's
+/// own endpoint, where the core terminates the handshake — carries none, and a web ACL's
+/// `FallbackBehavior` is then what decides a statement over them.
+fn viewer_context(req: &RtRequest, distribution_id: &str) -> waf_edge::ViewerContext {
+    let header = |name: &str| {
+        req.headers()
+            .get(name)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    waf_edge::ViewerContext {
+        source_id: Some(distribution_id.to_string()).filter(|id| !id.is_empty()),
+        // The ONE reading of the scheme a viewer dialled this plane over
+        // (`super::edge::generated_headers::viewer_scheme`), which is also what the header
+        // the edge generates for the origin carries: a request is one scheme's whichever
+        // asks.
+        scheme: Some(super::edge::generated_headers::viewer_scheme(req.uri()).to_string()),
+        ja3_fingerprint: header(VIEWER_JA3_FINGERPRINT),
+        ja4_fingerprint: header(VIEWER_JA4_FINGERPRINT),
+    }
 }
 
 /// The header the host a request was ADDRESSED to travels in (RFC 9110 section 7.2).
@@ -204,7 +284,28 @@ pub fn associable<Eng: Send + Sync + 'static>(engine: &Eng, web_acl_arn: &str) -
 /// It is the OTHER sentence of this one resolution: [`crate::state::INVALID_WEB_ACL_MESSAGE`]
 /// is what an ASSOCIATION call is told, whose `WebACLArn` is the whole request, and this one
 /// is what a write carrying a whole `DistributionConfig` is told about one member of it.
+///
+/// It answers a web ACL that did not RESOLVE. A value that resolves to nothing BECAUSE it
+/// names the wrong namespace is answered by the sentence for that condition instead
+/// ([`regional_web_acl_message`]), because the namespace is readable from the value itself.
 pub const INACCESSIBLE_WEB_ACL_MESSAGE: &str = "Web ACL is not accessible by the requester.";
+
+/// The fixed text CloudFront refuses a `WebACLId` naming a web ACL of the REGIONAL WAFv2
+/// namespace with, ahead of the ARN the request wrote.
+///
+/// A distribution is protected by the web ACLs of ONE namespace — `Scope` `CLOUDFRONT` is the
+/// one "for a global resource type, such as a Amazon CloudFront distribution" — so an ARN of
+/// the regional namespace names a web ACL WAF would never enforce in front of a distribution,
+/// whether or not the account holds it. That is a property of the VALUE, so the refusal names
+/// the rule and echoes the ARN it was given: fixed text, then the ARN taken from the request.
+/// Recorded behaviour.
+pub const REGIONAL_WEB_ACL_MESSAGE: &str = "Only global scoped ARNs are supported ";
+
+/// [`REGIONAL_WEB_ACL_MESSAGE`] followed by the refused ARN itself, which is the whole
+/// sentence: the rule, and the value of the member a caller has to correct.
+pub fn regional_web_acl_message(web_acl_arn: &str) -> String {
+    format!("{REGIONAL_WEB_ACL_MESSAGE}{web_acl_arn}")
+}
 
 /// `Some(message)` when the `WebACLId` of `config` names a WAFv2 web ACL this account does
 /// not hold for CloudFront, and `None` when it names one it does — or names no web ACL this
@@ -228,12 +329,31 @@ pub const INACCESSIBLE_WEB_ACL_MESSAGE: &str = "Web ACL is not accessible by the
 pub fn inaccessible_web_acl<Eng: Send + Sync + 'static>(
     engine: &Eng,
     config: &crate::ops::types::DistributionConfig,
-) -> Option<&'static str> {
+) -> Option<String> {
     let web_acl_id = config.web_acl_id.as_deref().unwrap_or_default().trim();
     if !names_a_wafv2_resource(web_acl_id) || associable(engine, web_acl_id) {
         return None;
     }
-    Some(INACCESSIBLE_WEB_ACL_MESSAGE)
+    // WHY the value cannot be used decides the sentence. A web ACL of the regional namespace
+    // is one WAF would never enforce in front of a distribution, and the namespace is carried
+    // in the ARN itself ([`names_a_regional_web_acl`]), so the refusal states that rule and
+    // echoes the ARN; everything else did not resolve, and the resolution reports no reason.
+    if names_a_regional_web_acl(web_acl_id) {
+        return Some(regional_web_acl_message(web_acl_id));
+    }
+    Some(INACCESSIBLE_WEB_ACL_MESSAGE.to_string())
+}
+
+/// Whether `web_acl_id` names a WAFv2 WEB ACL of the REGIONAL namespace.
+///
+/// The namespace and the resource kind are both carried in the ARN, and both are read by the
+/// service that mints it (`…wafv2…::state::arn_scope`, `…::state::arn_resource_kind`), so this
+/// service holds no second reading of a WAFv2 ARN. A value naming another WAFv2 resource kind,
+/// or no WAFv2 resource at all, names no regional web ACL.
+fn names_a_regional_web_acl(web_acl_id: &str) -> bool {
+    use ::service_com_amazonaws_wafv2_awswaf_20190729::state as wafv2;
+    wafv2::arn_scope(web_acl_id) == Some(wafv2::SCOPE_REGIONAL)
+        && wafv2::arn_resource_kind(web_acl_id) == Some(wafv2::WEB_ACL_ARN_KIND)
 }
 
 /// Whether the web ACL a distribution tenant's `Customizations` names does NOT resolve, so

@@ -15,8 +15,8 @@
 //!
 //! * the boolean-header table over the OPERATIONS that bind one and must CARRY OUT what it
 //!   names and, per operation, over the ways a text fails to be one of the two forms a boolean
-//!   takes (another word, a differently cased spelling of one of them, a number, the empty
-//!   value) — plus the two forms themselves, which are served;
+//!   takes (another word, a number, a yes, the empty value) — plus the two forms themselves in
+//!   either case, which are served;
 //! * the precedence rows over a request that breaks BOTH rules at once, one per published
 //!   refusal the readable value earns (an unknown metadata directive, a storage class outside
 //!   the published set);
@@ -78,18 +78,19 @@ const LEAKED_TEXT: [&str; 5] = [
 ];
 
 /// The ways a text fails to be one of the two forms a boolean takes — the class the
-/// boolean-header rule is about. Nothing here is `true` or `false`.
+/// boolean-header rule is about. Nothing here names either state in any case: a state spelled
+/// in another case names the state it spells, which [`A_BOOLEAN`] drives.
 const NOT_A_BOOLEAN: &[(&str, &str)] = &[
     ("another word", "maybe"),
-    ("an upper-cased form", "TRUE"),
-    ("a capitalised form", "False"),
     ("a number", "1"),
     ("a yes", "yes"),
     ("no value at all", ""),
 ];
 
-/// The two forms a boolean takes, which every one of those headers is SERVED with.
-const A_BOOLEAN: &[&str] = &["true", "false"];
+/// The forms a boolean takes, which every one of those headers is SERVED with: the two the
+/// model spells and the same two spelled in another case, which S3 reads as the state they name
+/// ([`super::request_value_parse_refusals`] pins that reading).
+const A_BOOLEAN: &[&str] = &["true", "false", "TRUE", "False"];
 
 /// The ways a text fails to be an integer of a page bound's own type.
 const NOT_AN_INTEGER: &[(&str, &str)] = &[

@@ -143,9 +143,9 @@ async fn available_member(
 }
 
 /// RULE: the pair `cluster` published leads to the address this emulator answers that cluster's
-/// engine wire at — both endpoint members are that ADDRESS, the one `Port` carries that
-/// listener's port, and the register an in-process client of this emulator dials through finds
-/// this service's plane at the pair.
+/// engine wire at — both endpoint members are that ADDRESS, the WRITE path's carrying the port of
+/// the listener this emulator opened for it, and the register an in-process client of this
+/// emulator dials through finds this service's plane at the pair.
 async fn assert_published_pair_is_the_clusters_own_address(
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
@@ -170,14 +170,10 @@ async fn assert_published_pair_is_the_clusters_own_address(
     let (listener_host, listener_port) =
         cluster_listener_address(engine, &format!("{case} ({step})"), identifier);
     assert_eq!(
-        port, listener_port,
-        "case {case:?} ({step}): expected the port of the listener this emulator opened for the \
-         cluster, got {port}"
-    );
-    assert_eq!(
-        writer, listener_host,
+        crate::db_clusters::dialable_endpoint(&writer, port),
+        (listener_host.clone(), listener_port),
         "case {case:?} ({step}): expected the address of the listener this emulator holds for \
-         the cluster under the identifier it carries now, got {writer:?}"
+         the cluster under the identifier it carries now, got {writer:?} beside <Port> {port}"
     );
 
     for (which, name) in [("writer", &writer), ("reader", &reader)] {

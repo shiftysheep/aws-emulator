@@ -92,7 +92,7 @@ const CASES: &[Case] = &[
     },
     Case {
         action: "DescribeSnapshots",
-        params: "SnapshotId=&OwnerId=&RestorableBy=&Filter=",
+        params: "SnapshotId=&Owner=&RestorableBy=&Filter=",
     },
     // A list of TAG-SPECIFICATION structures, and a list of HEALTH CHECK PATH structures,
     // on a mutation that creates a resource from them.

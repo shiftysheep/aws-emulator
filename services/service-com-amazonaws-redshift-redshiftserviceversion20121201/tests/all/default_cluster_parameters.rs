@@ -20,7 +20,7 @@
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{Answer, Emulator};
+use crate::cluster_lifecycle::{invalid_marker_message, Answer, Emulator};
 use crate::cluster_parameters::{create_group, default_family, reported_parameters, Reported};
 use crate::modify_cluster_parameter_group::{modify, reported};
 
@@ -313,9 +313,8 @@ async fn the_defaults_are_paged_over_the_documented_window() {
         }
     }
 
-    // A cursor this service did not hand out names a position past the end of
-    // the sequence rather than a mid-page offset: the read is SERVED with that
-    // empty last page.
+    // A cursor this service did not hand out names no position in the sequence
+    // at all: the read is REFUSED with the service's own invalid-marker sentence.
     for (case, cursor) in [
         ("not a cursor at all", "bogus"),
         ("a bare offset", "0"),
@@ -324,9 +323,9 @@ async fn the_defaults_are_paged_over_the_documented_window() {
     ] {
         let answer = describe(&emulator, &family, &[("Marker", cursor)]).await;
         assert_eq!(
-            (answer.status, answer.text("Marker")),
-            (200, None),
-            "case {case}: expected the cursor {cursor:?} served with an empty last page, got {} \
+            (answer.status, answer.text("Message")),
+            (400, Some(invalid_marker_message(cursor))),
+            "case {case}: expected the cursor {cursor:?} refused as an invalid marker, got {} \
              / {:?} with body {}",
             answer.status,
             answer.error_code(),

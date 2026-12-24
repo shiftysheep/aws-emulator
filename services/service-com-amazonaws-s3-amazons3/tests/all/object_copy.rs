@@ -905,12 +905,17 @@ async fn a_copy_source_precondition_that_does_not_hold_answers_412_and_writes_no
             served: true,
         },
         PreconditionRow {
-            case: "if-modified-since a time after the write",
+            // A date LATER than the server's own clock states no condition at all: "a date
+            // which is later than the server's current time is invalid" (RFC 2616 §14.25,
+            // *If-Modified-Since*) and an invalid date is one "a recipient MUST ignore" (RFC
+            // 7232 §3.3), so the copy RUNS. The refusal this member earns is pinned over the
+            // instants that are not later than the clock ([`super::copy_source_conditions`]).
+            case: "if-modified-since later than the server's clock",
             headers: vec![(
                 "x-amz-copy-source-if-modified-since".into(),
                 AFTER_EVERY_WRITE.into(),
             )],
-            served: false,
+            served: true,
         },
         PreconditionRow {
             case: "if-match true beside if-unmodified-since false, which is served",

@@ -87,6 +87,11 @@ pub mod orderable_instances;
 /// one projection every operation that answers with a `ReplicationConfig` goes through.
 pub mod replication_configs;
 
+/// The schema introspection of one endpoint: the record `RefreshSchemas` persists,
+/// `DescribeRefreshSchemasStatus` reports and `DescribeSchemas` reads the schema names off,
+/// which is about the ENDPOINT it names rather than a resource of its own.
+pub mod refresh_schemas;
+
 /// The write DMS makes into an Amazon S3 location it has been pointed at, to establish
 /// that it can store there what it is being asked to store: the access probe, and what the
 /// object store's answer to it established.
@@ -186,8 +191,12 @@ pub use replication_configs::{
     ComputeConfigRefusal, ReplicationConfigRecord, CAPACITY_UNITS, DEFAULT_MIN_CAPACITY_UNITS,
     MAX_REPLICATION_CONFIGS, REPLICATION_CONFIG_ARN_MEMBER,
 };
+pub use refresh_schemas::{
+    refresh_endpoint_not_found_message, schemas_never_refreshed_message, RefreshSchemasRecord,
+    REFRESH_SCHEMAS_REFRESHING, REFRESH_SCHEMAS_SUCCESSFUL,
+};
 pub use result_location::{probe_s3_access, ProbedLocation, S3_ACCESS_PROBE_KEY};
-pub use task_run::{advance_task_runs, TaskRun, FULL_LOAD_ONLY_FINISHED, STOPPED_NORMALLY};
+pub use task_run::{advance_task_runs, endpoint_schemas, TaskRun, FULL_LOAD_ONLY_FINISHED, STOPPED_NORMALLY};
 pub use task_settings::{
     default_task_settings, resolve_task_settings, validation_enabled, LOG_COMPONENTS,
     LOG_SEVERITY_DEFAULT,
@@ -1373,6 +1382,11 @@ pub struct ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     /// `TestConnection` is the operation that persists one and `DescribeConnections` the one
     /// that reports them.
     pub connections: BTreeMap<String, ConnectionRecord>,
+    /// Every endpoint schema introspection this emulator holds, keyed by the ARN of the
+    /// endpoint it is about, which is the only handle one has: `RefreshSchemas` is the
+    /// operation that persists one, and `DescribeRefreshSchemasStatus` and
+    /// `DescribeSchemas` the ones that report it.
+    pub refresh_schemas: BTreeMap<String, RefreshSchemasRecord>,
     /// Every premigration assessment run this emulator holds, keyed by ARN.
     /// `StartReplicationTaskAssessmentRun` is the operation that persists one and
     /// `DescribeReplicationTaskAssessmentRuns` the one that reports them, so every
@@ -1497,6 +1511,10 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
             // it arrives at on its own.
             task.settle_run(now);
         }
+
+        // A schema introspection is about an endpoint, which has now left the store if its
+        // removal had fallen due, and the refresh it records settles on a status of its own.
+        self.settle_refresh_schemas(now);
 
         // A connection is about an endpoint and a replication instance, both of which have
         // now left the store if their removal had fallen due, and the test it records

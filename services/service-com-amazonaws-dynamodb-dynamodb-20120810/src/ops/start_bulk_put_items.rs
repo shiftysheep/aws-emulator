@@ -40,6 +40,17 @@
 //! table cannot hold is counted among the operation's errors and the rest still land, the
 //! way an import task logs an error for one and carries on.
 //!
+//! A staged record is a WRITE REQUEST, so it may state the CONDITION its write is made
+//! under beside the item ([`crate::state::RecordCondition`]), and a record whose condition
+//! the item its key holds does not satisfy is SKIPPED: nothing is written for it, that item
+//! is left exactly as it was, no stream record is emitted for it, and it is reported under
+//! the operation's condition-check output rather than counted among its failed items — "the
+//! bulk operation finished without parsing or validation errors. Condition-check failures do
+//! not cause the operation to complete with errors" (`BulkOperationStatus`, COMPLETED) and
+//! "condition-check failures do not increase this count"
+//! (`BulkOperationDescription$FailedItemCount`), while the record is still one the operation
+//! PROCESSED ([`crate::state::ComAmazonawsDynamodbDynamodb20120810State::apply_bulk_put_records`]).
+//!
 //! WHAT ELSE IT READS AND WHAT ELSE IT WRITES. `OutputS3Configuration` names where the
 //! operation reports its per-record outcomes — a location every request must name — and the
 //! task that RAN materializes those objects there, through Amazon S3's own store on this
@@ -354,12 +365,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return started;
         }
-        let mut written: Vec<(crate::state::ItemKey, crate::state::Item)> = Vec::new();
         let mut counts = Counts::default();
         // The input records the task read and could not apply, with the reason each was
         // dropped: what the operation REPORTS into its output location
         // ([`crate::state::bulk_operation_output_objects`]).
         let mut dropped: Vec<crate::state::ImportItemError> = Vec::new();
+        // The input records it SKIPPED because the condition each stated was not met: what it
+        // reports under the other kind of output ([`crate::state::ConditionCheckFailure`]).
+        let mut skipped: Vec<crate::state::ConditionCheckFailure> = Vec::new();
         // The input objects the task read, with how far it got through each: the coverage the
         // operation REPORTS in its manifest
         // ([`crate::state::bulk_operation_output_objects`]).
@@ -373,25 +386,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 counts.processed = read.processed_item_count;
                 counts.failed = read.error_count;
                 counts.input_bytes = read.processed_size_bytes;
-                // Each decoded item is keyed against the table it is written into, and one the
-                // table cannot hold is counted among the failures instead
-                // ([`crate::state::keyed_items`], the one rule an imported item is held to).
-                let table = store.active_table_named(&region, &name, now).map_err(lift)?;
-                let keyed = crate::state::keyed_items(table, read.items);
-                counts.failed = counts.failed.saturating_add(keyed.error_count);
-                counts.stored_bytes = keyed.stored_bytes;
-                written.extend(keyed.items);
+                // Each decoded record is APPLIED to the table it addresses, in the order it
+                // was read and against the table as the records before it left it: a record
+                // the table cannot hold is counted among the failures, and one whose
+                // condition the item its key holds does not satisfy is SKIPPED — it writes
+                // nothing and is reported under the operation's condition-check output
+                // ([`crate::state::ComAmazonawsDynamodbDynamodb20120810State::apply_bulk_put_records`]).
+                let applied = store
+                    .apply_bulk_put_records(&region, &name, now, read.items)
+                    .map_err(lift)?;
+                counts.failed = counts.failed.saturating_add(applied.failed_item_count);
+                counts.written = applied.written_item_count;
+                counts.stored_bytes = applied.stored_bytes;
                 dropped.extend(read.errors);
-                dropped.extend(keyed.errors);
+                dropped.extend(applied.errors);
+                skipped = applied.condition_check_failures;
                 sources = read.sources;
             }
             Err(reason) => failure = Some(reason),
-        }
-        counts.written = i64::try_from(written.len()).unwrap_or(i64::MAX);
-        for (key, item) in written {
-            store
-                .put_item(&region, &name, now, key, item)
-                .map_err(lift)?;
         }
         // The changes this call made reach the table's stream before the response does, so a
         // consumer that reads the stream after seeing this answer sees them.
@@ -413,9 +425,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`crate::state::BulkOperation::cancel`]).
             cancelled_at: None,
             // What the task SETTLES INTO: a source it could not read at all is the one
-            // outcome that fails; a source it read every record of is a completion; and one
-            // whose records did not all land completed WITH ERRORS, which is what that status
-            // states and what the count beside it reports.
+            // outcome that fails; otherwise the status is decided by the records it could not
+            // PARSE OR VALIDATE and by nothing else — "the bulk operation finished without
+            // parsing or validation errors. Condition-check failures do not cause the
+            // operation to complete with errors" (`BulkOperationStatus`, COMPLETED), against
+            // "the bulk operation finished, but DynamoDB couldn't process at least one input
+            // item because of a parsing or validation error" (the same enum,
+            // COMPLETED_WITH_ERRORS). So a run every record of which was read and either
+            // written or skipped for its own condition completes, and the count beside it is
+            // the one that figure reports.
             status: match (counts.read_its_source, counts.failed) {
                 (false, _) => crate::state::BULK_OPERATION_STATUS_FAILED.to_string(),
                 (true, 0) => crate::state::BULK_OPERATION_STATUS_COMPLETED.to_string(),
@@ -453,6 +471,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &settled,
                 &sources,
                 &dropped,
+                &skipped,
             );
             if let Some(refused) = refused {
                 // The output IS the task's work, so a destination it could not report into is
@@ -475,11 +494,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 struct Counts {
     /// Whether the source was read at all, which is what decides the terminal status.
     read_its_source: bool,
-    /// Every record the task read, the ones it could not decode included.
+    /// Every record the task read, the ones it could not decode and the ones it skipped for
+    /// their own condition included: "this count includes successful writes, parsing or
+    /// validation failures, and condition-check failures"
+    /// (`BulkOperationDescription$ProcessedItemCount`).
     processed: i64,
     /// The items that landed in the table.
     written: i64,
-    /// The records the task read and could not write.
+    /// The records the task read and could not PARSE OR VALIDATE: "condition-check failures
+    /// do not increase this count" (`$FailedItemCount`), so a record skipped for its own
+    /// condition is counted by neither this figure nor the status it decides.
     failed: i64,
     /// The bytes of the source objects the task read.
     input_bytes: i64,

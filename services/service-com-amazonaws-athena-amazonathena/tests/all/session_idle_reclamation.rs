@@ -210,9 +210,9 @@ async fn a_session_left_idle_its_whole_window_is_reclaimed() {
             // no member of it, while a listing naming the state it reached reports it.
             let status = session_status(&router, &id).await;
             assert_eq!(
-                !status["EndDateTime"].is_null(),
+                status["EndDateTime"].as_f64().is_some_and(|end| end > 0.0),
                 expected == SESSION_STATE_TERMINATED,
-                "case {case:?} {point:?}: a session reports when it ended only once it has \
+                "case {case:?} {point:?}: a session reports an end it reached only once it has \
                  ended, got {status:?}"
             );
             if expected != SESSION_STATE_IDLE {

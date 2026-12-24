@@ -449,6 +449,79 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     }
 }
 
+/// What the exchange of one authorization code answered: the tokens of the sign-in that
+/// code authorized, and who it authorized them for.
+///
+/// Only what an OAuth 2.0 CLIENT of the pool is answered at the token endpoint crosses this
+/// seam — the tokens themselves and the user they were minted for — and nothing of the
+/// pool's configuration or key material.
+#[derive(Debug, Clone)]
+pub struct ExchangedGrant {
+    /// The pool whose authorization server issued the code and minted these tokens.
+    pub user_pool_id: String,
+    /// The stored user that authorized the grant.
+    pub username: String,
+    /// The tokens the exchange answered: the `access_token` and `id_token` of RFC 6749
+    /// §4.1.4, and the `refresh_token` beside them.
+    pub access_token: Option<String>,
+    pub id_token: Option<String>,
+    pub refresh_token: Option<String>,
+    /// How many seconds the access token stays valid, as the token endpoint reports it.
+    pub expires_in: i32,
+}
+
+/// Exchange the authorization code `code` at the user pool that issued it, for the app
+/// client `client_id` that was handed it and the callback `redirect_uri` the authorization
+/// request named — the exchange of RFC 6749 §4.1.3, performed IN THIS PROCESS.
+///
+/// The one answer to "what does this pool's token endpoint give for this code" for an OAuth
+/// 2.0 client of a pool that lives in this emulator and is served by a service OTHER than
+/// this one (an Application Load Balancer rule that authenticates users against a user pool
+/// completes the code exchange itself, and so does a developer portal gated by one): the
+/// grant is redeemed through the very seam that endpoint redeems one with, so a code the
+/// pool never issued resolves nothing here either.
+///
+/// Every reading is the token endpoint's own (`crate::service::oauth2`), in the same order,
+/// and each one that fails authorizes nothing: a value no pool of this emulator issued a
+/// code for, one already redeemed — the redemption REMOVES it, since "the client MUST NOT
+/// use the authorization code more than once" (RFC 6749 §4.1.2) — one the clock has
+/// expired, one issued to another app client, one issued for another callback ("their
+/// values MUST be identical", §4.1.3), and one bound to a proof key the caller holds no
+/// verifier for (RFC 7636 §4.6).
+///
+/// LOCK ORDER: this takes THIS service's state lock and nothing else, as the other readings
+/// a service outside this one makes of a pool do ([`super::published_pool_issuer`]).
+pub fn exchanged_authorization_code<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    client_id: &str,
+    redirect_uri: &str,
+    code: &str,
+    now: SystemTime,
+    credentials: &::emulator_server::CredentialStore,
+) -> Option<ExchangedGrant> {
+    let pools = service_state(engine)?;
+    let mut pools = pools.lock();
+    // Weighed BEFORE the grant is consumed, so a code this caller does not authorize is
+    // left exactly as it stands for the flow it belongs to rather than spent by it.
+    let held = pools.authorization_codes.get(code)?;
+    let authorizes = held.client_id == client_id
+        && redirect_uri_matches(&held.redirect_uri, redirect_uri)
+        && proof_key_satisfied(held, None);
+    if !authorizes {
+        return None;
+    }
+    let granted = pools.redeem_authorization_code(code, now)?;
+    let result = pools.issue_authorized_code_tokens(&granted, now, credentials)?;
+    Some(ExchangedGrant {
+        user_pool_id: granted.user_pool_id,
+        username: granted.username,
+        access_token: result.access_token,
+        id_token: result.id_token,
+        refresh_token: result.refresh_token,
+        expires_in: result.expires_in,
+    })
+}
+
 /// Whether the `code_verifier` an exchange presents satisfies the `code_challenge`
 /// the authorization request stated (RFC 7636 §4.6).
 ///

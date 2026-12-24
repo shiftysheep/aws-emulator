@@ -14,12 +14,16 @@
 //!
 //! Which authority that is, the suite drives through the service's whole surface rather than
 //! through the reading alone: the address a forwarding front end states the client dialled, the
-//! endpoint the request itself stated where that names something of this process, and otherwise
-//! the address this process is served at. A host naming ANOTHER server — another service's
-//! endpoint, or a hostname that names no address of this process — is never announced, because a
-//! client following such a URL would reach the wrong server, or nothing, although the create
-//! succeeded; that leg is driven over the reading itself in the state module's own tests, since
-//! the front door answers no request addressed to another server's host at all.
+//! endpoint the request itself stated where that is an address of this deployment, and
+//! otherwise the address this process is served at. A host naming ANOTHER service of AWS's own
+//! is never announced, because a client following such a URL would reach the wrong server, or
+//! leave this environment altogether, although the create succeeded; that leg is driven over
+//! the reading itself in the state module's own tests, since the front door answers no request
+//! addressed to another server's host at all.
+//!
+//! Whichever answers, the address is announced spelled so the client reading it can resolve and
+//! dial it: an address literal of the loopback interface is announced under the name reserved
+//! for that interface, carrying the port the request was answered at.
 //!
 //! The rows differ along what the rule generalises over: which of those three answers the
 //! request earns, the form of the endpoint it states (this process's own served address, the
@@ -39,6 +43,12 @@ use crate::key_signing_keys::{create_signing_kms_key, emulator_with_store};
 /// `https://<dialable host>:<the port it bound>`, so the base names a loopback address and a
 /// port. This is the configuration the rule is about — the one a client on this machine dials.
 const SERVED_BASE: &str = "https://127.0.0.1:37443";
+
+/// The base every URL announced for a client that dialled [`SERVED_BASE`] is rooted at: the
+/// same socket, with the loopback interface written as the NAME reserved for it rather than as
+/// an address literal, which is the spelling a client can resolve, dial and present in a TLS
+/// `server_name` extension.
+const ANNOUNCED_BASE: &str = "https://localhost:37443";
 
 /// This service's own published endpoint host: its `endpointPrefix` under the zone AWS
 /// publishes its endpoints in (`smithy_query(query="service_info")` reports the prefix
@@ -132,7 +142,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "a client that dialled this process's own served address",
         headers: &[("host", "127.0.0.1:37443")],
-        expected_base: SERVED_BASE,
+        expected_base: ANNOUNCED_BASE,
     },
     Row {
         // The same interface as [`SERVED_BASE`], differing from it in the PORT alone: the
@@ -140,7 +150,7 @@ const ROWS: &[Row] = &[
         // answers on whatever port the base it publishes for itself carries.
         case: "a client that dialled the served interface on another port",
         headers: &[("host", "127.0.0.1:37417")],
-        expected_base: "https://127.0.0.1:37417",
+        expected_base: "https://localhost:37417",
     },
     Row {
         // The loopback interface by its reserved NAME (RFC 6761) rather than by address, on a
@@ -157,7 +167,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "a request stating no endpoint at all",
         headers: &[],
-        expected_base: SERVED_BASE,
+        expected_base: ANNOUNCED_BASE,
     },
     Row {
         case: "a front end stating where the client dialled it",
@@ -166,7 +176,7 @@ const ROWS: &[Row] = &[
             ("x-forwarded-host", "127.0.0.1"),
             ("x-forwarded-port", "8443"),
         ],
-        expected_base: "https://127.0.0.1:8443",
+        expected_base: "https://localhost:8443",
     },
     Row {
         case: "a front end that terminated a plaintext hop",
@@ -298,21 +308,22 @@ async fn a_created_resource_is_announced_at_an_endpoint_this_emulator_answers_on
 }
 
 /// Every address of the loopback interface this test addresses a create at, each naming a PORT
-/// other than [`SERVED_BASE`]'s: the two ends of the range a TCP port is numbered in, a
-/// conventional alternate HTTPS port, an ephemeral port of the kind a data port bound at zero
-/// lands on, and the interface written as its reserved name (RFC 6761) rather than as an
-/// address.
-const ADDRESSED_AUTHORITIES: &[&str] = &[
-    "127.0.0.1:1",
-    "127.0.0.1:8443",
-    "127.0.0.1:42387",
-    "127.0.0.1:65535",
-    "localhost:42387",
+/// other than [`SERVED_BASE`]'s, beside the authority announced for it: the two ends of the
+/// range a TCP port is numbered in, a conventional alternate HTTPS port, an ephemeral port of
+/// the kind a data port bound at zero lands on, and the interface written as its reserved name
+/// (RFC 6761) rather than as an address. The PORT travels in every row; the interface is
+/// announced under its name, which is the spelling a client can resolve and dial.
+const ADDRESSED_AUTHORITIES: &[(&str, &str)] = &[
+    ("127.0.0.1:1", "localhost:1"),
+    ("127.0.0.1:8443", "localhost:8443"),
+    ("127.0.0.1:42387", "localhost:42387"),
+    ("127.0.0.1:65535", "localhost:65535"),
+    ("localhost:42387", "localhost:42387"),
 ];
 
 /// RULE: the authority a create announces is the one its request was ADDRESSED at, the port
-/// included, whenever that address names something of this process — the base this process
-/// publishes for itself answers only a request that addressed no endpoint of this process. A
+/// included, whenever that address is one of this deployment's — the base this process
+/// publishes for itself answers only a request that addressed no endpoint of this deployment. A
 /// process answers on every socket it has opened rather than only on the one base it publishes,
 /// and the port is the client's own account of where it dialled, so the published base's port is
 /// no reason to announce an address the client never dialled.
@@ -320,7 +331,7 @@ const ADDRESSED_AUTHORITIES: &[&str] = &[
 async fn a_create_announces_the_address_its_request_was_addressed_at() {
     let router = served_emulator();
     let kms_arn = create_signing_kms_key(&router, "addressed authorities").await;
-    for (index, authority) in ADDRESSED_AUTHORITIES.iter().enumerate() {
+    for (index, (authority, announced_authority)) in ADDRESSED_AUTHORITIES.iter().enumerate() {
         let case = *authority;
         let headers: &[(&str, &str)] = &[("host", authority)];
 
@@ -340,7 +351,7 @@ async fn a_create_announces_the_address_its_request_was_addressed_at() {
         let zone_id = inner(case, &inner(case, &created.body, "HostedZone"), "Id")
             .replace("/hostedzone/", "");
         let announced = location(case, &created);
-        let expected = format!("https://{authority}/2013-04-01/hostedzone/{zone_id}");
+        let expected = format!("https://{announced_authority}/2013-04-01/hostedzone/{zone_id}");
         assert_eq!(
             announced, expected,
             "case {case:?}: expected the hosted zone announced at {expected:?}, got {announced:?}"
@@ -388,11 +399,167 @@ async fn a_create_announces_the_address_its_request_was_addressed_at() {
             key.status, key.body
         );
         let announced = location(case, &key);
-        let expected =
-            format!("https://{authority}/2013-04-01/keysigningkey/{zone_id}/{key_name}");
+        let expected = format!(
+            "https://{announced_authority}/2013-04-01/keysigningkey/{zone_id}/{key_name}"
+        );
         assert_eq!(
             announced, expected,
             "case {case:?}: expected the key announced at {expected:?}, got {announced:?}"
+        );
+    }
+}
+
+/// One hop: what a forwarding front end states about where the client dialled IT, and the base
+/// every URL announced for that client has to be rooted at.
+struct Hop {
+    case: &'static str,
+    /// The `host[:port]` the front end states the client dialled it at.
+    forwarded_host: &'static str,
+    /// The port it states separately, for a host that names none; empty when it states none.
+    forwarded_port: &'static str,
+    /// The scheme it states it presented; empty when it states none.
+    forwarded_proto: &'static str,
+    expected_base: &'static str,
+}
+
+/// The hops this test drives, differing along what the rule generalises over: the FORM of the
+/// address the client dialled (a name in an operator's own zone, a single-label container name,
+/// a name carrying no port, an address of another interface), whether the port is stated in the
+/// host or on its own, the scheme the front end presented, and an endpoint host of AWS's own
+/// naming a service that is not this one.
+const HOPS: &[Hop] = &[
+    Hop {
+        case: "an alias in an operator's own zone",
+        forwarded_host: "zones.internal.example:8443",
+        forwarded_port: "",
+        forwarded_proto: "",
+        expected_base: "https://zones.internal.example:8443",
+    },
+    Hop {
+        case: "the container name a client resolves this emulator by",
+        forwarded_host: "aws-emulator",
+        forwarded_port: "9297",
+        forwarded_proto: "",
+        expected_base: "https://aws-emulator:9297",
+    },
+    Hop {
+        case: "a front end that terminated a plaintext hop",
+        forwarded_host: "gateway.example.com",
+        forwarded_port: "",
+        forwarded_proto: "http",
+        expected_base: "http://gateway.example.com",
+    },
+    Hop {
+        case: "a front end reached at an address of another interface",
+        forwarded_host: "198.51.100.7:8443",
+        forwarded_port: "",
+        forwarded_proto: "",
+        expected_base: "https://198.51.100.7:8443",
+    },
+    Hop {
+        // Another service's endpoint host is no address of this deployment to announce: the
+        // endpoint the request itself was answered at stands instead.
+        case: "a front end pointed at another service's endpoint host",
+        forwarded_host: "kms.us-east-1.amazonaws.com",
+        forwarded_port: "",
+        forwarded_proto: "",
+        expected_base: ANNOUNCED_BASE,
+    },
+];
+
+/// RULE: a request that reached this emulator through a FRONT END is announced the address that
+/// front end states the client dialled it at, whatever name that is — the client resolves that
+/// name and nothing else, so it is the one address a URL handed to it leads back to — and only
+/// an endpoint host of AWS's own naming another service is refused, because a client following
+/// such a URL would be sent to a server that is not this one.
+#[tokio::test]
+async fn a_create_announces_the_address_a_front_end_states_the_client_dialled() {
+    let router = served_emulator();
+    let kms_arn = create_signing_kms_key(&router, "forwarded endpoints").await;
+    for (index, hop) in HOPS.iter().enumerate() {
+        let case = hop.case;
+        // The front end re-addressed the request to the socket this process is served on, which
+        // is what the `Host` field carries after the hop.
+        let mut headers: Vec<(&str, &str)> = vec![
+            ("host", "127.0.0.1:37443"),
+            ("x-forwarded-host", hop.forwarded_host),
+        ];
+        if !hop.forwarded_port.is_empty() {
+            headers.push(("x-forwarded-port", hop.forwarded_port));
+        }
+        if !hop.forwarded_proto.is_empty() {
+            headers.push(("x-forwarded-proto", hop.forwarded_proto));
+        }
+
+        let created = call(
+            &router,
+            "POST",
+            "/2013-04-01/hostedzone",
+            &create_zone_body("forwarded.example.com", &format!("forwarded-{index}"), ""),
+            &headers,
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: creating the hosted zone must be served, got {} with body {}",
+            created.status, created.body
+        );
+        let zone_id =
+            inner(case, &inner(case, &created.body, "HostedZone"), "Id").replace("/hostedzone/", "");
+        let announced = location(case, &created);
+        let expected = format!("{}/2013-04-01/hostedzone/{zone_id}", hop.expected_base);
+        assert_eq!(
+            announced, expected,
+            "case {case:?}: expected the hosted zone announced at {expected:?}, got {announced:?}"
+        );
+
+        // The nested create of the same request's endpoint is announced there too, so one hop
+        // is read the same way by every create of this service.
+        let key_name = format!("ksk_forwarded_{index}");
+        let key = call(
+            &router,
+            "POST",
+            "/2013-04-01/keysigningkey",
+            &format!(
+                "<CreateKeySigningKeyRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+                 <CallerReference>ksk-{zone_id}</CallerReference>\
+                 <HostedZoneId>{zone_id}</HostedZoneId>\
+                 <KeyManagementServiceArn>{kms_arn}</KeyManagementServiceArn>\
+                 <Name>{key_name}</Name><Status>ACTIVE</Status>\
+                 </CreateKeySigningKeyRequest>"
+            ),
+            &headers,
+        )
+        .await;
+        assert_eq!(
+            key.status, 201,
+            "case {case:?}: creating the key-signing key must be served, got {} with body {}",
+            key.status, key.body
+        );
+        let announced = location(case, &key);
+        let expected = format!(
+            "{}/2013-04-01/keysigningkey/{zone_id}/{key_name}",
+            hop.expected_base
+        );
+        assert_eq!(
+            announced, expected,
+            "case {case:?}: expected the key announced at {expected:?}, got {announced:?}"
+        );
+
+        // The path the header names is the one the zone is read back at, so a client that
+        // follows the announced URL reaches the resource the create made.
+        let fetched = call(
+            &router,
+            "GET",
+            &format!("/2013-04-01/hostedzone/{zone_id}"),
+            "",
+            &headers,
+        )
+        .await;
+        assert_eq!(
+            fetched.status, 200,
+            "case {case:?}: the announced path must serve the zone, got {} with body {}",
+            fetched.status, fetched.body
         );
     }
 }

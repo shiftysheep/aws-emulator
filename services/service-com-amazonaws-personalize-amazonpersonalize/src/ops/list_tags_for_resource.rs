@@ -3,9 +3,9 @@
 //! @op ListTagsForResource
 //!
 //! RULE: a tag listing REPORTS the tags the store holds for the resource its `resourceArn`
-//! addresses — the ones that resource's create was given — and refuses an ARN that
-//! addresses no resource of this account with `ResourceNotFoundException`, worded for the
-//! kind the ARN names. It writes nothing.
+//! addresses — the ones that resource's create was given, as every later tag write left
+//! them — and refuses an ARN that addresses no resource of this account with
+//! `ResourceNotFoundException`, worded for the kind the ARN names. It writes nothing.
 //!
 //! ## Shape of an operation
 //!

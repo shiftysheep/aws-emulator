@@ -104,6 +104,17 @@ aws-lc-rs = "1"
 # Renders a request body's SHA-256 digest as the hex a wallet authentication token carries it
 # in (src/state/resource_payment_tokens.rs).
 hex = { workspace = true }
+# `aws-sdk-kms`: a batch evaluation or recommendation job started under a customer managed key
+# has the key service draw the data key its data is sealed under, and a read of such a job opens
+# that data key again for the caller making the read (src/state/job_encryption.rs). Only the
+# generated client is needed: the emulator supplies the transport, so the SDK's own TLS and DNS
+# stacks are never used.
+aws-sdk-kms = { version = "1", default-features = false }
+# The KMS store, for the judgement a job's own key makes before anything is encrypted under it:
+# whether this service acting for the job, and the caller having it do so, may draw a data key
+# from that key is KMS's own decision, taken where the key policy and the grants on the key live
+# (src/state/job_encryption.rs).
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # `aws-sdk-secretsmanager`: an API key credential provider keeps its key in a Secrets
 # Manager secret rather than in either AgentCore plane's store, so `GetResourceApiKey`
 # reads the key out of the service that holds it, through the in-process callback into
@@ -217,10 +228,15 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # (tests/all/batch_evaluation_results_reach_their_log_group.rs). Amazon CloudWatch, which the
 # same suite reads the published scores from, is already a dependency of this crate.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# AWS KMS is also mounted beside this one in the test harness: a job started under a customer
+# managed key is judged by that key's own policy and the grants on it, so the suite mints real
+# keys through KMS's own API and drives the judgement against the service that holds them
+# (tests/all/job_encryption_keys.rs). It is a normal dependency of this crate as well (the
+# judgement reads its store); this entry only states that the harness mounts it.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # Percent-encodes an `@httpLabel` / `@httpQuery` value the way an AWS SDK does, so the
 # test harness never hand-rolls RFC 3986 escaping.
-percent-encoding = "2.3"
-# Mints the real certificate authorities that suite puts in those secrets — one inside its
+percent-encoding = "2.3"# Mints the real certificate authorities that suite puts in those secrets — one inside its
 # validity window, one expired, one not yet valid — so what is asserted is a reading of real
 # X.509 material rather than of text shaped like it.
 rcgen = "0.13"

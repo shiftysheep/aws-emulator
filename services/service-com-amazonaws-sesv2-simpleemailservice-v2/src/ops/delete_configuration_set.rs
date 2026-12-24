@@ -145,10 +145,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let name = input.configuration_set_name;
-        if !crate::state::configuration_set_name_is_valid(&name) {
+        if let Some(refusal) = crate::state::configuration_set_name_refusal(&name) {
             return Err(DeleteConfigurationSetErrorModeled::BadRequestException(
                 BadRequestException {
-                    message: Some(crate::state::configuration_set_name_invalid(&name)),
+                    message: Some(refusal),
                 },
             )
             .into());

@@ -817,9 +817,8 @@ async fn snapshot_policy_round_trips_through_its_own_lifecycle() {
          {code}"
     );
     assert_eq!(
-        message,
-        format!("Snapshot policy '{id}' does not exist."),
-        "expected the message to name the requested id, got {message:?}"
+        message, "Unable to describe snapshot policy because the snapshot policy is not found",
+        "expected the fixed sentence this error class states, got {message:?}"
     );
 
     // The policies the delete did not name are untouched.
@@ -988,9 +987,8 @@ async fn policy_describes_select_by_id_and_filter_together_and_page() {
         "expected HTTP 400 SnapmirrorPolicyNotFound for an absent id, got {status} {code}"
     );
     assert_eq!(
-        message,
-        format!("SnapMirror policy '{absent}' does not exist."),
-        "expected the message to name the requested id, got {message:?}"
+        message, "Unable to describe SnapMirror policy because the SnapMirror policy is not found",
+        "expected the fixed sentence this error class states, got {message:?}"
     );
     let (status, code, _) = error_of(
         &router,

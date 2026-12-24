@@ -52,6 +52,13 @@ const OUTPUT_LOCATION: &str = "s3://athena-results/session-listing-states/";
 /// used the other way, nowhere near due — for as long as any test run takes.
 const WELL_PAST_ANY_RUN: Duration = Duration::from_secs(3_600);
 
+/// How long ago a calculation whose run has reported NOTHING is seeded as submitted: past the
+/// span a calculation is CREATED for ([`state::CALCULATION_CREATED`]) and far inside the span a
+/// run of it could still report ([`state::CALCULATION_RUN_REPORT_CEILING`]), so the record is
+/// work in flight for as long as any test run takes.
+const SUBMITTED_WHILE_IN_FLIGHT: Duration =
+    state::CALCULATION_CREATED.saturating_add(Duration::from_millis(500));
+
 /// Create one Spark enabled workgroup the sessions below run in.
 async fn given_spark_work_group(router: &MultiServiceRouter, name: &str) {
     let (status, created) = call(
@@ -110,7 +117,8 @@ fn given_session(engine: &engine::InMemoryEngine, work_group: &str, state: &str)
             id.clone(),
             work_group.to_string(),
             "print('seeded')".to_string(),
-            long_ago,
+            now.checked_sub(SUBMITTED_WHILE_IN_FLIGHT)
+                .expect("an instant this far back exists"),
         );
         store.lock().calculations.insert(calculation, None);
     }

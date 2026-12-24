@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let tallies = {
             let mut pending = executions.lock();
             pending.time_out_due_executions_everywhere(now);
-            crate::state::tally_job_executions(&pending)
+            crate::state::tally_job_executions(&pending, now)
         };
 
         // LOCK ORDER: this service's store first, the shared jobs store second, as

@@ -11,7 +11,20 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#DescribeEffectivePatchesForPatchBaselineRequest")]
+// `skip_validation = ["MaxResults"]`: the live service enforces only the LOWER bound of this
+// member's modelled range server-side. `PatchBaselineMaxResults` declares `@range` 1..100, and
+// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+// `ssm-effective-patches-baseline-id-and-page-size-ceilings` step `task#3`) shows a
+// `MaxResults` of 101 SERVED, exactly as the sibling available-patch read whose `MaxResults`
+// targets the same shape is recorded serving one. The boundary walk enforces a declared range
+// whole or not at all, so the member's band is judged in the handler instead
+// ([`crate::state::patch_catalog::effective_patch_page_size`]), which states the floor in the
+// same clause the walk would have. The sibling reads whose `MaxResults` targets the same shape
+// and whose band nothing recorded contradicts keep the modelled one.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ssm#DescribeEffectivePatchesForPatchBaselineRequest",
+    skip_validation = ["MaxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeEffectivePatchesForPatchBaselineInput {
     pub baseline_id: String,

@@ -2766,6 +2766,23 @@ pub fn missing_application_in_account_message(name: &str) -> String {
     )
 }
 
+/// How the snapshot READER words that same lookup miss: the name the caller asked for and
+/// the account it was resolved in, both QUOTED, the account named as the account it is, and
+/// the sentence closed with a period.
+///
+/// A second template rather than a second spelling of one: this API words a refusal per
+/// OPERATION, and the operation that reads one snapshot by name states the miss of the
+/// application the snapshot belongs to in this form, while the operations that CREATE a
+/// snapshot state it in the plain one ([`missing_application_in_account_message`]). A client
+/// matches the message of the operation it called, so collapsing the two would leave it
+/// unable to match either.
+pub fn missing_application_in_quoted_account_message(name: &str) -> String {
+    format!(
+        "Application '{name}' does not exist under account '{}'.",
+        ::engine::emulator_account_id()
+    )
+}
+
 /// How this service words a create refused because an application of that name is already
 /// stored: the SAME sentence shape a lookup miss uses
 /// ([`missing_application_message`]) — the resource the request named, quoted, then what

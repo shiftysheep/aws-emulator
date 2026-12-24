@@ -333,7 +333,11 @@ fn body_carried_rows() -> Vec<Row> {
             requirement: "Member must have value less than or equal to 50".to_string(),
         },
         // A range member NESTED inside a body member: a structure travels in the body, so
-        // everything below a member is carried there too.
+        // everything below a member is carried there too. The MINIMUM is the bound stated
+        // here: this service does not apply that member's modelled maximum to the value a
+        // request states — a traversal asking for more hops than the maximum is served at the
+        // deepest walk the service runs (`src/service/unenforced_traversal_depth.rs`), which
+        // `tests/all/graph_query.rs` drives — so a value above it is no refusal to state.
         Row {
             case: "a range member nested in a match clause (QueryGraph)",
             method: "POST",
@@ -343,12 +347,12 @@ fn body_carried_rows() -> Vec<Row> {
                 json!({ "relationPattern": {
                     "relationType": "LINEAGE",
                     "relationDirection": "OUT",
-                    "maxPathLength": 6,
+                    "maxPathLength": 0,
                 } }),
             ] })),
             member: "match.2.member.relationPattern.maxPathLength",
-            rejected: "6".to_string(),
-            requirement: "Member must have value less than or equal to 5".to_string(),
+            rejected: "0".to_string(),
+            requirement: "Member must have value greater than or equal to 1".to_string(),
         },
     ]
 }

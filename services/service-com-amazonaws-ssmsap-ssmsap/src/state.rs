@@ -4456,9 +4456,11 @@ pub fn not_registered_successfully() -> ConflictException {
 /// ([`not_registered_successfully`]) into its own modelled error variant — the same
 /// convention [`application_status_move_available`] follows for the weaker rule and
 /// [`application_control_available`] for the in-flight gate. It is asked of the
-/// application's own registration outcome alone, never of what else is in flight, and
-/// WHERE a handler asks it relative to that separate gate stays the handler's decision,
-/// stated where it calls this.
+/// application's own registration outcome alone, never of what else is in flight, so
+/// every handler that carries this precondition asks it BEFORE that separate gate: a
+/// registration still under way is itself a change the clock owes the application, and
+/// asking the in-flight gate first would answer this precondition with the work in
+/// flight for exactly the applications that have not met it.
 pub fn registration_complete(application: &StoredApplication) -> Result<(), ConflictException> {
     if !application.registered_successfully() {
         return Err(not_registered_successfully());

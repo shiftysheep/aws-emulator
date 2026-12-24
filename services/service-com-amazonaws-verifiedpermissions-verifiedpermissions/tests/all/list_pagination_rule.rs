@@ -81,7 +81,12 @@ struct Listing {
 /// `label` distinguishes the resources whose names are unique account-wide — a
 /// policy store alias, and the user pool an identity source references — so a
 /// suite can seed two stores on one router and still create each resource.
-async fn seed_store(router: &MultiServiceRouter, label: &str, count: usize) -> Vec<Listing> {
+async fn seed_store(
+    router: &MultiServiceRouter,
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
+    label: &str,
+    count: usize,
+) -> Vec<Listing> {
     let store_id = store(router).await;
 
     for i in 0..count {
@@ -122,23 +127,17 @@ async fn seed_store(router: &MultiServiceRouter, label: &str, count: usize) -> V
     }
 
     // One pool, referenced by every seeded identity source: an identity source
-    // can only name a user pool the user-pool service really holds.
-    let pool = user_pool_arn(
+    // can only name a user pool the user-pool service really holds. A policy
+    // store holds ONE identity source through `CreateIdentitySource` (the
+    // published quota), so the several this paging rule needs are seeded
+    // straight into the state the read walks — what is under test here is the
+    // LIST.
+    let _pool = user_pool_arn(
         SIGNING_REGION,
         &user_pool(router, &format!("{label}-pagination-pool")).await,
     );
-    for i in 0..count {
-        ok(
-            router,
-            "CreateIdentitySource",
-            &json!({
-                "policyStoreId": store_id,
-                "principalEntityType": format!("MyCorp::User{i:03}"),
-                "configuration": { "cognitoUserPoolConfiguration": { "userPoolArn": pool } },
-            }),
-        )
-        .await;
-    }
+    let entity_types: Vec<String> = (0..count).map(|i| format!("MyCorp::User{i:03}")).collect();
+    crate::list_identity_sources::seed_sources(engine, &store_id, &entity_types);
 
     vec![
         Listing {
@@ -167,8 +166,11 @@ async fn seed_store(router: &MultiServiceRouter, label: &str, count: usize) -> V
 
 /// Every `@paginated` list operation this service implements, each with
 /// [`SEEDED`] resources of its kind already persisted.
-async fn seeded_listings(router: &MultiServiceRouter) -> Vec<Listing> {
-    let mut listings = seed_store(router, "paged", SEEDED).await;
+async fn seeded_listings(
+    router: &MultiServiceRouter,
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
+) -> Vec<Listing> {
+    let mut listings = seed_store(router, engine, "paged", SEEDED).await;
     // `ListPolicyStoreAliases` enumerates the ACCOUNT's aliases rather than one
     // store's, so it takes no `policyStoreId` and the aliases seeded above are
     // all of them.
@@ -274,8 +276,8 @@ async fn walk(
 /// order with a `nextToken` present exactly while resources remain.
 #[tokio::test]
 async fn every_list_operation_pages_by_the_same_rule() {
-    let router = super::harness::router();
-    let listings = seeded_listings(&router).await;
+    let (router, engine) = super::harness::router_with_engine();
+    let listings = seeded_listings(&router, &engine).await;
 
     for listing in &listings {
         let operation = listing.operation;
@@ -406,8 +408,8 @@ async fn assert_cursor_refused(
 /// page, which would hide the client's mistake.
 #[tokio::test]
 async fn every_list_operation_refuses_a_forged_cursor_the_same_way() {
-    let router = super::harness::router();
-    let listings = seeded_listings(&router).await;
+    let (router, engine) = super::harness::router_with_engine();
+    let listings = seeded_listings(&router, &engine).await;
 
     // Rows differ along HOW the cursor is wrong: not this service's encoding at
     // all, an odd number of hex digits, hex that decodes to bytes which are not
@@ -507,8 +509,8 @@ fn respellings(minted: &str) -> Vec<(String, String)> {
 /// each refusal is about the spelling and not about the position it names.
 #[tokio::test]
 async fn every_list_operation_refuses_every_spelling_but_the_one_it_issued() {
-    let router = super::harness::router();
-    let listings = seeded_listings(&router).await;
+    let (router, engine) = super::harness::router_with_engine();
+    let listings = seeded_listings(&router, &engine).await;
 
     for listing in &listings {
         let operation = listing.operation;
@@ -557,8 +559,8 @@ async fn every_list_operation_refuses_every_spelling_but_the_one_it_issued() {
 /// other listing refuses it, and only the one that minted it resumes with it.
 #[tokio::test]
 async fn a_cursor_is_accepted_only_by_the_listing_that_minted_it() {
-    let router = super::harness::router();
-    let listings = seeded_listings(&router).await;
+    let (router, engine) = super::harness::router_with_engine();
+    let listings = seeded_listings(&router, &engine).await;
 
     // One real cursor per listing, so the rows below differ along WHICH of this
     // service's own cursors is submitted to WHICH listing.
@@ -595,12 +597,12 @@ const SEEDED_PER_STORE: usize = 2;
 /// than resuming that store's walk at a key drawn from somewhere else.
 #[tokio::test]
 async fn a_store_scoped_cursor_is_refused_by_another_store() {
-    let router = super::harness::router();
+    let (router, engine) = super::harness::router_with_engine();
     // Two stores holding the same kinds of resource. `ListPolicyStoreAliases` is
     // not among these listings: it enumerates the ACCOUNT's aliases, so it has
     // one enumeration and no store to disagree about.
-    let first = seed_store(&router, "first", SEEDED_PER_STORE).await;
-    let second = seed_store(&router, "second", SEEDED_PER_STORE).await;
+    let first = seed_store(&router, &engine, "first", SEEDED_PER_STORE).await;
+    let second = seed_store(&router, &engine, "second", SEEDED_PER_STORE).await;
 
     for (mine, other) in first.iter().zip(second.iter()) {
         let operation = mine.operation;

@@ -926,6 +926,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
+        // And the AMI those launch parameters name has to EXIST: an instance has nothing to run
+        // without the image its version names, so a group pointed at an id the account can see
+        // no image under could launch nothing at all
+        // ([`crate::state::group_configuration::unresolvable_launch_image_error`]). Asked
+        // against the account's own Amazon EC2 images and before the group's name is weighed
+        // and before anything is stored, so the create leaves no group behind and the name it
+        // asked for stays free.
+        if let Some(refusal) = crate::state::group_configuration::unresolvable_launch_image_error(
+            &*self.engine,
+            &region,
+            input.launch_template.as_ref(),
+            input.mixed_instances_policy.as_ref(),
+        ) {
+            return Err(refusal);
+        }
+
         // And the AMI those launch parameters name has to be one that TYPE can run: an
         // instance runs the machine code of one processor architecture, so a group pointed at
         // a version pairing an image with a type of another architecture could launch nothing

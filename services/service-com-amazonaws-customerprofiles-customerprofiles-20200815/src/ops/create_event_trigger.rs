@@ -230,7 +230,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             event_trigger_conditions: input.event_trigger_conditions,
             segment_filter: input.segment_filter,
             intent_filter_definition: input.intent_filter_definition,
-            event_trigger_limits: input.event_trigger_limits,
+            // A trigger controls how often it fires for one profile whether or not the
+            // create said so, so a create stating no limits is held under the service's own
+            // policy ([`crate::state::default_event_trigger_limits`]) rather than under none.
+            event_trigger_limits: Some(
+                input
+                    .event_trigger_limits
+                    .unwrap_or_else(crate::state::default_event_trigger_limits),
+            ),
             tags: input.tags,
             created_at: now,
             // Nothing has edited the trigger yet, so it was last updated when it was

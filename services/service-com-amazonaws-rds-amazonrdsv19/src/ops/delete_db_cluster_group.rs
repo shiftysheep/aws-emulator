@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDBClusterGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDBClusterGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation accepts the delete of a DB cluster group held in this
+//! service's store — the group reports `deleting` and the clock owes its removal — and keeps
+//! the group's automated backups where the request asked for them to be kept, which is what
+//! `DescribeDBClusterGroupAutomatedBackups` reports. It is the ONLY file to touch for this
+//! operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDBClusterGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! broken".
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +150,145 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDBClusterGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDBClusterGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // RDS is regional: only the Region the request was signed for is in scope, so a group
+        // of another Region is one this call does not hold.
+        let region =
+            crate::state::request_region(ctx).map_err(DeleteDBClusterGroupError::validation)?;
+        // `DBClusterGroupIdentifier` "is stored as a lowercase string", so the reference is
+        // folded the way `CreateDBClusterGroup` folded the record's key
+        // ([`crate::state::db_cluster_group_key`]) and a delete spelling the identifier in
+        // another case addresses the one record. Its shape is the member's own `@length` and
+        // `@pattern`, already refused before this handler runs.
+        let named = input.db_cluster_group_identifier.as_str();
+        let identifier = crate::state::db_cluster_group_key(named);
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a delete of nothing reported as a success.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        // A delete materialises the transitions the clock already made due first, so a group
+        // whose own removal was owed is gone by the time this call looks for it.
+        store.settle_due_transitions(&region);
+
+        let key = (region.clone(), identifier.clone());
+        // "The specified DB cluster group wasn't found. Verify that the DB cluster group
+        // identifier is correct": an identifier no create stored in this Region — and one
+        // whose delete has already run its course — is the modelled not-found fault, which is
+        // what a caller deleting if-exists and one waiting for a delete to finish both branch
+        // on. The sentence echoes the identifier as the REQUEST spelled it.
+        let Some(record) = store.db_cluster_groups.get(&key) else {
+            return Err(DeleteDBClusterGroupErrorModeled::DBClusterGroupNotFoundFault(
+                DBClusterGroupNotFoundFault {
+                    message: Some(crate::state::db_cluster_group_not_found_message(named)),
+                },
+            )
+            .into());
+        };
+        // "You can't delete a DB cluster group that has deletion protection enabled" — a
+        // SETTING of the group the request conflicts with, not a state the group is passing
+        // through: the caller turns it off with `ModifyDBClusterGroup` and calls again, so the
+        // refusal is the Query API's `InvalidParameterCombination` a client treats as
+        // terminal, worded as every delete of this front door words it
+        // ([`crate::state::deletion_protection_refusal_message`]). The modelled
+        // `InvalidDBClusterGroupStateFault` stays for the states a delete really cannot be
+        // taken in.
+        if record.deletion_protection {
+            return Err(DeleteDBClusterGroupError::invalid_parameter_combination(
+                crate::state::deletion_protection_refusal_message(
+                    crate::state::DELETION_PROTECTED_CLUSTER_GROUP,
+                ),
+            ));
+        }
+        // A delete "can't be canceled or reverted after it begins", so a second delete inside
+        // the window is the modelled state fault rather than a second acknowledgement. Every
+        // other status accepts the delete — a provisioning status this emulator's clock has
+        // yet to settle included — because a delete does not need the group to be up, exactly
+        // as `DeleteDBCluster` takes a cluster that is still coming up.
+        if record.is_deleting() {
+            return Err(
+                DeleteDBClusterGroupErrorModeled::InvalidDBClusterGroupStateFault(
+                    InvalidDBClusterGroupStateFault {
+                        message: Some(crate::state::db_cluster_group_already_deleting_message(
+                            &record.identifier,
+                            &record.status,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        // "Remove all DB clusters from the DB cluster group with
+        // RemoveDBClusterFromDBClusterGroup before you delete it": a group that still holds
+        // members cannot be deleted, because its members would be left naming a group this
+        // store no longer holds. The membership is the group's own record
+        // (`DBClusterGroupMembers`), so it is read off that record.
+        if !record.member_cluster_arns.is_empty() {
+            return Err(
+                DeleteDBClusterGroupErrorModeled::InvalidDBClusterGroupStateFault(
+                    InvalidDBClusterGroupStateFault {
+                        message: Some(
+                            crate::state::DB_CLUSTER_GROUP_STILL_HAS_MEMBERS_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Every refusal is behind us, so the delete is ACCEPTED from here.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDBClusterGroup"))
+        // The automated backups this delete is asked to KEEP, taken from the group's backup
+        // settings as they stand. `DeleteAutomatedBackups` — "specifies whether to remove the
+        // automated backups of the DB cluster group immediately after you delete the DB
+        // cluster group … the default is to remove the automated backups immediately" — so
+        // the backups outlive the group only where the request asked for exactly that by
+        // sending the member FALSE. Read once the refusals are answered, so a delete that is
+        // refused retains nothing.
+        let retained = match input.delete_automated_backups == Some(false) {
+            true => {
+                let mint = store.next_mint();
+                store
+                    .db_cluster_groups
+                    .get(&key)
+                    .map(|group| crate::state::RetainedClusterGroupBackupRecord::of(group, mint))
+            }
+            false => None,
+        };
+        // The group reports `deleting` from now on and the clock owes its removal, which the
+        // next call materialises; the answer is the record as it NOW stands, which is what
+        // Amazon RDS reports for an accepted delete.
+        let deleting = match store.db_cluster_groups.get_mut(&key) {
+            Some(record) => {
+                record.begin_deletion();
+                record.to_wire()
+            }
+            // Unreachable: the group was found above under this one hold of the store's guard,
+            // which nothing has released since. Answered as the not-found fault the identifier
+            // would earn rather than with a panic in a request path.
+            None => {
+                return Err(DeleteDBClusterGroupErrorModeled::DBClusterGroupNotFoundFault(
+                    DBClusterGroupNotFoundFault {
+                        message: Some(crate::state::db_cluster_group_not_found_message(named)),
+                    },
+                )
+                .into())
+            }
+        };
+        // The backups the delete was asked to keep, stored now that the delete is accepted:
+        // the group record itself is dropped when the removal falls due, and this record is
+        // what `DescribeDBClusterGroupAutomatedBackups` reports as `retained` after that and
+        // `DeleteDBClusterGroupAutomatedBackup` reclaims. A delete that was NOT asked to keep
+        // them stores nothing, so "the automated backups are removed immediately" is what the
+        // store shows.
+        if let Some(backup) = retained {
+            store.retain_cluster_group_automated_backup(backup);
+        }
+
+        Ok(DeleteDBClusterGroupOutput {
+            db_cluster_group: Some(deleting),
+        })
     }
 }

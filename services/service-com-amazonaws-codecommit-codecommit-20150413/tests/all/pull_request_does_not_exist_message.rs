@@ -25,8 +25,10 @@
 //! past the minted one, a single digit, a nine-digit id, each side of the 32-bit
 //! range, the largest id that fits in 64 bits, and a leading-zero spelling), the
 //! repository the call is scoped to (two differently shaped names), and, for the
-//! second arm, ids that WERE minted and whose repository is gone, with the message
-//! compared byte for byte on every row.
+//! second arm, ids that WERE minted and whose repository is gone — asked both of the
+//! operations that carry nothing but the id and of the ones that also carry a
+//! `repositoryName` the account still holds — with the message compared byte for byte
+//! on every row.
 //!
 //! Neighbouring suites own the neighbouring rules: `pull_request_identifier_refusals`
 //! pins what a carried value that is not an id at all is refused with, and
@@ -41,7 +43,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::harness::{error_with_message, withdrawn_pull_request, PULL_REQUEST_DOES_NOT_EXIST};
 use crate::pull_request_comments::pull_request_on;
 use crate::pull_request_identifier_refusals::{fixture_on, Fixture, PULL_REQUEST_ID_OPERATIONS};
-use crate::repository_lifecycle::{emulator, ok};
+use crate::repository_lifecycle::{emulator, ok, string_at};
 
 /// The status the modelled error carries.
 const CLIENT_ERROR_STATUS: u16 = 400;
@@ -305,6 +307,94 @@ async fn a_minted_id_whose_repository_was_deleted_is_worded_with_the_id_it_names
             );
         }
     }
+}
+
+/// The repository-scoped half of that second arm: the operations that carry a
+/// `repositoryName` as well as the id — the merge strategies and the pull request's
+/// comments among them — asked for an id the account MINTED and can no longer serve,
+/// while naming a repository it still holds.
+///
+/// These operations resolve a repository too, so a row has to name one that is there
+/// for the call to reach the pull-request lookup at all; the id whose repository was
+/// deleted therefore arrives beside a DIFFERENT, live repository. The wording still
+/// turns on the id's provenance alone — neither the repository the call named nor the
+/// operation that read the member reaches it — which is the same rule the two tables
+/// above pin for an id nothing was minted as.
+#[tokio::test]
+async fn a_repository_scoped_call_words_a_withdrawn_id_by_the_id_it_names() {
+    let router = emulator();
+    // The pull request whose repository goes away, and the one whose repository stays:
+    // every row below names the repository that stays, so the call gets past the
+    // repository lookup and reaches the id.
+    let withdrawn = pull_request_on(&router, "pull-request-withdrawn-scope").await;
+    let host = pull_request_on(&router, "pull.request_host-repository").await;
+    ok(
+        &router,
+        "DeleteRepository",
+        &json!({ "repositoryName": withdrawn.repository }),
+    )
+    .await;
+
+    // The live pull request answers the members a row needs beside the id, so the
+    // fixture the two tables above drive is rebuilt here around it on this one
+    // emulator rather than on a second one that never minted the withdrawn id.
+    let read = stored(&router, &host.pull_request_id).await;
+    let revision = string_at(&read, "/pullRequest/revisionId");
+    let highest: u64 = host
+        .pull_request_id
+        .parse()
+        .unwrap_or_else(|_| panic!("a minted id is decimal, got {:?}", host.pull_request_id));
+    let fixture = Fixture {
+        router,
+        pr: host,
+        revision,
+    };
+    let before = stored(&fixture.router, &fixture.pr.pull_request_id).await;
+
+    // Rows differ along the id's provenance: one the account minted and cannot serve,
+    // then ones it never minted, spanning the id past the last minted one, a
+    // nine-digit id and the largest id that fits in 64 bits.
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "the id the deleted repository minted",
+            withdrawn.pull_request_id.clone(),
+            withdrawn_pull_request(&withdrawn.pull_request_id),
+        ),
+        (
+            "an id past every one this account minted",
+            (highest + 1).to_string(),
+            PULL_REQUEST_DOES_NOT_EXIST.to_string(),
+        ),
+        (
+            "a nine-digit id this account never minted",
+            "999999999".to_string(),
+            PULL_REQUEST_DOES_NOT_EXIST.to_string(),
+        ),
+        (
+            "the largest id that fits in 64 bits",
+            u64::MAX.to_string(),
+            PULL_REQUEST_DOES_NOT_EXIST.to_string(),
+        ),
+    ];
+
+    for (case, pull_request_id, expected) in rows {
+        for operation in REPOSITORY_SCOPED_OPERATIONS {
+            let message = refusal(&fixture, operation, &pull_request_id, &expected).await;
+            assert!(
+                !message.contains(&fixture.pr.repository),
+                "case ({case}, {operation}): the message names the repository the call was \
+                 scoped to, got {message:?}"
+            );
+        }
+    }
+
+    // None of those calls — the merges and the comment post included — changed what the
+    // next caller sees of the pull request they named a repository of.
+    let after = stored(&fixture.router, &fixture.pr.pull_request_id).await;
+    assert_eq!(
+        after, before,
+        "a refused id leaves the pull request unchanged, got {after}"
+    );
 }
 
 /// A request for `operation` naming `pull_request_id` and nothing the repository has

@@ -351,7 +351,166 @@ async fn poll(router: &MultiServiceRouter, case: &str, when: &str, token: &str) 
     (polled.body.to_vec(), next)
 }
 
-/// RULE (above), at both readers of a deployed configuration: the content served for a
+/// A draft-07 schema requiring an integer `limit` member: the validator an operator attaches to
+/// guard a parameter-sourced configuration.
+const LIMIT_SCHEMA: &str = r#"{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"]}"#;
+
+/// RULE (the same resolution, at the control plane's own reader of a configuration version and at
+/// the gate a deployment passes): the candidate a profile's validators judge is the content the
+/// named version has AT THE SOURCE the `LocationUri` names, so `ValidateConfiguration` and
+/// `StartDeployment` both read the parameter version and both are refused for the one the schema
+/// rejects — whichever of the two spellings Parameter Store resolves a parameter by the location
+/// carries, since "specify either the parameter name in the format `ssm-parameter://` or the ARN"
+/// (`smithy_query(query="doc",shape="CreateConfigurationProfileRequest",member="LocationUri")`).
+///
+/// The rows differ along the spelling the location names the parameter by (its name and its ARN)
+/// and along which version is judged (one the schema admits and one it rejects).
+#[tokio::test]
+async fn a_parameter_sourced_candidate_is_judged_at_the_source_under_either_spelling() {
+    let router = router_with_parameter_store();
+    let compliant = r#"{"limit":5}"#;
+    let rejected = r#"{"limit":"five"}"#;
+
+    // The two spellings of one location, each over a parameter of its own so the rows cannot
+    // resolve one another's versions.
+    let rows: &[(&str, &str, bool)] = &[
+        ("named by the parameter's name", "judged-by-name", false),
+        ("named by the parameter's ARN", "judged-by-arn", true),
+    ];
+    for (index, (case, parameter_name, by_arn)) in rows.iter().enumerate() {
+        let (case, parameter_name, by_arn) = (*case, *parameter_name, *by_arn);
+        let row = Row {
+            case,
+            parameter_name,
+            parameter_type: "String",
+            selector: Selector::Version,
+            first: compliant,
+            second: rejected,
+        };        let admitted = put_parameter(&router, case, &row, compliant, false).await;
+        let refused = put_parameter(&router, case, &row, rejected, true).await;
+
+        let location_uri = if by_arn {
+            format!(
+                "arn:aws:ssm:{REGION}:{}:parameter/{parameter_name}",
+                crate::appconfig_workflow::account()
+            )
+        } else {
+            format!("ssm-parameter://{parameter_name}")
+        };
+        let application = create_application(&router, &format!("parameter-judged-app-{index}")).await;
+        let environment = create_environment(&router, &application, "production").await;
+        let strategy =
+            instant_deployment_strategy(&router, &format!("instant-parameter-judged-{index}")).await;
+        let profile = create_profile_from(
+            &router,
+            &application,
+            case,
+            &json!({
+                "Name": format!("parameter-judged-profile-{index}"),
+                "LocationUri": location_uri,
+                "RetrievalRoleArn": RETRIEVAL_ROLE,
+                "Type": "AWS.Freeform",
+                "Validators": [{ "Type": "JSON_SCHEMA", "Content": LIMIT_SCHEMA }],
+            }),
+        )
+        .await
+        .string("Id")
+        .unwrap_or_else(|| panic!("case {case:?}: the profile answered no Id"));
+
+        // The control plane's own reader of a configuration version, over each version at the
+        // source: the compliant one is admitted with the modelled empty 204, the other refused.
+        let judged = crate::validate_configuration_verdict::validate_configuration(
+            &router,
+            &application,
+            &profile,
+            &admitted.to_string(),
+        )
+        .await;
+        assert_eq!(
+            judged.status,
+            204,
+            "case {case:?}: ValidateConfiguration of version {admitted} must answer the modelled \
+             204, got {} / {}",
+            judged.status,
+            String::from_utf8_lossy(&judged.body)
+        );
+        let judged = crate::validate_configuration_verdict::validate_configuration(
+            &router,
+            &application,
+            &profile,
+            &refused.to_string(),
+        )
+        .await;
+        assert_eq!(
+            judged.status,
+            400,
+            "case {case:?}: ValidateConfiguration of version {refused} must be refused 400, got {} \
+             / {}",
+            judged.status,
+            String::from_utf8_lossy(&judged.body)
+        );
+        assert!(
+            judged.error_code().ends_with("BadRequestException"),
+            "case {case:?}: expected the modelled BadRequestException, got {:?}",
+            judged.error_code()
+        );
+
+        // And the gate a deployment passes, which judges the same candidate out of the same
+        // store: the rejected version writes no deployment record, and the admitted one deploys.
+        let deployments = format!("/applications/{application}/environments/{environment}/deployments");
+        let blocked = json_call(
+            &router,
+            "POST",
+            &deployments,
+            &json!({
+                "DeploymentStrategyId": strategy,
+                "ConfigurationProfileId": profile,
+                "ConfigurationVersion": refused.to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            blocked.status,
+            400,
+            "case {case:?}: StartDeployment of the rejected version must be refused 400, got {} / \
+             {}",
+            blocked.status,
+            String::from_utf8_lossy(&blocked.body)
+        );
+        let started = json_call(
+            &router,
+            "POST",
+            &deployments,
+            &json!({
+                "DeploymentStrategyId": strategy,
+                "ConfigurationProfileId": profile,
+                "ConfigurationVersion": admitted.to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            started.status,
+            201,
+            "case {case:?}: StartDeployment of the admitted version must be accepted, got {} / {}",
+            started.status,
+            String::from_utf8_lossy(&started.body)
+        );
+        let settled = deployment_in_state(
+            &router,
+            case,
+            &application,
+            &environment,
+            1,
+            TERMINAL_DEPLOYMENT_STATES,
+        )
+        .await;
+        assert_eq!(
+            settled["ConfigurationVersion"],
+            json!(admitted.to_string()),
+            "case {case:?}: the one deployment must be of the admitted version, got {settled}"
+        );
+    }
+}
 /// parameter-backed profile is the content the version the deployed selector resolves to NOW
 /// holds, the version reported is that version's own number, and "the client already has the
 /// latest version" is decided against it — so a label moved to another version of the

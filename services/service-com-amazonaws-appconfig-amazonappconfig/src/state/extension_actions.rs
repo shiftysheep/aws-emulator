@@ -1452,15 +1452,17 @@ fn deployment_event(
         );
     if let Some(profile) = application.profiles.get(&deployment.configuration_profile_id) {
         event = event.resource("ConfigurationProfile", &profile.id, &profile.name);
-        match profile.resolve_hosted_version(&deployment.configuration_version) {
+        match deployment.delivered_configuration() {
             // The candidate configuration: the bytes a consumer of this profile is
             // served for the version being deployed, so an action sees what the
-            // deployment would put in service.
-            Some(version) => {
+            // deployment would put in service. Read off what the deployment DELIVERED
+            // rather than out of the hosted store, so every stage of one deployment's
+            // lifecycle reports the content that deployment put in service.
+            Some(delivered) => {
                 event = event.content(
-                    &version.content_type,
+                    &delivered.content_type,
                     &deployment.configuration_version,
-                    &profile.served_content(&version.content),
+                    &profile.served_content(&delivered.content),
                 );
             }
             // A configuration this service does not hold the bytes of — one stored in

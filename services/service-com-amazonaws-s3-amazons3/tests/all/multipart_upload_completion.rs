@@ -543,6 +543,154 @@ async fn a_completion_assembles_its_parts_into_the_object_at_the_key() {
     }
 }
 
+/// RULE: a part the completion names that the upload cannot resolve — a number it holds no
+/// part under, or a tag that is not that part's — is answered AFTER the floor the parts it DID
+/// resolve are judged against, because every part the list named ahead of it stands ahead of
+/// it in the list and so is none of them the LAST part the floor exempts. A completion naming
+/// a part below the floor and, behind it, a part the upload cannot resolve is therefore
+/// refused `EntityTooSmall` about the first, naming that part's number, its tag and the two
+/// sizes the caller has to reconcile.
+///
+/// The rows span what the rule generalises over: WHY the later part cannot be resolved (a
+/// number the upload holds nothing under, a tag that is not the named part's), and HOW MANY
+/// parts stand ahead of it; the controls are the other side — the same unresolvable part named
+/// with nothing ahead of it is the part refusal it always was, and a part under the floor at
+/// the END of the list is the one part the floor exempts, so it is served.
+#[tokio::test]
+async fn a_part_under_the_floor_outranks_a_later_part_the_upload_cannot_resolve() {
+    let router = router();
+    let name = "multipart-completion-floor-precedence";
+    bucket(&router, name).await;
+
+    // The published floor and the bytes each part of these uploads carries, which is what the
+    // refusal's document states beside it ("Part size: 5 MiB to 5 GiB. There is no minimum size
+    // limit on the last part of your multipart upload" — Amazon S3 multipart upload limits).
+    const FLOOR: usize = 5 * 1024 * 1024;
+    const FIRST: &[u8] = b"the first ten";
+    const SECOND: &[u8] = b"the second ten";
+
+    // (the case, the parts the completion names, the code it earns, the part its document names)
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(&str, fn(&str, &str) -> String, &str, Option<(i32, usize)>)> = vec![
+        (
+            "a part below the floor ahead of a number the upload holds nothing under",
+            |first, _| completion_payload(&[(1, first.to_string()), (3, first.to_string())]),
+            "EntityTooSmall",
+            Some((1, FIRST.len())),
+        ),
+        (
+            "a part below the floor ahead of a tag that is not the named part's",
+            |first, _| completion_payload(&[(1, first.to_string()), (2, first.to_string())]),
+            "EntityTooSmall",
+            Some((1, FIRST.len())),
+        ),
+        (
+            "two parts below the floor ahead of one the upload holds nothing under",
+            |first, second| {
+                completion_payload(&[
+                    (1, first.to_string()),
+                    (2, second.to_string()),
+                    (3, second.to_string()),
+                ])
+            },
+            "EntityTooSmall",
+            Some((1, FIRST.len())),
+        ),
+        // The controls: with nothing ahead of it, the part the upload cannot resolve is what
+        // the completion is refused for.
+        (
+            "a number the upload holds nothing under, named alone",
+            |first, _| completion_payload(&[(3, first.to_string())]),
+            "InvalidPart",
+            None,
+        ),
+        (
+            "a tag that is not the named part's, named alone",
+            |_, second| completion_payload(&[(1, second.to_string())]),
+            "InvalidPart",
+            None,
+        ),
+    ];
+
+    for (index, (case, payload, code, names)) in rows.into_iter().enumerate() {
+        let key = format!("floor-precedence/{index}/assembled.bin");
+        let upload_id = initiate(&router, name, &key).await;
+        let first = upload_part(&router, name, &key, &upload_id, 1, FIRST).await;
+        let second = upload_part(&router, name, &key, &upload_id, 2, SECOND).await;
+
+        let refused = complete(
+            &router,
+            name,
+            &key,
+            &upload_id,
+            &payload(&first, &second),
+            &[],
+        )
+        .await;
+        let body = text(&refused);
+        assert_eq!(
+            (refused.status, refused.error_code().as_str()),
+            (400, code),
+            "case {case:?}: expected a 400 {code}, got {} with body {body:?}",
+            refused.status
+        );
+        if let Some((part_number, proposed)) = names {
+            // The document names WHICH part to resize and the two sizes to reconcile: the
+            // part's own bytes and the floor it was judged against.
+            for stated in [
+                format!("<PartNumber>{part_number}</PartNumber>"),
+                format!("<ProposedSize>{proposed}</ProposedSize>"),
+                format!("<MinSizeAllowed>{FLOOR}</MinSizeAllowed>"),
+            ] {
+                assert!(
+                    body.contains(&stated),
+                    "case {case:?}: expected the refusal to state {stated:?}, got {body:?}"
+                );
+            }
+            // And the tag it names is the one the list named that part by.
+            assert!(
+                body.contains(first.trim_matches('"')),
+                "case {case:?}: expected the refusal to name the tag the list used for part \
+                 {part_number}, got {body:?}"
+            );
+        }
+
+        // Nothing was assembled either way: the upload is still in progress with both parts.
+        let listed = list_parts(&router, name, &key, &upload_id).await;
+        assert_eq!(
+            (listed.status, reported_parts(&listed)),
+            (200, 2),
+            "case {case:?}: expected the refused completion to leave both parts in progress, \
+             got {} with body {:?}",
+            listed.status,
+            text(&listed)
+        );
+    }
+
+    // The boundary of the floor itself: the one part below it that the list names LAST is the
+    // part the floor exempts, so that completion is served.
+    let key = "floor-precedence/exempt/assembled.bin";
+    let upload_id = initiate(&router, name, key).await;
+    let only = upload_part(&router, name, key, &upload_id, 1, FIRST).await;
+    let completed = complete(
+        &router,
+        name,
+        key,
+        &upload_id,
+        &completion_payload(&[(1, only)]),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        completed.status,
+        200,
+        "case the last part below the floor: expected the completion to be served, got {} with \
+         body {:?}",
+        completed.status,
+        text(&completed)
+    );
+}
+
 /// One row of the refusal table: the case name, the address the completion is sent to (each
 /// `None` meaning the row's own upload), the parts-list payload built from the two part tags
 /// the row's upload holds, the headers the request carries, and the status and wire error

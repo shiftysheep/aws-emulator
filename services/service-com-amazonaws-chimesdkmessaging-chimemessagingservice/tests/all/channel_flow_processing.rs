@@ -93,7 +93,10 @@ fn callback_id(seed: &str) -> String {
 }
 
 /// One modelled `Processor` as the wire carries it.
-fn processor(execution_order: i64, fallback_action: &str) -> Value {
+///
+/// `pub(crate)` because the sibling suite that pins the AUDIENCE of a message a flow has not
+/// sent builds its flows from this ONE description of a processor rather than copying it.
+pub(crate) fn processor(execution_order: i64, fallback_action: &str) -> Value {
     json!({
         "Name": format!("processor-{execution_order}"),
         "ExecutionOrder": execution_order,

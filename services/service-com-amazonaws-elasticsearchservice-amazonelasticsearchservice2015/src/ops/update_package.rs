@@ -195,16 +195,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .packages
             .get_mut(&crate::state::package_key(&region, &input.package_id))
         else {
-            // The resource named is not there: HTTP 404
-            // (`crate::scaffolded::RESOURCE_NOT_FOUND_STATUS`), not the
-            // `@httpError(409)` the model annotates on the shape.
-            return Err(crate::scaffolded::Scaffolded::not_found(
-                UpdatePackageErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(format!("Package not found: {}", input.package_id)),
-                    },
-                ),
-            ));
+            // An id that resolves to no package of this account is refused as the bad
+            // input VALUE the service treats it as — see
+            // [`crate::state::PACKAGE_NOT_FOUND_MESSAGE`].
+            return Err(UpdatePackageErrorModeled::ValidationException(
+                crate::state::package_not_found(),
+            )
+            .into());
         };
 
         // The emulator's bound on the one growth site inside a package record.

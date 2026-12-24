@@ -16,12 +16,21 @@
 //!
 //! * the rewriting that asks the engine for the plan ([`as_plan_query`]): an `EXPLAIN` of a
 //!   statement becomes the engine's own plan request over the SAME statement, so what runs is
-//!   the statement's plan and not its instructions;
+//!   the statement's plan and not its instructions — and the form that asks for the plan of a
+//!   RUN (`EXPLAIN ANALYZE`) carries the statement to run beside that request;
 //! * the rendering of what came back ([`as_query_plan`]): the engine's plan nodes, each a
 //!   line under the node it hangs off, in the one column Athena answers a plan in.
 //!
+//! Athena answers a DISTRIBUTED plan, which it writes as one section per FRAGMENT of the
+//! plan: a header line naming the fragment and how its output is distributed, the
+//! measurements of a fragment that RAN, and the plan's nodes written under it. The engine
+//! under [`super`] runs a statement as ONE fragment in this process, whose output goes
+//! straight to the caller, so the plan answered here is that one fragment's header with the
+//! engine's own nodes under it ([`PLAN_FRAGMENT`]).
+//!
 //! The plan is the ENGINE's own: its nodes are what the engine decided to do with the
-//! statement over the relations the catalog resolved for it. Nothing is synthesised from the
+//! statement over the relations the catalog resolved for it, and the rows a run of it
+//! produced are the rows that run really produced. Nothing is synthesised from the
 //! statement's text, and a statement the engine cannot plan fails exactly as it does when it
 //! is run.
 
@@ -42,7 +51,20 @@ pub const QUERY_PLAN_COLUMN: &str = "Query Plan";
 const PLAN_REQUEST: &str = "EXPLAIN QUERY PLAN ";
 
 /// How deep one plan node is written under the node it hangs off.
-const PLAN_INDENT: &str = "  ";
+const PLAN_INDENT: &str = "    ";
+
+/// The header the plan's one FRAGMENT is written under: which fragment it is, and how the
+/// rows it produces are distributed.
+///
+/// Athena writes a distributed plan as a section per fragment under such a header, numbered
+/// from the fragment that hands the result over. The engine under [`super`] runs a statement
+/// as one fragment in this process, which hands its rows straight to the caller — a single
+/// destination — so the plan has this one fragment and the nodes hang under it.
+const PLAN_FRAGMENT: &str = "Fragment 0 [SINGLE]";
+
+/// What the OUTPUT of a fragment that ran is reported under, which Athena writes beside the
+/// rows it produced: the measurement a plan of a RUN carries and a plan of nothing does not.
+const FRAGMENT_OUTPUT: &str = "Output";
 
 /// How deep a rendered plan node is written at most.
 ///
@@ -60,9 +82,22 @@ const PLAN_NODE_COLUMN: usize = 0;
 /// The column of the engine's plan that carries the number of the node it hangs off.
 const PLAN_PARENT_COLUMN: usize = 1;
 
-/// `sql` as the request for its PLAN, or `None` when it is no `EXPLAIN` at all — in which
-/// case the submitted statement is what the engine runs.
-pub(super) fn as_plan_query(sql: &str) -> Option<String> {
+/// What one statement that asks for a PLAN asks the engine for.
+#[derive(Debug, Clone)]
+pub(super) struct PlanRequest {
+    /// How the engine is asked for the plan of the statement.
+    pub request: String,
+    /// The statement the plan is OF, as the engine reads it — what the form that asks for
+    /// the plan of a run executes before the plan is asked for.
+    pub statement: String,
+    /// Whether the statement also RUNS the statement it plans (`EXPLAIN ANALYZE`), which is
+    /// what makes its plan a plan of a run and its execution read the data.
+    pub runs: bool,
+}
+
+/// What `sql` asks the engine for the PLAN of, or `None` when it is no `EXPLAIN` at all — in
+/// which case the submitted statement is what the engine runs.
+pub(super) fn as_plan_query(sql: &str) -> Option<PlanRequest> {
     // The check is on the submitted text first, so a statement that explains nothing is not
     // parsed again here.
     if !sql.trim_start().get(..1).is_some_and(|first| {
@@ -74,41 +109,61 @@ pub(super) fn as_plan_query(sql: &str) -> Option<String> {
     if statements.len() != 1 {
         return None;
     }
-    // Only the plain form: a statement that asks for the plan AND the measurements of a run
-    // ("EXPLAIN ANALYZE") runs the statement, which this rewriting does not.
+    // Both forms: the one that only plans the statement, and the one that runs it as well
+    // ("EXPLAIN ANALYZE"), whose plan is the plan of that run.
     let SqlStatement::Explain {
-        statement,
-        analyze: false,
-        ..
+        statement, analyze, ..
     } = statements.remove(0)
     else {
         return None;
     };
-    Some(format!("{PLAN_REQUEST}{statement}"))
+    let statement = statement.to_string();
+    Some(PlanRequest {
+        request: format!("{PLAN_REQUEST}{statement}"),
+        statement,
+        runs: analyze,
+    })
 }
 
 /// The engine's plan as the result set an `EXPLAIN` answers with: one column under
-/// [`QUERY_PLAN_COLUMN`], one row per plan node, each node written under the node it hangs
-/// off.
-pub(super) fn as_query_plan(plan: &StoredResultSet) -> StoredResultSet {
+/// [`QUERY_PLAN_COLUMN`], whose first row opens the plan's fragment ([`PLAN_FRAGMENT`]),
+/// whose next row reports what a fragment that RAN produced (`produced_rows`, `None` for a
+/// plan of no run), and whose every further row is one plan node, written under the node it
+/// hangs off.
+pub(super) fn as_query_plan(
+    plan: &StoredResultSet,
+    produced_rows: Option<i64>,
+) -> StoredResultSet {
     let nodes: Vec<PlanNode> = plan.rows.iter().filter_map(PlanNode::of).collect();
+    let mut rows = vec![plan_line(PLAN_FRAGMENT.to_string())];
+    if let Some(produced) = produced_rows {
+        rows.push(plan_line(format!(
+            "{PLAN_INDENT}{FRAGMENT_OUTPUT}: {produced} rows"
+        )));
+    }
+    rows.extend(nodes.iter().map(|node| {
+        plan_line(format!(
+            "{}{}",
+            // One deeper than the fragment header the node hangs under.
+            PLAN_INDENT.repeat(node.depth(&nodes).min(MAX_PLAN_DEPTH).saturating_add(1)),
+            node.detail
+        ))
+    }));
     StoredResultSet {
         column_info: vec![super::column_metadata(
             QUERY_PLAN_COLUMN,
             Some(super::ColumnType::VarChar),
         )],
-        rows: nodes
-            .iter()
-            .map(|node| Row {
-                data: Some(vec![Datum {
-                    var_char_value: Some(format!(
-                        "{}{}",
-                        PLAN_INDENT.repeat(node.depth(&nodes).min(MAX_PLAN_DEPTH)),
-                        node.detail
-                    )),
-                }]),
-            })
-            .collect(),
+        rows,
+    }
+}
+
+/// One line of the plan, as the one column a plan is answered in carries it.
+fn plan_line(text: String) -> Row {
+    Row {
+        data: Some(vec![Datum {
+            var_char_value: Some(text),
+        }]),
     }
 }
 
@@ -168,52 +223,81 @@ impl PlanNode {
 mod tests {
     use super::*;
 
-    /// RULE: a statement that asks for a plan is put where the engine answers a plan, and
-    /// every other statement is handed on exactly as submitted.
+    /// One row of the plan-request table: what the row is about, the statement submitted, and
+    /// the request it becomes with whether it runs what it plans (`None` where the statement
+    /// asks for no plan at all).
+    type RequestCase = (&'static str, &'static str, Option<(&'static str, bool)>);
+
+    /// RULE: a statement that asks for a plan is put where the engine answers a plan, with
+    /// the statement it plans beside it, and every other statement is handed on exactly as
+    /// submitted.
     ///
     /// The rows differ along what the statement explains, whether it asks for a run as well,
     /// and whether it asks for a plan at all.
     #[test]
     fn a_statement_that_asks_for_a_plan_is_put_where_the_engine_answers_one() {
-        // (case, the statement submitted, the plan request it becomes)
-        let cases: Vec<(&str, &str, Option<&str>)> = vec![
+        // (case, the statement submitted, the plan request it becomes and whether it runs
+        // what it plans)
+        let cases: Vec<RequestCase> = vec![
             (
                 "a plan of a projection",
                 "EXPLAIN SELECT 1",
-                Some("EXPLAIN QUERY PLAN SELECT 1"),
+                Some(("EXPLAIN QUERY PLAN SELECT 1", false)),
             ),
             (
                 "a plan of a read of a relation",
                 "EXPLAIN SELECT id FROM \"shop.items\" WHERE id > 1",
-                Some("EXPLAIN QUERY PLAN SELECT id FROM \"shop.items\" WHERE id > 1"),
+                Some((
+                    "EXPLAIN QUERY PLAN SELECT id FROM \"shop.items\" WHERE id > 1",
+                    false,
+                )),
             ),
             (
                 "the same statement written in lower case",
                 "explain select 1",
-                Some("EXPLAIN QUERY PLAN SELECT 1"),
+                Some(("EXPLAIN QUERY PLAN SELECT 1", false)),
             ),
             ("a projection", "SELECT 1", None),
             ("a statement that names no plan", "SHOW TABLES", None),
             (
-                "a plan that would also run the statement",
+                "a plan that also runs the statement",
                 "EXPLAIN ANALYZE SELECT 1",
-                None,
+                Some(("EXPLAIN QUERY PLAN SELECT 1", true)),
+            ),
+            (
+                "a plan of a read that also runs it",
+                "EXPLAIN ANALYZE SELECT id FROM \"shop.items\"",
+                Some(("EXPLAIN QUERY PLAN SELECT id FROM \"shop.items\"", true)),
             ),
             ("text that is no statement at all", "EXPLAIN", None),
         ];
 
         for (case, sql, expected) in &cases {
-            let actual = as_plan_query(sql);
+            let read = as_plan_query(sql);
+            let actual = read
+                .as_ref()
+                .map(|plan| (plan.request.as_str(), plan.runs));
             assert_eq!(
-                actual.as_deref(),
-                *expected,
+                actual, *expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
+            // The statement the plan is OF is what the form that runs it executes, so it is
+            // the planned statement itself rather than the request for its plan.
+            if let Some(plan) = read {
+                assert!(
+                    plan.request.ends_with(&plan.statement),
+                    "case {case:?}: expected the request to ask for the plan of \
+                     {:?}, got {:?}",
+                    plan.statement,
+                    plan.request
+                );
+            }
         }
     }
 
-    /// RULE: the plan is answered as ONE column, named the way Athena names it, with one row
-    /// per plan node written under the node it hangs off.
+    /// RULE: the plan is answered as ONE column, named the way Athena names it, opening with
+    /// the plan's fragment, reporting what a fragment that RAN produced, and carrying one row
+    /// per plan node, each written under the node it hangs off.
     #[test]
     fn the_plan_is_one_column_of_nodes_each_under_the_node_it_hangs_off() {
         // A plan of three nodes: a root node, a node under it, and a node under that one.
@@ -226,36 +310,58 @@ mod tests {
             ],
         };
 
-        let plan = as_query_plan(&engine_plan);
-        let names: Vec<&str> = plan
-            .column_info
-            .iter()
-            .map(|column| column.name.as_str())
-            .collect();
-        assert_eq!(
-            names,
-            vec![QUERY_PLAN_COLUMN],
-            "case the plan's columns: expected one {QUERY_PLAN_COLUMN:?} column, got {names:?}"
-        );
-        let lines: Vec<Option<&str>> = plan
-            .rows
-            .iter()
-            .map(|row| {
-                row.data
-                    .as_ref()
-                    .and_then(|data| data.first())
-                    .and_then(|datum| datum.var_char_value.as_deref())
-            })
-            .collect();
-        assert_eq!(
-            lines,
-            vec![
-                Some("SCAN shop.items"),
-                Some("  USE TEMP B-TREE FOR GROUP BY"),
-                Some("    LIST SUBQUERY"),
-            ],
-            "case the plan's lines: got {lines:?}"
-        );
+        // (case, the rows a run of the plan produced, the lines the plan is answered as)
+        let cases: Vec<(&str, Option<i64>, Vec<&str>)> = vec![
+            (
+                "a plan of no run",
+                None,
+                vec![
+                    PLAN_FRAGMENT,
+                    "    SCAN shop.items",
+                    "        USE TEMP B-TREE FOR GROUP BY",
+                    "            LIST SUBQUERY",
+                ],
+            ),
+            (
+                "a plan of a run, which reports what it produced",
+                Some(3),
+                vec![
+                    PLAN_FRAGMENT,
+                    "    Output: 3 rows",
+                    "    SCAN shop.items",
+                    "        USE TEMP B-TREE FOR GROUP BY",
+                    "            LIST SUBQUERY",
+                ],
+            ),
+        ];
+
+        for (case, produced, expected) in &cases {
+            let plan = as_query_plan(&engine_plan, *produced);
+            let names: Vec<&str> = plan
+                .column_info
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect();
+            assert_eq!(
+                names,
+                vec![QUERY_PLAN_COLUMN],
+                "case {case:?}: expected one {QUERY_PLAN_COLUMN:?} column, got {names:?}"
+            );
+            let lines: Vec<&str> = plan
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    row.data
+                        .as_ref()
+                        .and_then(|data| data.first())
+                        .and_then(|datum| datum.var_char_value.as_deref())
+                })
+                .collect();
+            assert_eq!(
+                &lines, expected,
+                "case {case:?}: expected the lines {expected:?}, got {lines:?}"
+            );
+        }
     }
 
     /// One row of the engine's own plan: the node's number, the node it hangs off, a column

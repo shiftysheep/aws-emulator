@@ -59,12 +59,10 @@
 //! `DescribeAccessEntry`, `ListAccessEntries`, `AssociateAccessPolicy` and
 //! `ListAssociatedAccessPolicies` read — and deleting the cluster takes its access
 //! entries with it, without a second map to keep in step. `CreateCluster` writes
-//! into that same map: every cluster it provisions holds the entry for the
-//! service-linked role Amazon EKS reaches it as
-//! ([`eks_service_linked_role_access_entry`]), and a create whose
+//! into that same map: a create whose
 //! `accessConfig.bootstrapClusterCreatorAdminPermissions` holds materialises the
-//! cluster creator's own entry beside it ([`cluster_creator_access_entry`]), so
-//! there is no second place either grant is recorded.
+//! cluster creator's own entry ([`cluster_creator_access_entry`]), so there is no
+//! second place that grant is recorded.
 //!
 //! It also holds the EKS Pod Identity association slice:
 //! `CreatePodIdentityAssociation` writes a [`PodIdentityAssociationRecord`] here
@@ -4824,6 +4822,9 @@ mod addon_marketplace_listing;
 // The Kubernetes namespace an add-on is installed into: the RFC 1123 DNS label form
 // that member takes, and the sentence a value outside it earns.
 mod addon_namespace;
+// WHEN the Kubernetes resources an add-on installs are on its cluster, which is what
+// everything the cluster serves because that add-on is installed is decided by.
+mod addon_software;
 // The managed-capability facts that are not written per request: the cluster
 // statuses a capability is managed in, its identifier, its ARN, the version of
 // the software Amazon EKS runs for its type, and the per-type ceiling.
@@ -4940,6 +4941,7 @@ use control_plane_component_config::*;
 use control_plane_scaling_tiers::control_plane_scaling_tiers;
 pub use addon_catalog::*;
 pub use addon_namespace::*;
+pub use addon_software::*;
 pub use access_entry_modes::*;
 pub use access_entry_principal_form::*;
 pub use access_entry_usernames::*;

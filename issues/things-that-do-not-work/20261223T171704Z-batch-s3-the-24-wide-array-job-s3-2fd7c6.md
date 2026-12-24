@@ -1,0 +1,43 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: batch__s3.batch-array-24-shards-write-own-object-and-out-of-scope-put-denied
+Issue-Finder-Service: com.amazonaws.batch#AWSBatchV20160810
+Issue-Trace-Services: com.amazonaws.batch#AWSBatchV20160810 com.amazonaws.s3#AmazonS3
+Issue-Commit: 396c96947aa3576486f255fcb90199ecd105118a
+
+# batch__s3: the 24-wide array-job S3 shard scenario reaches no verdict — children never settle, so the per-shard writes, the wave draining and the jobRole prefix-scope denial are never graded
+
+> _Note: this issue was identified against the code base at commit `396c96947aa3576486f255fcb90199ecd105118a`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+SubmitJob
+
+## Description
+Cause 1 of 1: a 24-wide Batch array job submitted to a maxvCpus-capped Fargate queue never reaches a terminal parent status inside the check's budget, so none of the array semantics (child expansion, per-child identity, wave draining under the vCPU cap), none of the per-shard S3 object writes, and none of the jobRole prefix-scope denial behavior are ever observed. The check's process is killed at its 60s budget with no assertion result.
+
+AWS: Smithy (com-amazonaws-batch-awsbatchv20160810) — SubmitJob POST /v1/submitjob takes arrayProperties and returns jobId; DescribeJobs POST /v1/describejobs returns JobDetail; both model only ClientException (400) / ServerException (500), so the array/placement contract below is recorded behavior only. Recorded behavior: SubmitJob with arrayProperties.size = N creates a parent job that expands into exactly N children, indexed 0..N-1 with no gap and no duplicate, each enumerable by ListJobs across statuses. The parent's arrayProperties.statusSummary ends with SUCCEEDED == N and FAILED == 0, and the parent reaches a terminal status. Each child is a DISTINCT ECS task: container.taskArn is set and unique per child, container.exitCode is 0, and the child has exactly one entry in attempts. Every child reports startedAt and stoppedAt; because N children at 1 vCPU against a maxvCpus cap smaller than N cannot run at once, at least one child's startedAt is >= the earliest child's stoppedAt — the queue drains in waves. Each child, running under a jobRole scoped to s3:GetObject on <bucket>/in/* and s3:PutObject on <bucket>/out/*, reads its own index's input object and writes exactly one output object for that index, leaving exactly the intended key set and nothing else. A PUT by the same jobRole to a key OUTSIDE the role's prefix is refused by S3 with HTTP 403 and the <Code> element AccessDenied, while an in-scope PUT from the same container succeeds, and the refused PUT leaves nothing under the out-of-scope prefix (ListObjectsV2 KeyCount 0). The bucket and key names, the array size and the prefixes are all request-derived; only the HTTP 403 and the literal error code AccessDenied are fixed.
+
+Emulator: none of it was graded. Replay reports the check killed after outliving its 60s budget, so there is no parent statusSummary, no child enumeration, no taskArns, no exit codes, no startedAt/stoppedAt wave evidence, no out/ key listing, no shard digests and no AccessDenied observation. Hypothesis: the array job is never expanded into children and/or no child is ever placed and run, so the terminal-status poll on the parent consumes the whole budget before the first assertion.
+
+Why: a client cannot use array jobs at all against this emulator. A caller that submits arrayProperties.size=N and polls DescribeJobs for the parent's statusSummary never sees it settle, so a fan-out pipeline stalls indefinitely instead of completing or failing. The downstream guarantees go with it: a caller cannot tell that each child was a separate execution (one reused sandbox answering for all of them is indistinguishable), cannot rely on the vCPU cap actually serialising work, and gets no confirmation that a container's jobRole really confines its S3 writes to the role's prefix — the per-job IAM scoping that makes multi-tenant array workloads safe.
+
+Fix: the array-job expansion and scheduling path behind SubmitJob (child job creation with arrayProperties.index 0..N-1, per-child ECS task creation with distinct taskArns, placement gated on the compute environment's maxvCpus, attempts/startedAt/stoppedAt stamping and the parent's arrayProperties.statusSummary rollup), plus the ListJobs projection over array children and the container task-credential path that must present the job's jobRole so S3 can apply its prefix scope.
+
+Traces: behavioral check batch__s3.batch-array-24-shards-write-own-object-and-out-of-scope-put-denied (verdict mismatch, process killed at the 60s budget). Open issues that look similar but do not carry this check's replay key: 20261223T155152Z-batch-s3-a-24-wide-batch-array-job--r2.md, 20261223T094533Z-batch-s3-batch-a-24-wide-array-job-over-an.md, 20261221T021835Z-batch-s3-a-24-wide-batch-array-job-8735ad.md, 20261221T005927Z-batch-s3-a-24-wide-batch-array-job-e620f4.md, 20261220T071055Z-batch-s3-a-24-wide-batch-array-job-d805a2.md, 20261220T041048Z-batch-s3-a-24-wide-array-job-never.md, 20261220T005411Z-batch-s3-a-24-wide-batch-array-job-3600ec.md, 20261219T095555Z-batch-s3-a-24-wide-batch-array-job-52b87e.md, 20261219T071916Z-batch-s3-the-24-wide-batch-array-job-95fe30.md, 20261217T061836Z-batch-s3-the-24-wide-batch-array-job.md, 20261217T054511Z-batch-s3-the-24-shard-array-job-still.md, 20261217T035410Z-batch-s3-batch-a-24-shard-array-job-never-finishes.md, 20261219T205745Z-batch-s3-batch-a-24-shard-array-job-never-completes.md and 20261216T173305Z-batch-s3-the-24-wide-array-job-s3.md.
+
+## Evidence
+Expected (AWS): DescribeJobs on the parent eventually reports arrayProperties.statusSummary with SUCCEEDED == 24 and FAILED == 0; ListJobs across statuses enumerates exactly 24 children with arrayProperties.index == 0..23; the 24 children carry 24 DISTINCT container.taskArn values (none null), container.exitCode == 0 and exactly 1 entry in attempts each; every child reports startedAt and stoppedAt and at least one child's startedAt >= min(stoppedAt) (wave draining under the vCPU cap); S3 holds exactly out/shard-0..out/shard-23 plus out/probe-report and the 24 in/shard-* inputs and nothing else, each out/shard-i carrying the SHA-256 of in/shard-i and its own IDX=i line, with at least two distinct container hostnames across the children; the probe job's out-of-scope PUT is refused with HTTP 403 and <Code>AccessDenied</Code> while its in-scope PUT succeeds, and ListObjectsV2(Prefix="other/") returns KeyCount 0.
+
+Actual (emulator): no verdict. Replay reports `[mismatch] batch__s3.batch-array-24-shards-write-own-object-and-out-of-scope-put-denied` / `Error: the check timed out: its process outlived its 60s budget and was killed`. The parent array job never reached a terminal status (and no FAILED child appeared either), so every assertion listed above went unexecuted.
+
+## Steps to Reproduce
+1. Create an S3 bucket and PutObject 24 input objects at in/shard-0 .. in/shard-23, recording each body's SHA-256.
+2. Create a jobRole allowing s3:GetObject on arn:aws:s3:::<bucket>/in/* and s3:PutObject on arn:aws:s3:::<bucket>/out/* only, and an ecs-tasks execution role for ECR pull and CloudWatch Logs.
+3. Stand up a MANAGED/FARGATE compute environment with a maxvCpus well below 24 x the per-job vCPU, plus a job queue over it; poll both to VALID.
+4. RegisterJobDefinition twice (MODE=shard and MODE=probe) with the same jobRoleArn/executionRoleArn, a stdlib Python shard program, and BUCKET/REGION/MODE environment.
+5. SubmitJob the shard definition with arrayProperties={"size": 24}; SubmitJob the probe definition as a single job.
+6. Poll DescribeJobs on the array parent until it is terminal and assert arrayProperties.statusSummary SUCCEEDED == 24, FAILED == 0.
+7. ListJobs the children across statuses and assert 24 children, indexes 0..23, 24 distinct container.taskArn values, exitCode 0 and one attempt each, and that at least one child's startedAt >= the earliest child's stoppedAt.
+8. ListObjectsV2 the bucket and assert exactly the 24 in/shard-*, 24 out/shard-* and out/probe-report keys; GetObject each out/shard-i and assert line 1 is the SHA-256 of in/shard-i and line 2 starts with "IDX=i "; assert at least two distinct HOST= values.
+9. Wait for the probe job SUCCEEDED with exitCode 0; GetObject out/probe-report and assert DENIED_CODE=AccessDenied, DENIED_STATUS=403, REPORT=ok; assert ListObjectsV2(Prefix="other/") KeyCount == 0.

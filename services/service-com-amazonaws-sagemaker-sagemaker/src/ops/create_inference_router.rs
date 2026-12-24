@@ -169,53 +169,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.inference_router_name,
         );
 
-        // What the REQUEST says about itself, judged before the store is reached: a routing
-        // target is "a model that callers name when they invoke the router", so its name "must
-        // be unique within the router" and "each destination can appear only once in a routing
-        // target" (`RoutingTarget$Name` and `RoutingTarget$Destinations`). Neither rule is
-        // expressible in the model, so the boundary validator passes such a request and this
-        // handler refuses it — before anything is stored, so the name it asked for stays free.
-        let mut named_targets: ::std::collections::BTreeSet<&str> =
-            ::std::collections::BTreeSet::new();
-        for target in &input.routing_targets {
-            if !named_targets.insert(target.name.as_str()) {
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    crate::state::duplicate_routing_target(&target.name),
-                ));
-            }
-            // `InstancePoolOrder` "is supported only for asynchronous routing targets"
-            // (`RoutingTarget$RoutingPreference`), and what makes a target asynchronous is the
-            // `AsyncInferenceConfig` it carries, so the pair is judged here too.
-            if target.routing_preference.as_deref()
-                == Some(crate::state::ROUTING_PREFERENCE_INSTANCE_POOL_ORDER)
-                && !crate::state::routing_target_is_asynchronous(target)
-            {
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    crate::state::routing_preference_needs_async(&target.name),
-                ));
-            }
-            let mut destinations: ::std::collections::BTreeSet<&str> =
-                ::std::collections::BTreeSet::new();
-            for destination in &target.destinations {
-                if !destinations.insert(destination.resource_arn.as_str()) {
-                    return Err(crate::scaffolded::Scaffolded::validation(
-                        crate::state::duplicate_destination(
-                            &target.name,
-                            &destination.resource_arn,
-                        ),
-                    ));
-                }
-            }
+        // What the REQUEST says about itself, judged before the store is reached: the rules a
+        // `RoutingTargetList` has to satisfy on its own — one name per routing target, one
+        // appearance per destination within a target, and a routing preference only an
+        // asynchronous target may ask for — stated once for every operation that configures a
+        // router's targets (`crate::state::routing_targets_refusal`). Refused before anything is
+        // stored, so the name this request asked for stays free.
+        if let Some(refusal) = crate::state::routing_targets_refusal(&input.routing_targets) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
         }
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // The removals the clock already completed are materialised first, so the name and the
-        // quota slot a deleted router held are free again here. Each was due at its stored
-        // instant whether or not anybody called, so this call's observer makes no difference.
-        for released_arn in store.release_due_inference_routers(now) {
-            crate::state::record_state_change(Self::NAME, &released_arn, ctx);
+        // The removals the clock already completed are materialised FIRST, under a guard of
+        // their own, so the name and the quota slot a deleted router held are free again below
+        // — and the audit record each removal leaves is written with NO store guard held, the
+        // way every other record this handler writes is. Each was due at its stored instant
+        // whether or not anybody called, so this call's observer makes no difference.
+        let released = {
+            let mut store = state.lock();
+            store.release_due_inference_routers(now)
+        };
+        for released_arn in &released {
+            crate::state::record_state_change(Self::NAME, released_arn, ctx);
         }
+
+        let mut store = state.lock();
         // "If you reuse a client token, use the same request parameters. Otherwise, the
         // request fails" (`ClientToken`), so a token already spent answers the ARN that call
         // minted and adds no second router — checked FIRST, because a retry of a create is not
@@ -278,49 +256,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Every destination SageMaker AI can check is checked for its inference MODE: "In an
-        // asynchronous routing target, every destination must be an asynchronous inference
-        // endpoint. In a real-time routing target, no destination can be one"
-        // (`RoutingTarget$Destinations`). A destination it cannot check — one of another
-        // account or Region, or an identifier naming no resource this account holds — is
-        // ACCEPTED, as the operation documents ("SageMaker AI accepts an endpoint that it
-        // can't check, for example one that doesn't exist").
-        let mut wrong_mode: Option<String> = None;
-        // The deployments the clock already owed the endpoints behind those destinations,
-        // materialised while they were read: each was due at its stored instant whether or not
-        // anybody created a router, so they are recorded below whichever way this call ends.
-        let mut settled_endpoints: Vec<String> = Vec::new();
-        // Whether each destination can take a request right now, which is what the data-plane
-        // registration below needs: read from the same check, so the control plane and the
-        // data plane agree about one destination.
-        let mut ready: ::std::collections::BTreeMap<String, bool> =
-            ::std::collections::BTreeMap::new();
-        'targets: for target in &input.routing_targets {
-            let asynchronous = crate::state::routing_target_is_asynchronous(target);
-            for destination in &target.destinations {
-                let (check, settled) =
-                    store.destination_check(now, &region, &destination.resource_arn);
-                settled_endpoints.extend(settled);
-                ready.insert(
-                    destination.resource_arn.clone(),
-                    check.routing_status() == crate::state::ROUTING_STATUS_ROUTABLE,
-                );
-                if let crate::state::DestinationCheck::Resolved {
-                    asynchronous: serves_asynchronously,
-                    ..
-                } = check
-                {
-                    if serves_asynchronously != asynchronous {
-                        wrong_mode = Some(crate::state::destination_wrong_mode(
-                            &target.name,
-                            &destination.resource_arn,
-                            asynchronous,
-                        ));
-                        break 'targets;
-                    }
-                }
-            }
-        }
+        // Every destination SageMaker AI can check is checked for its inference MODE, and the
+        // deployments the clock already owed the endpoints behind those destinations are
+        // materialised while they are read: each was due at its stored instant whether or not
+        // anybody created a router, so they are recorded below whichever way this call ends. The
+        // same reading answers whether each destination can take a request right now, which is
+        // what the data-plane registration below needs, so the control plane and the data plane
+        // agree about one destination (`crate::state::destination_modes`).
+        let (wrong_mode, settled_endpoints, ready) =
+            crate::state::destination_modes(&mut store, now, &region, &input.routing_targets);
         if let Some(message) = wrong_mode {
             drop(store);
             for endpoint_arn in &settled_endpoints {

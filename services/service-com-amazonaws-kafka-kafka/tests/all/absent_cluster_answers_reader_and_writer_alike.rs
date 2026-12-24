@@ -5,16 +5,18 @@
 //! configuration and once as its READER — driven end to end over the same
 //! `MultiServiceRouter` the emulator serves from (the shared `kafka_harness`).
 //!
-//! RULE under test: a call on a cluster of the CALLER'S OWN account rests on that
-//! caller's own identity-based documents, which are in force whether or not the
-//! cluster exists, so the WRITER of the cluster's client-connectivity configuration
-//! and the cluster READERS answer such an ARN ALIKE: HTTP 404 `NotFoundException`, the
-//! service's single fixed not-found sentence, and the member that carried the
-//! reference named in `invalidParameter`. The authorization refusal is for a target
-//! nothing this endpoint holds could grant a call over — the SAME ARN in ANOTHER
-//! account, which only a document attached to that account's own resource could allow
-//! (HTTP 403 `AccessDeniedException`, the sentence naming the calling principal, the
-//! action and the ARN as submitted, and no member at fault). Both decisions are taken
+//! RULE under test: the surface clients CONNECT TO a cluster over is the surface a
+//! cluster's own resource-based policy is attached for, so the grant for the WRITER of
+//! that surface can rest on a document attached to the target cluster — a cluster this
+//! endpoint holds no record of carries none, so the writer reaches no grant and is
+//! refused HTTP 403 `AccessDeniedException`, in the sentence naming the calling
+//! principal, the action and the ARN as submitted, with no member at fault — while the
+//! cluster READERS rest on the caller's own identity-based documents, which are in
+//! force whether or not the cluster exists, and so report such an ARN as the absence it
+//! is: HTTP 404 `NotFoundException`, the service's single fixed not-found sentence, and
+//! the member that carried the reference named in `invalidParameter`. The SAME ARN in
+//! ANOTHER account reaches no grant from the writer either, nothing this endpoint holds
+//! being able to allow a call over another account's resource. Both decisions are taken
 //! before any member of the body is read, so neither moves with what the request
 //! quotes.
 //!
@@ -35,14 +37,14 @@
 //!
 //! The boundaries are pinned beside it: the refusals are repeatable and register
 //! nothing (the ARNs above never appear in the cluster listing), the SAME ARN in
-//! ANOTHER account reaches no grant instead, and the
+//! ANOTHER account reaches no grant from the writer in the same words, and the
 //! cluster this endpoint DOES hold has the identical request accepted and applied,
 //! so the rows are answers about the target rather than about the caller or a
 //! service refusing everything.
 //!
 //! What this suite owns, beside `connectivity_absent_cluster_refusal.rs` (which owns
 //! the ways this endpoint comes to hold no cluster and the bodies the request carries):
-//! that the writer's and both readers' answers agree, over the FORMS a well-formed
+//! which answer the writer and each reader give, over the FORMS a well-formed
 //! cluster identifier takes and the `CurrentVersion` forms a caller may quote.
 
 use serde_json::{json, Value};
@@ -286,11 +288,12 @@ fn absent_targets() -> Vec<(&'static str, String, bool)> {
     ]
 }
 
-/// RULE: the connectivity writer and the cluster readers answer a well-formed cluster
-/// ARN this endpoint resolves nothing under with ONE and the same report of the
-/// absence — whatever the ARN's form and whatever the request quotes.
+/// RULE: the writer of a cluster's connection surface reaches no grant for a
+/// well-formed cluster ARN this endpoint resolves nothing under, while the cluster
+/// readers report that same ARN as the absence it is — whatever the ARN's form and
+/// whatever the request quotes.
 #[tokio::test]
-async fn an_absent_clusters_writer_and_readers_report_the_same_absence() {
+async fn an_absent_clusters_writer_reaches_no_grant_where_its_readers_report_the_absence() {
     // The sentence is a requirement of this refusal, so the rows assert it as written
     // out above and this ONE assertion holds the service's own constant to it: a
     // deliberate change to that constant fails here rather than as N row failures.
@@ -320,14 +323,15 @@ async fn an_absent_clusters_writer_and_readers_report_the_same_absence() {
                 let case = format!("{target_case}/{version_case}/{member_case}");
                 let written = update_connectivity(&emulator, target, &body(&version, &members))
                     .await;
-                assert_reported_absent(&written, &format!("UpdateConnectivity/{case}"));
+                assert_reaches_no_grant(&written, &format!("UpdateConnectivity/{case}"), target);
             }
         }
 
         // The pair the rule is about: the WRITER's answer, asked once more over the
         // same ARN — which also shows the refusal is a DECISION, since the calls above
         // neither created the cluster nor spent anything — and then each READER of
-        // that ARN, which rests on the same documents and so reports the same absence.
+        // that ARN, which rests on the caller's own documents rather than on one
+        // attached to the target and so reports the absence.
         // A reference of the SERVERLESS form is the one the V1 read answers on the form
         // itself, whatever it resolves to, while the V2 read — the one that serves both
         // cluster kinds — still reports the absence.
@@ -337,9 +341,10 @@ async fn an_absent_clusters_writer_and_readers_report_the_same_absence() {
             &body(&live_version, &connectivity_members()[0].1),
         )
         .await;
-        assert_reported_absent(
+        assert_reaches_no_grant(
             &written,
             &format!("UpdateConnectivity-again/{target_case}"),
+            target,
         );
         let v1 = emulator.describe(target).await;
         let v1_case = format!("{target_case}/DescribeCluster");
@@ -355,9 +360,10 @@ async fn an_absent_clusters_writer_and_readers_report_the_same_absence() {
     }
 
     // The OTHER side of the rule, on the ACCOUNT dimension: the same ARN forms in an
-    // account this emulator does not serve reach no grant — nothing this account holds
-    // carries a policy over another account's resource, and only a document attached to
-    // that resource could allow the call. The whole
+    // account this emulator does not serve reach no grant from the writer in the same
+    // words — nothing this account holds carries a policy over another account's
+    // resource, and only a document attached to that resource could allow the call. The
+    // whole
     // sentence is read, not just the status, so the row is an answer about the
     // ACCOUNT rather than any refusal that happens to be a 403.
     for (target_case, target, _) in &targets {

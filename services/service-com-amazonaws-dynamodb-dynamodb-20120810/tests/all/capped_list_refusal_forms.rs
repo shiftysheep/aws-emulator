@@ -7,12 +7,13 @@
 //! names the member and states the bound it broke — and WHAT ELSE that clause states follows
 //! the member:
 //!
-//! * the two TRANSACTIONAL action lists and the PartiQL transaction's statement list QUOTE the
-//!   rejected list in the object form this service renders a refused structure value in, under
-//!   the path the request validator reports the member at
-//!   (`crate::transact_items_cap_refusal` drives the transactional form over the shapes those
-//!   actions come in, `crate::partiql_transaction_statement_cap` the statement one over the
-//!   members a statement states);
+//! * the PartiQL transaction's statement list QUOTES the rejected list in the object form
+//!   this service renders a refused structure value in, under the path the request validator
+//!   reports the member at (`crate::partiql_transaction_statement_cap` drives that form over
+//!   the members a statement states);
+//! * the two TRANSACTIONAL action lists name the member as the API spells it and state the
+//!   bound alone, with nothing of the list echoed (`crate::transact_items_cap_refusal` drives
+//!   that form over the shapes those actions come in);
 //! * below the MINIMUM — the empty list — there is no element to quote, so every one of them
 //!   states the member by its wire spelling and the bound alone.
 //!
@@ -75,20 +76,20 @@ async fn every_capped_list_states_the_form_its_member_is_refused_in() {
     let router = emulator();
 
     // Each row: the case, the operation, the request one element past the cap, and the WHOLE
-    // message it earns — the rejected list quoted at the validator's member path, with the
-    // bound it broke.
+    // message it earns — the bound it broke at the member the refusal names, with the
+    // rejected list quoted where that member's refusal quotes it.
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a transactional read one past the cap",
             "TransactGetItems",
             json!({"TransactItems": gets(CAP + 1)}),
-            expected_cap_message(&gets(CAP + 1)),
+            expected_cap_message(),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": puts(CAP + 1)}),
-            expected_cap_message(&puts(CAP + 1)),
+            expected_cap_message(),
         ),
         (
             "a PartiQL transaction one past the same cap",

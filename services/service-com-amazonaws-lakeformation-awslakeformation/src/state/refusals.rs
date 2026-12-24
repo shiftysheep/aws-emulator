@@ -41,6 +41,24 @@ pub const TAG_KEY_DOES_NOT_EXIST: &str = "Tag key does not exist";
 /// named.
 pub const FILTER_ALREADY_EXISTS: &str = "Data cells filter already exists.";
 
+/// What a data cells filter whose column WILDCARD excludes a column the table does not have
+/// answers.
+///
+/// Wholly fixed text: neither the column, nor the table, nor how many of the excluded names
+/// are not columns is in it — the list is refused as a whole.
+pub const EXCLUDED_COLUMN_DOES_NOT_EXIST: &str =
+    "One or more columns in the exclude columns list does not exist.";
+
+/// The same refusal for the OTHER list a filter can name its columns in: an explicit
+/// `ColumnNames` naming a column the table does not have.
+///
+/// The two lists are the two ways of naming the cells — the columns a filter INCLUDES, or the
+/// wildcard that includes every column but the ones it excludes — and the refusal is worded
+/// for the list it is about, so a caller is told which of its lists the service read. Wholly
+/// fixed text, like the exclusion above.
+pub const INCLUDED_COLUMN_DOES_NOT_EXIST: &str =
+    "One or more columns in the include columns list does not exist.";
+
 /// What a register of a data-lake location that is already registered answers.
 ///
 /// Wholly fixed text: the ARN the request carried is not echoed.

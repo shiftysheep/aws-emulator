@@ -966,12 +966,58 @@ pub const FRAMEWORK_AMI_SECURITY: &str = "AMISecurity";
 /// `ContainerSecurityFilters`, "Container Security").
 pub const FRAMEWORK_CONTAINER_SECURITY: &str = "ContainerSecurity";
 
-/// The frameworks this catalog assesses against, named by the `FrameworkSummary`
-/// and `FrameworkFilters` union members the model declares (`AMISecuritySummary`
-/// / `AMISecurityFilters` -> `AMISecurity`, `ContainerSecuritySummary` /
-/// `ContainerSecurityFilters` -> `ContainerSecurity`); `FrameworkId`'s doc gives
-/// `AMISecurity` as the unversioned form and `DescribeAssessmentResponse$FrameworkId`'s
-/// the versioned one ("frameworkId@version (for example, AMISecurity@1.0)").
+/// The framework a listing's own quality is evaluated against, from the
+/// `FrameworkSummary$ListingQualitySummary` member and its doc ("the details of
+/// the resource assessed under the Listing Quality framework").
+pub const FRAMEWORK_LISTING_QUALITY: &str = "ListingQuality";
+
+/// The framework a listing's recommendations are generated under, from the same
+/// source (`FrameworkSummary$ListingRecommendationsSummary`, "the details of the
+/// resource assessed under the Listing Recommendations framework").
+pub const FRAMEWORK_LISTING_RECOMMENDATIONS: &str = "ListingRecommendations";
+
+/// The frameworks an assessment can have been performed against — what a request
+/// SELECTING by framework is judged against.
+///
+/// The model names them in two places, each naming frameworks the other leaves
+/// out, so the set is their UNION, exactly as the sibling narrowing member
+/// `ListEntities$EntityType` reads the two places the model names entity types
+/// ([`ENTITY_TYPES`]):
+///
+/// * `FrameworkSummary` is "the framework-specific details of the assessed
+///   resource. Exactly one member is set, corresponding to the framework that
+///   was assessed", and each of its four members names its framework in its own
+///   doc (`AMISecuritySummary` -> `AMISecurity`, `ContainerSecuritySummary` ->
+///   `ContainerSecurity`, `ListingQualitySummary` -> `ListingQuality`,
+///   `ListingRecommendationsSummary` -> `ListingRecommendations`)
+///   (`smithy_query(query="shape", shape="FrameworkSummary")`);
+/// * `FrameworkFilters` declares a member for the two this catalog assesses
+///   against ([`ASSESSMENT_FRAMEWORKS`]).
+///
+/// A framework the model names either way is one an assessment can have been
+/// performed against, so selecting by it answers a page — an empty one while
+/// this catalog holds no assessment of that framework — and only a value naming
+/// NO framework of the model names nothing the member can hold and is refused.
+/// `FrameworkId`'s doc gives `AMISecurity` as the unversioned form and
+/// `DescribeAssessmentResponse$FrameworkId`'s the versioned one
+/// ("frameworkId@version (for example, AMISecurity@1.0)").
+pub const MODELLED_FRAMEWORKS: &[&str] = &[
+    FRAMEWORK_AMI_SECURITY,
+    FRAMEWORK_CONTAINER_SECURITY,
+    FRAMEWORK_LISTING_QUALITY,
+    FRAMEWORK_LISTING_RECOMMENDATIONS,
+];
+
+/// The frameworks this catalog itself assesses against: the ones the model's
+/// `FrameworkFilters` members name (`AMISecurityFilters` -> `AMISecurity`,
+/// `ContainerSecurityFilters` -> `ContainerSecurity`), each pairing with the
+/// delivery form it evaluates ([`entity_framework`]) and with a set of controls
+/// the emulator can actually run ([`framework_controls`]).
+///
+/// This is what a request asking for an assessment to be RUN is judged against,
+/// since a framework this catalog defines no controls of defines no controls to
+/// run. The wider set a SELECTION by framework reads is
+/// [`MODELLED_FRAMEWORKS`].
 pub const ASSESSMENT_FRAMEWORKS: &[&str] =
     &[FRAMEWORK_AMI_SECURITY, FRAMEWORK_CONTAINER_SECURITY];
 
@@ -3868,23 +3914,25 @@ fn is_version_suffix(version: &str) -> bool {
         && !version.contains("..")
 }
 
-/// The framework of [`ASSESSMENT_FRAMEWORKS`] `framework_id` names, or `None`
-/// for a value naming no framework this catalog assesses against: one of them on
+/// The framework of [`MODELLED_FRAMEWORKS`] `framework_id` names, or `None`
+/// for a value naming no framework the model declares at all: one of them on
 /// its own — the unversioned form `ListAssessmentsRequest$FrameworkId` documents
 /// ("For example, AMISecurity") — or that framework at a version, the
 /// `frameworkId@version` form `VersionedFrameworkId` states.
 ///
 /// The member's own `@length` and `@pattern` are judged at the boundary, so what
 /// is left is the one thing a published set decides: whether the value names a
-/// framework this catalog HAS. One that does not names no framework an
-/// assessment can have been performed against.
+/// framework an assessment can have been performed against. One that does not
+/// names nothing such a member can hold; one that does names a framework a
+/// SELECTION narrows by, whether or not this catalog holds — or could run — an
+/// assessment of it.
 pub fn assessment_framework(framework_id: &str) -> Option<&'static str> {
     let framework = match framework_id.split_once('@') {
         Some((framework, version)) if is_version_suffix(version) => framework,
         Some(_) => return None,
         None => framework_id,
     };
-    ASSESSMENT_FRAMEWORKS
+    MODELLED_FRAMEWORKS
         .iter()
         .copied()
         .find(|published| *published == framework)
@@ -3904,15 +3952,16 @@ pub fn versioned_framework_id(framework: &str) -> String {
     format!("{framework}@{ASSESSMENT_FRAMEWORK_VERSION}")
 }
 
-/// Whether `framework_id` names a framework this catalog assesses against —
-/// [`assessment_framework`] as a predicate.
+/// Whether `framework_id` names a framework an assessment can have been
+/// performed against — [`assessment_framework`] as a predicate.
 pub fn is_assessment_framework_id(framework_id: &str) -> bool {
     assessment_framework(framework_id).is_some()
 }
 
 /// The framework of [`ASSESSMENT_FRAMEWORKS`] `framework_id` names AT a version
-/// this catalog evaluates, and `None` for a value naming no framework of this
-/// catalog or one of them at any OTHER version.
+/// this catalog evaluates, and `None` for a value naming no framework this
+/// catalog assesses against — including a framework the model names that this
+/// catalog defines no controls of — or one of them at any OTHER version.
 ///
 /// This is what a `FrameworkId` naming "the framework that defines the controls
 /// to run" is read as: the controls a run is made of belong to one framework
@@ -3924,12 +3973,14 @@ pub fn is_assessment_framework_id(framework_id: &str) -> bool {
 /// not ask for. The unversioned form `FrameworkId`'s own documentation gives
 /// ("For example, AMISecurity") names the version this catalog evaluates.
 ///
-/// A value naming a framework at ANY version still names a framework of this
-/// catalog ([`assessment_framework`]), which is what SELECTING by framework
-/// reads: a selection by a version this catalog did not evaluate selects
-/// nothing rather than being refused.
+/// A value naming a framework the model names, at ANY version, still names a
+/// framework an assessment can have been performed against
+/// ([`assessment_framework`]), which is what SELECTING by framework reads: a
+/// selection by a version this catalog did not evaluate, or by a framework it
+/// assesses nothing against, selects nothing rather than being refused.
 pub fn evaluated_assessment_framework(framework_id: &str) -> Option<&'static str> {
-    let framework = assessment_framework(framework_id)?;
+    let framework = assessment_framework(framework_id)
+        .filter(|framework| ASSESSMENT_FRAMEWORKS.contains(framework))?;
     match framework_id.split_once('@') {
         Some((_, version)) if version != ASSESSMENT_FRAMEWORK_VERSION => None,
         _ => Some(framework),
@@ -3937,12 +3988,24 @@ pub fn evaluated_assessment_framework(framework_id: &str) -> Option<&'static str
 }
 
 /// The modelled `ValidationException` payload for a `FrameworkId` naming no
-/// framework this catalog assesses against.
+/// framework the model declares at all ([`MODELLED_FRAMEWORKS`]), so nothing an
+/// assessment can have been performed against.
 ///
 /// Stated like every other closed-set refusal of this service
 /// ([`invalid_choice`]), and the set it quotes is the unversioned ids
 /// `FrameworkId`'s own documentation gives, which is what a caller sends.
 pub fn invalid_framework_id(framework_id: &str) -> ValidationException {
+    invalid_choice("framework", framework_id, MODELLED_FRAMEWORKS)
+}
+
+/// The modelled `ValidationException` payload for a `FrameworkId` naming no
+/// framework this catalog ASSESSES against ([`ASSESSMENT_FRAMEWORKS`]) — the
+/// refusal a request asking for an assessment to be RUN carries, since a
+/// framework this catalog defines no controls of defines no controls to run.
+///
+/// The same sentence as [`invalid_framework_id`], quoting the set the request
+/// had to name: the frameworks an assessment can be started against.
+pub fn unassessed_framework_id(framework_id: &str) -> ValidationException {
     invalid_choice("framework", framework_id, ASSESSMENT_FRAMEWORKS)
 }
 

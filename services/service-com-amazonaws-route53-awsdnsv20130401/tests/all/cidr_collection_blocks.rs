@@ -138,7 +138,13 @@ pub(crate) async fn change_collection(
 
 /// The blocks the collection holds, as `(location, block)` pairs in the order
 /// `ListCidrBlocks` reports them.
-async fn listed_blocks(router: &MultiServiceRouter, uri: &str) -> (Reply, Vec<(String, String)>) {
+///
+/// `pub(crate)` for the same reason [`create_collection`] is: a sibling suite that reads a
+/// location's blocks back drives the SAME listing rather than growing a second copy of it.
+pub(crate) async fn listed_blocks(
+    router: &MultiServiceRouter,
+    uri: &str,
+) -> (Reply, Vec<(String, String)>) {
     let reply = call(router, "GET", uri, "").await;
     let locations = reply.all("LocationName");
     let blocks = reply.all("CidrBlock");

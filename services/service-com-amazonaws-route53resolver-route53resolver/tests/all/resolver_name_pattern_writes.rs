@@ -12,7 +12,10 @@
 //! it is refused there with the same HTTP 400 `ValidationException` and the same
 //! constraint sentence the boundary validator words — the violation count, the
 //! rejected value, the member path and the expression the value had to satisfy —
-//! and nothing is written.
+//! and nothing is written. The constraint is judged on the request's OWN
+//! members, so it is judged BEFORE whatever resource the request addresses is
+//! resolved: an ill-formed name is refused the same way whether that resource
+//! exists or not.
 //!
 //! The DNS Firewall writes have their own suites for the same member
 //! ([`super::firewall_rule_groups`], [`super::firewall_domain_lists`]); what
@@ -75,6 +78,13 @@ async fn create_rule(router: &Emulator, token: &str, name: &str) -> (u16, Value)
 /// `ValidationException` stating the violation the framework words for a value
 /// outside a modelled pattern.
 fn assert_pattern_refusal(case: &str, status: u16, body: &Value, name: &str) {
+    assert_pattern_refusal_at(case, status, body, name, "name");
+}
+
+/// The same assertion for a `Name` carried inside another request member: the
+/// clause names the member by its whole path from the request shape down to it,
+/// so `path` is that path as the refusal states it.
+fn assert_pattern_refusal_at(case: &str, status: u16, body: &Value, name: &str, path: &str) {
     assert_eq!(
         status, 400,
         "case {case:?}: a Name the pattern excludes must be refused, got {status}: {body}"
@@ -87,7 +97,7 @@ fn assert_pattern_refusal(case: &str, status: u16, body: &Value, name: &str) {
     assert_eq!(
         message,
         format!(
-            "1 validation error detected: Value '{name}' at 'name' failed to satisfy constraint: \
+            "1 validation error detected: Value '{name}' at '{path}' failed to satisfy constraint: \
              Member must satisfy regular expression pattern: {PATTERN}"
         ),
         "case {case:?}: the refusal must state the constraint violation of the member, got \
@@ -256,4 +266,212 @@ async fn an_endpoint_name_outside_the_modelled_pattern_is_refused() {
         0,
         "a refused create must write no endpoint, got {listed}"
     );
+}
+
+/// A modelled constraint is judged on the request's OWN members, so whether the
+/// resource the request addresses exists makes no difference to it: an endpoint
+/// rename with a `Name` the pattern excludes is refused the same way for a
+/// stored endpoint and for an id the account holds no endpoint under, the
+/// stored endpoint keeps the name it had, and a name the pattern admits is
+/// written and read back.
+#[tokio::test]
+async fn an_endpoint_name_is_judged_before_the_endpoint_the_request_names() {
+    let router = emulator();
+    router.hold_subnets(["subnet-00000000000000081", "subnet-00000000000000082"]);
+    let created = ok(
+        &router,
+        "CreateResolverEndpoint",
+        json!({
+            "CreatorRequestId": "endpoint-name-precedence",
+            "Name": "endpoint-name-precedence",
+            "SecurityGroupIds": ["sg-00000000000000081"],
+            "Direction": "INBOUND",
+            "IpAddresses": [
+                { "SubnetId": "subnet-00000000000000081" },
+                { "SubnetId": "subnet-00000000000000082" },
+            ],
+        }),
+    )
+    .await;
+    let stored = string_member(
+        created
+            .get("ResolverEndpoint")
+            .expect("the create answers a ResolverEndpoint"),
+        "Id",
+    );
+
+    // The two things the lookup can decide — an endpoint of the account, and an
+    // id it holds none under — answer the same refusal, because the name is
+    // judged first.
+    for (case, name) in REFUSED_NAMES {
+        for (addressed, endpoint_id) in [
+            ("a stored endpoint", stored.as_str()),
+            (
+                "an id the account holds no endpoint under",
+                "rslvr-in-0000000000000000",
+            ),
+        ] {
+            let (status, body) = call(
+                &router,
+                "UpdateResolverEndpoint",
+                json!({ "ResolverEndpointId": endpoint_id, "Name": name }),
+            )
+            .await;
+            assert_pattern_refusal(&format!("{case}, {addressed}"), status, &body, name);
+        }
+    }
+
+    // No refused rename touched the endpoint's name.
+    let fetched = ok(
+        &router,
+        "GetResolverEndpoint",
+        json!({ "ResolverEndpointId": stored.clone() }),
+    )
+    .await;
+    assert_eq!(
+        string_member(
+            fetched
+                .get("ResolverEndpoint")
+                .expect("the read answers a ResolverEndpoint"),
+            "Name"
+        ),
+        "endpoint-name-precedence",
+        "a refused rename must leave the stored name alone, got {fetched}"
+    );
+
+    // A name the pattern admits renames the endpoint, and the read reports it.
+    for (case, name) in ADMITTED_NAMES {
+        let updated = ok(
+            &router,
+            "UpdateResolverEndpoint",
+            json!({ "ResolverEndpointId": stored.clone(), "Name": name }),
+        )
+        .await;
+        assert_eq!(
+            string_member(
+                updated
+                    .get("ResolverEndpoint")
+                    .expect("the update answers a ResolverEndpoint"),
+                "Name"
+            ),
+            *name,
+            "case {case:?}: the update must report the name it wrote, got {updated}"
+        );
+        let fetched = ok(
+            &router,
+            "GetResolverEndpoint",
+            json!({ "ResolverEndpointId": stored.clone() }),
+        )
+        .await;
+        assert_eq!(
+            string_member(
+                fetched
+                    .get("ResolverEndpoint")
+                    .expect("the read answers a ResolverEndpoint"),
+                "Name"
+            ),
+            *name,
+            "case {case:?}: the read must report the name the update wrote, got {fetched}"
+        );
+    }
+}
+
+/// `UpdateResolverRule` carries the same member inside its `Config`, so the same
+/// constraint is judged on the request before the rule it names is resolved —
+/// and the clause names the member by its whole path. Nothing is written by a
+/// refusal, and a name the pattern admits is written and read back.
+#[tokio::test]
+async fn a_rule_name_inside_the_new_settings_is_judged_before_the_rule() {
+    let router = emulator();
+    let created = create_rule(&router, "rule-name-precedence", "rule-name-precedence").await;
+    assert_eq!(
+        created.0, 200,
+        "the rule the update changes must be created, got {:?}",
+        created.1
+    );
+    let stored = string_member(
+        created
+            .1
+            .get("ResolverRule")
+            .expect("the create answers a ResolverRule"),
+        "Id",
+    );
+
+    for (case, name) in REFUSED_NAMES {
+        for (addressed, rule_id) in [
+            ("a stored rule", stored.as_str()),
+            (
+                "an id the account holds no rule under",
+                "rslvr-rr-0000000000000000",
+            ),
+        ] {
+            let (status, body) = call(
+                &router,
+                "UpdateResolverRule",
+                json!({ "ResolverRuleId": rule_id, "Config": { "Name": name } }),
+            )
+            .await;
+            assert_pattern_refusal_at(
+                &format!("{case}, {addressed}"),
+                status,
+                &body,
+                name,
+                "config.name",
+            );
+        }
+    }
+
+    // No refused update touched the rule's name.
+    let fetched = ok(
+        &router,
+        "GetResolverRule",
+        json!({ "ResolverRuleId": stored.clone() }),
+    )
+    .await;
+    assert_eq!(
+        string_member(
+            fetched
+                .get("ResolverRule")
+                .expect("the read answers a ResolverRule"),
+            "Name"
+        ),
+        "rule-name-precedence",
+        "a refused update must leave the stored name alone, got {fetched}"
+    );
+
+    // A name the pattern admits renames the rule, and the read reports it.
+    for (case, name) in ADMITTED_NAMES {
+        let updated = ok(
+            &router,
+            "UpdateResolverRule",
+            json!({ "ResolverRuleId": stored.clone(), "Config": { "Name": name } }),
+        )
+        .await;
+        assert_eq!(
+            string_member(
+                updated
+                    .get("ResolverRule")
+                    .expect("the update answers a ResolverRule"),
+                "Name"
+            ),
+            *name,
+            "case {case:?}: the update must report the name it wrote, got {updated}"
+        );
+        let fetched = ok(
+            &router,
+            "GetResolverRule",
+            json!({ "ResolverRuleId": stored.clone() }),
+        )
+        .await;
+        assert_eq!(
+            string_member(
+                fetched
+                    .get("ResolverRule")
+                    .expect("the read answers a ResolverRule"),
+                "Name"
+            ),
+            *name,
+            "case {case:?}: the read must report the name the update wrote, got {fetched}"
+        );
+    }
 }

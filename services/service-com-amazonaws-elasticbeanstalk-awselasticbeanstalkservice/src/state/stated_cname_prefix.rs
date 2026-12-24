@@ -45,20 +45,21 @@ pub const PUBLISHED_CNAME_PREFIX_LENGTH: ::std::ops::RangeInclusive<usize> = 4..
 /// verdict, so `CheckDNSAvailability` cannot report a name free that a launch is
 /// refused for.
 ///
-/// The refusal names the fully qualified CNAME the stated prefix names in that
-/// Region, READ OFF THE ENVIRONMENT THAT HOLDS IT ([`Environment::cname`], the
-/// name that environment carries for the prefix it took) — the name
-/// `CheckDNSAvailability` reported for the prefix while it was free
-/// ([`fully_qualified_cname`], the one mint of it) leads with that same prefix in
-/// that same Region — so the name a caller is refused for is the name the
-/// environment blocking it answers at, and never a second composition of its own.
-/// It is the NAME and not the ADDRESS the environment publishes
-/// ([`Environment::published_cname`]): the sentence is about a DNS name, and the
-/// published value is where this emulator answers that name's traffic.
+/// The refusal names the CNAME the environment HOLDING the prefix PUBLISHES
+/// ([`Environment::published_cname`]) — the very value a client reads back off
+/// that environment — so one reservation is named by ONE string however it is
+/// reached: the accepting launch's own answer, every later read of the holder, and
+/// the sentence a later launch stating that prefix is refused with. A caller
+/// refused here recognises the environment blocking it by the value it already
+/// holds for it, which a second composition of its own would not give.
 ///
-/// A record no launch resolved a name for carries none, and the CNAME its prefix
-/// names in its Region is what the refusal falls back to: the same mint, over the
-/// same prefix and Region.
+/// A holder that publishes nothing to quote — one whose own prefix was GENERATED,
+/// while its initial deployment is still running
+/// ([`Environment::published_cname`]), and a record no launch resolved a name for —
+/// is named by the CNAME its prefix forms in its Region instead
+/// ([`fully_qualified_cname`], the one mint of that, and the value
+/// `CheckDNSAvailability` reported for the prefix while it was still free): the
+/// same prefix in the same Region either way.
 pub fn stated_cname_prefix_refusal(
     store: &ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     region: &str,
@@ -74,17 +75,15 @@ pub fn stated_cname_prefix_refusal(
     // environment holds cannot be taken — the one its own launch took, and the
     // one a swap may since have handed it.
     let holder = environment_holding_cname_prefix(store, region, cname_prefix)?;
-    // The name that environment CARRIES for the prefix, which it reports an
-    // address for from the moment it reports one at all. A holder whose own prefix
-    // was GENERATED reports nothing while its initial deployment is still running
-    // ([`Environment::published_cname`]), so the refusal falls back to the bare
-    // name the prefix names in that Region: the same mint, over the same prefix
-    // and Region.
-    let reports_its_name = holder.publishes_an_endpoint() || holder.cname_prefix_stated;
-    let held = match reports_its_name && !holder.cname.is_empty() {
-        true => holder.cname.clone(),
-        false => fully_qualified_cname(region, cname_prefix),
-    };
+    // What that environment PUBLISHES for the name it carries, which is what a
+    // client holds for it: the holder's own `EnvironmentDescription$CNAME`
+    // ([`Environment::published_cname`]). A holder whose own prefix was GENERATED
+    // publishes nothing while its initial deployment is still running, so the
+    // refusal falls back to the bare name the prefix forms in that Region: the same
+    // mint, over the same prefix and Region.
+    let held = holder
+        .published_cname()
+        .unwrap_or_else(|| fully_qualified_cname(region, cname_prefix));
     Some(cname_prefix_unavailable_message(&held))
 }
 

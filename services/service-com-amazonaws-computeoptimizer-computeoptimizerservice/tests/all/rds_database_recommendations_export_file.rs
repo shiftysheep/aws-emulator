@@ -39,7 +39,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     call, cell, create_bucket, csv_rows, emulator_with_engine, export_destination, get_object,
-    opt_in, reported_millis,
+    opt_in, states_the_instant,
 };
 
 /// The operation under test.
@@ -592,22 +592,6 @@ fn expected_cell(column: &str, reported: &Value) -> String {
     }
 }
 
-/// The instant one cell of the timestamp column states, as a count of whole milliseconds —
-/// `None` for a cell that states no instant at all.
-///
-/// The file states the instant in RFC 3339 while a modelled timestamp crosses the wire as a
-/// JSON NUMBER, and an `f64` of a present-day instant carries less than a microsecond, so the
-/// two renderings of one instant can land on neighbouring microseconds. Both sides are
-/// therefore compared at the millisecond resolution an AWS JSON timestamp states.
-fn stated_millis(cell: &str) -> Option<i64> {
-    let at = ::aws_smithy_types::DateTime::from_str(
-        cell,
-        ::aws_smithy_types::date_time::Format::DateTime,
-    )
-    .ok()?;
-    Some(reported_millis(at.as_secs_f64()))
-}
-
 /// The instant this account's analysis was generated, as another reader of the same analysis
 /// reports it: one analysis has ONE refresh instant across every reader of it
 /// (`timestamp_probe.rs`), and it is what an export file states where the analysed row records
@@ -861,9 +845,8 @@ async fn the_export_file_holds_what_the_database_reader_reports() {
                     let expected = recommendation["lastRefreshTimestamp"]
                         .as_f64()
                         .unwrap_or(generated);
-                    assert_eq!(
-                        stated_millis(held),
-                        Some(reported_millis(expected)),
+                    assert!(
+                        states_the_instant(held, Some(expected)),
                         "case {case:?}: column {column} of {database} must state the instant the \
                          analysis was generated ({expected}), got {held:?} in {row:?}"
                     );

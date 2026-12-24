@@ -282,10 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &region,
                 &location_arn,
                 &crate::state::LocationSecret::None,
-                input
-                    .kerberos_keytab
-                    .as_ref()
-                    .is_some_and(|keytab| !keytab.is_empty()),
+                crate::state::carries_keytab(input.kerberos_keytab.as_deref()),
                 input.cmk_secret_config.as_ref(),
                 input.custom_secret_config.as_ref(),
             );
@@ -358,7 +355,7 @@ fn authentication_refusal(input: &CreateLocationHdfsInput) -> Option<String> {
         ))
     };
     match input.authentication_type.as_str() {
-        KERBEROS_AUTHENTICATION_TYPE => {
+        crate::state::KERBEROS_AUTHENTICATION_TYPE => {
             if input.kerberos_principal.is_none() {
                 return missing("KerberosPrincipal");
             }
@@ -386,7 +383,3 @@ fn authentication_refusal(input: &CreateLocationHdfsInput) -> Option<String> {
 /// (`smithy_query(query="shape",shape="HdfsAuthenticationType")` -> `SIMPLE | KERBEROS`):
 /// the cluster identifies the client by the operating-system user name.
 const SIMPLE_AUTHENTICATION_TYPE: &str = "SIMPLE";
-
-/// The other value that enum admits: the cluster authenticates the client through
-/// Kerberos.
-const KERBEROS_AUTHENTICATION_TYPE: &str = "KERBEROS";
